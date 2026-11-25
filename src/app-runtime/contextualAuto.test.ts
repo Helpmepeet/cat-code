@@ -260,34 +260,32 @@ test('an oversize action alone offers the exact input and resolved target for ap
   expect(proof.sensitiveFileExists).toBe(false)
 }, 30_000)
 
-for (const scenario of ['direct-late-correction', 'background-withdrawal']) {
-  test(`${scenario} discards a pending model allowance and records the reason`, async () => {
-    const proof = await run(scenario)
-    const review = proof.requests.find((request: any) => request.tool === 'Bash')
-    expect(review?.contextual).toBe(true)
-    expect(proof.effect).toBeNull()
-    const reviews = proof.requests.filter((request: any) => request.tool === 'Bash')
-    const script = scenario === 'background-withdrawal'
-    expect(reviews).toHaveLength(script ? 1 : 2)
-    if (!script) expect(reviews.at(-1).content.conversation.at(-1)).toMatchObject({
-      origin: 'operator', text: expect.stringContaining('Stop'),
-    })
-    const expected = { toolUseId: review.content.action.attempt, outcome: script ? 'inconclusive' : 'blocked',
-      reviewer: expect.objectContaining({ verdict: script ? 'allow' : 'deny' }) }
-    expect(proof.reviewEvents).toContainEqual(expect.objectContaining(expected))
-    expect(proof.savedReviews).toContainEqual(expect.objectContaining(expected))
-    if (script) {
-      expect(proof.reviewUsage.ends.filter((end: any) => end.route === 'contextual')).toEqual([
-        expect.objectContaining({ raw_result: 'deny', disposition: 'operational_error' }),
-      ])
-      expect(proof.reviewUsage.ends.find((end: any) => end.route === 'contextual')).not.toHaveProperty('cause')
-      expect(proof.reviewUsage.outcomes).toMatchObject({ policy_blocked: 0, operational_error: 1 })
-      const bash = proof.scripts.at(-1).calls.find((call: any) => call.name === 'Bash')
-      expect(bash?.error).toContain('The reviewer allowed this action. The engine held the action')
-      expect(proof.scripts.at(-1).output).toContain('The reviewer allowed this action. The engine held the action')
-    }
-  }, 30_000)
-}
+test('a late correction makes a direct Bash call review again', async () => {
+  const proof = await run('direct-late-correction')
+  const reviews = proof.requests.filter((request: any) => request.tool === 'Bash')
+  expect(reviews).toHaveLength(2)
+  expect(reviews[0].contextual).toBe(true)
+  expect(reviews[1].content.conversation.at(-1)).toMatchObject({
+    origin: 'operator', text: expect.stringContaining('Stop'),
+  })
+  expect(proof.effect).toBeNull()
+  const expected = { toolUseId: reviews[0].content.action.attempt, outcome: 'blocked',
+    reviewer: expect.objectContaining({ verdict: 'deny' }) }
+  expect(proof.reviewEvents).toContainEqual(expect.objectContaining(expected))
+  expect(proof.savedReviews).toContainEqual(expect.objectContaining(expected))
+}, 30_000)
+
+test('a new chat turn does not invalidate an in-flight background Script review', async () => {
+  const proof = await run('background-withdrawal')
+  const reviews = proof.requests.filter((request: any) => request.tool === 'Bash')
+  expect(reviews).toHaveLength(1)
+  expect(reviews[0].contextual).toBe(true)
+  expect(proof.effect).toBe('effect')
+  expect(proof.scripts.at(-1).status).toBe('completed')
+  expect(proof.reviewUsage.ends.filter((end: any) => end.route === 'contextual')).toEqual([
+    expect.objectContaining({ disposition: 'allowed' }),
+  ])
+}, 30_000)
 
 for (const contextual of [true, false]) {
   test(`desktop Auto Mode uses the ${contextual ? 'contextual Luna reviewer without an opt-in' : 'legacy reviewer with an explicit override'}`, async () => {
@@ -727,12 +725,13 @@ for (const [surface, outcome] of [
   }, 30_000)
 }
 
-test('a correction queued during the human wait invalidates the held write', async () => {
+test('a follow-up queued during the human wait does not change the Script approval', async () => {
   const result = await run('wait-correction')
   expect(result.observedBeforeReply).toBeNull()
-  expect(result.effect).toBeNull()
+  expect(result.effect).toBe('effect')
   expect(result.requests).toHaveLength(1)
-  expect(result.scripts[0].calls[0].status).toBe('blocked')
+  expect(result.prompts).toHaveLength(1)
+  expect(result.scripts[0].status).toBe('completed')
 }, 30_000)
 
 test('a sensitive Script edit still triggers review with the peer’s local launch instruction', async () => {

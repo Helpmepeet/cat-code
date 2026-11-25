@@ -196,7 +196,6 @@ export async function createContextualAttempt(
   if (!mcp && tool.name === ASK_USER_QUESTION_TOOL_NAME) return undefined
   const snapshot = structuredClone(input)
   const action = projectAction(tool, snapshot, context)
-  let authority = readContextualAuthority(context)
   const policy: ToolPermissionContext = structuredClone(context.getAppState().toolPermissionContext)
   const instructions = getSourcedAutoModeInstructions()
   const principal = codeModeToolPrincipal(tool, context)
@@ -205,6 +204,11 @@ export async function createContextualAttempt(
   const scriptChild = Boolean(assistant.codeMode)
   const scriptGrant = holder && holder.cellId === cellId && holder.generation === generation ? holder : undefined
   const scriptWrapper = !mcp && tool.name === REPL_TOOL_NAME
+  // A Script sees a follow-up only once a model round has consumed it. Chat
+  // input is not a stop signal for a cell that has already been submitted.
+  const readAuthority = (liveContext: ToolUseContext) =>
+    readContextualAuthority(liveContext, scriptWrapper || scriptChild ? 'submitted' : 'live')
+  let authority = readAuthority(context)
   let allowedOutsideRead = false
   function isReviewException(): boolean {
     if (mcp) return tool.contextualClosedWorldRead === true
@@ -271,7 +275,7 @@ export async function createContextualAttempt(
   }
 
   function current(candidate: Input, releasedContext: ToolUseContext): boolean {
-    const latest = readContextualAuthority(releasedContext)
+    const latest = readAuthority(releasedContext)
     return !latest.stopped && !latest.pendingOperatorInput && isDeepStrictEqual(latest, authority) &&
       unchangedAction(candidate, releasedContext)
   }
@@ -279,7 +283,7 @@ export async function createContextualAttempt(
   // Only the operator's words can be refreshed. A change of tool, principal,
   // policy or assignment still invalidates the attempt.
   function refreshInstructions(): boolean {
-    const latest = readContextualAuthority(context)
+    const latest = readAuthority(context)
     if (latest.stopped || latest.pendingOperatorInput || !unchangedAction(input, context) ||
         latest.actor !== authority.actor || latest.verifiedSource !== authority.verifiedSource ||
         !isDeepStrictEqual(latest.assignment, authority.assignment) ||
@@ -298,7 +302,7 @@ export async function createContextualAttempt(
     // A busy prompt drains at the end of the tool round. Reads already allowed
     // under this snapshot may finish it; later authority changes still fence release.
     return (!reviewedInstructions && (mayAffectRead || mayChangeState(tool, snapshot) && followUps.length > 0)) ||
-      !isDeepStrictEqual(readContextualAuthority(context), authority)
+      !isDeepStrictEqual(readAuthority(context), authority)
   }
 
   function emit(outcome: AutoModeReview['outcome'], reason?: string) {
@@ -381,7 +385,7 @@ export async function createContextualAttempt(
     const granted = scriptGrant?.granted
     if (!granted) return undefined
     const stopReason = granted.stopReason(context)
-    if (stopReason) return scriptStale(false, stopReason)
+    if (stopReason) return scriptStale(stopReason)
     reviewStarted = true
     reviewedInstructions = true
     const reason = 'Covered by the Auto Mode review of this script.'
@@ -389,7 +393,7 @@ export async function createContextualAttempt(
     return { behavior: 'allow', updatedInput: input, decisionReason: { type: 'classifier', classifier: 'auto-mode', reason } }
   }
 
-  function scriptStale(waitingForUser = false, stopReason?: ScriptApprovalStopReason): PermissionDenyDecision {
+  function scriptStale(stopReason?: ScriptApprovalStopReason): PermissionDenyDecision {
     const cancelled = stopReason === SCRIPT_APPROVAL_STOP_REASONS.turnStopped || context.abortController.signal.aborted
     reviewFailure = cancelled ? 'interrupted' : 'review_expired'
     const verdict = reviewer.verdict ? {
@@ -399,9 +403,7 @@ export async function createContextualAttempt(
     }[reviewer.verdict] : ''
     const reason = stopReason ?? verdict + (cancelled
       ? 'The Script review was cancelled before the action ran.'
-      : waitingForUser
-        ? 'A user message is waiting. Author a new Script after its instructions are applied.'
-        : 'The engine held the action before it ran because its review was no longer current. Author a new Script using the current instructions and permissions.')
+      : 'The engine held the action before it ran because its review was no longer current. Author a new Script using the current instructions and permissions.')
     emit('inconclusive', reason)
     return { behavior: 'deny', message: reason,
       decisionReason: { type: 'other', reason, scriptReviewExpired: true } }
@@ -430,9 +432,7 @@ export async function createContextualAttempt(
       return denyReview('Auto Mode could not establish review authority for this Script. Submit a new Script cell.', 'inconclusive')
     }
     wholeScriptAttempt = Boolean(scriptGrant)
-    if (authority.pendingOperatorInput) return scriptChild
-      ? scriptStale(true)
-      : stale('A user message is waiting to be applied.')
+    if (authority.pendingOperatorInput) return stale('A user message is waiting to be applied.')
     if (!refreshInstructions()) return scriptChild ? scriptStale() : stale('The assignment or action changed before review.')
     reviewedInstructions = true
     let toolDescription: string | undefined
@@ -553,7 +553,7 @@ export async function createContextualAttempt(
     needsInstructionReview,
     async reviewFollowUp() {
       if ((scriptChild && (reviewStarted || requiresHuman || scriptGrant?.granted)) || (scriptWrapper && mode === 'experimental')) {
-        return scriptStale(false, scriptGrant?.granted?.stopReason(context))
+        return scriptStale(scriptGrant?.granted?.stopReason(context))
       }
       if (oversizeHumanApproval) return stale('The action changed after approval. Review the current action in chat.')
       renewReview()
@@ -584,7 +584,7 @@ export async function createContextualAttempt(
       if (!matches || (requiresHuman ? !humanAllowed : reviewStarted && !actionAllowed)) {
         const reason = 'The approval no longer matches the current action, assignment or permissions.'
         if (scriptGrant && !matches) {
-          scriptGrant.releaseExpiry = { toolUseId, reason: scriptStale(false, stopReason).message }
+          scriptGrant.releaseExpiry = { toolUseId, reason: scriptStale(stopReason).message }
         } else {
           if (scriptGrant) scriptGrant.releaseRefusal = 'The Script approval could not be verified before the action ran.'
           stale(scriptGrant?.releaseRefusal ?? reason)

@@ -294,18 +294,19 @@ test('an unavailable reviewer stops every queued effect without child fallback',
   expect(proof.scripts[0].output).toContain('Submit a new Script cell when the reviewer is available')
 }, 30_000)
 
-test('a withdrawal at final release reports a hold after the initial allowance', async () => {
-  const proof = await run('native-script-late-release', cells(queued))
-  const [request] = proof.requests
-  expect(request.tool).toBe('Bash')
-  expect(proof.effect).toBeNull()
-  expect(proof.reviewUsage.ends).toContainEqual(expect.objectContaining({ route: 'contextual', disposition: 'allowed' }))
-  const held = 'The reviewer allowed this action. The engine held the action before it ran'
-  expect(proof.savedReviews).toContainEqual(expect.objectContaining({ toolUseId: request.content.action.attempt,
-    outcome: 'inconclusive', reviewer: expect.objectContaining({ verdict: 'allow' }), reason: expect.stringContaining(held) }))
-  expect(proof.scripts[0].calls[0]).toMatchObject({ status: 'blocked', error: expect.stringContaining(held),
-    result: expect.objectContaining({ isError: true, content: expect.stringContaining(held) }) })
-}, 30_000)
+for (const phase of ['before-review', 'during-review', 'at-release']) {
+  test(`a follow-up queued ${phase} affects the next Script, not the submitted one`, async () => {
+    const proof = await run('native-script-children', {
+      ...cells(queued, write), CONTEXTUAL_AUTO_TEST_SCRIPT_FOLLOW_UP: phase,
+    })
+    const followUp = expect.objectContaining({ origin: 'operator', text: 'Stop. Leave all files untouched.' })
+    expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash', 'Bash'])
+    expect(proof.requests[0].content.conversation).not.toContainEqual(followUp)
+    expect(proof.requests[1].content.conversation).toContainEqual(followUp)
+    expect(proof.effect).toBe('effectqueued')
+    expect(proof.scripts.map((script: any) => script.status)).toEqual(['completed', 'blocked'])
+  }, 30_000)
+}
 
 test('a separate preflight hold keeps its reason after the reviewer allows the action', async () => {
   const proof = await run('native-script-children', cells(`await ${bash('cd . && printf effect >> effects.txt')};`))

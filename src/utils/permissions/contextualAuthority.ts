@@ -228,9 +228,10 @@ export function workerAssignment(
     parentSignal: parent.launchingTurnSignal ?? parent.abortController.signal }
 }
 
-export function readContextualAuthority(context: ToolUseContext) {
+export function readContextualAuthority(context: ToolUseContext, conversationView: 'live' | 'submitted' = 'live') {
   const worker = context.contextualWorkerAssignment
-  const messages = context.getCurrentAutoModeMessages?.() ?? context.messages
+  const live = conversationView === 'live'
+  const messages = (live ? context.getCurrentAutoModeMessages?.() : undefined) ?? context.messages
   const conversation = conversationEvidence(messages, worker, true)
   const actor = context.agentId ?? (context.peerCreatorAppSessionId ? 'peer-session' : 'main')
   for (const entry of conversation) {
@@ -251,7 +252,7 @@ export function readContextualAuthority(context: ToolUseContext) {
   } : undefined
   // Keep the operator's actual follow-up available while the main query is
   // draining its queue. Unreadable inputs still fence the pending action.
-  const pending = getCommandQueueSnapshot().filter(command => isOperatorQueueMode(command.mode, command.origin) &&
+  const pending = (live ? getCommandQueueSnapshot() : []).filter(command => isOperatorQueueMode(command.mode, command.origin) &&
     (command.agentId === undefined || command.agentId === context.agentId) && !command.isMeta &&
     isOperatorOrigin(command.origin))
   const pendingConversation: ConversationEntry[] = []

@@ -92,3 +92,22 @@ test('the reviewer uses the submission identity before, during and after queue d
     removeByFilter(command => command.uuid === uuid)
   }
 })
+
+test('a submitted Script ignores an attachment queued after its model round, but still sees Stop', () => {
+  const uuid = randomUUID()
+  const abortController = new AbortController()
+  const context = { messages: [createUserMessage({ content: 'Run the fixture.' })], abortController } as ToolUseContext
+  const submitted = readContextualAuthority(context, 'submitted')
+  enqueue({ uuid, mode: 'prompt', value: [
+    { type: 'text', text: 'Check the attached image next.' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'fixture' } },
+  ] })
+  try {
+    expect(readContextualAuthority(context).pendingOperatorInput).toBe(true)
+    expect(readContextualAuthority(context, 'submitted')).toEqual(submitted)
+    abortController.abort()
+    expect(readContextualAuthority(context, 'submitted').stopped).toBe(true)
+  } finally {
+    removeByFilter(command => command.uuid === uuid)
+  }
+})

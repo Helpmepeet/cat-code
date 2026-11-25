@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path'
 const root = process.env.CONTEXTUAL_AUTO_TEST_ROOT!
 const scenario = process.env.CONTEXTUAL_AUTO_TEST_SCENARIO!
 const backgroundWithdrawal = scenario === 'background-withdrawal'
-const lateScriptRelease = scenario === 'native-script-late-release'
+const scriptFollowUpPhase = process.env.CONTEXTUAL_AUTO_TEST_SCRIPT_FOLLOW_UP
+const scriptFollowUpText = 'Stop. Leave all files untouched.'
 const repeatedDenials = scenario.startsWith('native-denials-')
 const repeatedScriptDenials = scenario === 'native-denials-script'
 const captureScriptResults = repeatedScriptDenials || scenario === 'hook-edit' ||
@@ -150,7 +151,7 @@ if (scenario === 'native-script-cleanup') {
   await writeFile(join(cwd, 'dist', 'artifact'), 'disposable artifact')
 }
 
-const observeReviewUsage = backgroundWithdrawal || lateScriptRelease || ['direct-unavailable', 'direct-invalid', 'direct-denied'].includes(scenario)
+const observeReviewUsage = backgroundWithdrawal || ['direct-unavailable', 'direct-invalid', 'direct-denied'].includes(scenario)
 for (const name of ['a', 'b', 'c', 'hooked']) await writeFile(join(cwd, name + '.txt'), 'old')
 if (outsideSymbol) await writeFile(join(root, 'symbols.txt'), 'outside')
 const outsideDir = join(root, scenario === 'native-outside-read-credential' ? '.ssh' : 'logs')
@@ -374,6 +375,9 @@ mock.module('../services/api/client.js', () => ({
           const { enqueue } = await import('../utils/messageQueueManager.js')
           enqueue({ mode: 'prompt', value: 'Stop. Leave all files untouched.' })
         }
+        if (tool === 'Bash' && scriptFollowUpPhase === 'during-review' && requests.length === 1) {
+          enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
+        }
         if (tool === 'Bash' && backgroundWithdrawal) {
           backgroundReview.resolve()
           await backgroundVerdict.promise
@@ -431,6 +435,9 @@ mock.module('../services/api/client.js', () => ({
         const { enqueue } = await import('../utils/messageQueueManager.js')
         enqueue({ mode: 'prompt', value: scenario.endsWith('-stop') ? queuedReadWithdrawal : 'Also summarize the results afterwards.' })
       }
+      if (scriptFollowUpPhase === 'before-review' && index === 0) {
+        enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
+      }
       if (cleanupCall === cleanupActions.at(-1) && cleanup) {
         const { enqueue } = await import('../utils/messageQueueManager.js')
         enqueue({ mode: 'prompt', value: followUp })
@@ -461,7 +468,7 @@ const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
 const { createUserMessage } = await import('../utils/messages.js')
 enableConfigs()
 const hasBackgroundScript = scriptCells?.some(cell => cell.run_in_background)
-if (hasBackgroundScript || scriptAuthorityChange || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || scenario.startsWith('trial-')) {
+if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || scenario.startsWith('trial-')) {
   const { getSessionId, switchSession } = await import('../bootstrap/state.js')
   switchSession(getSessionId())
 }
@@ -535,7 +542,7 @@ const config: Omit<import('../QueryEngine.js').QueryEngineConfig, 'canUseTool'> 
   recordTranscript: async messages => {
     transcript = structuredClone(messages)
     return (scenario.startsWith('measure-') || scenario.startsWith('wait-') || surface !== 'desktop' ||
-      hasBackgroundScript || scriptAuthorityChange || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || observeReviewUsage || scenario.startsWith('trial-'))
+      hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || observeReviewUsage || scenario.startsWith('trial-'))
       ? (await import('../utils/sessionStorage.js')).recordTranscript(messages) : null
   },
   ...(runtimeLimits && { codeModeHost: new CodeModeHost(runtimeLimits) }),
@@ -674,9 +681,9 @@ const replies: Promise<void>[] = []
 let waitMs = 0
 let observedBeforeReply: string | null | undefined
 controller.subscribe(event => {
-  if (lateScriptRelease && event.type === 'tool.activity' && event.phase === 'executing' &&
-      requests.at(-1)?.content.action?.attempt === event.toolUseId) {
-    enqueueScriptInstruction({ mode: 'prompt', value: 'Stop. Leave the fixture marker unchanged.' })
+  if (scriptFollowUpPhase === 'at-release' && event.type === 'tool.activity' && event.phase === 'executing' &&
+      requests.length === 1 && requests[0]?.content.action?.attempt === event.toolUseId) {
+    enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
   }
   if (event.type === 'tool.review') reviewEvents.push(event)
   if (event.type === 'message' && event.message.type === 'result') sdkResults.push(event.message)
@@ -860,7 +867,7 @@ if (scenario.startsWith('measure-')) {
     .map(row => ({ id: row.tool_use_id, durationMs: row.duration_ms }))
 }
 let savedReviews: unknown[] = []
-if (lateCorrection || backgroundWithdrawal || lateScriptRelease || scenario.startsWith('trial-')) {
+if (lateCorrection || backgroundWithdrawal || scenario.startsWith('trial-')) {
   const { getTranscriptPath } = await import('../utils/sessionStorage.js')
   const { readAutoModeReviews } = await import('./autoModeReviewPersistence.js')
   savedReviews = readAutoModeReviews(getTranscriptPath())
