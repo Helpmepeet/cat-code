@@ -307,7 +307,10 @@ test('sh returns untrimmed mixed Bash output and withholds invalid UTF-8', async
   await withCodingEvidence('shell-exact', async evidence => {
     const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
     const selected = JSON.parse(result.split('\n\n[Code Mode]')[0]!)
-    expect(selected).toMatchObject({ stdout: '\n  keep \n \nfixture-warning', complete: true, binaryUnavailable: true })
+    expect(selected).toMatchObject({
+      stdout: '\n  keep \n \nfixture-warning', complete: true,
+      literalReplacement: 'ก�', literalComplete: true, binaryUnavailable: true, incompleteUnavailable: true,
+    })
     expect(selected.ordinary).toContain('fixture-warning')
   })
 }, 35_000)

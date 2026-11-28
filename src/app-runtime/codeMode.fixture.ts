@@ -236,8 +236,12 @@ printf %s \${file}\`
   `const result = await sh\`printf '\\n  keep \\n \\n'; printf fixture-warning >&2\`;
    const ordinary = ${bashCall("printf '\\n  keep \\n \\n'; printf fixture-warning >&2")};
    const binary = await sh\`printf '\\377'\`;
+   const literalReplacement = await sh\`printf '\\340\\270\\201\\357\\277\\275'\`;
+   const incomplete = await sh\`printf '\\360\\237\\230'\`;
    output({ stdout: result.data?.stdout, complete: result.dataComplete, ordinary: ordinary.data?.stdout,
-     binaryUnavailable: binary.isError && typeof binary.data?.stdout === 'undefined' });`,
+     literalReplacement: literalReplacement.data?.stdout, literalComplete: literalReplacement.dataComplete,
+     binaryUnavailable: binary.isError && typeof binary.data?.stdout === 'undefined',
+     incompleteUnavailable: incomplete.isError && typeof incomplete.data?.stdout === 'undefined' });`,
 ] : scenario === 'shell-detached' ? [
   `const result = await sh\`( i=0; while [ ! -e release-detached ] && [ "$i" -lt 160 ]; do
      i=$((i + 1)); /bin/sleep 0.05

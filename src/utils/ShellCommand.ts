@@ -14,6 +14,7 @@ import { TaskOutput } from './task/TaskOutput.js'
 
 export type ExecResult = {
   stdout: string
+  stdoutInvalidUtf8?: true
   stderr: string
   code: number
   interrupted: boolean
@@ -354,6 +355,7 @@ class ShellCommandImpl implements ShellCommand {
     const result: ExecResult = {
       code,
       stdout,
+      ...(this.taskOutput.stdoutInvalidUtf8 ? { stdoutInvalidUtf8: true } : {}),
       stderr: this.taskOutput.getStderr(),
       interrupted: code === SIGKILL,
       backgroundTaskId: this.#backgroundTaskId,

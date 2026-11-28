@@ -1,4 +1,5 @@
 import * as fs from 'fs'
+import { isUtf8 } from 'node:buffer'
 import {
   mkdir as mkdirPromise,
   open,
@@ -634,6 +635,7 @@ export type ReadFileRangeResult = {
   content: string
   bytesRead: number
   bytesTotal: number
+  invalidUtf8?: true
 }
 
 /**
@@ -668,10 +670,14 @@ export async function readFileRange(
     totalRead += bytesRead
   }
 
+  const content = buffer.toString('utf8', 0, totalRead)
+  // A decoded replacement character can also be a valid part of the input.
+  const invalidUtf8 = content.includes('\uFFFD') && !isUtf8(buffer.subarray(0, totalRead))
   return {
-    content: buffer.toString('utf8', 0, totalRead),
+    content,
     bytesRead: totalRead,
     bytesTotal: size,
+    ...(invalidUtf8 ? { invalidUtf8: true as const } : {}),
   }
 }
 

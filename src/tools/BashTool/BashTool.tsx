@@ -1010,7 +1010,7 @@ export const BashTool = buildTool({
       returnCodeInterpretation: interpretationResult?.message,
       noOutputExpected: isSilentBashCommand(input.command),
       ...(result.outputFilePath || stdoutAccumulator.truncated || wasInterrupted || result.backgroundTaskId ||
-        (untrimmedOutput && (stdout !== compressedStdout || stdout.includes('\uFFFD'))) ? { outputIncomplete: true as const } : {}),
+        (untrimmedOutput && (stdout !== compressedStdout || result.stdoutInvalidUtf8)) ? { outputIncomplete: true as const } : {}),
       backgroundTaskId: result.backgroundTaskId,
       backgroundedByUser: result.backgroundedByUser,
       assistantAutoBackgrounded: result.assistantAutoBackgrounded,

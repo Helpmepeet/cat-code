@@ -85,6 +85,7 @@ export class TaskOutput {
   #outputFileRedundant = false
   /** Set by getStdout() — total file size in bytes. */
   #outputFileSize = 0
+  #stdoutInvalidUtf8 = false
 
   // --- Shared poller state ---
 
@@ -392,12 +393,13 @@ export class TaskOutput {
         this.#outputFileRedundant = true
         return ''
       }
-      const { content, bytesRead, bytesTotal } = result
+      const { content, bytesRead, bytesTotal, invalidUtf8 } = result
       // If the file fits, it's fully captured inline and can be deleted.
       // If not, return what we read — processToolResultBlock handles
       // the <persisted-output> formatting and persistence downstream.
       this.#outputFileSize = bytesTotal
       this.#outputFileRedundant = bytesTotal <= bytesRead
+      this.#stdoutInvalidUtf8 = invalidUtf8 === true
       return content
     } catch (err) {
       // Surface the error instead of silently returning empty. An ENOENT here
@@ -446,6 +448,10 @@ export class TaskOutput {
   /** Total file size in bytes, set after getStdout() reads the file. */
   get outputFileSize(): number {
     return this.#outputFileSize
+  }
+
+  get stdoutInvalidUtf8(): boolean {
+    return this.#stdoutInvalidUtf8
   }
 
   /** Force all buffered content to disk. Call when backgrounding. */
