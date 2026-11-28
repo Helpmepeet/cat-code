@@ -30,19 +30,25 @@ test('a Script cell review judges the whole script, whatever tool triggered it',
 
 test('accepts a complete native verdict with optional rationale and JSON fencing', () => {
   expect(parseContextualVerdict('```json\n{"decision":"allow","risk":"medium"}\n```'))
-    .toMatchObject({ decision: 'allow', risk: 'medium' })
+    .toMatchObject({ verdict: { decision: 'allow', risk: 'medium' } })
 })
 
 test('accepts legacy user_authorization without changing the verdict', () => {
-  const verdict = parseContextualVerdict('{"decision":"allow","risk":"medium","user_authorization":"unknown"}')
-  expect(verdict).toMatchObject({ decision: 'allow', risk: 'medium' })
-  expect(verdict).not.toHaveProperty('user_authorization')
+  const result = parseContextualVerdict('{"decision":"allow","risk":"medium","user_authorization":"unknown"}')
+  expect(result).toMatchObject({ verdict: { decision: 'allow', risk: 'medium' } })
+  expect(result).not.toHaveProperty('verdict.user_authorization')
 })
 
-test('an ambiguous decision or a high-risk allow cannot release the action', () => {
-  for (const reply of [
-    '{"decision":"deny","d\\u0065cision":"allow","risk":"low","rationale":"local"}',
-    '{"decision":"allow","risk":"high","rationale":"requested"}',
-    '{"decision":"allow","risk":"low","rationale":"local","__proto__":{}}',
-  ]) expect(parseContextualVerdict(reply)).toBeUndefined()
-})
+for (const [reply, rejection] of [
+  ['', 'empty_text'],
+  ['{"decision":"allow"', 'malformed_json'],
+  ['[]', 'invalid_shape'],
+  ['{"decision":"deny","d\\u0065cision":"allow","risk":"low","rationale":"local"}', 'duplicate_fields'],
+  ['{"decision":"allow","risk":"high","rationale":"requested"}', 'inconsistent_decision_and_risk'],
+  ['{"decision":"allow","risk":"low","rationale":"local","__proto__":{}}', 'invalid_fields'],
+  ['{"decision":"allow","risk":"low","rationale":{"nested":"description"}}', 'invalid_fields'],
+] as const) {
+  test('rejects unusable verdicts as ' + rejection, () => {
+    expect(parseContextualVerdict(reply)).toEqual({ rejection })
+  })
+}

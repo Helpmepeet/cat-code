@@ -1,7 +1,8 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
+import * as debug from '../debug.js'
 import { buildSideQueryRequest } from '../sideQuery.js'
 import { CONTEXTUAL_REVIEW_MAX_BYTES, type ContextualEvidence } from './contextualReviewPrompt.js'
-import { buildContextualReview } from './contextualReviewer.js'
+import { buildContextualReview, sendContextualReview } from './contextualReviewer.js'
 
 type Entry = ContextualEvidence['conversation'][number]
 
@@ -10,6 +11,7 @@ const action = {
   actor: 'peer-session', cwd: '/fixture', attempt: 'call',
 }
 const profile = { provider: 'openai', model: 'gpt-6.2-astra' } as const
+const reviewOptions = { ...profile, messages: [], querySource: 'auto_mode' as const }
 const operator = (id: string, text: string, proposal?: string): Entry => ({
   id, text, origin: 'operator', ...(proposal && { proposal: { id: `proposal-${id}`, text: proposal } }),
 })
@@ -126,4 +128,45 @@ test('an over-budget current source cannot fit even after dropping all earlier c
   const source = 'é'.repeat(1_000_000)
   expect(packet([], undefined, { cellId: 'cell', generation: 'fixture', cell: 2,
     source, earlierSources: [{ cell: 1, source: 'const value = 1;' }] })).toBeUndefined()
+})
+
+test('logs why an invalid verdict failed without logging review text or changing the result', async () => {
+  const log = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
+  try {
+    const privateText = 'private verdict sentinel'
+    const result = await sendContextualReview(reviewOptions, new AbortController().signal, async () => ({
+      id: 'fixture', model: profile.model, role: 'assistant', type: 'message',
+      content: [{ type: 'text', text: privateText, citations: null }],
+      stop_reason: 'end_turn', stop_sequence: null, container: null, context_management: null,
+      usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: null, cache_read_input_tokens: null,
+        cache_creation: null, inference_geo: null, server_tool_use: null, service_tier: null, speed: null, iterations: null },
+    }))
+    expect(result).toEqual({ status: 'invalid' })
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls[0]?.[0]).toContain('failure=malformed_json stopReason=end_turn')
+    expect(log.mock.calls[0]?.[0]).not.toContain(privateText)
+  } finally {
+    log.mockRestore()
+  }
+})
+
+test('distinguishes a review deadline from an immediate provider error', async () => {
+  const deadline = new AbortController()
+  const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+  const log = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
+  try {
+    const signal = new AbortController().signal
+    const providerError = async () => { throw new Error('private error sentinel') }
+    expect(await sendContextualReview(reviewOptions, signal, providerError)).toEqual({ status: 'unavailable' })
+    expect(await sendContextualReview(reviewOptions, signal, async () => {
+      deadline.abort()
+      return providerError()
+    })).toEqual({ status: 'unavailable' })
+    expect(log.mock.calls[0]?.[0]).toContain('failure=provider_error')
+    expect(log.mock.calls[1]?.[0]).toContain('failure=timeout')
+    expect(log.mock.calls.map(([message]) => message).join('\n')).not.toContain('private error sentinel')
+  } finally {
+    timeout.mockRestore()
+    log.mockRestore()
+  }
 })

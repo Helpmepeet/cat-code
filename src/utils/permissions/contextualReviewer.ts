@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { withCodexReviewDiagnostics, type CodexReviewDiagnostics } from '../../services/api/codex-fetch-adapter.js'
 import { getConfiguredAnthropicProvider, resolveRequestProvider, type APIProvider } from '../model/providers.js'
 import { normalizeModelStringForAPI, parseUserSpecifiedModel } from '../model/model.js'
 import { buildSideQueryRequest, sideQuery, type SideQueryOptions } from '../sideQuery.js'
@@ -12,6 +13,7 @@ import {
   parseContextualVerdict,
   type ContextualEvidence,
   type ContextualVerdict,
+  type ContextualVerdictRejection,
 } from './contextualReviewPrompt.js'
 
 export function contextualReviewerProfile(configuredModel: string) {
@@ -194,18 +196,43 @@ export async function sendContextualReview(
   if (signal.aborted) return { status: 'cancelled' }
   const started = performance.now()
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+  const transport: CodexReviewDiagnostics = { phase: 'not_observed', terminalText: 'not_compared', droppedSseFrames: 0 }
+  let failure: ContextualVerdictRejection | 'unexpected_stop_reason' | 'provider_error' | 'timeout' | undefined
+  let stopReason: string | undefined
   let result: ContextualReviewResult
   try {
-    const response = await send({ ...options, signal: deadline })
-    const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('')
-    const verdict = response.stop_reason === 'end_turn' || response.stop_reason === 'stop_sequence'
-      ? parseContextualVerdict(text) : undefined
-    result = verdict ? { status: 'valid', verdict } : { status: 'invalid' }
+    const response = await withCodexReviewDiagnostics(transport, () => send({ ...options, signal: deadline }))
+    switch (response.stop_reason) {
+      case 'end_turn': case 'stop_sequence': case 'max_tokens': case 'tool_use':
+      case 'pause_turn': case 'refusal': case 'compaction': case 'model_context_window_exceeded':
+        stopReason = response.stop_reason
+        break
+      default: stopReason = response.stop_reason == null ? 'missing' : 'other'
+    }
+    if (stopReason === 'end_turn' || stopReason === 'stop_sequence') {
+      const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('')
+      const parsed = parseContextualVerdict(text)
+      if ('verdict' in parsed) result = { status: 'valid', verdict: parsed.verdict }
+      else {
+        failure = parsed.rejection
+        result = { status: 'invalid' }
+      }
+    } else {
+      failure = 'unexpected_stop_reason'
+      result = { status: 'invalid' }
+    }
   } catch {
+    failure = 'provider_error'
     result = { status: 'unavailable' }
   }
   if (signal.aborted) result = { status: 'cancelled' }
-  else if (deadline.aborted) result = { status: 'unavailable' }
-  logForDebugging(`[contextual-auto-review] model=${options.model} provider=${options.provider} version=${CONTEXTUAL_REVIEW_VERSION} effort=provider-default status=${result.status} durationMs=${Math.round(performance.now() - started)}`)
+  else if (deadline.aborted) {
+    failure = 'timeout'
+    result = { status: 'unavailable' }
+  }
+  const failureDetails = result.status === 'invalid' || result.status === 'unavailable'
+    ? ` failure=${failure} stopReason=${stopReason ?? 'not_received'} codexPhase=${transport.phase} terminalText=${transport.terminalText} droppedSseFrames=${transport.droppedSseFrames}`
+    : ''
+  logForDebugging(`[contextual-auto-review] model=${options.model} provider=${options.provider} version=${CONTEXTUAL_REVIEW_VERSION} effort=provider-default status=${result.status} durationMs=${Math.round(performance.now() - started)}${failureDetails}`)
   return result
 }

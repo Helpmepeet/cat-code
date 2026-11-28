@@ -126,22 +126,30 @@ const verdictSchema = z.strictObject({
 
 export type ContextualVerdict = Omit<z.infer<typeof verdictSchema>, 'user_authorization'>
 
-export function parseContextualVerdict(text: string): ContextualVerdict | undefined {
+export type ContextualVerdictRejection = 'empty_text' | 'malformed_json' | 'invalid_shape' |
+  'duplicate_fields' | 'invalid_fields' | 'inconsistent_decision_and_risk'
+
+export function parseContextualVerdict(text: string):
+  { verdict: ContextualVerdict } | { rejection: ContextualVerdictRejection } {
+  const trimmed = text.trim()
+  if (!trimmed) return { rejection: 'empty_text' }
+  const object = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed)?.[1] ?? trimmed
+  let parsed: unknown
   try {
-    const trimmed = text.trim()
-    const object = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed)?.[1] ?? trimmed
-    const parsed: unknown = JSON.parse(object)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    const keys = Object.keys(parsed)
-    // JSON.parse keeps the last duplicate. Count every field in this flat
-    // schema before accepting a decision, including escaped spellings.
-    const tokens = object.matchAll(/"(?:\\.|[^"\\])*"(\s*:)?/gu)
-    if ([...tokens].filter(token => token[1]).length !== keys.length ||
-        keys.some(key => !Object.hasOwn(verdictSchema.shape, key))) return undefined
-    const { decision, risk, rationale } = verdictSchema.parse(parsed)
-    if (decision === 'allow' && risk !== 'low' && risk !== 'medium') return undefined
-    return { decision, risk, rationale }
+    parsed = JSON.parse(object)
   } catch {
-    return undefined
+    return { rejection: 'malformed_json' }
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { rejection: 'invalid_shape' }
+  const keys = Object.keys(parsed)
+  if (keys.some(key => !Object.hasOwn(verdictSchema.shape, key))) return { rejection: 'invalid_fields' }
+  const validated = verdictSchema.safeParse(parsed)
+  if (!validated.success) return { rejection: 'invalid_fields' }
+  // JSON.parse keeps the last duplicate. Count every field in the flat
+  // schema before accepting a decision, including escaped spellings.
+  const tokens = object.matchAll(/"(?:\\.|[^"\\])*"(\s*:)?/gu)
+  if ([...tokens].filter(token => token[1]).length !== keys.length) return { rejection: 'duplicate_fields' }
+  const { decision, risk, rationale } = validated.data
+  if (decision === 'allow' && risk !== 'low' && risk !== 'medium') return { rejection: 'inconsistent_decision_and_risk' }
+  return { verdict: { decision, risk, rationale } }
 }

@@ -17,7 +17,7 @@
 
 import { APIConnectionError } from '@anthropic-ai/sdk'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createHash, randomUUID } from 'crypto'
+import { createHash, randomUUID, type Hash } from 'crypto'
 import { rm } from 'fs/promises'
 import {
   API_MAX_MEDIA_PER_REQUEST,
@@ -1784,10 +1784,23 @@ const codexRequestCredentials = new WeakMap<CodexRequestCacheMetadata, CodexAuth
 
 type CodexStreamTransport = 'websocket' | 'http'
 
+export type CodexReviewDiagnostics = {
+  phase: 'not_observed' | 'awaiting_headers' | 'awaiting_event' | 'awaiting_text' | 'awaiting_completion' | 'completed'
+  terminalText: 'not_compared' | 'matched' | 'mismatch'
+  droppedSseFrames: number
+}
+
+const codexReviewDiagnostics = new AsyncLocalStorage<CodexReviewDiagnostics>()
+
+export function withCodexReviewDiagnostics<T>(diagnostics: CodexReviewDiagnostics, run: () => T): T {
+  return codexReviewDiagnostics.run(diagnostics, run)
+}
+
 type CodexStreamTransportContext = {
   transport: CodexStreamTransport
   requestStartedAtMs: number
   responseHeadersAtMs?: number
+  reviewDiagnostics?: CodexReviewDiagnostics
 }
 
 type HttpFallbackResult = {
@@ -1844,6 +1857,7 @@ class CodexHttpStreamEndedBeforeCompletedError extends APIConnectionError {
 async function* httpSseToEvents(
   codexResponse: Response,
   signal?: AbortSignal,
+  reviewDiagnostics?: CodexReviewDiagnostics,
 ): AsyncGenerator<Record<string, unknown>> {
   const IDLE_TIMEOUT_MS =
     parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || '', 10) || 90_000
@@ -1898,7 +1912,9 @@ async function* httpSseToEvents(
           const dataStr = dataLines.join('\n')
           if (dataStr !== '[DONE]') {
             let event: Record<string, unknown> | undefined
-            try { event = JSON.parse(dataStr) } catch {}
+            try { event = JSON.parse(dataStr) } catch {
+              if (reviewDiagnostics) reviewDiagnostics.droppedSseFrames++
+            }
             if (event?.type === 'response.incomplete') {
               throw createCodexResponseIncompleteError(event)
             }
@@ -1944,7 +1960,10 @@ async function* httpSseToEvents(
         if (dataStr === '[DONE]') continue
 
         let event: Record<string, unknown>
-        try { event = JSON.parse(dataStr) } catch { continue }
+        try { event = JSON.parse(dataStr) } catch {
+          if (reviewDiagnostics) reviewDiagnostics.droppedSseFrames++
+          continue
+        }
         if (event.type === 'response.incomplete') {
           throw createCodexResponseIncompleteError(event)
         }
@@ -2007,6 +2026,16 @@ async function processCodexEvents(
   let hadHostedWebSearch = false
   let hadUnpairedToolEvents = false
   let outputLimitError: CodexResponseIncompleteError | undefined
+  const reviewDiagnostics = transportContext?.reviewDiagnostics
+  const reviewTextHashes = reviewDiagnostics ? new Map<string, Hash>() : undefined
+
+  const compareReviewText = (part: string, terminalText: string | undefined) => {
+    const streamed = reviewTextHashes?.get(part)
+    if (!reviewDiagnostics || !streamed || terminalText === undefined || reviewDiagnostics.terminalText === 'mismatch') return
+    // Hash code units so deltas split inside a surrogate pair compare correctly.
+    const matches = streamed.copy().digest('hex') === createHash('sha256').update(terminalText, 'utf16le').digest('hex')
+    reviewDiagnostics.terminalText = matches ? 'matched' : 'mismatch'
+  }
 
   const updateUsage = (usage: Record<string, unknown> | undefined) => {
     if (!usage) return
@@ -2341,6 +2370,7 @@ async function processCodexEvents(
   // with streamed text exactly as consecutive deltas would. The block is closed
   // by the same paths that close a delta-fed one.
   const emitAssistantText = (text: string, phase: 'commentary' | 'final_answer' | undefined) => {
+    if (reviewDiagnostics) reviewDiagnostics.phase = 'awaiting_completion'
     closeAllOpenReasoningBlocks()
     if (!currentTextBlockStarted) {
       noteVisibleOutput()
@@ -2376,6 +2406,7 @@ async function processCodexEvents(
             rawEventTypes[eventType] = (rawEventTypes[eventType] ?? 0) + 1
             if (firstRawEventAtMs === null) {
               firstRawEventAtMs = eventObservedAtMs
+              if (reviewDiagnostics) reviewDiagnostics.phase = 'awaiting_text'
             }
             if (
               eventType === 'response.output_text.delta' &&
@@ -2461,7 +2492,16 @@ async function processCodexEvents(
             else if (eventType === 'response.output_text.delta') {
               const text = event.delta as string
               if (typeof text === 'string' && text.length > 0) {
-                textPartsEmitted.add(eventTextPartKey(event))
+                const partKey = eventTextPartKey(event)
+                textPartsEmitted.add(partKey)
+                if (reviewTextHashes) {
+                  let hash = reviewTextHashes.get(partKey)
+                  if (!hash && reviewTextHashes.size < 32) {
+                    hash = createHash('sha256')
+                    reviewTextHashes.set(partKey, hash)
+                  }
+                  hash?.update(text, 'utf16le')
+                }
                 emitAssistantText(text, phaseForEvent(event))
                 outputTokens += 1
               }
@@ -2473,6 +2513,7 @@ async function processCodexEvents(
             else if (eventType === 'response.output_text.done') {
               const partKey = eventTextPartKey(event)
               const text = readString(event.text)
+              compareReviewText(partKey, text)
               if (!textPartsEmitted.has(partKey) && text) {
                 textPartsEmitted.add(partKey)
                 logForDebugging(
@@ -2492,6 +2533,7 @@ async function processCodexEvents(
             else if (eventType === 'response.content_part.done') {
               const partKey = eventTextPartKey(event)
               const text = outputTextOfPart(event.part)
+              compareReviewText(partKey, text)
               if (!textPartsEmitted.has(partKey) && text) {
                 textPartsEmitted.add(partKey)
                 logForDebugging(
@@ -2643,8 +2685,9 @@ async function processCodexEvents(
                 const parts = Array.isArray(item.content) ? item.content : []
                 for (const [contentIndex, part] of parts.entries()) {
                   const partKey = textPartKey(itemRef, contentIndex)
-                  if (textPartsEmitted.has(partKey)) continue
                   const text = outputTextOfPart(part)
+                  compareReviewText(partKey, text)
+                  if (textPartsEmitted.has(partKey)) continue
                   if (!text) continue
                   textPartsEmitted.add(partKey)
                   logForDebugging(
@@ -2750,6 +2793,7 @@ async function processCodexEvents(
               const response = event.response as Record<string, unknown>
               updateUsage(response?.usage as Record<string, unknown> | undefined)
               completedAtMs = eventObservedAtMs
+              if (reviewDiagnostics) reviewDiagnostics.phase = 'completed'
             }
             else if (eventType === 'response.failed') {
               throw createCodexResponseFailedError(
@@ -3407,7 +3451,7 @@ async function translateCodexStreamToAnthropicMessage(
 ): Promise<Response> {
   let codexResponseId: string | undefined
   const anthropicStreamResponse = buildAnthropicStreamResponse(
-    observeCodexResponseId(httpSseToEvents(codexResponse), id => {
+    observeCodexResponseId(httpSseToEvents(codexResponse, undefined, transportContext?.reviewDiagnostics), id => {
       codexResponseId = id
     }),
     codexModel,
@@ -4024,6 +4068,7 @@ export function createCodexFetch(
       await prepareCodexPDFDocuments(anthropicBody),
     )
     const isStreamingAnthropicRequest = anthropicBody.stream === true
+    const reviewDiagnostics = isStreamingAnthropicRequest ? undefined : codexReviewDiagnostics.getStore()
 
     // Upstream openai/codex (codex-rs/core/src/client.rs) uses a single plain
     // UUID as the conversation identity — it becomes prompt_cache_key, session_id,
@@ -4111,6 +4156,7 @@ export function createCodexFetch(
           authorizedCredential => {
             recordCredentialUse(authorizedCredential)
             requestStartedAtMs = Date.now()
+            if (reviewDiagnostics) reviewDiagnostics.phase = 'awaiting_headers'
             return globalThis.fetch(CODEX_BASE_URL, {
               method: 'POST',
               signal: httpRequestSignal,
@@ -4152,6 +4198,7 @@ export function createCodexFetch(
         throw error
       }
       const responseHeadersAtMs = Date.now()
+      if (reviewDiagnostics) reviewDiagnostics.phase = 'awaiting_event'
 
       // Capture response-side routing headers. These let us correlate cache
       // misses with backend node changes — a cf-ray or x-served-by change
@@ -4196,6 +4243,7 @@ export function createCodexFetch(
           transport: 'http',
           requestStartedAtMs,
           responseHeadersAtMs,
+          reviewDiagnostics,
         },
       }
     }

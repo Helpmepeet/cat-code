@@ -31,8 +31,10 @@ import {
   translateCodexWsStreamToAnthropic,
   translateToCodexBody,
   truncateCodexToolOutputText,
+  withCodexReviewDiagnostics,
   CODEX_TOOL_OUTPUT_MAX_CHARS,
   type CodexFetchOptions,
+  type CodexReviewDiagnostics,
 } from './codex-fetch-adapter.js'
 import {
   findCodexPartialStreamFailure,
@@ -2154,9 +2156,10 @@ describe('codex-fetch-adapter', () => {
   // terminal events was silently discarded while still reporting
   // response.completed. See
   // docs/reports/2026-08-28-codex-adapter-terminal-text-drop.md.
-  const terminalTextResponse = (events: Array<Record<string, unknown>>, id: string) =>
+  const terminalTextResponse = (events: Array<Record<string, unknown>>, id: string, malformedFrame = false) =>
     new Response(
       [
+        ...(malformedFrame ? ['data: {', ''] : []),
         ...events.flatMap(event => [
           `event: ${event.type as string}`,
           `data: ${JSON.stringify(event)}`,
@@ -2175,11 +2178,12 @@ describe('codex-fetch-adapter', () => {
   const runTerminalTextFetch = async (
     conversationId: string,
     events: Array<Record<string, unknown>>,
+    malformedFrame = false,
   ) => {
     const accessToken = createAccessToken(`acct_${conversationId}`)
     const originalFetch = globalThis.fetch
     globalThis.fetch = (async () =>
-      terminalTextResponse(events, `resp_${conversationId}`)) as unknown as typeof globalThis.fetch
+      terminalTextResponse(events, `resp_${conversationId}`, malformedFrame)) as unknown as typeof globalThis.fetch
     try {
       _markStickyHttpFallbackForTest(conversationId, 'test')
       const response = await createCodexFetch(accessToken, conversationId)(
@@ -2201,6 +2205,24 @@ describe('codex-fetch-adapter', () => {
       resetCodexCacheContext()
     }
   }
+
+  test.each([
+    { label: 'matching', closing: '}', malformedFrame: false, comparison: 'matched' },
+    { label: 'different', closing: '', malformedFrame: true, comparison: 'mismatch' },
+  ])('review diagnostics compare $label terminal text without changing emitted text', async ({ label, closing, malformedFrame, comparison }) => {
+    const diagnostics: CodexReviewDiagnostics = { phase: 'not_observed', terminalText: 'not_compared', droppedSseFrames: 0 }
+    const first = '{"decision":"allow","risk":"low","rationale":"\ud83d'
+    const second = '\udc31"'
+    const position = { output_index: 0, content_index: 0 }
+    const body = await withCodexReviewDiagnostics(diagnostics, () => runTerminalTextFetch(`review_${label}`, [
+      { type: 'response.output_text.delta', ...position, delta: first },
+      { type: 'response.output_text.delta', ...position, delta: second + closing },
+      { type: 'response.output_text.done', ...position, text: first + second + '}' },
+    ], malformedFrame))
+    expect(body.stop_reason).toBe('end_turn')
+    expect(body.content).toEqual([{ type: 'text', text: first + second + closing }])
+    expect(diagnostics).toEqual({ phase: 'completed', terminalText: comparison, droppedSseFrames: Number(malformedFrame) })
+  })
 
   test('message phases survive streaming and terminal-only text without merging commentary into the answer', async () => {
     const body = await runTerminalTextFetch('conv_message_phases', [
