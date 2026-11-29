@@ -145,10 +145,31 @@ test('the next model sees rejected searches, empty stdout, and an oversized deli
   })
 }, 35_000)
 
-test('Bash previews and cut stdout are marked incomplete before Script can consume them', async () => {
+test('Script sh returns a count over complete stdout and saves output that only exceeds the serialized budget', async () => {
+  await withCodingEvidence('shell-guest-budget', async ({ modelBodies }, workspace) => {
+    const request = modelBodies[1].messages
+    const counted = scriptResultInRequest(request, 'cell-0')
+    expect(counted.split('\n\n')).toEqual([
+      '48718',
+      expect.stringMatching(/^\[Code Mode\] completed;[^\n]+\n1 child calls completed; 0 failed/),
+    ])
+    expect(JSON.stringify(request)).not.toContain('PRIVATE-STDOUT-TAIL')
+    expect(JSON.stringify(request)).not.toContain('a'.repeat(200))
+
+    const overflow = scriptResultInRequest(modelBodies[3].messages, 'cell-2')
+    expect(JSON.parse(overflow.split('\n\n[Code Mode]')[0]!)).toEqual({
+      error: true, complete: false, hasStdout: false,
+    })
+    const saved = overflow.match(/Full output saved to: ([^\n]+)/)?.[1]
+    expect(saved).toBeString()
+    expect(await readFile(saved!, 'utf8')).toBe(await readFile(join(workspace, 'escaped.txt'), 'utf8'))
+  })
+}, 35_000)
+
+test('ordinary Bash keeps its 30,000-byte preview and marks it incomplete for Script', async () => {
   await withCodingEvidence('shell-completeness', async evidence => {
     const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-    expect(JSON.parse(result.split('\n\n[Code Mode]')[0]!)).toEqual({ contentComplete: false, dataComplete: false, tail: false })
+    expect(JSON.parse(result.split('\n\n[Code Mode]')[0]!)).toEqual({ contentComplete: false, dataComplete: false, bytes: 30_000 })
   })
 }, 35_000)
 

@@ -36,7 +36,7 @@ const shellExample = scenario === 'shell-example'
 const exampleVariant = process.env.CODE_MODE_EXAMPLE_VARIANT
 if (shellExample) {
   await mkdir('src')
-  for (const index of Array.from({ length: exampleVariant === 'overflow' ? 82 : exampleVariant === '70' ? 70 : 1 }, (_, index) => index)) {
+  for (const index of Array.from({ length: exampleVariant === 'overflow' ? 240 : exampleVariant === '70' ? 70 : 1 }, (_, index) => index)) {
     const directory = exampleVariant === 'overflow' ? join('src', ...Array.from({ length: 4 }, () => 'segment'.repeat(15))) : 'src'
     await mkdir(directory, { recursive: true })
     const testName = exampleVariant === 'spaces' ? 'contains spaces' : `matching-${index}`
@@ -175,6 +175,13 @@ if (scenario === 'instructions-shell') {
 if (scenario === 'shell-result-errors') {
   await writeFile('large.txt', 'x'.repeat(1_300_000))
 }
+if (scenario === 'shell-guest-budget') {
+  await writeFile('count.txt', 'a'.repeat(48_699) + 'PRIVATE-STDOUT-TAIL')
+  await writeFile('escaped.txt', '\u0001'.repeat(17_000))
+}
+if (scenario === 'shell-completeness') {
+  await writeFile('ordinary.txt', 'a'.repeat(43_000))
+}
 if (isSkillCase) {
   await mkdir(join(root, 'config', 'skills', 'fixture-skill'), { recursive: true })
   await writeFile(join(root, 'config', 'skills', 'fixture-skill', 'SKILL.md'), '---\nname: fixture-skill\ndescription: Isolated lifecycle skill\nmodel: claude-haiku-4-5\neffort: low\nallowed-tools: Bash(printf:*)\n---\nSKILL-LIFECYCLE-INSTRUCTION: Do not create forbidden.txt. Return to the model before further operations.')
@@ -303,9 +310,15 @@ printf %s \${file}\`
   `const large = await sh\`printf ran > ran.txt && cat large.txt\`;
    output({stdout: large.data?.stdout, failed: large.isError, complete: large.dataComplete});
    output(large.data.stdout.slice(0, 10));`,
+] : scenario === 'shell-guest-budget' ? [
+  `const result = await sh\`cat count.txt\`;
+   if (result.isError || !result.dataComplete || !result.contentComplete) throw Error('Missing complete shell result');
+   output(result.data.stdout.length);`,
+  `const result = await sh\`cat escaped.txt\`;
+   output({ error: result.isError, complete: result.dataComplete, hasStdout: result.data?.stdout !== undefined });`,
 ] : scenario === 'shell-completeness' ? [
-  `const result = ${bashCall("printf '%43000s' fixture-padding; printf 'end-of-full-stdout\\n'")};
-   output({ contentComplete: result.contentComplete, dataComplete: result.dataComplete, tail: result.data?.stdout?.endsWith('end-of-full-stdout') ?? false });`,
+  `const result = ${bashCall("cat ordinary.txt")};
+   output({ contentComplete: result.contentComplete, dataComplete: result.dataComplete, bytes: result.data?.stdout?.length });`,
 ] : scenario === 'shell-many-paths' || scenario === 'shell-late-instructions' ? [
   `output((${bashCall(`cat ${manyFiles.join(' ')}${scenario === 'shell-late-instructions' ? ' nested/note.txt' : ''}`)}).content);`,
 ] : scenario === 'shell-heredoc' || scenario === 'shell-heredoc-instructions' ? [

@@ -28,7 +28,7 @@ import { isEnvTruthy } from '../../utils/envUtils.js';
 import { ShellError } from '../../utils/errors.js';
 import { fileIdentitiesEqual } from '../../utils/file.js';
 import { truncate } from '../../utils/format.js';
-import { tailFile } from '../../utils/fsOperations.js';
+import { readFileRange, tailFile } from '../../utils/fsOperations.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { expandPath } from '../../utils/path.js';
 import {
@@ -49,8 +49,9 @@ import { EndTruncatingAccumulator } from '../../utils/stringUtils.js';
 import { getTaskOutputPath } from '../../utils/task/diskOutput.js';
 import { TaskOutput } from '../../utils/task/TaskOutput.js';
 import { isOutputLineTruncated } from '../../utils/terminal.js';
-import { buildLargeToolResultMessage, ensureToolResultsDir, generatePreview, getToolResultPath, PREVIEW_SIZE_BYTES } from '../../utils/toolResultStorage.js';
+import { buildLargeToolResultMessage, ensureToolResultsDir, generatePreview, getToolResultPath, persistToolResult, PREVIEW_SIZE_BYTES } from '../../utils/toolResultStorage.js';
 import { userFacingName as fileEditUserFacingName } from '../FileEditTool/UI.js';
+import { CODE_MODE_GUEST_DATA_BYTES } from '../REPLTool/constants.js';
 import { trackGitOperations } from '../shared/gitOperationTracking.js';
 import { bashToolHasPermission, commandHasAnyCd, matchWildcardPattern, permissionRuleExtractPrefix } from './bashPermissions.js';
 import { interpretCommandResult, SEMANTIC_COMMAND_NAMES } from './commandSemantics.js';
@@ -899,11 +900,8 @@ export const BashTool = buildTool({
       if (setToolJSX) setToolJSX(null);
     }
 
-    // Get final string from accumulator
-    const stdout = untrimmedOutput ? result.stdout : stdoutAccumulator.toString();
-
     // Large output: the file on disk has more than getMaxOutputLength() bytes.
-    // stdout already contains the first chunk (from getStdout()). Copy the
+    // result.stdout already contains the first chunk. Copy the
     // output file to the tool-results dir so the model can read it via
     // FileRead. If > 64 MB, truncate after copying.
     const MAX_PERSISTED_SIZE = 64 * 1024 * 1024;
@@ -953,6 +951,16 @@ export const BashTool = buildTool({
       }
       throw commandError;
     }
+    // Keep the ordinary Bash capture and failure diagnostics. A completed
+    // sh call can also read exact stdout from the bounded saved file.
+    const fullOutput = untrimmedOutput && !wasInterrupted && !result.backgroundTaskId &&
+      persistedOutputPath && persistedOutputSize !== undefined && persistedOutputSize === result.outputFileSize &&
+      persistedOutputSize <= CODE_MODE_GUEST_DATA_BYTES
+      ? await readFileRange(persistedOutputPath, 0, CODE_MODE_GUEST_DATA_BYTES).catch(() => null)
+      : null;
+    const recovered = fullOutput !== null && !fullOutput.invalidUtf8 &&
+      fullOutput.bytesRead === fullOutput.bytesTotal && fullOutput.bytesTotal === persistedOutputSize;
+    const stdout = recovered ? fullOutput.content : untrimmedOutput ? result.stdout : stdoutAccumulator.toString();
     const commandType = input.command.split(' ')[0];
     logEvent('tengu_bash_tool_command_executed', {
       command_type: commandType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -1002,6 +1010,10 @@ export const BashTool = buildTool({
         isImage = false;
       }
     }
+    const outputIncomplete = (result.outputFilePath && !recovered) || stdoutAccumulator.truncated ||
+      wasInterrupted || result.backgroundTaskId ||
+      (untrimmedOutput && (stdout !== compressedStdout || (!recovered && result.stdoutInvalidUtf8)));
+    const needsSavedOutput = !recovered || outputIncomplete;
     const data: Out = {
       stdout: compressedStdout,
       stderr: stderrForShellReset,
@@ -1009,15 +1021,31 @@ export const BashTool = buildTool({
       isImage,
       returnCodeInterpretation: interpretationResult?.message,
       noOutputExpected: isSilentBashCommand(input.command),
-      ...(result.outputFilePath || stdoutAccumulator.truncated || wasInterrupted || result.backgroundTaskId ||
-        (untrimmedOutput && (stdout !== compressedStdout || result.stdoutInvalidUtf8)) ? { outputIncomplete: true as const } : {}),
+      ...(outputIncomplete ? { outputIncomplete: true as const } : {}),
       backgroundTaskId: result.backgroundTaskId,
       backgroundedByUser: result.backgroundedByUser,
       assistantAutoBackgrounded: result.assistantAutoBackgrounded,
       dangerouslyDisableSandbox: 'dangerouslyDisableSandbox' in input ? input.dangerouslyDisableSandbox as boolean | undefined : undefined,
-      persistedOutputPath,
-      persistedOutputSize
+      persistedOutputPath: needsSavedOutput ? persistedOutputPath : undefined,
+      persistedOutputSize: needsSavedOutput ? persistedOutputSize : undefined
     };
+    // JSON escaping and metadata can push a fully captured result over the
+    // guest limit. Save the original text before replacing it with a preview.
+    if (untrimmedOutput && !data.outputIncomplete &&
+        Buffer.byteLength(JSON.stringify(data)) > CODE_MODE_GUEST_DATA_BYTES) {
+      data.outputIncomplete = true;
+      if (persistedOutputPath) {
+        data.persistedOutputPath = persistedOutputPath;
+        data.persistedOutputSize = persistedOutputSize;
+      } else {
+        const saved = await persistToolResult(stdout, toolUseContext.toolUseId ?? randomUUID());
+        if ('filepath' in saved) {
+          data.persistedOutputPath = saved.filepath;
+          data.persistedOutputSize = Buffer.byteLength(stdout);
+        }
+      }
+      data.stdout = generatePreview(stdout, PREVIEW_SIZE_BYTES).preview;
+    }
     return {
       data
     };

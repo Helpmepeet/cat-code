@@ -15,7 +15,7 @@ import { preflightCodeModeInstructions } from './codeModeInstructions.js'
 import type { Attachment } from '../../utils/attachments.js'
 import { hasScriptReadHooks } from '../../utils/hooks.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
-import { getScriptToolConcurrency } from './constants.js'
+import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
 
 export type CodeModeCall = {
   toolUseId: string
@@ -353,7 +353,7 @@ export class CodeModeDispatch {
                   ? 'This image is sent separately to the model'
                   : 'This content requires direct tool delivery; media bytes are not exposed to the interpreter',
               })))
-            const contentFits = Buffer.byteLength(JSON.stringify(content)) <= 96 * 1024
+            const contentFits = Buffer.byteLength(JSON.stringify(content)) <= CODE_MODE_GUEST_DATA_BYTES
             const persistedPreview = typeof content === 'string' && content.includes(PERSISTED_OUTPUT_TAG)
             const errorExcerpt = failed && typeof content === 'string' && /\n\.\.\. \[\d+ characters truncated\] \.\.\.\n/.test(content)
             const bashOutputIncomplete = tool === BashTool && (message.toolUseResult as BashOutput | undefined)?.outputIncomplete === true
@@ -372,7 +372,7 @@ export class CodeModeDispatch {
               dataUnavailable: 'Structured media is unavailable to the interpreter',
             }
             if (!expired && !tool.isMcp && !mediaData && (typeof paired.content === 'string' || !(paired.content ?? []).some(block => block.type !== 'text')) && message.toolUseResult !== undefined) {
-              const data = projectGuestData(message.toolUseResult, 96 * 1024)
+              const data = projectGuestData(message.toolUseResult, CODE_MODE_GUEST_DATA_BYTES)
               const dataIncomplete = bashOutputIncomplete || (failed && (persistedPreview || errorExcerpt))
               result = {
                 ...(result as Record<string, unknown>),

@@ -2150,7 +2150,9 @@ async function checkPermissionsAndCallTool(
         ? await processPreMappedToolResultBlock(
             preMappedBlock,
             tool.name,
-            tool.maxResultSizeChars,
+            tool.name === BASH_TOOL_NAME && toolUseContext.codeModeUntrimmedBashOutput
+              ? Infinity // Script children are virtual and Bash already applied the guest budget.
+              : tool.maxResultSizeChars,
           )
         : await processToolResultBlock(tool, toolUseResult, toolUseID)
 

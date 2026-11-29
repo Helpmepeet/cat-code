@@ -4,6 +4,7 @@ import { isEnvDefinedFalsy } from '../../utils/envUtils.js'
 export const REPL_TOOL_NAME = 'REPL'
 
 export const CODE_MODE_DEFAULT_FOR_NEW_SESSIONS = true
+export const CODE_MODE_GUEST_DATA_BYTES = 96 * 1024
 
 const MAX_SCRIPT_TOOL_CONCURRENCY = 10
 
