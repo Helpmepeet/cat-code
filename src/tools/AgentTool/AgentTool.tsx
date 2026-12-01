@@ -531,7 +531,9 @@ const fullInputSchema = lazySchema(() => {
   });
   return baseInputSchema().merge(multiAgentInputSchema).extend({
     isolation: ("external" === 'ant' ? z.enum(['worktree', 'remote']) : z.enum(['worktree'])).optional().describe("external" === 'ant' ? 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo. "remote" launches the agent in a remote CCR environment (always runs in background).' : 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo.'),
-    cwd: z.string().optional().describe('Absolute path to run the agent in. Overrides the working directory for all filesystem and shell operations within this agent. Mutually exclusive with isolation: "worktree".')
+    cwd: z.string().optional().describe(
+      'Omit to inherit the parent session\'s working directory. Set an absolute path only to start the agent within the parent workspace or one of the Additional working directories listed in the environment. A trusted project listed by ListProjects is not necessarily allowed in this session. This does not switch projects or grant access. Do not combine with isolation: "worktree".',
+    )
   });
 });
 
@@ -1007,7 +1009,8 @@ export const AgentTool = buildTool({
       }
       if (!pathInAllowedWorkingPath(resolvedCwd, appState.toolPermissionContext)) {
         throw new Error(
-          `Cannot use cwd ${resolvedCwd}: it is outside allowed working directories.`,
+          `Cannot use cwd ${resolvedCwd}: it is outside allowed working directories. ` +
+          'Spawning an agent does not switch projects. If the work belongs in another project, open or move the parent session there before spawning an agent.',
         )
       }
       if (parentWorktree?.borrowed && !pathInWorkingPath(await fsp.realpath(resolvedCwd), parentWorktree.borrowed.checkout)) {

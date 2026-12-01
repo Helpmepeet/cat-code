@@ -398,7 +398,8 @@ describe('AgentTool cwd input', () => {
         undefined as never,
       ),
     ).rejects.toThrow(
-      `Cannot use cwd ${outsideDir}: it is outside allowed working directories.`,
+      `Cannot use cwd ${outsideDir}: it is outside allowed working directories. ` +
+      'Spawning an agent does not switch projects. If the work belongs in another project, open or move the parent session there before spawning an agent.',
     )
     expect(capturedRunAgentParams).toBeUndefined()
     await rm(tempDir, { recursive: true, force: true })
