@@ -21,6 +21,7 @@ import { runWithCwdOverride } from '../../utils/cwd.js'
 import { getCurrentWorktreeSession } from '../../utils/worktree.js'
 import { verifyBorrowedWorktree } from '../../utils/borrowedWorktree.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { isEffortLevel } from '../../utils/effort.js'
 import {
   createUserMessage,
   filterOrphanedThinkingOnlyMessages,
@@ -301,6 +302,7 @@ async function resumeAgentBackgroundLocked(
     toolUseContext.options.mainLoopProvider,
   )
   const { model: resolvedAgentModel, provider: resolvedAgentProvider } = modelRoute
+  const effortOverride = meta?.effortOverride
 
   const workerPermissionContext = {
     ...appState.toolPermissionContext,
@@ -348,6 +350,9 @@ async function resumeAgentBackgroundLocked(
     ),
     model: undefined,
     modelRoute,
+    effort: !isResumedFork && typeof effortOverride === 'string' && isEffortLevel(effortOverride)
+      ? effortOverride
+      : undefined,
     // Fork resume: reuse the parent's system prompt under the original tool ceiling.
     // Non-fork: undefined → runAgent recomputes under wrapWithCwd so
     // getCwd() sees resumedWorktreePath.

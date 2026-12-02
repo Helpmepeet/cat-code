@@ -1207,6 +1207,7 @@ async function* runAgentInCleanupScope({
       originalToolNames: resume?.originalToolNames ? [...resume.originalToolNames] : allTools.map(tool => tool.name),
       model: resolvedAgentModel,
       provider: resolvedAgentProvider,
+      effortOverride: useExactTools ? undefined : effort,
       agentName: workerName,
       ...(cwd && { assignedCwd: cwd }),
       ...(parentWorktreePath && { parentWorktreePath }),

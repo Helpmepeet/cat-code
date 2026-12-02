@@ -3,11 +3,12 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'inherited' | 'explicit' | 'low' | 'fork' | 'claude'
+type Scenario = 'inherited' | 'explicit' | 'low' | 'fork' | 'claude' | 'resume-explicit' | 'resume-inherited'
 type ProviderRequest = {
   model: string
   reasoning?: { effort: string; summary?: string }
   thinking?: { type: string; display?: string }
+  resumedWorker: boolean
 }
 
 async function runScenario(scenario: Scenario): Promise<ProviderRequest[]> {
@@ -66,3 +67,15 @@ test('Claude workers retain required adaptive thinking', async () => {
   expect(requests.map(request => request.model)).toEqual(Array(3).fill('claude-opus-5-5'))
   expect(requests[1]?.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
 }, 20_000)
+
+for (const [scenario, description, expected] of [
+  ['resume-explicit', 'keeps the explicit worker effort', ['xhigh', 'xhigh', 'xhigh']],
+  ['resume-inherited', 'inherits the current parent effort when no override is saved', ['medium', 'high', 'low']],
+] as const) {
+  test(`Codex ${description} across two resumes`, async () => {
+    const requests = await runScenario(scenario)
+    expect(requests[1]?.reasoning?.effort).toBe(expected[0])
+    expect(requests.filter(request => request.resumedWorker).map(request => request.reasoning?.effort))
+      .toEqual(expected.slice(1))
+  }, 20_000)
+}

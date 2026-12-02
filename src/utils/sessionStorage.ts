@@ -465,6 +465,8 @@ export type AgentMetadata = {
   /** Dispatch route; older files resume using their transcript's actual model. */
   model?: string
   provider?: import('./model/providers.js').APIProvider
+  /** Explicit launch override only, not the resolved definition or parent effort. */
+  effortOverride?: import('./effort.js').EffortLevel
   /** Friendly system/user-facing name for targeting this subagent. */
   agentName?: string
   /** Assigned cwd for this worker (mutually exclusive with worktree isolation). */

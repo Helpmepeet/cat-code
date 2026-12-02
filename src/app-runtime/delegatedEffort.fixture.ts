@@ -11,6 +11,7 @@ Object.assign(globalThis, { MACRO: { VERSION: 'delegated-effort-test' } })
 const scenario = process.env.DELEGATED_EFFORT_SCENARIO
 const claude = scenario === 'claude'
 const fork = scenario === 'fork'
+const resumeWorker = scenario === 'resume-explicit' || scenario === 'resume-inherited'
 const model = claude ? 'claude-opus-5-5' : 'gpt-6.2-sol'
 const accessToken = 'fixture-access-token'
 const workerReply = 'Isolated worker finished.'
@@ -18,12 +19,14 @@ const agentInput = {
   description: 'Verify worker effort',
   prompt: 'Return the worker marker.',
   ...(!fork && { subagent_type: 'general-purpose' }),
-  ...(scenario === 'explicit' || fork ? { effort: 'xhigh' } : {}),
+  ...(scenario === 'explicit' || scenario === 'resume-explicit' || fork ? { effort: 'xhigh' } : {}),
   ...(scenario === 'low' && { effort: 'low' }),
 }
 
 const requests: unknown[] = []
 const unexpectedFetches: string[] = []
+let resumeInput: { agentId: string; prompt: string } | undefined
+let sentResumeCall = false
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input)
   const expectedUrl = claude
@@ -36,11 +39,15 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   }
   const index = requests.length
   const body = JSON.parse(String(init.body))
-  requests.push({ model: body.model, reasoning: body.reasoning, thinking: body.thinking })
-  if (index > 2) throw new Error('Unexpected extra provider request')
+  const resumedWorker = resumeInput !== undefined && getAgentContext()?.agentId === resumeInput.agentId
+  requests.push({ model: body.model, reasoning: body.reasoning, thinking: body.thinking, resumedWorker })
+  if (index > 2 && !resumeInput) throw new Error('Unexpected extra launch request')
 
-  const toolCall = index === 0
-  const reply = index === 1 ? workerReply : 'Isolated parent finished.'
+  const toolCall = resumeInput
+    ? !resumedWorker && !sentResumeCall && { name: 'ResumeAgent', id: `call_resume_${index}`, input: resumeInput }
+    : index === 0 && { name: 'Agent', id: 'call_worker', input: agentInput }
+  if (resumeInput && toolCall) sentResumeCall = true
+  const reply = index === 1 || resumedWorker ? workerReply : 'Isolated parent finished.'
   const events: string[] = []
   const emit = (type: string, fields: object) => {
     events.push(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`)
@@ -51,10 +58,10 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 },
     } })
     const contentBlock = toolCall
-      ? { type: 'tool_use', id: 'call_worker', name: 'Agent', input: {} }
+      ? { type: 'tool_use', id: toolCall.id, name: toolCall.name, input: {} }
       : { type: 'text', text: '' }
     const delta = toolCall
-      ? { type: 'input_json_delta', partial_json: JSON.stringify(agentInput) }
+      ? { type: 'input_json_delta', partial_json: JSON.stringify(toolCall.input) }
       : { type: 'text_delta', text: reply }
     emit('content_block_start', { index: 0, content_block: contentBlock })
     emit('content_block_delta', { index: 0, delta })
@@ -64,8 +71,8 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     emit('message_stop', {})
   } else {
     if (toolCall) {
-      const item = { id: 'item_worker', type: 'function_call', call_id: 'call_worker', name: 'Agent' }
-      const args = JSON.stringify(agentInput)
+      const item = { id: `item_${toolCall.id}`, type: 'function_call', call_id: toolCall.id, name: toolCall.name }
+      const args = JSON.stringify(toolCall.input)
       emit('response.output_item.added', { output_index: 0, item: { ...item, arguments: '' } })
       emit('response.function_call_arguments.delta', { item_id: item.id, delta: args })
       emit('response.function_call_arguments.done', { item_id: item.id, arguments: args })
@@ -89,10 +96,15 @@ _setWebSocketFactoryForTest(() => {
   return socket
 })
 const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
+const { getSessionId } = await import('../bootstrap/state.js')
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
 const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
+const { isAgentLifecycleOwned } = await import('../tools/AgentTool/agentLifecycleOwnership.js')
 const { GENERAL_PURPOSE_AGENT } = await import('../tools/AgentTool/built-in/generalPurposeAgent.js')
+const { ResumeAgentTool } = await import('../tools/ResumeAgentTool/ResumeAgentTool.js')
+const { getAgentContext } = await import('../utils/agentContext.js')
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
+const { flushSessionStorage, listAgentMetadataForSession } = await import('../utils/sessionStorage.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 
 enableConfigs()
@@ -122,7 +134,7 @@ if (fork) {
 const initialState = getDefaultAppState()
 let state: typeof initialState = {
   ...initialState,
-  effortValue: scenario === 'explicit' ? 'medium' : 'high',
+  effortValue: scenario === 'explicit' || resumeWorker ? 'medium' : 'high',
   toolPermissionContext: {
     ...initialState.toolPermissionContext,
     mode: 'bypassPermissions',
@@ -131,7 +143,7 @@ let state: typeof initialState = {
 }
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), commands: [], agents: [GENERAL_PURPOSE_AGENT], mcpClients: [],
-  tools: [AgentTool],
+  tools: resumeWorker ? [AgentTool, ResumeAgentTool] : [AgentTool],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(20),
   customSystemPrompt: 'Run the isolated worker fixture.', userSpecifiedModel: model,
@@ -146,6 +158,30 @@ if (unexpectedFetches.length || result?.type !== 'result' || result.subtype !== 
       message.message.content.some(block =>
         block.type === 'tool_result' && !block.is_error && JSON.stringify(block.content).includes(workerReply)))) {
   throw new Error(JSON.stringify({ unexpectedFetches, requests, frames: frames.slice(-4) }))
+}
+if (fork || resumeWorker) {
+  await flushSessionStorage()
+  const [saved] = await listAgentMetadataForSession(getSessionId())
+  if (!saved) throw new Error('Persisted worker metadata missing')
+  if (fork) {
+    if (saved.metadata.effortOverride !== undefined) {
+      throw new Error('Exact-tool fork persisted an unused effort override')
+    }
+  } else {
+    const { agentId } = saved
+    for (const effortValue of ['high', 'low'] as const) {
+      state = { ...state, effortValue }
+      resumeInput = { agentId, prompt: 'Return the worker marker again.' }
+      sentResumeCall = false
+      await Array.fromAsync(session.submitMessage('Resume the isolated worker.'))
+      for (let i = 0; i < 200 && isAgentLifecycleOwned(agentId); i++) await Bun.sleep(10)
+      if (unexpectedFetches.length || !sentResumeCall ||
+          isAgentLifecycleOwned(agentId) || state.tasks[agentId]?.status !== 'completed') {
+        throw new Error(JSON.stringify({ unexpectedFetches, requests, task: state.tasks[agentId] }))
+      }
+      await flushSessionStorage()
+    }
+  }
 }
 process.stdout.write(JSON.stringify(requests))
 session.dispose?.()
