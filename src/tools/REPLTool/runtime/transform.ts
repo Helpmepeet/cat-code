@@ -1,4 +1,6 @@
-import { parse } from 'acorn'
+import { parse, type Pattern } from 'acorn'
+
+const cellBindings = ['tools', 'output', 'console', 'sh']
 
 // Every native async assimilation point must adopt through a tracked promise.
 // Dynamic compilation and implicit async iteration are disabled in this profile.
@@ -40,16 +42,27 @@ export function transform(source: string, hasBash = false): string {
   const ast = parse(source, { ecmaVersion: 'latest', allowAwaitOutsideFunction: true })
   const edits: { start: number; end: number; text: string }[] = []
   const hoisted = new Map<string, string>()
+  const varBindings = new Set<string>()
+  let strict = false
   let directiveEnd = 0
   for (const node of ast.body) {
     if (node.type === 'ExpressionStatement' && node.directive !== undefined) {
       directiveEnd = node.end
+      strict ||= node.directive === 'use strict'
     } else if (node.type === 'VariableDeclaration') {
-      const text = source.slice(node.start, node.declarations[0]!.start).replace(/\S/g, ' ') + node.declarations.map((d, index) => {
-        const expression = source.slice(d.start, d.end) + (d.init ? '' : ' = undefined')
+      const text = ';' + source.slice(node.start, node.declarations[0]!.start).replace(/\S/g, ' ') + node.declarations.map((d, index) => {
+        let setup = ''
+        if (node.kind === 'var') {
+          for (const name of bindingNames(d.id)) varBindings.add(name)
+        } else if (strict) {
+          // Strict assignment cannot create an implicit global for a new notebook binding.
+          setup = initializeNotebookBindings(bindingNames(d.id)).map(expression => `${expression},`).join('')
+        }
+        const expression = node.kind === 'var' && !d.init ? 'void 0'
+          : source.slice(d.start, d.end) + (d.init ? '' : ' = undefined')
         const next = node.declarations[index + 1]
         const separator = source.slice(d.end, next?.start ?? node.end)
-        return `(${expression})${separator}`
+        return `(${setup}${expression})${separator}`
       }).join('') + (source[node.end - 1] === ';' ? '' : ';')
       edits.push({ start: node.start, end: node.end, text })
     } else if (node.type === 'FunctionDeclaration' && node.id) {
@@ -63,9 +76,31 @@ export function transform(source: string, hasBash = false): string {
     }
   }
   for (const edit of edits.sort((a, b) => b.start - a.start)) source = source.slice(0, edit.start) + edit.text + source.slice(edit.end)
-  const declarations = [...hoisted].map(([name, factory]) => `${notebookBinding(name)}=${factory}();`).join('')
-  if (declarations) source = source.slice(0, directiveEnd) + ';' + declarations + source.slice(directiveEnd)
-  return `(async function({tools,output,console,sh}){${source}\n})(__cellBindings(${hasBash}))`
+  // A simple parameter permits a strict directive; initialize the bridge locals
+  // and hoisted notebook declarations after the prologue, on the same line.
+  const preamble = `;var {${cellBindings.join(',')}}=__cmBindings;`
+    + initializeNotebookBindings(varBindings).map(expression => `${expression};`).join('')
+    + [...hoisted].map(([name, factory]) => `${notebookBinding(name)}=${factory}();`).join('')
+  source = source.slice(0, directiveEnd) + preamble + source.slice(directiveEnd)
+  return `(async function(__cmBindings){${source}\n})(__cellBindings(${hasBash}))`
+}
+
+function bindingNames(pattern: Pattern): string[] {
+  switch (pattern.type) {
+    case 'Identifier': return [pattern.name]
+    case 'AssignmentPattern': return bindingNames(pattern.left)
+    case 'RestElement': return bindingNames(pattern.argument)
+    case 'ObjectPattern': return pattern.properties.flatMap(property => bindingNames(property.type === 'RestElement' ? property : property.value))
+    case 'ArrayPattern': return pattern.elements.flatMap(element => element ? bindingNames(element) : [])
+    default: return []
+  }
+}
+
+function initializeNotebookBindings(names: Iterable<string>): string[] {
+  return [...names].filter(name => name !== 'arguments' && !cellBindings.includes(name)).map(name => {
+    const key = JSON.stringify(name)
+    return `(${key} in globalThis || (globalThis[${key}]=void 0))`
+  })
 }
 
 function notebookBinding(name: string): string {

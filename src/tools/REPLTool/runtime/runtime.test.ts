@@ -35,6 +35,47 @@ async function helper(){
     expect(h.requests[0]).toMatchObject({ line: 3, sourceCellId: 'b', payload: { name: 'helper' } })
   } finally { h.runtime.dispose() }
 })
+test('cell directives enable strict execution without shifting source lines', async () => {
+  const h = harness()
+  try {
+    expect(await h.run(`"notebook";
+'use strict' // no semicolon
+output([this === undefined, helper() === undefined]);
+const { answer: saved } = await tools.call({ strict: true });
+function helper() { return this; }
+var helper; output(saved);`, 'strict')).toMatchObject({ status: 'ok' })
+    expect(h.requests[0]).toMatchObject({ line: 4, sourceCellId: 'strict', payload: { strict: true } })
+    expect(await h.run('output([saved, helper() === undefined, this === globalThis]);', 'next')).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(({ value, line }) => [value, line])).toEqual([
+      [[true, true], 3], [42, 6], [[42, true, true], 1],
+    ])
+    expect(await h.run("'use strict';\nundeclaredByScript = 1;", 'strict-error')).toMatchObject({
+      status: 'error', error: expect.stringContaining('not defined'),
+    })
+  } finally { h.runtime.dispose() }
+})
+test('uninitialized var redeclarations preserve values within and across cells', async () => {
+  const h = harness()
+  try {
+    expect(await h.run('var count = 42; var count; output(count);')).toMatchObject({ status: 'ok' })
+    expect(await h.run('var count; output(count);', 'next')).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(output => output.value)).toEqual([42, 42])
+  } finally { h.runtime.dispose() }
+})
+test('top-level var bindings are initially available and keep initializer order and lines', async () => {
+  const h = harness()
+  try {
+    expect(await h.run(`output([empty === undefined, count === undefined, saved === undefined])
+var empty, count = 42,
+    { answer: saved } = await tools.call({ count }), count;
+output([count, saved]);`)).toMatchObject({ status: 'ok' })
+    expect(h.requests[0]).toMatchObject({ line: 3, payload: { count: 42 } })
+    expect(await h.run('output([empty === undefined, count, saved]);', 'next')).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(({ value, line }) => [value, line])).toEqual([
+      [[true, true, true], 1], [[42, 42], 4], [[true, 42, 42], 1],
+    ])
+  } finally { h.runtime.dispose() }
+})
 test('a syntax error evaluates no code and preserves state for the next cell', async () => {
   const h = harness()
   try {
