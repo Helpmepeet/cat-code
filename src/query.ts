@@ -89,7 +89,7 @@ import {
 import { generateToolUseSummary } from './services/toolUseSummary/toolUseSummaryGenerator.js'
 import { buildProviderInstructionAssembly } from './services/api/instructionAssembly.js'
 import { withScriptFirstToolGuidance } from './constants/promptStyles/scriptToolGuidance.js'
-import { withTemporaryHarnessFeedback } from './constants/temporaryHarnessFeedback.js'
+import { withHarnessFeedback } from './constants/harnessFeedback.js'
 import {
   createAgentPendingMessageAttachment,
   createAttachmentMessage,
@@ -941,9 +941,7 @@ async function* queryLoop(
     const codingPrompt = usesScriptForCodingTools(modelTools)
       ? withScriptFirstToolGuidance(systemPrompt, currentProvider === 'openai')
       : systemPrompt
-    const requestSystemPrompt = withTemporaryHarnessFeedback(
-      codingPrompt,
-    )
+    const requestSystemPrompt = withHarnessFeedback(codingPrompt)
     if (
       !compactionResult &&
       querySource !== 'compact' &&
