@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ScheduledTasks, nextTaskOccurrence, type ScheduledTasksPorts } from './scheduledTasks.js'
@@ -77,6 +77,90 @@ test('permission waits remain unfinished, replay cannot settle a run, and live r
   expect(disk.tasks).toEqual([])
   expect(disk.runs[0].status).toBe('completed')
   expect(disk.runs[0].summary).toBe('No changes needed')
+})
+
+for (const timing of ['before', 'after'] as const) {
+  test(`deletion ${timing} admission refusal durably cancels the unadmitted run`, async () => {
+    const refusal = Promise.withResolvers<false>()
+    const attempts: string[] = []
+    const h = setup({ launch: (_task, id) => { attempts.push(id); return refusal.promise } })
+    const task = h.manager.save(input, '/project', 0)
+    h.manager.run(task.id, true, 0)
+    const run = h.manager.snapshot().runs[0]!
+    if (timing === 'before') {
+      h.manager.change('delete', task.id, 1)
+      // Until admission resolves, this could be a chat already starting.
+      expect(h.manager.snapshot().runs[0]).toEqual(run)
+      refusal.resolve(false); await flush()
+    } else {
+      refusal.resolve(false); await flush()
+      expect(h.manager.snapshot().runs[0]?.summary).toContain('have room')
+      h.manager.change('delete', task.id, 1)
+    }
+    const disk = JSON.parse(readFileSync(h.file, 'utf8'))
+    expect(disk.tasks).toEqual([])
+    expect(disk.runs).toEqual([{
+      ...run, status: 'interrupted', endedAt: expect.any(Number),
+      summary: 'This task was deleted before its chat could start.',
+    }])
+    h.manager.tick(task.nextRunAt); await flush()
+    expect(attempts).toEqual([run.appSessionId])
+    expect(h.submitted).toEqual([])
+  })
+}
+
+test('deleting during launch does not stop a chat that was admitted but is not ready yet', async () => {
+  const ready = Promise.withResolvers<void>()
+  const h = setup({ launch: () => ready.promise })
+  const task = h.manager.save(input, '/project')
+  h.manager.run(task.id)
+  h.manager.change('delete', task.id)
+  expect(h.manager.snapshot().runs[0]?.status).toBe('starting')
+  ready.resolve(); await flush()
+  expect(h.submitted).toEqual([input.prompt])
+  expect(h.manager.snapshot().runs[0]?.status).toBe('submitted')
+})
+
+test('unchanged capacity refusals do not rewrite the claim, and retry survives pause', async () => {
+  let hasRoom = false
+  const attempts: string[] = []
+  const h = setup({ launch: async (_task, id) => { attempts.push(id); if (!hasRoom) return false } })
+  const task = h.manager.save(input, '/project', 0)
+  h.manager.run(task.id, true, 0); await flush()
+  const waiting = JSON.parse(readFileSync(h.file, 'utf8')).runs[0]
+  expect(waiting.status).toBe('starting')
+  expect(waiting.summary).toContain('have room')
+  h.manager.change('pause', task.id)
+  // Each durable write replaces the file with a fresh inode, even if the JSON is unchanged.
+  const inode = statSync(h.file, { bigint: true }).ino
+  for (let i = 0; i < 3; i++) {
+    h.manager.tick(task.nextRunAt + i * 15_000); await flush()
+    expect(statSync(h.file, { bigint: true }).ino).toBe(inode)
+  }
+  expect(attempts).toEqual(Array(4).fill(waiting.appSessionId))
+  expect(h.submitted).toEqual([])
+
+  hasRoom = true
+  h.manager.tick(task.nextRunAt + 45_000); await flush()
+  expect(attempts).toEqual(Array(5).fill(waiting.appSessionId))
+  expect(h.submitted).toEqual([input.prompt])
+  expect(JSON.parse(readFileSync(h.file, 'utf8')).runs).toMatchObject([
+    { id: waiting.id, appSessionId: waiting.appSessionId, status: 'submitted' },
+  ])
+})
+
+test('reopening interrupts a retained deferred claim without retrying it', async () => {
+  const h = setup({ launch: async () => false })
+  const task = h.manager.save({ ...input, enabled: false }, '/project')
+  h.manager.run(task.id); await flush()
+  const deferred = h.manager.snapshot().runs[0]!
+  expect(deferred.summary).toContain('have room')
+  h.manager.stop()
+  const attempts: string[] = []
+  const reopened = new ScheduledTasks(h.file, { launch: async (_task, id) => { attempts.push(id) }, submit: () => true }); managers.push(reopened)
+  reopened.tick(task.nextRunAt); await flush()
+  expect(reopened.snapshot().runs[0]).toMatchObject({ id: deferred.id, appSessionId: deferred.appSessionId, status: 'interrupted' })
+  expect(attempts).toEqual([])
 })
 
 test('crash recovery records interruption without resubmitting the saved run; pause survives restart', async () => {
@@ -208,17 +292,22 @@ test('the shared store has one owner before recovery; stopping permits a new own
   expect(reopened.snapshot().runs[0]?.status).toBe('interrupted')
 })
 
-test('deferred claims remain bounded after deletion and reopen without redelivery', async () => {
-  const h = setup({ launch: async () => false })
-  const queued = { ...input, enabled: false, schedule: { kind: 'interval' as const, minutes: 1 } }
-  for (let i = 0; i < 200; i++) { const task = h.manager.save(queued, '/project'); h.manager.run(task.id); h.manager.change('delete', task.id); await flush() }
-  const task = h.manager.save(queued, '/project')
+test('admitted claims remain bounded after deletion and reopen without redelivery', async () => {
+  const h = setup()
+  const manualOnly = { ...input, enabled: false, schedule: { kind: 'interval' as const, minutes: 1 } }
+  for (let i = 0; i < 200; i++) { const task = h.manager.save(manualOnly, '/project'); h.manager.run(task.id); await flush(); h.manager.change('delete', task.id) }
+  const task = h.manager.save(manualOnly, '/project')
   expect(() => h.manager.run(task.id)).toThrow('unfinished scheduled run')
-  expect(h.manager.snapshot().runs).toHaveLength(200)
+  const active = h.manager.snapshot().runs
+  expect(active).toHaveLength(200)
+  expect(active.every(run => run.status === 'submitted')).toBe(true)
   h.manager.stop()
   const launched: string[] = []
   const reopened = new ScheduledTasks(h.file, { launch: async (_task, id) => { launched.push(id) }, submit: () => true }); managers.push(reopened)
   reopened.tick(Date.now())
   expect(reopened.snapshot().runs.every(run => run.status === 'interrupted')).toBe(true)
   expect(launched).toEqual([])
+  reopened.run(task.id); await flush()
+  expect(reopened.snapshot().runs).toHaveLength(200)
+  expect(launched).toEqual([reopened.snapshot().runs[0]!.appSessionId])
 })

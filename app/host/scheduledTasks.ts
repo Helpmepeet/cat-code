@@ -8,6 +8,7 @@ import type { ServerFrame } from '../shared/protocol.js'
 import type { HostEvent } from '../shared/hostApi.js'
 
 const MAX_RUNS = 200
+const WAITING_FOR_CAPACITY = 'Waiting for Cat Code to have room for this chat.'
 type Document = ScheduledTasksSnapshot & { version: 1 }
 export type ScheduledTasksPorts = {
   /** false means the host refused admission before creating a process. */
@@ -33,6 +34,12 @@ function load(file: string): Document {
         !['starting', 'submitted', 'running', 'waiting', 'completed', 'failed', 'interrupted'].includes(run.status) || typeof run.summary !== 'string') throw new Error('Saved scheduled runs could not be read')
   }
   return doc
+}
+
+function cancelDeferredRun(run: ScheduledRun, now: number): void {
+  run.status = 'interrupted'
+  run.endedAt = now
+  run.summary = 'This task was deleted before its chat could start.'
 }
 
 /** Own the shared store across app flavors; persist claims before engine side effects. */
@@ -105,8 +112,16 @@ export class ScheduledTasks {
     const next = structuredClone(this.doc)
     const task = next.tasks.find(entry => entry.id === id)
     if (!task) throw new Error('This scheduled task no longer exists')
-    if (type === 'delete') next.tasks = next.tasks.filter(entry => entry.id !== id)
-    else { task.enabled = type === 'resume'; if (task.enabled) task.nextRunAt = nextTaskOccurrence(task.schedule, now) }
+    if (type === 'delete') {
+      next.tasks = next.tasks.filter(entry => entry.id !== id)
+      const deferred = next.runs.find(run => run.taskId === id && run.status === 'starting' && this.deferredLaunches.has(run.appSessionId))
+      if (deferred) cancelDeferredRun(deferred, now)
+      this.commit(next)
+      if (deferred) this.deferredLaunches.delete(deferred.appSessionId)
+      return
+    }
+    task.enabled = type === 'resume'
+    if (task.enabled) task.nextRunAt = nextTaskOccurrence(task.schedule, now)
     this.commit(next)
   }
   start(): void {
@@ -158,10 +173,17 @@ export class ScheduledTasks {
     this.awaitingLaunch.add(run.appSessionId)
     void this.ports.launch(task, run.appSessionId).then(admitted => {
       this.awaitingLaunch.delete(run.appSessionId)
-      if (this.stopped || this.error || !this.doc.runs.some(entry => entry.id === run.id && entry.status === 'starting')) return
+      if (this.stopped || this.error) return
+      const pending = this.doc.runs.find(entry => entry.id === run.id && entry.status === 'starting')
+      if (!pending) return
       if (admitted === false) {
+        // Deletion may have happened before we knew whether a chat was admitted.
+        if (!this.doc.tasks.some(entry => entry.id === task.id)) {
+          this.update(run.appSessionId, entry => cancelDeferredRun(entry, Date.now()))
+          return
+        }
         this.deferredLaunches.set(run.appSessionId, task)
-        this.update(run.appSessionId, entry => { entry.summary = 'Waiting for Cat Code to have room for this chat.' })
+        if (pending.summary !== WAITING_FOR_CAPACITY) this.update(run.appSessionId, entry => { entry.summary = WAITING_FOR_CAPACITY })
         return
       }
       this.ready(run.appSessionId, task.prompt)

@@ -144,18 +144,23 @@ for (const trusted of [true, false]) test(`scheduled dispatch uses the host, soc
   }
 }, 30_000)
 
-test('a due burst keeps the same claim through definite admission refusal and eventually admits every task', async () => {
+test('a due burst retries the same claim without launching a deleted deferred chat', async () => {
   let now = Date.now()
   const h = setup(true, { now: () => now })
-  for (let i = 0; i < 9; i++) h.manager.save({ ...input, name: `Burst ${i}`, model: '', effort: 'default', permissionMode: 'default' }, h.project, now - 60_000)
+  for (let i = 0; i < 10; i++) h.manager.save({ ...input, name: `Burst ${i}`, model: '', effort: 'default', permissionMode: 'default' }, h.project, now - 60_000)
   h.manager.tick(now)
   await waitFor(() => h.manager.snapshot().runs.filter(run => run.status === 'waiting' || run.status === 'failed').length >= 8)
   const queued = h.manager.snapshot().runs.find(run => run.taskName === 'Burst 8')!
   expect(queued.status).toBe('starting')
   expect(h.host.listSessions()).toHaveLength(8)
-  h.manager.change('delete', queued.taskId)
+  const deleted = h.manager.snapshot().runs.find(run => run.taskName === 'Burst 9')!
+  expect(deleted.status).toBe('starting')
+  h.manager.change('delete', deleted.taskId)
   now += 15_000; h.manager.tick(now)
-  await waitFor(() => h.manager.snapshot().runs.every(run => run.status === 'waiting'))
+  await waitFor(() => h.manager.snapshot().runs.filter(run => run.status === 'waiting').length === 9)
+  expect(h.manager.snapshot().runs.find(run => run.id === deleted.id)?.status).toBe('interrupted')
+  expect(h.host.listSessions().some(row => row.appSessionId === deleted.appSessionId)).toBe(false)
+  expect(h.submitted).not.toContain(deleted.appSessionId)
   expect(h.manager.snapshot().runs.find(run => run.id === queued.id)?.appSessionId).toBe(queued.appSessionId)
   expect(new Set(h.submitted).size).toBe(9)
   expect(h.submitted).toHaveLength(9)
