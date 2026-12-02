@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 
 import type { AppState } from '../../state/AppStateStore.js'
 import { getDefaultAppState } from '../../state/AppStateStore.js'
@@ -20,6 +20,7 @@ import {
   _clearOutputsForTest,
 } from '../../utils/task/diskOutput.js'
 import { TaskOutputTool } from './TaskOutputTool.js'
+import * as diskOutput from '../../utils/task/diskOutput.js'
 import { applyTaskEvictions, evictTerminalTask, generateTaskAttachments } from '../../utils/task/framework.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import type { CodeModeTaskState } from '../../tasks/CodeModeTask.js'
@@ -258,6 +259,29 @@ describe('TaskOutputTool', () => {
     } finally {
       await cleanupTaskOutput(taskId)
     }
+  })
+
+  test.each(['completed', 'failed', 'killed'] as const)('terminal worker without an answer reports %s without opening its transcript', async status => {
+    const task = makeCompletedLocalAgentTask()
+    task.status = status
+    task.result = status === 'completed' ? { ...task.result!, content: [{ type: 'text', text: '  ' }] } : undefined
+    task.error = status === 'failed' ? 'Provider interrupted: ' + 'x'.repeat(5000) : undefined
+    const ref = { current: { ...getDefaultAppState(), tasks: { [task.id]: task } } }
+    const read = spyOn(diskOutput, 'getTaskOutput').mockResolvedValue('RAW_TRANSCRIPT_SENTINEL')
+    try {
+      for (const block of [true, false]) {
+        const { data } = await TaskOutputTool.call({ task_id: task.id, block, timeout: 0 }, makeContext(ref) as never, undefined as never, undefined as never)
+        const { content } = TaskOutputTool.mapToolResultToToolResultBlockParam(data, 'read-worker')
+        expect(data.retrieval_status).toBe('success')
+        expect(data.task?.result).toBeUndefined()
+        expect(content).toContain('<status>' + status + '</status>')
+        expect(content).toContain('No final answer')
+        expect(content).not.toContain('RAW_TRANSCRIPT_SENTINEL')
+        if (task.error) expect(content).toContain('Provider interrupted:')
+        expect(content!.length).toBeLessThan(2000)
+      }
+      expect(read).not.toHaveBeenCalled()
+    } finally { read.mockRestore() }
   })
 
   for (const priorRunId of ['prior-run', undefined]) {

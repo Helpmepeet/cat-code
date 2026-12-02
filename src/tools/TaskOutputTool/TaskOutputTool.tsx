@@ -103,17 +103,13 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
   }
   if (task.type === 'local_agent') {
     const agentTask = task as LocalAgentTaskState;
-    // Prefer the clean final answer from the in-memory result over the raw
-    // JSONL transcript on disk. The disk output is a symlink to the full
-    // session transcript (every message, tool use, etc.), not just the
-    // subagent's answer. The in-memory result contains only the final
-    // assistant text content blocks.
-    const cleanResult = agentTask.result ? extractTextContent(agentTask.result.content, '\n') : undefined;
+    // A local agent's output file is its private transcript, not its answer.
+    const text = agentTask.result && extractTextContent(agentTask.result.content, '\n');
+    const cleanResult = text?.trim() ? text : undefined;
+    const terminalWithoutAnswer = !cleanResult && isTerminalTaskStatus(task.status);
     const output =
       cleanResult ??
-      (task.status === 'running' || task.status === 'pending'
-        ? pendingAgentOutput(agentTask)
-        : await getTaskOutput(task.id));
+      (terminalWithoutAnswer ? 'No final answer is available.' : pendingAgentOutput(agentTask));
     return {
       task_id: task.id,
       task_type: task.type,
@@ -122,7 +118,9 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
       output,
       prompt: agentTask.prompt,
       ...(cleanResult ? { result: cleanResult } : {}),
-      error: agentTask.error
+      error: terminalWithoutAnswer && agentTask.error && agentTask.error.length > 1024
+        ? agentTask.error.slice(0, 1023) + '…'
+        : agentTask.error
     };
   }
 
