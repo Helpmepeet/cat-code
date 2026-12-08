@@ -89,7 +89,7 @@ import type {
   UserMessage,
 } from '../../types/message.js'
 import { count } from '../../utils/array.js'
-import { createAttachmentMessage } from '../../utils/attachments.js'
+import { createAttachmentMessage, getNestedMemoryAttachmentsForFile } from '../../utils/attachments.js'
 import { logForDebugging } from '../../utils/debug.js'
 import {
   AbortError,
@@ -98,6 +98,7 @@ import {
   ShellError,
   TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
 } from '../../utils/errors.js'
+import { getPreparedFileMutation } from '../../utils/fileAuthorization.js'
 import { executePermissionDeniedHooks } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { checkRuleBasedPermissions, getEffectiveAutoMode, hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
@@ -512,9 +513,18 @@ function staleInstructionContext(context: ToolUseContext, tool: Tool | undefined
   return context.isInstructionContextCurrent?.() === false
 }
 
-function createStaleInstructionResult(toolUseID: string, assistantMessage: AssistantMessage): UserMessage {
+function createStaleInstructionResult(
+  toolUseID: string,
+  assistantMessage: AssistantMessage,
+  approvalBlocks: ContentBlockParam[] = [],
+  imagePasteIds?: number[],
+): UserMessage {
   return createUserMessage({
-    content: [{ type: 'tool_result', tool_use_id: toolUseID, is_error: true, content: STALE_INSTRUCTION_RESULT }],
+    content: [
+      { type: 'tool_result', tool_use_id: toolUseID, is_error: true, content: STALE_INSTRUCTION_RESULT },
+      ...approvalBlocks,
+    ],
+    imagePasteIds,
     sourceToolAssistantUUID: assistantMessage.uuid as UUID,
     toolResultStatus: 'cancelled',
   })
@@ -1854,9 +1864,37 @@ async function checkPermissionsAndCallTool(
         trustedSedEdit,
       )
     }
-    if (toolUseContext.onToolFinalInput) {
+    // Script checks its guest calls in its own final-input callback. A native
+    // Write can be the first access to this directory, even for an absent file.
+    const writeTarget = tool.name === FILE_WRITE_TOOL_NAME && !tool.isMcp && !tool.mcpInfo && !assistantMessage.codeMode
+      ? getPreparedFileMutation(executionContext, tool.name, callInput)
+      : undefined
+    if (toolUseContext.onToolFinalInput || (writeTarget && !writeTarget.pathnameLimited)) {
       const permissionPolicyIsCurrent = captureCodeModePermissionPolicy(toolUseContext)
-      await toolUseContext.onToolFinalInput(toolUseID, tool.name, callInput, executionContext)
+      if (toolUseContext.onToolFinalInput) {
+        await toolUseContext.onToolFinalInput(toolUseID, tool.name, callInput, executionContext)
+      }
+      if (writeTarget && !writeTarget.pathnameLimited) {
+        const instructions: Attachment[] = []
+        const appState = executionContext.getAppState()
+        const targets = new Set([writeTarget.originalPath, writeTarget.canonicalPath, writeTarget.actualPath])
+        for (const path of targets) {
+          if (path) instructions.push(...await getNestedMemoryAttachmentsForFile(path, executionContext, appState))
+        }
+        if (instructions.length) {
+          toolUseContext.invalidateInstructionContextForRound?.()
+          recordExecutionEnd('cancelled')
+          endToolExecutionSpan({ success: false, error: STALE_INSTRUCTION_RESULT })
+          endToolSpan()
+          const result = createStaleInstructionResult(toolUseID, assistantMessage, approvalBlocks, approvalImageIds)
+          if (approvalBlocks.length) toolUseContext.codeModeHost?.requireModelMessages([result])
+          return [
+            ...resultingMessages,
+            { message: result },
+            ...instructions.map(attachment => ({ message: createAttachmentMessage(attachment) })),
+          ]
+        }
+      }
       // A preflight can await while the user stops work or workspace ownership changes.
       if (toolUseContext.abortController.signal.aborted) throw new AbortError(CANCEL_MESSAGE)
       if (isHandoffExecutionFenced(toolUseContext)) {

@@ -20,7 +20,7 @@ const memorySummary = 'Isolated Session Memory summary.'
 const modelSummary = 'Isolated model-generated compaction summary.'
 const requests: Array<Record<string, unknown>> = []
 const unexpectedRequests: string[] = []
-const useWebSocket = scenario === 'websocket' || scenario === 'worker'
+const useWebSocket = scenario === 'websocket' || scenario === 'websocket-refresh' || scenario === 'worker'
 
 function respond(body: Record<string, unknown>): Array<Record<string, unknown>> {
   const index = requests.length
@@ -170,6 +170,14 @@ try {
     if (scenario === 'websocket') {
       setSystemPromptInjection('volatile-two')
       await submit('Continue with updated volatile context.')
+    } else if (scenario === 'websocket-refresh') {
+      const { clearUserContextCache } = await import('../context.js')
+      const { clearMemoryFileCaches } = await import('../utils/claudemd.js')
+      await writeFile(join(process.cwd(), 'CLAUDE.md'), 'Use the updated workspace rule.\n')
+      clearMemoryFileCaches()
+      clearUserContextCache()
+      await submit('Continue after refreshing workspace instructions.')
+      await submit('Continue with the same refreshed instructions.')
     } else {
       if (scenario === 'session-memory') {
         const { getSessionMemoryPath } = await import('../utils/permissions/filesystem.js')

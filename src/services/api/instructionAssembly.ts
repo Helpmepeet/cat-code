@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { getAPIProvider, type APIProvider } from '../../utils/model/providers.js'
 import { asSystemPrompt, type SystemPrompt } from '../../utils/systemPromptType.js'
 import { appendSystemContext, prependUserContext } from '../../utils/api.js'
@@ -10,6 +11,7 @@ export type OpenAIInstructionAssembly = {
   instructions: string
   inputMessages: Message[]
   developerContext?: string
+  userContextFingerprint?: string
 }
 
 export type ProviderInstructionAssembly = {
@@ -51,6 +53,11 @@ export function buildProviderInstructionAssembly({
     const instructions = buildOpenAIInstructions(systemPrompt, stableSystemContext)
     const developerContext = buildOpenAIDeveloperContext(volatileSystemContext)
     const inputMessages = prependUserContext(messages, userContext)
+    // The injected user context can merge with ordinary user input during normalization.
+    // Fingerprint it here so continuations can detect changes to that context alone.
+    const userContextFingerprint = inputMessages !== messages
+      ? createHash('sha256').update(JSON.stringify(userContext)).digest('hex')
+      : undefined
 
     logForDebugging(
       `[codex-cache] instructions=${instructions.length}B developer_context=${developerContext?.length ?? 0}B volatile_keys=[${Object.keys(volatileSystemContext).join(',')}]`,
@@ -64,6 +71,7 @@ export function buildProviderInstructionAssembly({
         instructions,
         inputMessages,
         developerContext,
+        userContextFingerprint,
       },
     }
   }

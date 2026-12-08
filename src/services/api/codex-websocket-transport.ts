@@ -125,6 +125,7 @@ export type CodexWebSocketCredentialContext = Readonly<{
   credentialUse?: CodexCredentialUseOptions
   onCredentialUse?: (credential: CodexCredentialHandle) => void
   instructionsHash?: string
+  userContextFingerprint?: string
 }>
 
 type ResolvedCredentialContext = {
@@ -147,8 +148,7 @@ interface WsSession {
   // time via headers, not as a response.create body field.
   turnState: string | null
   lastResponseId: string | null
-  // Stringified request body without input[]. Upstream only allows
-  // previous_response_id reuse when all non-input request fields are unchanged.
+  // Covers non-input request fields and the fingerprint of the prepended user context.
   lastRequestSignature: string | null
   // Exact input[] sent with the previous completed request.
   lastRequestInput: Array<Record<string, unknown>>
@@ -1035,9 +1035,12 @@ function cloneJsonValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-function createRequestSignature(codexBody: Record<string, unknown>): string {
+function createRequestSignature(
+  codexBody: Record<string, unknown>,
+  userContextFingerprint?: string,
+): string {
   const { input: _ignoredInput, ...nonInputFields } = codexBody
-  return JSON.stringify(nonInputFields)
+  return JSON.stringify([userContextFingerprint, nonInputFields])
 }
 
 function responseItemsEqual(
@@ -1493,7 +1496,7 @@ async function* _streamTurnAttempt(
   const fullInput = Array.isArray(codexBody.input)
     ? (codexBody.input as Array<Record<string, unknown>>)
     : []
-  const requestSignature = createRequestSignature(codexBody)
+  const requestSignature = createRequestSignature(codexBody, resolvedContext.userContextFingerprint)
   const completedOutputItems: Array<Record<string, unknown>> = []
 
   const instructions = typeof codexBody.instructions === 'string' ? codexBody.instructions : ''
@@ -1511,7 +1514,7 @@ async function* _streamTurnAttempt(
   if (!session.lastResponseId) {
     continuationReason = 'no prior response_id'
   } else if (session.lastRequestSignature !== requestSignature) {
-    continuationReason = 'non-input request fields changed'
+    continuationReason = 'request configuration or user context changed'
   } else {
     // Phase 2 fix: use canonical-length reconciliation to decide the delta.
     // This trusts that the items stored in lastRequestInput/lastResponseOutputItems
@@ -1574,7 +1577,7 @@ async function* _streamTurnAttempt(
     logForDebugging(
       `[codex-ws] full send input=${fullInputLength} items` +
       (continuationReason ? ` (${continuationReason})` : ''),
-      continuationReason === 'non-input request fields changed'
+      continuationReason === 'request configuration or user context changed'
         ? { level: 'warn' }
         : undefined,
     )

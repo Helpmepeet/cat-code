@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'full' | 'prefix' | 'session-memory' | 'websocket' | 'worker' | 'estimate'
+type Scenario = 'full' | 'prefix' | 'session-memory' | 'websocket' | 'websocket-refresh' | 'worker' | 'estimate'
 type Request = {
   instructions?: string
-  input: Array<{ role?: string; content?: Array<{ text?: string }> }>
+  input: Array<{ role?: string; content?: string | Array<{ text?: string }> }>
   previous_response_id?: string
   prompt_cache_key?: string
 }
@@ -51,7 +51,8 @@ const parentMarker = 'Stable parent fixture instructions.'
 function expectPrefix(request: Request, marker: string) {
   expect(request.instructions ?? '').toBe('')
   expect(request.input[0]?.role).toBe('developer')
-  expect(request.input[0]?.content?.[0]?.text).toContain(marker)
+  const content = request.input[0]?.content
+  expect(Array.isArray(content) ? content[0]?.text : content).toContain(marker)
   expect(JSON.stringify(request.input).split(marker)).toHaveLength(2)
   return JSON.stringify(request.input[0])
 }
@@ -92,6 +93,30 @@ test('WebSocket appends only new input and replays changed developer context aft
     expect(rebased!.previous_response_id).toBeUndefined()
     expect(expectPrefix(rebased!, parentMarker)).toBe(stable)
     expect(JSON.stringify(rebased!.input[1])).toContain('volatile-two')
+  })
+}, 25_000)
+
+test('WebSocket delivers refreshed user-role workspace instructions and resumes incremental sends', async () => {
+  await withFixture(async root => {
+    const originalRule = 'Use the original workspace rule.'
+    const updatedRule = 'Use the updated workspace rule.'
+    await writeFile(join(root, 'workspace', 'CLAUDE.md'), `${originalRule}\n`)
+
+    const requests = await capture(root, 'websocket-refresh')
+    expect(requests).toHaveLength(4)
+    const [fresh, continued, refreshed, continuedAfterRefresh] = requests
+    expect(fresh!.input.find(item => JSON.stringify(item).includes(originalRule))?.role).toBe('user')
+    expect(continued!.previous_response_id).toBe('prefix-response-0')
+    expect(continued!.input).toEqual([{ role: 'user', content: 'Second fixture turn.' }])
+
+    expect(refreshed!.input.find(item => JSON.stringify(item).includes(updatedRule))?.role).toBe('user')
+    expect(JSON.stringify(refreshed!.input)).not.toContain(originalRule)
+    expect(refreshed!.previous_response_id).toBeUndefined()
+    expect(refreshed!.prompt_cache_key).toBe(fresh!.prompt_cache_key)
+    expect(continuedAfterRefresh!.previous_response_id).toBe('prefix-response-2')
+    expect(continuedAfterRefresh!.input).toEqual([
+      { role: 'user', content: 'Continue with the same refreshed instructions.' },
+    ])
   })
 }, 25_000)
 

@@ -298,6 +298,8 @@ export type ToolUseContext = {
 
   /** Whether the tool's authoring response still reflects the current instructions. */
   isInstructionContextCurrent?: () => boolean
+  /** Require a new provider request after loading instructions for a tool target. */
+  invalidateInstructionContextForRound?: () => void
   /** Internal executor hook fired immediately before a permitted tool effect starts. */
   onToolExecutionStart?: () => void
   /** Engine-only audit of the final authorized executable input, before effect. */

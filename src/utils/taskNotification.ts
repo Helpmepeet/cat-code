@@ -121,16 +121,26 @@ export function parseTaskNotificationDetails(
   if (trimmed.startsWith(LEGACY_TASK_NOTIFICATION_OPEN_TAG)) {
     const legacySummary = extractLegacyTag(text, 'summary')
     if (!legacySummary) return null
+    const status = extractLegacyTag(text, 'status') as TaskNotificationStatus | 'stopped' | undefined
+    const usageText = extractLegacyTag(text, 'usage') ?? ''
+    const legacyNumber = (tag: string) => {
+      const value = extractLegacyTag(usageText, tag)
+      return value && /^\d+$/.test(value) ? parseOptionalNumber(value) : undefined
+    }
+    const totalTokens = legacyNumber('total_tokens')
+    const toolUses = legacyNumber('tool_uses')
 
     return {
       summary: legacySummary,
-      status: extractLegacyTag(text, 'status') as TaskNotificationStatus | undefined,
+      status: status === 'stopped' ? 'killed' : status,
       taskId: extractLegacyTag(text, 'task-id'),
       taskType: extractLegacyTag(text, 'task-type'),
       outputFile: extractLegacyTag(text, 'output-file'),
       toolUseId: extractLegacyTag(text, 'tool-use-id'),
       result: extractLegacyTag(text, 'result'),
-      usage: undefined,
+      usage: totalTokens !== undefined && toolUses !== undefined
+        ? { totalTokens, toolUses, durationMs: legacyNumber('duration_ms') ?? 0 }
+        : undefined,
       worktreePath: extractLegacyTag(text, 'worktree-path'),
       worktreeBranch: extractLegacyTag(text, 'worktree-branch'),
     }

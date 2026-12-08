@@ -2000,6 +2000,7 @@ async function* queryModel(
             _openaiInstructionAssembly: {
               instructions: openAIInstructionAssembly.instructions,
               inputMessages: projectProviderFacingMessages(messagesForAPI),
+              userContextFingerprint: openAIInstructionAssembly.userContextFingerprint,
               // Late connection guidance belongs with volatile control context,
               // leaving the stable native instructions and their cache intact.
               developerContext:

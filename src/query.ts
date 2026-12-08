@@ -434,6 +434,29 @@ async function* queryLoop(
   } = params
   let userContext = params.userContext
   let userContextRevision = getUserContextRevision()
+  const isMainThread =
+    querySource.startsWith('repl_main_thread') || querySource === 'sdk'
+
+  async function reloadUserInstructions(revision: number): Promise<void> {
+    const refreshed = await getUserContext()
+    // Preserve the session date and any per-run context such as coordinator state.
+    const { claudeMd: _previousInstructions, ...otherContext } = userContext
+    userContext = {
+      ...otherContext,
+      ...(refreshed.claudeMd ? { claudeMd: refreshed.claudeMd } : {}),
+      [eagerProjectRulePathsKey]: refreshed[eagerProjectRulePathsKey],
+    }
+    userContextRevision = revision
+  }
+
+  function withUserInstructions(context: ToolUseContext): ToolUseContext {
+    return {
+      ...context,
+      autoModeInstructionContext: userContext.claudeMd ?? null,
+      eagerProjectRulePaths: userContext.claudeMd ? userContext[eagerProjectRulePathsKey] : undefined,
+    }
+  }
+
   const deps = params.deps ?? productionDeps()
   const interruptedTools = params.toolUseContext.interruptedToolRun ??
     getInterruptedToolRun(getSessionId(), params.toolUseContext.agentId)
@@ -545,22 +568,9 @@ async function* queryLoop(
     let { toolUseContext } = state
     const nextUserContextRevision = getUserContextRevision()
     if (nextUserContextRevision !== userContextRevision) {
-      const refreshed = await getUserContext()
-      // Keep per-run context such as coordinator state and the session date.
-      // Only explicitly invalidated instruction files change between requests.
-      const { claudeMd: _previousInstructions, ...otherContext } = userContext
-      userContext = {
-        ...otherContext,
-        ...(refreshed.claudeMd ? { claudeMd: refreshed.claudeMd } : {}),
-        [eagerProjectRulePathsKey]: refreshed[eagerProjectRulePathsKey],
-      }
-      userContextRevision = nextUserContextRevision
+      await reloadUserInstructions(nextUserContextRevision)
     }
-    toolUseContext = {
-      ...toolUseContext,
-      autoModeInstructionContext: userContext.claudeMd ?? null,
-      eagerProjectRulePaths: userContext.claudeMd ? userContext[eagerProjectRulePathsKey] : undefined,
-    }
+    toolUseContext = withUserInstructions(toolUseContext)
     const {
       messages,
       autoCompactTracking,
@@ -825,6 +835,12 @@ async function* queryLoop(
 
       // Continue on with the current query call using the post compact messages
       messagesForQuery = postCompactMessages
+      if (isMainThread) {
+        // Compaction clears the instruction caches. This iteration sends the
+        // summary immediately, so refresh the snapshot before the next request.
+        await reloadUserInstructions(getUserContextRevision())
+        toolUseContext = withUserInstructions(toolUseContext)
+      }
     } else if (consecutiveFailures !== undefined) {
       // Autocompact failed — propagate failure count so the circuit breaker
       // can stop retrying on the next iteration.
@@ -851,14 +867,16 @@ async function* queryLoop(
     const roundInstructionRevision = userContextRevision
     const roundCodeModeInstructionRevision = codeModeHost?.instructionRevision
     const codeModeModelEpoch = codeModeHost?.modelEpochForContext(messagesForQuery)
+    let nestedInstructionsPending = false
     //TODO: no need to set toolUseContext.messages during set-up since it is updated here
     toolUseContext = {
       ...toolUseContext,
       messages: messagesForQuery,
       codeModeModelEpoch,
-      isInstructionContextCurrent: () => codeModeModelEpoch !== -1 &&
+      isInstructionContextCurrent: () => !nestedInstructionsPending && codeModeModelEpoch !== -1 &&
         getUserContextRevision() === roundInstructionRevision &&
         codeModeHost?.instructionRevision === roundCodeModeInstructionRevision,
+      invalidateInstructionContextForRound: () => { nestedInstructionsPending = true },
     }
 
     const assistantMessages: AssistantMessage[] = []
@@ -2019,6 +2037,31 @@ async function* queryLoop(
         return { reason: 'completed' }
       }
 
+      // Codex completed this response with end_turn=false. Keep the emitted
+      // answer as history and request its continuation before running stop hooks.
+      if (currentProvider === 'openai' && lastMessage?.message.stop_reason === 'pause_turn') {
+        const nextTurnCount = turnCount + 1
+        if (maxTurns && nextTurnCount > maxTurns) {
+          yield createAttachmentMessage({
+            type: 'max_turns_reached',
+            maxTurns,
+            turnCount: nextTurnCount,
+          })
+          return { reason: 'max_turns', turnCount: nextTurnCount }
+        }
+        state = {
+          ...state,
+          messages: [...messagesForQuery, ...assistantMessages],
+          toolUseContext,
+          autoCompactTracking: tracking,
+          pendingToolUseSummary: undefined,
+          turnCount: nextTurnCount,
+          workerAnswerPrefix: continuedWorkerAnswer(),
+          transition: { reason: 'next_turn' },
+        }
+        continue
+      }
+
       const disarmStopHookStallWatch = watchPostTurnStall('stop_hooks', {
         turnCount,
         querySource,
@@ -2501,8 +2544,6 @@ async function* queryLoop(
     // eslint-disable-next-line custom-rules/require-tool-match-name -- ToolUseBlock.name has no aliases
     const nextTurnCount = turnCount + 1
     const sleepRan = toolUseBlocks.some(b => b.name === SLEEP_TOOL_NAME)
-    const isMainThread =
-      querySource.startsWith('repl_main_thread') || querySource === 'sdk'
     const currentAgentId = toolUseContext.agentId
     const queuedCommandsSnapshot = getCommandsByMaxPriority(
       sleepRan || !isMainThread ? 'later' : 'next',

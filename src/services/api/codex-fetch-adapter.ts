@@ -764,6 +764,7 @@ interface OpenAIInstructionAssemblyPayload {
   instructions: string
   inputMessages: AnthropicMessage[]
   developerContext?: string
+  userContextFingerprint?: string
 }
 
 // ── Tool translation: Anthropic → Codex ─────────────────────────────
@@ -2025,6 +2026,7 @@ async function processCodexEvents(
   let hadToolCalls = false
   let hadHostedWebSearch = false
   let hadUnpairedToolEvents = false
+  let providerRequestedContinuation = false
   let outputLimitError: CodexResponseIncompleteError | undefined
   const reviewDiagnostics = transportContext?.reviewDiagnostics
   const reviewTextHashes = reviewDiagnostics ? new Map<string, Hash>() : undefined
@@ -2788,10 +2790,11 @@ async function processCodexEvents(
               }
             }
 
-            // Response completed — extract usage
+            // An individual response can complete before the turn ends.
             else if (eventType === 'response.completed') {
               const response = event.response as Record<string, unknown>
               updateUsage(response?.usage as Record<string, unknown> | undefined)
+              providerRequestedContinuation = response?.end_turn === false
               completedAtMs = eventObservedAtMs
               if (reviewDiagnostics) reviewDiagnostics.phase = 'completed'
             }
@@ -2990,7 +2993,10 @@ async function processCodexEvents(
     outputTokens,
     inputTokens,
     cachedInputTokens,
-    outputLimitError ? 'max_tokens' : hadToolCalls ? 'tool_use' : 'end_turn',
+    outputLimitError ? 'max_tokens'
+      : hadToolCalls ? 'tool_use'
+      : providerRequestedContinuation && textPartsEmitted.size > 0 ? 'pause_turn'
+      : 'end_turn',
     requestCacheMetadata,
   )
   recordStreamSurface({ completed: !outputLimitError, errorName: outputLimitError?.name })
@@ -3503,7 +3509,7 @@ function finishStream(
   outputTokens: number,
   inputTokens: number,
   cachedInputTokens: number,
-  stopReason: 'max_tokens' | 'tool_use' | 'end_turn',
+  stopReason: 'max_tokens' | 'tool_use' | 'pause_turn' | 'end_turn',
   requestCacheMetadata?: CodexRequestCacheMetadata,
 ) {
   if (inputTokens > 0) {
@@ -4288,6 +4294,9 @@ export function createCodexFetch(
     if (isStreamingAnthropicRequest) {
       if (attemptsWebSocket) {
         try {
+          const assembly = anthropicBody._openaiInstructionAssembly as
+            | OpenAIInstructionAssemblyPayload
+            | undefined
           // Item 3 rule 1: no per-request prewarm. It re-fired on every
           // session-clearing event and never warmed ahead of time (the real
           // request awaited it), so it just double-billed the prefix. The first
@@ -4316,6 +4325,7 @@ export function createCodexFetch(
               credentialUse: options.credentialUse,
               onCredentialUse: recordCredentialUse,
               instructionsHash,
+              userContextFingerprint: assembly?.userContextFingerprint,
             } satisfies CodexWebSocketCredentialContext,
           )
           const wsSourceWithAbortCleanup: AsyncIterable<Record<string, unknown>> = {

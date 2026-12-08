@@ -386,9 +386,10 @@ import { createHeadlessWaitLoop } from './headlessWaitLoop.js'
 import { finalizeHeadlessRun } from './headlessRunFinalization.js'
 import { stopTask } from '../tasks/stopTask.js'
 import {
-  enqueueSdkEvent,
+  emitTaskTerminatedSdk,
   flushSdkEvents as flushQueuedSdkEvents,
 } from '../utils/sdkEventQueue.js'
+import { taskNotificationOriginFromText } from '../utils/taskNotification.js'
 import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
@@ -2373,86 +2374,39 @@ export function runHeadlessStreaming(
 
           const allTools = buildAllTools(appState)
 
-          // Task notifications arrive when background agents complete.
+          // Task notifications arrive when background work completes.
           // Emit an SDK system event for SDK consumers, then fall through
           // to ask() so the model sees the agent result and can act on it.
           // This matches TUI behavior where useQueueProcessor always feeds
           // notifications to the model regardless of coordinator mode.
           if (command.mode === 'task-notification') {
-            const notificationText =
-              typeof command.value === 'string' ? command.value : ''
-            // Parse the XML-formatted notification
-            const taskIdMatch = notificationText.match(
-              /<task-id>([^<]+)<\/task-id>/,
-            )
-            const toolUseIdMatch = notificationText.match(
-              /<tool-use-id>([^<]+)<\/tool-use-id>/,
-            )
-            const outputFileMatch = notificationText.match(
-              /<output-file>([^<]+)<\/output-file>/,
-            )
-            const statusMatch = notificationText.match(
-              /<status>([^<]+)<\/status>/,
-            )
-            const summaryMatch = notificationText.match(
-              /<summary>([^<]+)<\/summary>/,
-            )
-
-            const isValidStatus = (
-              s: string | undefined,
-            ): s is 'completed' | 'failed' | 'stopped' | 'killed' =>
-              s === 'completed' ||
-              s === 'failed' ||
-              s === 'stopped' ||
-              s === 'killed'
-            const rawStatus = statusMatch?.[1]
-            const status = isValidStatus(rawStatus)
-              ? rawStatus === 'killed'
-                ? 'stopped'
-                : rawStatus
-              : 'completed'
-
-            const usageMatch = notificationText.match(
-              /<usage>([\s\S]*?)<\/usage>/,
-            )
-            const usageContent = usageMatch?.[1] ?? ''
-            const totalTokensMatch = usageContent.match(
-              /<total_tokens>(\d+)<\/total_tokens>/,
-            )
-            const toolUsesMatch = usageContent.match(
-              /<tool_uses>(\d+)<\/tool_uses>/,
-            )
-            const durationMsMatch = usageContent.match(
-              /<duration_ms>(\d+)<\/duration_ms>/,
-            )
-
-            // Only emit a task_notification SDK event when a <status> tag is
-            // present — that means this is a terminal notification (completed/
-            // failed/stopped). Stream events from enqueueStreamEvent carry no
-            // <status> (they're progress pings); emitting them here would
-            // default to 'completed' and falsely close the task for SDK
-            // consumers. Terminal bookends are now emitted directly via
-            // emitTaskTerminatedSdk, so skipping statusless events is safe.
-            if (statusMatch) {
-              enqueueSdkEvent({
-                type: 'system',
-                subtype: 'task_notification',
-                task_id: taskIdMatch?.[1] ?? '',
-                tool_use_id: toolUseIdMatch?.[1],
-                status,
-                output_file: outputFileMatch?.[1] ?? '',
-                summary: summaryMatch?.[1] ?? '',
-                usage:
-                  totalTokensMatch && toolUsesMatch
-                    ? {
-                        total_tokens: parseInt(totalTokensMatch[1]!, 10),
-                        tool_uses: parseInt(toolUsesMatch[1]!, 10),
-                        duration_ms: durationMsMatch
-                          ? parseInt(durationMsMatch[1]!, 10)
-                          : 0,
-                      }
-                    : undefined,
-              }, command.taskRunId)
+            const details = command.origin ??
+              (typeof command.value === 'string'
+                ? taskNotificationOriginFromText(command.value)
+                : undefined)
+            // Progress can arrive without a terminal status.
+            if (
+              details?.kind === 'task-notification' &&
+              details.taskId &&
+              (details.status === 'completed' ||
+                details.status === 'failed' ||
+                details.status === 'killed')
+            ) {
+              emitTaskTerminatedSdk(
+                details.taskId,
+                details.status === 'killed' ? 'stopped' : details.status,
+                {
+                  runId: command.taskRunId,
+                  toolUseId: details.toolUseId,
+                  outputFile: details.outputFile,
+                  summary: details.summary,
+                  usage: details.usage && {
+                    total_tokens: details.usage.totalTokens,
+                    tool_uses: details.usage.toolUses,
+                    duration_ms: details.usage.durationMs,
+                  },
+                },
+              )
               flushSdkEvents()
             }
             // No continue -- fall through to ask() so the model processes the result

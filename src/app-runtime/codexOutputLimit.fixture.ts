@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const root = process.env.HOME
@@ -13,12 +13,47 @@ const model = 'gpt-6.2-sol'
 const accountId = 'output-limit-fixture'
 const accessToken = 'synthetic-output-limit-token'
 const toolTarget = join(root, 'workspace', 'unexpected-write.txt')
+const explicitContinuation = scenario?.startsWith('end-turn-')
+const appendTool = scenario === 'end-turn-tool'
+const effectLog = join(root, 'workspace', 'effects.txt')
 const requests: Array<{ transport: string; body: Record<string, unknown> }> = []
 const unexpectedRequests: string[] = []
+
+function respondWithEndTurn(index: number) {
+  const id = `end-turn-response-${index}`
+  const usage = { input_tokens: 150, output_tokens: 25 }
+  if (appendTool && index === 1) {
+    const item = {
+      id: 'append-item', type: 'function_call', call_id: 'append-call', name: 'Bash',
+      arguments: JSON.stringify({ command: "printf 'effect\\n' >> effects.txt" }),
+    }
+    return [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: item.arguments },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { id, usage, end_turn: false } },
+    ]
+  }
+  const text = index === 0 ? 'The first part is ready.' : 'The second part is ready.'
+  const item = {
+    id: `message-${index}`, type: 'message', role: 'assistant', status: 'completed',
+    phase: 'final_answer', content: [{ type: 'output_text', text, annotations: [] }],
+  }
+  const endTurn = index === 0 && scenario === 'end-turn-missing'
+    ? {}
+    : { end_turn: index > 0 || scenario === 'end-turn-true' }
+  return [
+    { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+    { type: 'response.output_text.delta', output_index: 0, item_id: item.id, content_index: 0, delta: text },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { id, usage, ...endTurn } },
+  ]
+}
 
 function respond(requestTransport: string, body: Record<string, unknown>) {
   const index = requests.length
   requests.push({ transport: requestTransport, body })
+  if (explicitContinuation) return respondWithEndTurn(index)
   const id = `output-limit-response-${index}`
   const item = {
     id: `message-${index}`, type: 'message', role: 'assistant', status: 'incomplete',
@@ -117,8 +152,9 @@ const initial = getDefaultAppState()
 let state = { ...initial, toolPermissionContext: {
   ...initial.toolPermissionContext, mode: 'bypassPermissions' as const, isBypassPermissionsModeAvailable: true,
 } } as typeof initial
+const tools = appendTool ? [(await import('../tools/BashTool/BashTool.js')).BashTool] : [FileWriteTool]
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), commands: [], agents: [], mcpClients: [], tools: [FileWriteTool],
+  cwd: process.cwd(), commands: [], agents: [], mcpClients: [], tools,
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
   customSystemPrompt: 'Answer the isolated fixture request.', thinkingConfig: { type: 'disabled' },
@@ -129,6 +165,14 @@ try {
   if (unexpectedRequests.length) throw new Error(JSON.stringify(unexpectedRequests))
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
     requests, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(),
+    ...(explicitContinuation && {
+      assistantText: frames.flatMap(frame => frame.type === 'assistant'
+        ? frame.message.content.flatMap(block =>
+          block && typeof block === 'object' && 'type' in block && block.type === 'text' &&
+          'text' in block && typeof block.text === 'string' ? [block.text] : [])
+        : []),
+      effects: await Bun.file(effectLog).exists() ? await readFile(effectLog, 'utf8') : '',
+    }),
   }))
 } finally {
   session.dispose?.()
