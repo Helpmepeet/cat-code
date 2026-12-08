@@ -4335,6 +4335,14 @@ You have exited auto mode. The user may now want to interact more directly. You 
       // For running tasks, warn against spawning a duplicate — this attachment
       // is only emitted post-compaction, where the original spawn message is gone.
       if (attachment.status === 'running') {
+        if (attachment.taskType === 'local_bash') {
+          return wrapMessagesInSystemReminder([
+            createUserMessage({
+              content: `Background command ${JSON.stringify(attachment.description)} (${attachment.taskId}) is still running. Avoid launching a duplicate. You will be notified when it finishes. Use ${TASK_OUTPUT_TOOL_NAME} with this task ID if you need to check its output or wait for it.`,
+              isMeta: true,
+            }),
+          ])
+        }
         const parts = [
           `Background agent "${attachment.description}" (${attachment.taskId}) is still running.`,
         ]

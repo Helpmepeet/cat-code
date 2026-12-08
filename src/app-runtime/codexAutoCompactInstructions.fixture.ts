@@ -12,8 +12,27 @@ const accountId = 'auto-compact-instructions-fixture'
 const accessToken = 'synthetic-auto-compact-token'
 const rulesPath = join(process.cwd(), 'CLAUDE.md')
 const samplePath = join(process.cwd(), 'sample.txt')
+const releaseShellPath = join(process.cwd(), '.release-shell')
+const shellCase = process.argv[2] === 'shell'
 const requests: Array<Record<string, unknown>> = []
 const unexpectedRequests: string[] = []
+let runningTaskId: string | undefined
+
+function addToolCall(
+  events: Array<Record<string, unknown>>,
+  name: string,
+  callId: string,
+  input: Record<string, unknown>,
+) {
+  const call = { type: 'function_call', id: callId + '-item', call_id: callId, name }
+  const args = JSON.stringify(input)
+  events.push(
+    { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
+    { type: 'response.function_call_arguments.delta', item_id: call.id, delta: args },
+    { type: 'response.function_call_arguments.done', item_id: call.id, arguments: args },
+    { type: 'response.output_item.done', output_index: 0, item: { ...call, arguments: args, status: 'completed' } },
+  )
+}
 
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input)
@@ -26,24 +45,36 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   const body = JSON.parse(String(init.body))
   const index = requests.length
   requests.push(body)
-  if (index > 2) throw new Error('Unexpected extra HTTP request')
+  if (index > (shellCase ? 3 : 2)) throw new Error('Unexpected extra HTTP request')
 
   const id = `auto-compact-response-${index}`
   const usage = { input_tokens: index === 0 ? 78_000 : 150, output_tokens: 5 }
   const events: Array<Record<string, unknown>> = []
-  if (index === 0) {
+  const wire = JSON.stringify(body.input)
+  if (shellCase && index === 0) {
+    addToolCall(events, 'Bash', 'bash-start', {
+      command: "for i in {1..200}; do [ -f .release-shell ] && break; sleep 0.05; done; printf '%s\\n' 'ORIGINAL_SHELL_OUTPUT'; exit 19",
+      description: 'Run the isolated compatibility check',
+      run_in_background: true,
+      work_lifetime: 'finite',
+      timeout: 8000,
+    })
+  } else if (shellCase && index === 2 && !wire.includes('CRITICAL: Respond with TEXT ONLY.')) {
+    const shell = Object.values(state.tasks).find(isLocalShellTask)
+    if (!shell || shell.status !== 'running') throw new Error('Expected an active background shell after compaction')
+    runningTaskId = shell.id
+    // Retrieve the original command only if the model request carried its handle.
+    if (wire.includes(runningTaskId)) {
+      await writeFile(releaseShellPath, '')
+      addToolCall(events, 'TaskOutput', 'bash-join', { task_id: runningTaskId, block: true, timeout: 8000 })
+    }
+  } else if (index === 0) {
     // Edit during the first provider round while the turn still holds the old prefix.
     await writeFile(rulesPath, 'RULE_VERSION_AFTER_COMPACT_D42\n')
-    const call = { type: 'function_call', id: 'read-item', call_id: 'read-call', name: 'Read' }
-    const args = JSON.stringify({ file_path: samplePath })
-    events.push(
-      { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
-      { type: 'response.function_call_arguments.delta', item_id: call.id, delta: args },
-      { type: 'response.function_call_arguments.done', item_id: call.id, arguments: args },
-      { type: 'response.output_item.done', output_index: 0, item: { ...call, arguments: args, status: 'completed' } },
-    )
-  } else {
-    const text = JSON.stringify(body.input).includes('CRITICAL: Respond with TEXT ONLY.')
+    addToolCall(events, 'Read', 'read-call', { file_path: samplePath })
+  }
+  if (!events.length) {
+    const text = wire.includes('CRITICAL: Respond with TEXT ONLY.')
       ? '<summary>Isolated model-generated auto-compaction summary.</summary>'
       : 'Read finished in the original turn.'
     const item = {
@@ -80,6 +111,9 @@ const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
+const { isLocalShellTask } = await import('../tasks/LocalShellTask/guards.js')
+const { BashTool } = await import('../tools/BashTool/BashTool.js')
+const { TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 
 enableConfigs()
@@ -99,17 +133,25 @@ let state = { ...initial, toolPermissionContext: {
   ...initial.toolPermissionContext, mode: 'bypassPermissions' as const, isBypassPermissionsModeAvailable: true,
 } } as typeof initial
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), commands: [], agents: [], mcpClients: [], tools: [FileReadTool],
+  cwd: process.cwd(), commands: [], agents: [], mcpClients: [],
+  tools: shellCase ? [BashTool, TaskOutputTool] : [FileReadTool],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
   customSystemPrompt: 'Answer the isolated fixture request.', thinkingConfig: { type: 'disabled' },
   recordTranscript: async () => null,
 })
 try {
-  const frames = await Array.fromAsync(session.submitMessage('Read sample.txt and reply.'))
+  const frames = await Array.fromAsync(session.submitMessage(
+    shellCase ? 'Run the compatibility check and collect its result.' : 'Read sample.txt and reply.',
+  ))
   if (unexpectedRequests.length) throw new Error(JSON.stringify(unexpectedRequests))
-  await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, result: frames.at(-1) }))
+  await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, runningTaskId, result: frames.at(-1) }))
 } finally {
+  if (shellCase) {
+    const shell = Object.values(state.tasks).find(isLocalShellTask)
+    await writeFile(releaseShellPath, '')
+    await shell?.shellCommand?.result
+  }
   session.dispose?.()
 }
 process.exit(0)

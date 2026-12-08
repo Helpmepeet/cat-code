@@ -35,9 +35,11 @@ import {
   compactConversation,
   ERROR_MESSAGE_INCOMPLETE_RESPONSE,
   ERROR_MESSAGE_USER_ABORT,
+  getPostCompactShellTasks,
   mergeHookInstructions,
   type RecompactionInfo,
   POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET,
+  POST_COMPACT_SHELL_TASK_TOKEN_BUDGET,
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
@@ -686,6 +688,9 @@ export async function autoCompactIfNeeded(
     querySource,
   }
 
+  const shellTaskBudget = getPostCompactShellTasks(toolUseContext).length > 0
+    ? POST_COMPACT_SHELL_TASK_TOKEN_BUDGET
+    : 0
   // EXPERIMENT: Try session memory compaction first
   const sessionMemoryResult = await trySessionMemoryCompaction(
     messages,
@@ -695,7 +700,7 @@ export async function autoCompactIfNeeded(
     (toolUseContext.agentId === undefined &&
       toolUseContext.getPostCompactRuntimeAttachments
       ? POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET
-      : 0) + (isCompactTaskRestoreEnabled() ? POST_COMPACT_TASK_TOKEN_BUDGET : 0),
+      : 0) + (isCompactTaskRestoreEnabled() ? POST_COMPACT_TASK_TOKEN_BUDGET : 0) + shellTaskBudget,
   )
   if (sessionMemoryResult) {
     // Reset lastSummarizedMessageId since session memory compaction prunes messages

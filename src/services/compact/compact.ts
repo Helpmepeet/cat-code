@@ -16,6 +16,7 @@ import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalShellTask, type LocalShellTaskState } from '../../tasks/LocalShellTask/guards.js'
 import { FileReadTool } from '../../tools/FileReadTool/FileReadTool.js'
 import { ToolSearchTool } from '../../tools/ToolSearchTool/ToolSearchTool.js'
 import type { AgentId } from '../../types/ids.js'
@@ -139,6 +140,8 @@ export const POST_COMPACT_SKILLS_TOKEN_BUDGET = 25_000
  * Runtime providers must keep their output bounded to this small budget.
  */
 export const POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET = 2_000
+export const POST_COMPACT_SHELL_TASK_TOKEN_BUDGET = 1_000
+const POST_COMPACT_MAX_SHELL_TASKS = 8
 const MAX_COMPACT_STREAMING_RETRIES = 2
 
 /**
@@ -348,6 +351,18 @@ export function buildPostCompactMessages(result: CompactionResult): Message[] {
   ]
 }
 
+export function getPostCompactShellTasks(context: ToolUseContext) {
+  return Object.values(context.getAppState().tasks ?? {})
+    .filter((task): task is LocalShellTaskState =>
+      isLocalShellTask(task) &&
+      task.isBackgrounded &&
+      task.status === 'running' &&
+      task.shellCommand != null &&
+      task.agentId === context.agentId,
+    )
+    .slice(-POST_COMPACT_MAX_SHELL_TASKS)
+}
+
 /**
  * Restore runtime-owned state after a compaction strategy has been selected.
  * Callers invoke this only after a strategy has been selected, so retries and
@@ -388,6 +403,17 @@ export async function appendPostCompactRuntimeAttachments(
     ))
   } catch (error) {
     logError(error)
+  }
+  // The launch receipt may have been compacted away while the command is still running.
+  for (const task of getPostCompactShellTasks(context)) {
+    attachments.push({
+      type: 'task_status',
+      taskId: task.id,
+      taskType: 'local_bash',
+      status: 'running',
+      description: task.description.replace(/\s+/g, ' ').trim().slice(0, 120),
+      deltaSummary: null,
+    })
   }
 
   if (!Array.isArray(attachments) || attachments.length === 0) {
