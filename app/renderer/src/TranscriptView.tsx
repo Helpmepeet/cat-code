@@ -182,7 +182,7 @@ import { AgentFace } from './AgentChrome.js'
 import { deriveTarget, derivePeerTargetParts, peerTargetFragment, peerSendNames, singlePatchFile, toolCardFilePath, displayFilePath, toolSearchCardView, type PeerTargetParts } from './transcriptToolTarget.js'
 import type { LeaseSnapshot } from '../../shared/protocol.js'
 import { AgentPanelContext, AgentRevealContext, containsAgentTool, type AgentRevealRequest } from './transcriptAgentReveal.js'
-import { agentToolSourceOf, agentActivityOf, agentProgressBadge, agentModelOf, agentAccountLabel } from './transcriptAgent.js'
+import { agentToolSourceOf, agentActivityOf, agentProgressBadge, agentModelOf, agentAccountLabel, agentOutputTokenLabel } from './transcriptAgent.js'
 import {
   AGENT_STATE_TONE_CLASS,
   AGENT_TYPE_TONE_CLASS,
@@ -6579,11 +6579,6 @@ function TaskNotificationBox({ row }: { row: TaskNotificationRow }) {
   )
 }
 
-/** `1234` → `1.2k`; the agent card's stat line has no room for full counts. */
-function compactCount(value: number): string {
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : `${value}`
-}
-
 /** `93000` → `1m 33s`; sub-minute stays in seconds. */
 function formatDuration(ms: number): string {
   const totalSeconds = Math.max(0, Math.round(ms / 1000))
@@ -6593,18 +6588,13 @@ function formatDuration(ms: number): string {
 }
 
 function agentCompletionStats(usage: AgentCompletionProjection['usage']): string[] {
-  return usage
-    ? [
-        // Dropped rather than shown as `0 tokens`: an absent count persists as
-        // a literal zero engine-side (see `agentProgressBadge`), so zero here
-        // means "no usage was reported", not "this worker used none".
-        ...(usage.totalTokens > 0
-          ? [`${compactCount(usage.totalTokens)} tokens`]
-          : []),
-        `${usage.toolUses} ${usage.toolUses === 1 ? 'tool' : 'tools'}`,
-        formatDuration(usage.durationMs),
-      ]
-    : []
+  if (!usage) return []
+  const tokens = agentOutputTokenLabel(usage.outputTokens)
+  return [
+    ...(tokens === null ? [] : [tokens]),
+    `${usage.toolUses} ${usage.toolUses === 1 ? 'tool' : 'tools'}`,
+    formatDuration(usage.durationMs),
+  ]
 }
 
 /**

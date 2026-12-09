@@ -1789,7 +1789,7 @@ const ADA_ORIGIN = {
   summary: 'Agent @Ada completed',
   toolUseId: 'toolu_agent_1',
   result: 'Sidebar lives in app/renderer/src/Sidebar.tsx',
-  usage: { totalTokens: 12400, toolUses: 3, durationMs: 48000 },
+  usage: { totalTokens: 1_132_902, outputTokens: 4399, toolUses: 29, durationMs: 225000 },
 }
 
 test('a background agent finish updates its card lifecycle and keeps the later notification row', () => {
@@ -1934,6 +1934,18 @@ test('a partial or malformed completion usage never leaks into the notification 
       summary: 'Agent @Ada completed',
       usage: null,
     })
+  }
+})
+
+test('legacy or invalid completion output counts do not drop other usage stats', () => {
+  const usage = { totalTokens: 1_132_902, toolUses: 29, durationMs: 225000 }
+  for (const outputTokens of [undefined, '4399', null, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const [card, notice] = selectTranscriptRows(
+      stateWithBackgroundAgent({ ...ADA_ORIGIN, usage: { ...usage, outputTokens } }),
+      'session-1',
+    )
+    expect(card?.kind === 'tool-use' && card.agentCompletion?.usage).toEqual(usage)
+    expect(notice?.kind === 'task-notification' && notice.usage).toEqual(usage)
   }
 })
 
@@ -5823,6 +5835,7 @@ function agentResultFrame(
   sessionId: string,
   toolUseId: string,
   isError = false,
+  toolUseResult?: unknown,
 ) {
   return messageFrame(sessionId, {
     type: 'user',
@@ -5838,6 +5851,7 @@ function agentResultFrame(
       ],
     },
     parent_tool_use_id: null,
+    ...(toolUseResult === undefined ? {} : { tool_use_result: toolUseResult }),
     uuid: `00000000-0000-4000-8000-00000000b${toolUseId.slice(-3)}`,
   } as unknown as SDKMessage)
 }
@@ -5879,6 +5893,26 @@ function agentRow(state: ReturnType<typeof createTranscriptState>) {
     row => row.kind === 'tool-use',
   )
 }
+
+test('a foreground Agent result projects final output separately from raw totals', () => {
+  const totalTokens = 1_132_902
+  const toolUses = 29
+  const project = (outputTokens?: unknown) => {
+    const state = restoredAgentState(
+      agentSpawnFrame('session-1', 'toolu_agent_1'),
+      agentResultFrame('session-1', 'toolu_agent_1', false, {
+        totalTokens, totalToolUseCount: toolUses,
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+      }),
+    )
+    return agentRow(state)?.result?.agentUsage
+  }
+  expect(project(4399)).toEqual({ totalTokens, toolUses, outputTokens: 4399 })
+  expect(project(0)).toEqual({ totalTokens, toolUses, outputTokens: 0 })
+  for (const invalid of [undefined, '4399', null, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(project(invalid)).toEqual({ totalTokens, toolUses })
+  }
+})
 
 test('a restored Agent card that answered with no steps beneath it says so', () => {
   const state = restoredAgentState(

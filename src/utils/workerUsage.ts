@@ -13,11 +13,27 @@ type WorkerUsage = {
 
 // Each spawn or resume has its own context object. Nested workers get a
 // separate context, while compaction and other queries for this run inherit it.
-const usageByRun = new WeakMap<SubagentContext, WorkerUsage | undefined>()
+const usageByRun = new WeakMap<SubagentContext, {
+  aggregate?: WorkerUsage
+  // null means at least one completed response had no usable output count.
+  outputTokens?: number | null
+}>()
 
 export function startWorkerUsage(): void {
   const context = getAgentContext()
-  if (isSubagentContext(context)) usageByRun.set(context, undefined)
+  if (isSubagentContext(context)) usageByRun.set(context, {})
+}
+
+export function recordWorkerOutput(agentId: string, outputTokens: number | null | undefined): void {
+  const run = getWorkerRun(agentId)
+  if (!run || run.outputTokens === null) return
+  const total = (run.outputTokens ?? 0) + (outputTokens ?? 0)
+  run.outputTokens = outputTokens != null && outputTokens >= 0 &&
+    Number.isSafeInteger(outputTokens) && Number.isSafeInteger(total) ? total : null
+}
+
+export function getWorkerOutput(agentId: string): number | undefined {
+  return getWorkerRun(agentId)?.outputTokens ?? undefined
 }
 
 export function recordWorkerUsage(
@@ -26,31 +42,32 @@ export function recordWorkerUsage(
   previous?: BetaUsage,
 ): void {
   const context = getAgentContext()
-  if (!isSubagentContext(context) || !usageByRun.has(context) || !usage) return
+  const run = isSubagentContext(context) ? usageByRun.get(context) : undefined
+  if (!run || !usage) return
 
-  if (previous) applyRequestUsage(context, previous, model, -1)
-  applyRequestUsage(context, usage, model, 1)
+  if (previous) applyRequestUsage(run, previous, model, -1)
+  applyRequestUsage(run, usage, model, 1)
 }
 
 function applyRequestUsage(
-  context: SubagentContext,
+  run: { aggregate?: WorkerUsage },
   usage: BetaUsage,
   model: string,
   sign: 1 | -1,
 ): void {
-  addUsage(context, usage, model, sign)
+  addUsage(run, usage, model, sign)
   for (const advisor of getAdvisorUsage(usage)) {
-    addUsage(context, advisor, advisor.model, sign)
+    addUsage(run, advisor, advisor.model, sign)
   }
 }
 
 function addUsage(
-  context: SubagentContext,
+  run: { aggregate?: WorkerUsage },
   usage: BetaUsage,
   model: string,
   sign: 1 | -1,
 ): void {
-  const previous = usageByRun.get(context)
+  const previous = run.aggregate
   const priorUsage = previous?.usage
   const input = (priorUsage?.input_tokens ?? 0) + sign * usage.input_tokens
   const output = (priorUsage?.output_tokens ?? 0) + sign * usage.output_tokens
@@ -58,7 +75,7 @@ function addUsage(
     sign * (usage.cache_read_input_tokens ?? 0)
   const cacheWrite = (priorUsage?.cache_creation_input_tokens ?? 0) +
     sign * (usage.cache_creation_input_tokens ?? 0)
-  usageByRun.set(context, {
+  run.aggregate = {
     usage: {
       input_tokens: input,
       output_tokens: output,
@@ -80,10 +97,14 @@ function addUsage(
     },
     totalTokens: input + output + cacheRead + cacheWrite,
     estimatedCostUSD: (previous?.estimatedCostUSD ?? 0) + sign * calculateUSDCost(model, usage),
-  })
+  }
 }
 
 export function getWorkerUsage(agentId: string): WorkerUsage | undefined {
+  return getWorkerRun(agentId)?.aggregate
+}
+
+function getWorkerRun(agentId: string) {
   const context = getAgentContext()
   if (isSubagentContext(context) && context.agentId === agentId) {
     return usageByRun.get(context)

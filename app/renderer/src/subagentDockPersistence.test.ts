@@ -38,6 +38,23 @@ describe('subagent dock durable display evidence', () => {
     expect(reloaded?.engineSession.cleared.some(marker => marker.runKey === 'agent-1:resume')).toBe(false)
   })
 
+  test('legacy labels lose their total token figure while output labels survive persistence', () => {
+    const legacy = { ...terminal('legacy'), usageLabel: '29 tool calls · 1132.9k tokens' }
+    const legacyNoTools = { ...terminal('legacy-no-tools'), usageLabel: '500 tokens' }
+    const current: SubagentDockEntry = { ...terminal('current'), usageLabel: '29 tool calls · 4.4k tokens', usageLabelMetric: 'output' }
+    const storage = memoryStorage({ [SUBAGENT_DOCK_SESSIONS_STORAGE_KEY]: JSON.stringify({
+      version: 1, sessions: { s: { finished: [legacy, legacyNoTools, current], cleared: [] } },
+    }) })
+    const restored = readSubagentDockSessionsFromStorage(storage)!
+    expect(restored.s.finished).toEqual([
+      { ...legacy, usageLabel: '29 tool calls' },
+      { ...legacyNoTools, usageLabel: null },
+      current,
+    ])
+    writeSubagentDockSessionsToStorage(storage, restored)
+    expect(readSubagentDockSessionsFromStorage(storage)).toEqual(restored)
+  })
+
   test('admission strips live fields and rejects invalid terminal identities', () => {
     const valid = terminal('safe')
     const rows: unknown[] = [

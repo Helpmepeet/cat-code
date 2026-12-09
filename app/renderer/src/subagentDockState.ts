@@ -2,7 +2,7 @@ import type { LeaseSnapshot, LiveWorkerItem, TasksSnapshot } from '../../shared/
 import type { NestedTranscriptRow, NestedToolUseRow, TranscriptRow } from './transcriptProjector.js'
 import { deriveAgentToolState } from './agentIdentity.js'
 import { selectWorkerDisplayName, workerState } from './workersState.js'
-import { agentAccountLabel, agentActivityOf, agentIdOf, agentModelOf, agentProgressBadge, agentToolSourceOf, agentUsageOf } from './transcriptAgent.js'
+import { agentAccountLabel, agentActivityOf, agentIdOf, agentModelOf, agentOutputTokenLabel, agentProgressBadge, agentToolSourceOf, agentUsageOf } from './transcriptAgent.js'
 import { leaseAccountShortLabel, leaseHeldLabel, selectLeaseForOwner } from './leaseState.js'
 import { formatModelDisplayName } from './statsState.js'
 import { MAX_PERSISTED_DOCK_FINISHED } from './subagentDockPersistence.js'
@@ -21,6 +21,7 @@ export type SubagentDockEntry = {
   model: string | null
   recordedAccount: string | null
   usageLabel: string | null
+  usageLabelMetric?: 'output'
   verdict: string | null
   resultSummary: string | null
   blockReason: string | null
@@ -291,6 +292,7 @@ export function reconcileSubagentDockState(previous: SubagentDockState, input: S
     const settledUsage = evidenceRow && terminal ? evidenceRow.toolName === 'ResumeAgent'
       ? usageLabel(agentUsageOf(evidenceRow), state)
       : agentProgressBadge(evidenceRow, state) : null
+    const usageLabelMetric = settledUsage !== null ? 'output' : runChanged ? undefined : old?.usageLabelMetric
     const entry: SubagentDockEntry = {
       agentId, runKey,
       toolUseId: evidenceRow?.toolUseId ?? old?.toolUseId ?? null,
@@ -301,6 +303,7 @@ export function reconcileSubagentDockState(previous: SubagentDockState, input: S
       model: row ? agentModelOf(row) ?? old?.model ?? null : old?.model ?? null,
       recordedAccount: evidenceRow ? agentAccountLabel(evidenceRow, null) ?? (runChanged ? null : old?.recordedAccount ?? null) : runChanged ? null : old?.recordedAccount ?? null,
       usageLabel: settledUsage ?? (runChanged ? null : old?.usageLabel ?? null),
+      ...(usageLabelMetric ? { usageLabelMetric } : {}),
       verdict: worker?.verdict ?? (runChanged ? null : old?.verdict ?? null),
       resultSummary: worker?.resultSummary ?? evidenceRow?.agentCompletion?.result ?? (runChanged ? null : old?.resultSummary ?? null),
       blockReason: worker?.blockReason ?? (runChanged ? null : old?.blockReason ?? null),
@@ -392,9 +395,8 @@ export function selectSubagentDock(state: SubagentDockState, input: SubagentDock
 
 function usageLabel(usage: ReturnType<typeof agentUsageOf>, state: SubagentDockStatus): string | null {
   if (usage === null) return null
-  const tokens = usage.totalTokens >= 1000 ? `${(usage.totalTokens / 1000).toFixed(1)}k` : String(usage.totalTokens)
   return join([
     usage.toolUses > 0 ? `${usage.toolUses} tool ${usage.toolUses === 1 ? 'call' : 'calls'}` : null,
-    state === 'completed' && usage.totalTokens > 0 ? `${tokens} tokens` : null,
+    state === 'completed' ? agentOutputTokenLabel(usage.outputTokens) : null,
   ])
 }

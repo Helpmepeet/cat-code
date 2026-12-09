@@ -161,7 +161,14 @@ export type AgentCompletionProjection = {
   summary: string | null
   /** The agent's final message. Null when it finished with no output. */
   result: string | null
-  usage: { totalTokens: number; toolUses: number; durationMs: number } | null
+  usage: (AgentUsageProjection & { durationMs: number }) | null
+}
+
+export type AgentUsageProjection = {
+  totalTokens: number
+  toolUses: number
+  /** Worker's own final model output; not reported by older records. */
+  outputTokens?: number
 }
 
 export type ToolFamily =
@@ -287,18 +294,14 @@ export type ToolResultProjection = {
    */
   agentAccount?: { accountId: string; accountAlias: string | null }
   /**
-   * The finished Agent tool's own totals, from that same structured result
-   * (`totalTokens` / `totalToolUseCount`, `agentToolUtils.ts:734-735`).
+   * The finished Agent tool's own usage, from that same structured result.
    *
    * This is the only usage a foreground worker reports. A resumed run gets its
    * own totals from its later task-notification completion instead. Counting
    * nested rows works live but not after a restore that landed outside the
    * replayed window, and never yields tokens at all.
-   *
-   * All-or-nothing, matching `AgentCompletionProjection['usage']`: a partial
-   * object would render a stat line with holes in it.
    */
-  agentUsage?: { totalTokens: number; toolUses: number }
+  agentUsage?: AgentUsageProjection
   /**
    * Structured TaskOutput retrieval (`TaskOutputTool` `TaskOutputToolOutput`).
    * The display reads these fields and never parses the model-facing XML/text
@@ -782,7 +785,7 @@ export function selectTranscriptRows(
   const resumedToolUseIds = new Set<string>()
   const agentIdentityById = new Map<
     string,
-    { agentName?: string; agentUsage?: { totalTokens: number; toolUses: number } }
+    { agentName?: string; agentUsage?: AgentUsageProjection }
   >()
   for (const row of visible) {
     if (row.kind !== 'tool-use') continue
@@ -909,7 +912,7 @@ type JoinedToolRow = {
   agentCompletion: AgentCompletionProjection | null
   resumedAgentId: string | null
   agentName?: string
-  agentUsage?: { totalTokens: number; toolUses: number }
+  agentUsage?: AgentUsageProjection
   row: ToolUseRow
 }
 const joinedToolRows = new WeakMap<ToolUseRow, { normal?: JoinedToolRow; hidden?: JoinedToolRow }>()
@@ -3327,16 +3330,14 @@ function extractGeneratedImageProjection(
   }
 }
 
-/**
- * A finished Agent tool's own totals. Both numbers or neither, and a
- * non-finite value reads as no usage rather than rendering as `NaN tokens`.
- * `totalTokens` is NOT rejected at zero here: zero is a real persisted value
- * whose meaning ("no usage was reported") belongs to the card that decides
- * whether to print it, not to this narrowing.
- */
-function extractAgentUsage(
-  toolUseResult: unknown,
-): { totalTokens: number; toolUses: number } | null {
+function projectAgentOutputTokens(value: unknown): Pick<AgentUsageProjection, 'outputTokens'> {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? { outputTokens: value }
+    : {}
+}
+
+/** Keep the required totals intact whether or not final output was reported. */
+function extractAgentUsage(toolUseResult: unknown): AgentUsageProjection | null {
   if (!isRecord(toolUseResult)) return null
   const { totalTokens, totalToolUseCount } = toolUseResult
   if (
@@ -3347,7 +3348,7 @@ function extractAgentUsage(
   ) {
     return null
   }
-  return { totalTokens, toolUses: totalToolUseCount }
+  return { totalTokens, toolUses: totalToolUseCount, ...projectAgentOutputTokens(toolUseResult.outputTokens) }
 }
 
 /**
@@ -4348,15 +4349,8 @@ function projectMessageOrigin(value: unknown): InjectedOrigin | null {
   }
 }
 
-/**
- * The three numbers off the wire, all-or-nothing: a partial `usage` object
- * would render as a stat line with holes in it, so anything that is not three
- * finite numbers reads as "no usage" instead. Runtime-narrowed, no casts — the
- * claim comes from the far side of a socket.
- */
-function projectAgentCompletionUsage(
-  value: unknown,
-): { totalTokens: number; toolUses: number; durationMs: number } | null {
+/** The required stats travel together; final output is independently optional. */
+function projectAgentCompletionUsage(value: unknown): AgentCompletionProjection['usage'] {
   if (!isRecord(value)) return null
   const { totalTokens, toolUses, durationMs } = value
   if (
@@ -4369,7 +4363,7 @@ function projectAgentCompletionUsage(
   ) {
     return null
   }
-  return { totalTokens, toolUses, durationMs }
+  return { totalTokens, toolUses, durationMs, ...projectAgentOutputTokens(value.outputTokens) }
 }
 
 function rowId(source: Omit<RowSource, 'id'>, blockId: string): string {

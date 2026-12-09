@@ -1136,6 +1136,7 @@ async function* queryLoop(
               skipCacheWrite,
               outputFormat,
               agentId: toolUseContext.agentId,
+              workerConversation: toolUseContext.agentId !== undefined,
               addNotification: toolUseContext.addNotification,
               onCodexAccountSwitch: toolUseContext.onChangeAPIKey,
               ...(params.taskBudget && {

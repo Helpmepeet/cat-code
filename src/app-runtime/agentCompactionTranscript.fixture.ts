@@ -23,7 +23,7 @@ for (const [index, evidence] of readFiles.entries()) {
 
 type ToolCall = { name: string; input: Record<string, unknown> }
 
-function messageResponse(id: string, output: ToolCall | string, inputTokens = 100): Response {
+function messageResponse(id: string, output: ToolCall | string, inputTokens = 100, omitFinalUsage = false): Response {
   const tool = typeof output === 'string' ? undefined : output
   const events = [
     {
@@ -51,7 +51,7 @@ function messageResponse(id: string, output: ToolCall | string, inputTokens = 10
     },
     {
       type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null },
-      usage: { output_tokens: 15 },
+      ...(omitFinalUsage ? {} : { usage: { output_tokens: 15 } }),
     },
     { type: 'message_stop' },
   ]
@@ -120,7 +120,7 @@ globalThis.fetch = (async (input, init) => {
     return messageResponse(id, {
       name: 'Read',
       input: { file_path: join(process.cwd(), `evidence-${round}.txt`) },
-    }, sessionMemory ? 150_000 : undefined)
+    }, sessionMemory ? 150_000 : undefined, strategy === 'missing-output' && round === 0)
   }
   if (round === readRounds) {
     return Response.json({
@@ -180,11 +180,13 @@ try {
   await controller.submit('Inspect the isolated evidence files.')
   parentTurn.resolve()
   let liveNotification: string | undefined
+  let liveNotificationOutput: number | undefined
   if (background) {
     for (let attempt = 0; attempt < 200; attempt++) {
       const entry = getCommandQueue().find(command => command.mode === 'task-notification')
       if (typeof entry?.value === 'string') {
         liveNotification = entry.value
+        liveNotificationOutput = entry.origin?.kind === 'task-notification' ? entry.origin.usage?.outputTokens : undefined
         break
       }
       await Bun.sleep(25)
@@ -195,6 +197,7 @@ try {
   const parentTranscript = join(archiveDir, `${sessionId}.jsonl`)
   let transcript = parentTranscript
   let savedNotification: string | undefined
+  let savedWorkerOutput: number | undefined
   if (scope !== 'main') {
     const subagents = join(archiveDir, sessionId, 'subagents')
     // The dispatched Agent has metadata. The summarization fork also has a
@@ -202,11 +205,14 @@ try {
     const metadata = (await readdir(subagents)).filter(file => file.endsWith('.meta.json'))
     if (metadata.length !== 1) throw new Error(`Expected one worker, found ${metadata.length}`)
     transcript = join(subagents, metadata[0]!.replace(/\.meta\.json$/, '.jsonl'))
+    const parentEntries = (await readFile(parentTranscript, 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line))
     if (background) {
-      savedNotification = (await readFile(parentTranscript, 'utf8')).trim().split('\n')
-        .map(line => JSON.parse(line))
+      savedNotification = parentEntries
         .find(entry => entry.type === 'subagent-terminal' && entry.status === 'completed')
         ?.notification
+    } else {
+      savedWorkerOutput = parentEntries.find(entry => entry.toolUseResult?.agentId)?.toolUseResult.outputTokens
     }
   }
   const archive = await readFile(transcript, 'utf8')
@@ -216,6 +222,8 @@ try {
     preservedRead,
     includedParentMemory,
     receiptUsage,
+    savedWorkerOutput,
+    liveNotificationOutput,
     liveUsage: liveNotification && parseTaskNotificationDetails(liveNotification)?.usage,
     savedUsage: savedNotification && parseTaskNotificationDetails(savedNotification)?.usage,
     olderReadInArchive: archive.includes(readFiles[0]!),

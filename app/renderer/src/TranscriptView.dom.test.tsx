@@ -54,7 +54,7 @@ test('agent finishes fold their result independently in both transcript modes an
     summary: 'Agent @Ada Lovelace completed',
     toolUseId: 'agent-launch',
     result: 'First line.\nSecond line.',
-    usage: { totalTokens: 38400, toolUses: 9, durationMs: 72000 },
+    usage: { totalTokens: 1_132_902, outputTokens: 4399, toolUses: 29, durationMs: 225000 },
   }
   for (const mode of ['focused', 'full'] as const) {
     const store = createToolCardExpansionStore()
@@ -69,7 +69,7 @@ test('agent finishes fold their result independently in both transcript modes an
     const head = tree.container.querySelector<HTMLButtonElement>('.task-notification-head')
     expect(head).not.toBeNull()
     expect(head?.getAttribute('aria-expanded')).toBe('false')
-    expect(head?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Ada Lovelace completed 38.4k tokens · 9 tools · 1m 12s')
+    expect(head?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Ada Lovelace completed 4.4k tokens · 29 tools · 3m 45s')
     expect(head?.textContent).not.toContain('Agent ')
     expect(head?.querySelector('svg[width="13"]')).not.toBeNull()
     expect(tree.container.textContent).not.toContain(notification.result)
@@ -88,6 +88,21 @@ test('agent finishes fold their result independently in both transcript modes an
     expect(store.get('agent-launch')).toBeUndefined()
     await remount.unmount()
   }
+})
+
+test('a legacy completion notice keeps its tool count and duration without a token figure', async () => {
+  const tree = await harness.mount(<TranscriptRowsView rows={[{
+    ...row,
+    id: 'legacy-finish',
+    kind: 'task-notification',
+    status: 'completed',
+    summary: 'Agent @Ada completed',
+    toolUseId: null,
+    result: null,
+    usage: { totalTokens: 1_132_902, toolUses: 29, durationMs: 225000 },
+  }]} />)
+  const head = tree.container.querySelector('.task-notification-head')
+  expect(head?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Ada completed 29 tools · 3m 45s')
 })
 
 test('failed and stopped finishes without results have empty gutters and no disclosure', async () => {

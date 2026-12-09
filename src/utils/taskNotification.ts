@@ -9,6 +9,7 @@ export type TaskNotificationStatus =
 
 export type TaskNotificationUsage = {
   totalTokens: number
+  outputTokens?: number
   toolUses: number
   durationMs: number
 }
@@ -36,6 +37,9 @@ export function formatTaskNotificationText(
   if (details.outputFile) lines.push(`Output file: ${details.outputFile}`)
   if (details.toolUseId) lines.push(`Tool use ID: ${details.toolUseId}`)
   if (details.status) lines.push(`Status: ${details.status}`)
+  if (details.usage?.outputTokens !== undefined) {
+    lines.push(`Output tokens: ${details.usage.outputTokens}`)
+  }
   lines.push(`Summary: ${details.summary}`)
 
   if (details.result) {
@@ -154,10 +158,14 @@ export function parseTaskNotificationDetails(
   const totalTokens = parseOptionalNumber(extractBulletValue(text, 'Total tokens'))
   const toolUses = parseOptionalNumber(extractBulletValue(text, 'Tool uses'))
   const durationMs = parseOptionalNumber(extractBulletValue(text, 'Duration ms'))
+  // This field lives before Summary, outside the worker-controlled result.
+  const header = trimmed.split(/\nSummary:/, 1)[0]!
+  const outputTokens = parseOptionalNumber(extractLineValue(header, 'Output tokens'))
   const usage =
     totalTokens !== undefined || toolUses !== undefined || durationMs !== undefined
       ? {
           totalTokens: totalTokens ?? 0,
+          ...(outputTokens !== undefined && outputTokens >= 0 && Number.isSafeInteger(outputTokens) && { outputTokens }),
           toolUses: toolUses ?? 0,
           durationMs: durationMs ?? 0,
         }

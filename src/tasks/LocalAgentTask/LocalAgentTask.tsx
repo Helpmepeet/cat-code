@@ -5,7 +5,7 @@ import { getCodexLeaseForOwner, releaseCodexLease, snapshotLeaseAccount, type Co
 import { markPoolAccountLastError } from '../../services/api/codexAccountPool.js';
 import { clearWebSocketSession } from '../../services/api/codex-websocket-transport.js';
 import { FORK_WORKER_RESULT_TAG, OUTPUT_FILE_TAG, STATUS_TAG, SUMMARY_TAG, TASK_ID_TAG, TASK_NOTIFICATION_TAG, TOOL_USE_ID_TAG, WORKTREE_BRANCH_TAG, WORKTREE_PATH_TAG, WORKTREE_TAG } from '../../constants/xml.js';
-import { formatTaskNotificationText, toTaskNotificationOrigin } from '../../utils/taskNotification.js';
+import { formatTaskNotificationText, toTaskNotificationOrigin, type TaskNotificationUsage } from '../../utils/taskNotification.js';
 import { abortSpeculation } from '../../services/PromptSuggestion/speculation.js';
 import type { AppState } from '../../state/AppState.js';
 import type { SetAppState, Task, TaskStateBase } from '../../Task.js';
@@ -906,6 +906,7 @@ export function buildAgentNotificationDetails(
     usage: usage
       ? {
           totalTokens: usage.totalTokens,
+          ...(usage.outputTokens !== undefined && { outputTokens: usage.outputTokens }),
           toolUses: usage.toolUses,
           durationMs: usage.durationMs,
         }
@@ -943,11 +944,7 @@ export function enqueueAgentNotification({
   error?: string;
   setAppState: SetAppState;
   finalMessage?: string;
-  usage?: {
-    totalTokens: number;
-    toolUses: number;
-    durationMs: number;
-  };
+  usage?: TaskNotificationUsage;
   toolUseId?: string;
   worktreePath?: string;
   worktreeBranch?: string;

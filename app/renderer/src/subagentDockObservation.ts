@@ -22,7 +22,7 @@ const signaturesByStorage = new WeakMap<ViewPreferenceStorage, Map<string, {
 }>>()
 const durableFields: readonly (keyof SubagentDockEntry)[] = [
   'agentId', 'runKey', 'toolUseId', 'name', 'task', 'type', 'state', 'model',
-  'recordedAccount', 'usageLabel', 'verdict', 'resultSummary', 'launchOrder', 'terminalAt', 'resumedAt',
+  'recordedAccount', 'usageLabel', 'usageLabelMetric', 'verdict', 'resultSummary', 'launchOrder', 'terminalAt', 'resumedAt',
 ]
 function sameTerminalDisplay(left: readonly SubagentDockEntry[], right: readonly SubagentDockEntry[]): boolean {
   return left.length === right.length && left.every((entry, index) =>

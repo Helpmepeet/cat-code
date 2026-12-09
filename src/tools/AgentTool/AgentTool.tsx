@@ -1802,6 +1802,7 @@ export const AgentTool = buildTool({
                       finalMessage,
                       usage: {
                         totalTokens: agentResult.totalTokens,
+                        outputTokens: agentResult.outputTokens,
                         toolUses: agentResult.totalToolUseCount,
                         durationMs: agentResult.totalDurationMs
                       },

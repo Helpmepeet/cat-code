@@ -243,7 +243,7 @@ import { returnValue } from 'src/utils/generators.js'
 import { headlessProfilerCheckpoint } from 'src/utils/headlessProfiler.js'
 import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js'
 import { calculateUSDCost } from 'src/utils/modelCost.js'
-import { recordWorkerUsage } from 'src/utils/workerUsage.js'
+import { recordWorkerOutput, recordWorkerUsage } from 'src/utils/workerUsage.js'
 import { endQueryProfile, queryCheckpoint, queryTimingBoundary } from 'src/utils/queryProfiler.js'
 import {
   modelSupportsAdaptiveThinking,
@@ -889,6 +889,8 @@ export type Options = {
   hasPendingMcpServers?: boolean
   queryTracking?: QueryChainTracking
   agentId?: AgentId // Only set for subagents
+  // The conversation loop sets this, unlike compaction and tool-internal requests.
+  workerConversation?: boolean
   codexConversationIdOverride?: string
   outputFormat?: BetaJSONOutputFormat
   fastMode?: boolean
@@ -2282,6 +2284,7 @@ async function* queryModel(
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = []
   let usage: NonNullableUsage = EMPTY_USAGE
   let reportedWorkerUsage: NonNullableUsage | undefined
+  let finalWorkerOutputTokens: number | undefined
   let costUSD = 0
   let stopReason: BetaStopReason | null = null
   let didFallBackToNonStreaming = false
@@ -2405,6 +2408,7 @@ async function* queryModel(
       contentBlocks.length = 0
       usage = EMPTY_USAGE
       reportedWorkerUsage = undefined
+      finalWorkerOutputTokens = undefined
       stopReason = null
       isAdvisorInProgress = false
       research = undefined
@@ -2880,6 +2884,9 @@ async function* queryModel(
           }
           case 'message_delta': {
             usage = updateUsage(usage, part.usage)
+            if (options.workerConversation && part.delta.stop_reason != null) {
+              finalWorkerOutputTokens = part.usage?.output_tokens ?? undefined
+            }
             // Usage events replace the totals for this attempt. Recording
             // each snapshot also preserves the usage reported before an abort.
             recordWorkerUsage(usage, resolvedModel, reportedWorkerUsage)
@@ -3074,6 +3081,10 @@ async function* queryModel(
             'unknown') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         })
         throw new Error('Stream ended without receiving any events')
+      }
+
+      if (options.workerConversation && options.agentId) {
+        recordWorkerOutput(options.agentId, finalWorkerOutputTokens)
       }
 
       // Log summary if any stalls occurred during streaming
@@ -3627,6 +3638,9 @@ async function* queryModel(
       usage = updateUsage(EMPTY_USAGE, fallbackUsage)
       stopReason = fallbackMessage.message.stop_reason
       recordWorkerUsage(fallbackMessage.message.usage, resolvedModel)
+      if (options.workerConversation && options.agentId) {
+        recordWorkerOutput(options.agentId, stopReason ? fallbackMessage.message.usage?.output_tokens : undefined)
+      }
       const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage)
       costUSD += addToTotalSessionCost(
         fallbackCost,

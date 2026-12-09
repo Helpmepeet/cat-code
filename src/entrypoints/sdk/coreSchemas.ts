@@ -1379,6 +1379,7 @@ export const SDKMessageOriginSchema = lazySchema(() =>
       usage: z
         .object({
           totalTokens: z.number(),
+          outputTokens: z.number().int().nonnegative().optional(),
           toolUses: z.number(),
           durationMs: z.number(),
         })

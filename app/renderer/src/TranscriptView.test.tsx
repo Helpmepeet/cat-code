@@ -1143,7 +1143,7 @@ test('a resumed agent is an independent agent card named by the follow-up prompt
         status: 'completed',
         summary: 'Agent @Ramanujan completed',
         result: 'The card is 84 pixels high.',
-        usage: { totalTokens: 9500, toolUses: 5, durationMs: 52000 },
+        usage: { totalTokens: 9500, outputTokens: 725, toolUses: 5, durationMs: 52000 },
       },
     }),
   )
@@ -1152,7 +1152,8 @@ test('a resumed agent is an independent agent card named by the follow-up prompt
   expect(html).toContain('measure the card height')
   expect(html).toContain('resumed')
   expect(html).toContain('The card is 84 pixels high.')
-  expect(html).toContain('9.5k tokens')
+  expect(html).toContain('725 tokens · 5 tools · 52s')
+  expect(html).not.toContain('9.5k tokens')
   expect(html).not.toContain('resume @Ramanujan')
   expect(html).not.toContain(RESUME_ACK)
   expect(html).not.toContain('"success"')
@@ -1737,13 +1738,13 @@ test('a failed card keeps its word and its tool calls, and drops the token figur
       isError: true,
       content: 'failed',
       diff: null,
-      agentUsage: { totalTokens: 9100, toolUses: 6 },
+      agentUsage: { totalTokens: 9100, outputTokens: 600, toolUses: 6 },
     }),
   )
 
   expect(html).toContain('Failed') // one of the two states that keeps its word
   expect(html).toContain('6 tool calls')
-  expect(html).not.toContain('9.1k tokens')
+  expect(html).not.toContain('tokens')
 })
 
 test('a stopped card keeps its word', () => {
@@ -1768,7 +1769,7 @@ const ADA_COMPLETION: AgentCompletionProjection = {
   status: 'completed',
   summary: 'Agent @Ada completed',
   result: 'Sidebar lives in app/renderer/src/Sidebar.tsx',
-  usage: { totalTokens: 12400, toolUses: 3, durationMs: 48000 },
+  usage: { totalTokens: 12400, outputTokens: 824, toolUses: 3, durationMs: 48000 },
 }
 
 test('a background agent card shows completed usage without duplicating completion output', () => {
@@ -1788,10 +1789,10 @@ test('a background agent card shows completed usage without duplicating completi
 
   expect(html).not.toContain('launched')
   expect(html).toContain('3 tool calls')
-  expect(html).toContain('12.4k tokens')
+  expect(html).toContain('824 tokens')
   expect(html).not.toContain('Result')
   expect(html).not.toContain('Sidebar lives in app/renderer/src/Sidebar.tsx')
-  expect(html).not.toContain('~12.4k tokens')
+  expect(html).not.toContain('12.4k tokens')
   expect(html).not.toContain('Agent @Ada completed')
   expect(html).not.toContain('>In background<')
   expect(html).not.toContain('>Completed<')
@@ -1906,7 +1907,7 @@ test('a background worker terminal outcome replaces its live activity', () => {
     expect(html).toContain(word)
     expect(html).not.toContain('launched')
     expect(html).not.toContain('Run focused search tests')
-    expect(html).not.toContain('12.4k tokens')
+    expect(html).not.toContain('tokens')
   }
 })
 
@@ -2093,7 +2094,7 @@ test('a resumed agent includes settled usage in its result body without an estim
         status: 'completed',
         summary: null,
         result: 'done',
-        usage: { totalTokens: 12000, toolUses: 0, durationMs: 1000 },
+        usage: { totalTokens: 12000, outputTokens: 726, toolUses: 0, durationMs: 1000 },
       }, {
         isError: false,
         content: 'resumed',
@@ -2103,47 +2104,62 @@ test('a resumed agent includes settled usage in its result body without an estim
       toolName: 'ResumeAgent',
     },
   )
-  expect(html.match(/12\.0k tokens · 0 tools · 1s/g)).toHaveLength(1)
-  expect(html).not.toContain('~12.0k tokens')
+  expect(html.match(/726 tokens · 0 tools · 1s/g)).toHaveLength(1)
+  expect(html).not.toContain('12.0k tokens')
   expect(html).toContain('0 tools')
 })
 
-test('a resumed agent omits a missing token count from its result body', () => {
+test('a legacy resumed completion keeps tools and duration without showing a token figure', () => {
   const html = render(
     {
       ...agentRow('owner', { agentId: 'agent-1', prompt: 'investigate' }, 'success', [], {
         status: 'completed',
         summary: null,
         result: 'done',
-        usage: { totalTokens: 0, toolUses: 55, durationMs: 1000 },
+        usage: { totalTokens: 1_132_902, toolUses: 55, durationMs: 1000 },
       }, {
         isError: false,
         content: 'resumed',
         diff: null,
         agentName: 'Ada',
+        agentUsage: { totalTokens: 12000, outputTokens: 726, toolUses: 7 },
       }),
       toolName: 'ResumeAgent',
     },
   )
-  expect(html).toContain('55 tools')
-  expect(html).not.toContain('0 tokens')
+  expect(html).toContain('55 tools · 1s')
+  expect(html).not.toContain('tokens')
 })
 
-test('a finished FOREGROUND agent reports the totals off its own result', () => {
+test('a resumed card never shows the original output count when completion usage is absent', () => {
+  const html = render({
+    ...agentRow('resume', { agentId: 'agent-1' }, 'success', [], {
+      status: 'completed', summary: null, result: 'done', usage: null,
+    }, {
+      isError: false, content: 'resumed', diff: null,
+      agentUsage: { totalTokens: 12000, outputTokens: 726, toolUses: 7 },
+    }),
+    toolName: 'ResumeAgent',
+  })
+  expect(html).not.toContain('tokens')
+})
+
+test('a finished foreground agent reports only its own final output, and legacy results keep tool calls', () => {
   // A foreground worker never produces a task-notification, so `agentCompletion`
   // is null and its own structured result is the only place its totals exist.
   // Counting nested rows cannot supply tokens at all, and supplies no calls
   // once a restore lands the branch outside the replayed window.
-  const html = render(
+  const rowWithUsage = (agentUsage: NonNullable<ToolResultProjection['agentUsage']>) =>
     agentRow('owner', { subagent_type: 'Explore', description: 'investigate' }, 'success', [], null, {
-      isError: false,
-      content: 'done',
-      diff: null,
-      agentUsage: { totalTokens: 12000, toolUses: 7 },
-    }),
-  )
-  expect(html).toContain('7 tool calls')
-  expect(html).toContain('12.0k tokens')
+      isError: false, content: 'done', diff: null, agentUsage,
+    })
+  const usage = { totalTokens: 1_132_902, toolUses: 29 }
+  const current = render(rowWithUsage({ ...usage, outputTokens: 4399 }))
+  expect(current).toContain('29 tool calls · 4.4k tokens')
+  expect(current).not.toContain('1132.9k tokens')
+  const legacy = render(rowWithUsage(usage))
+  expect(legacy).toContain('29 tool calls')
+  expect(legacy).not.toContain('tokens')
 })
 
 test('the activity line never prints a tool name twice', () => {

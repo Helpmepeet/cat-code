@@ -299,6 +299,17 @@ function syncToolResultStatus(contents: string): string {
   })
 }
 
+function syncTaskNotificationOutputTokens(contents: string): string {
+  const field = '; outputTokens?: number'
+  const hasOutputTokens = /totalTokens: z\.number\(\),\s*outputTokens: z\.number\(\)\.int\(\)\.nonnegative\(\)\.optional\(\)/.test(schemas)
+  return replaceTypeDeclaration(contents, 'SDKMessageOrigin', declaration =>
+    declaration.replace(
+      /(usage\?: \{ totalTokens: number)(?:; outputTokens\?: number)?(?=; toolUses: number; durationMs: number \})/,
+      '$1' + (hasOutputTokens ? field : ''),
+    ),
+  )
+}
+
 function syncDiscardedStreamId(contents: string): string {
   const field = '  discarded_stream_message_id?: string\n'
   const fieldSchema = /discarded_stream_message_id:\s*z\.string\(\)\.min\(1\)\.optional\(\)/
@@ -340,7 +351,7 @@ for (const path of effortSnapshotPaths) {
 for (const path of effortSnapshotPaths) {
   const contents = readFileSync(path, 'utf-8')
   const nextContents = syncDiscardedStreamId(
-    syncToolResultStatus(syncPeerOrigin(syncInterruptionOrigin(contents))),
+    syncTaskNotificationOutputTokens(syncToolResultStatus(syncPeerOrigin(syncInterruptionOrigin(contents)))),
   )
   if (nextContents !== contents) {
     writeFileSync(path, nextContents, 'utf-8')

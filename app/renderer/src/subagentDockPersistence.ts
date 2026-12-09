@@ -45,6 +45,12 @@ function finishedEntry(value: unknown): SubagentDockEntry | null {
       !['completed', 'failed', 'stopped'].includes(String(row.state)) ||
       !time(row.terminalAt) || !time(row.launchOrder) || !time(row.lastSeenAt) ||
       typeof row.task !== 'string' || row.task.length > MAX_DISPLAY_CHARS) return null
+  let usageLabel = text(row.usageLabel)
+  const outputMetric = row.usageLabelMetric === 'output'
+  // Older cached labels counted all tokens, so retain only their other stats.
+  if (!outputMetric && usageLabel !== null) {
+    usageLabel = usageLabel.split(' · ').filter(part => !part.endsWith(' tokens')).join(' · ') || null
+  }
   return {
     agentId: row.agentId,
     runKey: row.runKey,
@@ -52,7 +58,9 @@ function finishedEntry(value: unknown): SubagentDockEntry | null {
     name: text(row.name), task: row.task, type: text(row.type),
     state: row.state as 'completed' | 'failed' | 'stopped',
     model: text(row.model), recordedAccount: text(row.recordedAccount),
-    usageLabel: text(row.usageLabel), verdict: text(row.verdict),
+    usageLabel,
+    ...(outputMetric ? { usageLabelMetric: 'output' } : {}),
+    verdict: text(row.verdict),
     resultSummary: text(row.resultSummary), blockReason: null,
     launchOrder: row.launchOrder, terminalAt: row.terminalAt,
     resumedAt: time(row.resumedAt) ? row.resumedAt : null,

@@ -1,4 +1,4 @@
-import type { NestedToolUseRow as ToolUseNestedRow } from './transcriptProjector.js'
+import type { AgentUsageProjection, NestedToolUseRow as ToolUseNestedRow } from './transcriptProjector.js'
 import type { AgentStateKey, AgentToolSource } from './agentIdentity.js'
 import type { LeaseSnapshot } from '../../shared/protocol.js'
 import { selectBashCardText } from './bashCommandLabel.js'
@@ -6,8 +6,10 @@ import { peerActivityText } from './peerSurfaces.js'
 import { deriveTarget } from './transcriptToolTarget.js'
 import { leaseAccountShortLabel, selectLeaseForLabel, selectLeaseForOwner } from './leaseState.js'
 
-function compactCount(value: number): string {
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : `${value}`
+export function agentOutputTokenLabel(outputTokens: number | undefined): string | null {
+  if (outputTokens === undefined || outputTokens <= 0) return null
+  const count = outputTokens >= 1000 ? `${(outputTokens / 1000).toFixed(1)}k` : `${outputTokens}`
+  return `${count} tokens`
 }
 
 /**
@@ -126,8 +128,8 @@ function agentToolCallCount(row: ToolUseNestedRow): number {
 
 /**
  * The card's ONE right-hand slot, which holds exactly one thing: while a worker
- * is live it says what the worker is doing, and once it settles it says what the
- * worker cost. Never both, never a state word, and it may be absent.
+ * is live it says what the worker is doing, and once it settles it summarizes
+ * its tool calls and output. Never both, never a state word, and it may be absent.
  *
  * Counting nested rows is the last resort when restored result usage is absent.
  */
@@ -148,24 +150,13 @@ export function agentProgressBadge(
   if (toolCalls > 0) {
     parts.push(`${toolCalls} tool ${toolCalls === 1 ? 'call' : 'calls'}`)
   }
-  // Built independently of the call count: an agent that answered from context
-  // has real token usage and zero tool calls, and gating both on the count
-  // threw the engine's own totals away.
-  //
-  // `> 0`, not merely present: a missing count is persisted as a literal zero
-  // engine-side (`totalTokensOverride ?? 0`,
-  // `src/tools/AgentTool/agentToolUtils.ts:694`, whose sibling branch logs
-  // `finalize_missing_usage`), and that zero survives the projector's
-  // all-or-nothing narrowing as a valid number. Printing it renders "we never
-  // got usage" as the claim "0 tokens", beside a worker that made 55 tool calls.
-  //
-  // A worker that did not FINISH drops the figure whatever its value: its
-  // totals are a partial tally, and printing them beside a row that has just
-  // said Failed or Stopped invites the reader to compare a broken run's cost
-  // against a whole one's.
-  const settledWhole = state !== 'failed' && state !== 'stopped'
-  if (settledWhole && settledUsage && settledUsage.totalTokens > 0) {
-    parts.push(`${compactCount(settledUsage.totalTokens)} tokens`)
+  if (state !== 'failed' && state !== 'stopped') {
+    // A resumed run can inherit its launch result, but never its output count.
+    const outputTokens = row.toolName === 'ResumeAgent'
+      ? row.agentCompletion?.usage?.outputTokens
+      : settledUsage?.outputTokens
+    const tokens = agentOutputTokenLabel(outputTokens)
+    if (tokens !== null) parts.push(tokens)
   }
   return parts.length === 0 ? null : parts.join(' · ')
 }
@@ -256,6 +247,6 @@ export function agentIdOf(row: ToolUseNestedRow): string | null {
 }
 
 /** A resumed run owns its completion totals, never the original launch's totals. */
-export function agentUsageOf(row: ToolUseNestedRow): { totalTokens: number; toolUses: number } | null {
+export function agentUsageOf(row: ToolUseNestedRow): AgentUsageProjection | null {
   return row.toolName === 'ResumeAgent' ? row.agentCompletion?.usage ?? null : row.result?.agentUsage ?? null
 }

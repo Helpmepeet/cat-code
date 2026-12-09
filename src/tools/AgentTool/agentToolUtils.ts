@@ -69,7 +69,7 @@ import { formatTaskNotificationText } from '../../utils/taskNotification.js'
 import { appendSubagentTerminal } from '../../utils/sessionStorage.js'
 import { unregisterActiveSubagent } from '../../utils/cleanupRegistry.js'
 import { workerAnswerPrefixes, workerAnswerText } from '../../utils/workerAnswer.js'
-import { getWorkerUsage, startWorkerUsage } from '../../utils/workerUsage.js'
+import { getWorkerOutput, getWorkerUsage, startWorkerUsage } from '../../utils/workerUsage.js'
 import {
   getForkWorkerResultJsonSchema,
   parseForkWorkerResult,
@@ -422,6 +422,7 @@ export const agentToolResultSchema = lazySchema(() =>
     totalToolUseCount: z.number(),
     totalDurationMs: z.number(),
     totalTokens: z.number(),
+    outputTokens: z.number().int().nonnegative().optional(),
     estimatedCostUSD: z.number().optional(),
     usage: z
       .object({
@@ -738,6 +739,7 @@ export function finalizeAgentTool(
 
   const runUsage = getWorkerUsage(agentId)
   const totalTokens = runUsage?.totalTokens ?? 0
+  const outputTokens = getWorkerOutput(agentId)
   const totalToolUseCount = countToolUses(agentMessages)
   const executedModel = agentMessages.findLast(message =>
     message.type === 'assistant' && message.message.model && message.message.model !== SYNTHETIC_MODEL,
@@ -784,6 +786,7 @@ export function finalizeAgentTool(
     ...(terminalError !== undefined ? { error: terminalError } : {}),
     totalDurationMs: Date.now() - startTime,
     totalTokens,
+    ...(outputTokens !== undefined && { outputTokens }),
     totalToolUseCount,
     ...(runUsage && {
       usage: runUsage.usage,
@@ -956,7 +959,12 @@ export async function prepareBackgroundAgentHandoff({
       ? formatTaskNotificationText(buildAgentNotificationDetails(task, {
           taskId, description, status: 'completed', finalMessage: message,
           toolUseId: toolUseContext.toolUseId,
-          usage: { totalTokens: agentResult.totalTokens, toolUses: agentResult.totalToolUseCount, durationMs: agentResult.totalDurationMs },
+          usage: {
+            totalTokens: agentResult.totalTokens,
+            outputTokens: agentResult.outputTokens,
+            toolUses: agentResult.totalToolUseCount,
+            durationMs: agentResult.totalDurationMs,
+          },
         }))
       : undefined
     appendSubagentTerminal(parentTranscriptPath, { ...terminal, notification })
@@ -1267,6 +1275,7 @@ export async function runAsyncAgentLifecycle({
       finalMessage,
       usage: {
         totalTokens: agentResult.totalTokens,
+        outputTokens: agentResult.outputTokens,
         toolUses: agentResult.totalToolUseCount,
         durationMs: agentResult.totalDurationMs,
       },
