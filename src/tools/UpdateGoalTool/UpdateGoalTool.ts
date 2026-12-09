@@ -84,7 +84,7 @@ export const UpdateGoalTool = buildTool({
       'Set status to `blocked` only when the same blocker has stopped progress on at least three consecutive goal turns and it needs the user or an external change to clear.',
       'Do not mark a goal complete merely because its budget is nearly exhausted or because you are stopping work.',
       'You cannot use this tool to pause, resume, or budget-limit a goal; those status changes are controlled by the user or system.',
-      'When marking a budgeted goal achieved with status `complete`, report the final token usage from the tool result to the user.',
+      'Final usage is settled after this turn ends.',
     ].join('\n')
   },
   async prompt() {
@@ -106,7 +106,7 @@ export const UpdateGoalTool = buildTool({
       '',
       'The only valid statuses are "complete" and "blocked".',
       'You cannot use this tool to pause, resume, clear, or budget-limit a goal; those status changes are controlled by the user or runtime.',
-      'When marking a budgeted goal complete, report the final token usage and elapsed time from the tool result to the user.',
+      'After completion, summarize the outcome. The budget counters settle when this turn ends and are available through get_goal.',
     ].join('\n')
   },
   async validateInput(input, context) {
@@ -299,7 +299,7 @@ export const UpdateGoalTool = buildTool({
 
     return {
       data: buildThreadGoalToolResponse(result.goal, {
-        includeCompletionBudgetReport: isCompletion,
+        completionUsagePending: isCompletion,
       }),
     }
   },

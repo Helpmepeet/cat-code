@@ -1,6 +1,8 @@
 import { z } from 'zod/v4'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
+import { getSessionId } from '../../bootstrap/state.js'
+import { readSessionState } from '../../utils/workerState.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import {
   buildThreadGoalToolResponse,
@@ -60,8 +62,26 @@ export const GetGoalTool = buildTool({
   },
 
   async call(_input, context) {
+    const goal = context.getAppState().threadGoal
+    const turn = context.goalTurn
+    if (!goal || !turn || goal.goalId !== turn.goalId) {
+      return { data: buildThreadGoalToolResponse(goal, { includeCompletionBudgetReport: true }) }
+    }
+
+    const usage = turn.readUsage()
+    const session = await readSessionState(getSessionId())
+    const childAgentIds = [...new Set([
+      ...(goal.childAgentIds ?? []),
+      ...Object.keys(session?.knownWorkers ?? {}),
+    ])]
     return {
-      data: buildThreadGoalToolResponse(context.getAppState().threadGoal),
+      data: buildThreadGoalToolResponse({
+        ...goal,
+        tokensUsed: goal.tokensUsed + usage.tokens,
+        timeUsedSeconds: goal.timeUsedSeconds + usage.seconds,
+        continuationTurns: goal.continuationTurns + Number(turn.automatic),
+        childAgentIds,
+      }, { completionUsagePending: goal.status === 'complete' }),
     }
   },
 } satisfies ToolDef<InputSchema, Output>)

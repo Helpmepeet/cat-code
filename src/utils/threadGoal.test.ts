@@ -234,6 +234,9 @@ describe('thread goal formatting and parsing', () => {
         continuationTurns: 0,
         maxContinuationTurns: DEFAULT_MAX_GOAL_CONTINUATION_TURNS,
         timeUsedSeconds: 45,
+        maxWallClockSeconds: 14_400,
+        childAgentsUsed: 0,
+        maxChildAgents: 16,
         createdAt: 100,
         updatedAt: 100,
       },
@@ -255,6 +258,9 @@ describe('thread goal formatting and parsing', () => {
         continuationTurns: 0,
         maxContinuationTurns: DEFAULT_MAX_GOAL_CONTINUATION_TURNS,
         timeUsedSeconds: 45,
+        maxWallClockSeconds: 14_400,
+        childAgentsUsed: 0,
+        maxChildAgents: 16,
         createdAt: 100,
         updatedAt: 200,
       },
@@ -287,6 +293,9 @@ describe('thread goal formatting and parsing', () => {
         continuationTurns: 0,
         maxContinuationTurns: DEFAULT_MAX_GOAL_CONTINUATION_TURNS,
         timeUsedSeconds: 0,
+        maxWallClockSeconds: 14_400,
+        childAgentsUsed: 0,
+        maxChildAgents: 16,
         createdAt: 100,
         updatedAt: 200,
       },
@@ -701,7 +710,7 @@ describe('thread goal formatting and parsing', () => {
     expect(goal.statusReason).not.toBe('subagent_budget_exhausted')
   })
 
-  test('does not account usage after a goal is complete', () => {
+  test('charges the admitted final turn without changing completed status', () => {
     const goal = {
       ...updateThreadGoalStatus(
         createThreadGoal('session-1', 'finish phase 1B', undefined, 100),
@@ -719,7 +728,10 @@ describe('thread goal formatting and parsing', () => {
         { ...IDLE_TURN, usage: billing(12_500_383), timeDeltaSeconds: 449 },
         300,
       ).goal,
-    ).toEqual(goal)
+    ).toMatchObject({
+      status: 'complete', statusReason: 'agent_reported_complete',
+      tokensUsed: 12_537_054, timeUsedSeconds: 475,
+    })
   })
 
   test('calculates only positive context-token deltas', () => {
@@ -855,7 +867,7 @@ describe('thread goal formatting and parsing', () => {
 
     expect(prompt).toContain('<untrusted_objective>')
     expect(prompt).toContain(goal.objective)
-    expect(prompt).toContain('The active thread goal has reached its token budget.')
+    expect(prompt).toContain('reached a budget limit')
     expect(prompt).toContain('Budget:')
     expect(prompt).toContain('Time spent pursuing goal: 45 seconds')
     expect(prompt).toContain('Tokens used: 12000')
@@ -869,6 +881,18 @@ describe('thread goal formatting and parsing', () => {
     expect(prompt).toContain(
       'Do not call update_goal unless the goal is actually complete.',
     )
+  })
+
+  test.each([
+    ['token_budget_exhausted', 'the token budget ran out'],
+    ['turn_budget_exhausted', 'the automatic turn limit was reached'],
+    ['time_budget_exhausted', 'the time limit was reached'],
+    ['subagent_budget_exhausted', 'too many agents were spawned for one goal'],
+  ] as const)('describes the persisted %s stop', (reason, description) => {
+    const goal = updateThreadGoalStatus(
+      createThreadGoal('session-1', 'finish the work'), 'budget_limited', reason,
+    )
+    expect(renderThreadGoalBudgetLimitPrompt(goal)).toContain(description)
   })
 
   test('escapes objectives inside model-visible prompts', () => {
@@ -908,7 +932,7 @@ describe('thread goal formatting and parsing', () => {
     expect(prompt).toContain('<untrusted_objective>')
     expect(prompt).toContain(goal.objective)
     expect(prompt).toContain('Budget:')
-    expect(prompt).toContain('Time spent pursuing goal: 45 seconds')
+    expect(prompt).not.toContain('Time spent pursuing goal:')
     expect(prompt).toContain('Tokens used: 12000')
     expect(prompt).toContain('Token budget: 50000')
     expect(prompt).toContain('Tokens remaining: 38000')
@@ -927,7 +951,7 @@ describe('thread goal formatting and parsing', () => {
     )
     expect(prompt).toContain('call update_goal with status "complete"')
     expect(prompt).toContain(
-      'Report the final elapsed time, and if the achieved goal has a token budget, report the final consumed token budget to the user after update_goal succeeds.',
+      'Final budget usage is available after this turn settles.',
     )
   })
 

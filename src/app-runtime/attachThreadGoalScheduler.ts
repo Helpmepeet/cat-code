@@ -103,6 +103,7 @@ export type AttachThreadGoalSchedulerOptions = {
 
 export type ThreadGoalSchedulerAttachment = {
   scheduler: ThreadGoalScheduler
+  getAdmittedTurn(): { goalId: string; automatic: boolean } | undefined
   detach(): void
 }
 
@@ -116,6 +117,10 @@ export function attachThreadGoalScheduler({
 }: AttachThreadGoalSchedulerOptions): ThreadGoalSchedulerAttachment {
   let activeTurn = false
   let idleSequence = 0
+  let pendingBudgetWrapUp: string | null = null
+  const budgetEvent = (goal: ThreadGoal | null) => goal?.status === 'budget_limited'
+    ? `${goal.goalId}:${goal.statusChangedAtMs}`
+    : null
   // Refreshed at turn boundaries, which is exactly when the set of
   // outstanding work can have changed.
   const dependencies = createThreadGoalDependencyCache()
@@ -123,6 +128,7 @@ export function attachThreadGoalScheduler({
   // Per-turn state, reset at every turn start.
   let turnAttempt: ThreadGoalRunningAttempt | null = null
   let turnGoalId: string | null = null
+  let manualTurn: ReturnType<ThreadGoalScheduler['admitManualTurn']> = null
   let turnStartMs = 0
   let turnToolUseCount = 0
   // Tool calls this turn, joined by tool_use id so a call's identity includes
@@ -154,7 +160,9 @@ export function attachThreadGoalScheduler({
       return () => clearTimeout(handle)
     },
     ...(hasExternalScheduler ? { hasExternalScheduler } : {}),
-    startTurn: ({ prompt, attemptId }) => {
+    startTurn: ({ prompt, attemptId, kind }) => {
+      const wrapUp = kind === 'budget-wrap-up' ? pendingBudgetWrapUp : null
+      if (wrapUp) pendingBudgetWrapUp = null
       // Not awaited: submit resolves when the TURN ends, and awaiting it would
       // hold the wake open for the whole turn. But a submit can reject
       // SYNCHRONOUSLY ("Session turn already running") before any turn.status
@@ -164,6 +172,7 @@ export function attachThreadGoalScheduler({
       void Promise.resolve(controller.submit(prompt, { isMeta: true })).catch(
         () => {
           scheduler.release(attemptId)
+          if (wrapUp && budgetEvent(getGoal()) === wrapUp) pendingBudgetWrapUp = wrapUp
         },
       )
       return true
@@ -175,7 +184,8 @@ export function attachThreadGoalScheduler({
   function beginTurn(): void {
     turnFrames.reset()
     turnAttempt = scheduler.getRunningAttempt()
-    turnGoalId = getGoal()?.goalId ?? null
+    manualTurn = turnAttempt ? null : scheduler.admitManualTurn()
+    turnGoalId = turnAttempt?.goalId ?? manualTurn?.goalId ?? null
     turnStartMs = now()
     turnToolUseCount = 0
     turnToolUses.clear()
@@ -210,9 +220,10 @@ export function attachThreadGoalScheduler({
     })
 
     if (goalId) {
-      scheduler.settle({
+      const settled = scheduler.settle({
         attempt,
         goalId,
+        manualTurn: manualTurn ?? undefined,
         accounting: {
           usage: turnUsage,
           // The response ledger is only needed where overlapping walks of one
@@ -236,14 +247,23 @@ export function attachThreadGoalScheduler({
           providerUsageLimited: turnUsageLimited,
         },
       })
+      const exhaustion = budgetEvent(settled)
+      if (exhaustion && exhaustion !== budgetEvent(goalNow)) pendingBudgetWrapUp = exhaustion
     }
+    manualTurn = null
 
-    idleSequence += 1
+    const sequence = ++idleSequence
     // Refresh BEFORE waking: the turn that just ended is the most likely thing
     // to have spawned or resolved a dependency.
     void dependencies.refresh().then(() =>
-      scheduler.wake({ trigger: 'idle', sourceId: `idle:${idleSequence}` }),
+      wakeAfterIdle(`idle:${sequence}`),
     )
+  }
+
+  function wakeAfterIdle(sourceId: string) {
+    const event = budgetEvent(getGoal())
+    if (pendingBudgetWrapUp !== event) pendingBudgetWrapUp = null
+    return scheduler.wake({ trigger: pendingBudgetWrapUp ? 'budget-wrap-up' : 'idle', sourceId })
   }
 
   function observeMessage(message: unknown): void {
@@ -305,11 +325,13 @@ export function attachThreadGoalScheduler({
     if (event.type !== 'turn.status') return
 
     if (event.activeTurn) {
+      if (activeTurn) return
       activeTurn = true
       beginTurn()
       return
     }
 
+    if (!activeTurn) return
     activeTurn = false
     endTurn()
   })
@@ -320,12 +342,15 @@ export function attachThreadGoalScheduler({
     // reservation. Retry the idle wake when that ownership barrier clears.
     const sequence = ++idleSequence
     void dependencies.refresh().then(() =>
-      scheduler.wake({ trigger: 'idle', sourceId: `handoff:${sequence}` }),
+      wakeAfterIdle(`handoff:${sequence}`),
     )
   })
 
   return {
     scheduler,
+    getAdmittedTurn: () => turnGoalId
+      ? { goalId: turnGoalId, automatic: turnAttempt !== null }
+      : undefined,
     detach() {
       unsubscribe()
       unsubscribeHandoff?.()

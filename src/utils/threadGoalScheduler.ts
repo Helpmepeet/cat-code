@@ -177,9 +177,12 @@ export type ThreadGoalScheduler = {
    *
    * Returns the goal that was persisted, or null when nothing was charged.
    */
+  admitManualTurn(): { goalId: string } | null
+
   settle(input: {
     attempt: ThreadGoalRunningAttempt | null
     goalId: string
+    manualTurn?: { goalId: string }
     accounting: Omit<ThreadGoalTurnAccounting, 'wasAutomaticContinuation'>
   }): ThreadGoal | null
 
@@ -191,6 +194,7 @@ export function createThreadGoalScheduler(
   host: ThreadGoalSchedulerHost,
 ): ThreadGoalScheduler {
   let running: ThreadGoalRunningAttempt | null = null
+  const admittedManualTurns = new WeakSet<{ goalId: string }>()
   // Wake source ids are per-process counters (idle:1, idle:2, ...) while
   // `recentWakeKeys` is durable and restored. Without a per-run salt, a
   // restarted session replays the same ids, every one matches a suppressed key,
@@ -442,8 +446,18 @@ export function createThreadGoalScheduler(
       releaseAttempt(attemptId)
     },
 
-    settle({ attempt, goalId, accounting }) {
-      if (attempt && running?.attemptId === attempt.attemptId) running = null
+    admitManualTurn() {
+      const goal = host.getGoal()
+      if (!goal || (goal.status !== 'active' && goal.status !== 'waiting' &&
+          goal.status !== 'budget_limited')) return null
+      const turn = { goalId: goal.goalId }
+      admittedManualTurns.add(turn)
+      return turn
+    },
+
+    settle({ attempt, goalId, manualTurn, accounting }) {
+      if (attempt && running?.attemptId === attempt.attemptId && running.leaseEpoch === attempt.leaseEpoch) running = null
+      if (!attempt && (!manualTurn || manualTurn.goalId !== goalId || !admittedManualTurns.delete(manualTurn))) return null
 
       const goal = host.getGoal()
       // A turn that started against a goal the user has since replaced or
@@ -454,9 +468,8 @@ export function createThreadGoalScheduler(
 
       // A user-driven turn has no attempt to fence: the human was present for
       // the whole turn, so there is no stale decision to guard against. It is
-      // still refused on a terminal goal.
+      // admitted only once, even if its settlement is delivered twice.
       if (!attempt) {
-        if (isTerminalThreadGoalStatus(goal.status)) return null
         const { goal: charged } = accountThreadGoalTurn(
           goal,
           { ...accounting, wasAutomaticContinuation: false },
@@ -466,19 +479,20 @@ export function createThreadGoalScheduler(
         return charged
       }
 
-      // `goal.revision` is the LIVE revision, not the one remembered on the
-      // attempt: comparing the attempt against itself would always pass and
-      // fence nothing. Any durable goal mutation during the turn (a pause, an
-      // edit, an update_goal) therefore voids this attempt's charge. That
-      // loses the last turn's usage on a goal the model just blocked, which is
-      // the safe direction: the alternative is writing accounting derived from
-      // state the turn was not decided against.
+      // Completion changes the revision before the completing turn can settle.
+      // The durable lease still has to match that admitted turn.
+      const record = readAttemptRecord(goal)
+      const completed = goal.status === 'complete' && goal.statusReason === 'agent_reported_complete'
+      const pending = record.pendingAttempt
+      if (!pending || pending.attemptId !== attempt.attemptId ||
+          pending.claimedBy !== host.ownerId || pending.leaseEpoch !== attempt.leaseEpoch ||
+          pending.status === 'settled') return null
       const stillValid = isThreadGoalAttemptValid({
-        record: readAttemptRecord(goal),
+        record,
         attemptId: attempt.attemptId,
         ownerId: host.ownerId,
         leaseEpoch: attempt.leaseEpoch,
-        currentGoalRevision: goal.revision,
+        currentGoalRevision: completed ? attempt.goalRevision : goal.revision,
       })
 
       const settledRecord = settleThreadGoalAttempt({
@@ -495,9 +509,7 @@ export function createThreadGoalScheduler(
         return null
       }
 
-      // A goal completed mid-turn is terminal. Recording usage against it would
-      // be the one write that can reopen a finished goal.
-      if (isTerminalThreadGoalStatus(goal.status)) {
+      if (isTerminalThreadGoalStatus(goal.status) && !completed) {
         host.saveGoal(withAttemptRecord(goal, settledRecord))
         return null
       }

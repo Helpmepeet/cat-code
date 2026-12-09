@@ -224,7 +224,7 @@ describe('starting a continuation', () => {
     })
 
     expect(decision).toMatchObject({ type: 'started', kind: 'budget-wrap-up' })
-    expect(wrap.started[0]!.prompt).toContain('reached its token budget')
+    expect(wrap.started[0]!.prompt).toContain('the token budget ran out')
   })
 })
 
@@ -457,10 +457,12 @@ describe('settling a continuation', () => {
     expect(h.getGoal()).toBeNull()
   })
 
-  test('a goal completed mid-turn is not reopened by accounting', async () => {
+  test.each([false, true])('settles an admitted completing turn once (automatic: %s)', async automatic => {
     const h = createHarness(activeGoal())
-    await h.scheduler.wake({ trigger: 'idle', sourceId: 'idle-1' })
-    const attempt = h.scheduler.getRunningAttempt()!
+    if (automatic) await h.scheduler.wake({ trigger: 'idle', sourceId: 'idle-1' })
+    const attempt = h.scheduler.getRunningAttempt()
+    const manualTurn = automatic ? undefined : h.scheduler.admitManualTurn()!
+    const goalId = h.getGoal()!.goalId
 
     h.setGoal(
       updateThreadGoalStatus(
@@ -471,14 +473,18 @@ describe('settling a continuation', () => {
       ),
     )
 
-    const settled = h.scheduler.settle({
-      attempt,
-      goalId: attempt.goalId,
-      accounting: { ...IDLE_ACCOUNTING, usage: billing(900) },
+    const settlement = {
+      attempt, manualTurn, goalId,
+      accounting: { ...IDLE_ACCOUNTING, usage: billing(900), timeDeltaSeconds: 17 },
+    }
+    const settled = h.scheduler.settle(settlement)
+    expect(settled).toMatchObject({
+      status: 'complete', tokensUsed: 900, timeUsedSeconds: 17,
+      continuationTurns: Number(automatic),
     })
-
-    expect(settled).toBeNull()
-    expect(h.getGoal()!.status).toBe('complete')
+    expect(h.scheduler.settle(settlement)).toBeNull()
+    expect(h.scheduler.admitManualTurn()).toBeNull()
+    expect(h.getGoal()).toEqual(settled)
   })
 
   test('a lease taken over by another owner voids this settle', async () => {
@@ -505,6 +511,8 @@ describe('settling a continuation', () => {
       }),
     ).toBeNull()
     expect(h.getGoal()!.tokensUsed).toBe(0)
+    expect(h.getGoal()!.pendingAttempt?.claimedBy).toBe('owner-b')
+    expect(h.getGoal()!.pendingAttempt?.status).toBe('running')
   })
 
   test('repeated unproductive automatic turns stall the goal through the loop', async () => {

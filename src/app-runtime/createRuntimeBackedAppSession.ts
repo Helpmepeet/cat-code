@@ -39,9 +39,11 @@ export function createRuntimeBackedAppSession({
   // stream-json entrypoint wires the identical message (`src/cli/print.ts`).
   let controller: AppSessionController | null = null
   const supplied = queryEngineConfig.setSDKStatus
+  let goalScheduler: ReturnType<typeof attachThreadGoalScheduler> | undefined
   const session = createQueryEngineAppSession({
     ...queryEngineConfig,
     includePartialMessages: true,
+    getAdmittedGoalTurn: () => goalScheduler?.getAdmittedTurn(),
     setSDKStatus: (status: SDKStatus) => {
       supplied?.(status)
       controller?.emitMessage({
@@ -81,20 +83,22 @@ export function createRuntimeBackedAppSession({
   // desktop sidecar uses. Before this, submitted turns returned idle: `/goal`
   // was terminal-only behaviour dressed as a harness guarantee. The scheduler
   // is the same module the terminal drives, so the runtimes cannot drift apart.
-  const attachScheduler = () => attachThreadGoalScheduler({
-    controller: controller!,
-    ownerId: `app-runtime:${getSessionId()}`,
-    getGoal: () => queryEngineConfig.getAppState().threadGoal ?? null,
-    saveGoal: nextGoal => {
-      saveThreadGoal(nextGoal)
-      queryEngineConfig.setAppState(prev =>
-        prev.threadGoal?.goalId === nextGoal.goalId
-          ? { ...prev, threadGoal: nextGoal }
-          : prev,
-      )
-    },
-    ...(hasExternalScheduler ? { hasExternalScheduler } : {}),
-  })
+  const attachScheduler = () => {
+    goalScheduler = attachThreadGoalScheduler({
+      controller: controller!,
+      ownerId: `app-runtime:${getSessionId()}`,
+      getGoal: () => queryEngineConfig.getAppState().threadGoal ?? null,
+      saveGoal: nextGoal => {
+        saveThreadGoal(nextGoal)
+        queryEngineConfig.setAppState(prev =>
+          prev.threadGoal?.goalId === nextGoal.goalId
+            ? { ...prev, threadGoal: nextGoal }
+            : prev,
+        )
+      },
+      ...(hasExternalScheduler ? { hasExternalScheduler } : {}),
+    })
+  }
   if (initialization) controller.initializeBeforeAdmission(initialization.then(() => { attachScheduler() }))
   else attachScheduler()
 

@@ -197,6 +197,12 @@ export type McpRuntimeInputs = {
 }
 
 export type ToolUseContext = {
+  /** Captured from runtime turn admission, independent of the current goal. */
+  goalTurn?: {
+    goalId: string
+    automatic: boolean
+    readUsage(): { tokens: number; seconds: number }
+  }
   /** Runtime owned by this executable session/worker incarnation, never guest input. */
   codeModeHost?: import('./tools/REPLTool/codeModeHost.js').CodeModeHost
   /** Outer executor's virtual-child stream; never inherited by worker model loops. */

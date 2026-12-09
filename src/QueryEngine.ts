@@ -176,6 +176,7 @@ const snipProjection = feature('HISTORY_SNIP')
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 export type QueryEngineConfig = {
+  getAdmittedGoalTurn?: () => { goalId: string; automatic: boolean } | undefined
   peerCreatorAppSessionId?: ToolUseContext['peerCreatorAppSessionId']
   pendingQuestionRuntime?: PendingQuestionRuntime
   /** A structured-input session owns its interpreter and restores history once. */
@@ -697,6 +698,17 @@ export class QueryEngine {
     setCwd(this.config.getWorkspaceCwd?.() ?? cwd)
     const persistSession = !isSessionPersistenceDisabled()
     const startTime = Date.now()
+    const admittedGoal = this.config.getAdmittedGoalTurn?.()
+    const billableTokens = () => this.totalUsage.input_tokens +
+      (this.totalUsage.cache_creation_input_tokens ?? 0) + this.totalUsage.output_tokens
+    const tokensBeforeTurn = billableTokens()
+    const goalTurn = admittedGoal && {
+      ...admittedGoal,
+      readUsage: () => ({
+        tokens: billableTokens() - tokensBeforeTurn,
+        seconds: Math.max(0, Math.floor((Date.now() - startTime) / 1000)),
+      }),
+    }
     const turnHandoff = new TurnHandoff()
     let transcriptWriteFailure: unknown = null
     const recordTranscriptAsync = (snapshot: Message[]) => {
@@ -801,6 +813,7 @@ export class QueryEngine {
     let processUserInputContext: ProcessUserInputContext = {
       codeModeHost: this.codeModeHost,
       turnHandoff,
+      goalTurn,
       pendingQuestions: this.questionRuntime?.registry,
       messages: this.mutableMessages,
       getCurrentAutoModeMessages: () => this.mutableMessages,
@@ -1145,6 +1158,7 @@ export class QueryEngine {
       codeModeHost: this.codeModeHost,
       interruptedToolRun: this.interruptedTools,
       turnHandoff,
+      goalTurn,
       pendingQuestions: this.questionRuntime?.registry,
       messages,
       getCurrentAutoModeMessages: () => this.mutableMessages,

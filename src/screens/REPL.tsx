@@ -990,6 +990,7 @@ export function REPL({
   // The attempt the CURRENT turn is running under, or null for a user-driven
   // turn. Captured at query start so the settle at turn end is fenced against
   // the goal state the turn was actually decided against.
+  const manualGoalTurnRef = React.useRef<{ goalId: string } | null>(null);
   const turnAttemptRef = React.useRef<ThreadGoalRunningAttempt | null>(null);
   // How the current turn ended. Written as messages arrive, read once by the
   // settle at turn end, reset at turn start. Without this the goal's failure
@@ -1776,7 +1777,9 @@ export function REPL({
     const turnGoalAtStart = turnGoalAtStartRef.current;
     const attempt = turnAttemptRef.current;
     turnAttemptRef.current = null;
-    if (!turnGoalAtStart) return;
+    const manualTurn = manualGoalTurnRef.current ?? undefined;
+    manualGoalTurnRef.current = null;
+    if (!turnGoalAtStart || (!attempt && !manualTurn)) return;
 
     const nowMs = Date.now();
     // Real provider usage, deduped against everything already charged. This
@@ -1811,6 +1814,7 @@ export function REPL({
     const nextGoal = goalSchedulerRef.current!.settle({
       attempt,
       goalId: turnGoalAtStart.goalId,
+      manualTurn,
       accounting: {
         usage,
         chargedResponseIds: usage.chargedResponseIds,
@@ -2796,6 +2800,21 @@ export function REPL({
       setAppState,
       messages,
       getCurrentAutoModeMessages: () => messagesRef.current,
+      goalTurn: (() => {
+        const attempt = turnAttemptRef.current;
+        const goalId = attempt?.goalId ?? manualGoalTurnRef.current?.goalId;
+        if (!goalId) return undefined;
+        const start = turnMessageStartIndexRef.current;
+        const startMs = loadingStartTimeRef.current;
+        return {
+          goalId,
+          automatic: attempt !== null,
+          readUsage: () => ({
+            tokens: sumRealThreadGoalUsage(messagesRef.current.slice(start), chargedResponseIdsRef.current).billableTokens,
+            seconds: Math.max(0, Math.floor((Date.now() - startMs - totalPausedMsRef.current) / 1000)),
+          }),
+        };
+      })(),
       setMessages,
       updateFileHistoryState(updater: (prev: FileHistoryState) => FileHistoryState) {
         // Perf: skip the setState when the updater returns the same reference
@@ -3383,6 +3402,9 @@ export function REPL({
       // transitioned dispatching→running, so no setter call needed here.
       resetTimingRefs();
       turnAttemptRef.current = goalSchedulerRef.current!.getRunningAttempt();
+      manualGoalTurnRef.current = shouldQuery && !turnAttemptRef.current
+        ? goalSchedulerRef.current!.admitManualTurn()
+        : null;
       turnOutcomeRef.current = { failed: false, usageLimited: false };
       turnMessageStartIndexRef.current = messagesRef.current.length;
       turnGoalAtStartRef.current = store.getState().threadGoal;
@@ -3554,6 +3576,7 @@ export function REPL({
         // propagating to the double-press exit flow.
         setAbortController(null);
         turnAttemptRef.current = null;
+        manualGoalTurnRef.current = null;
       }
 
       // Auto-restore: if the user interrupted before any meaningful response

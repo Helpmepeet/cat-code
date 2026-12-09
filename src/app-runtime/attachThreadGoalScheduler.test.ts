@@ -216,11 +216,16 @@ describe('the app runtime drives the same loop', () => {
       if (h.getGoal()?.status !== 'active') break
     }
 
-    // 1 client turn + exactly 3 automatic ones.
-    expect(h.submitted).toHaveLength(4)
+    // Three continuing turns and one wrap-up after the ceiling.
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.submitted).toHaveLength(5)
+    expect(h.submitted[4]!.prompt).toContain('the automatic turn limit was reached')
+    await h.runClientTurn('show the outcome')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.submitted).toHaveLength(6)
     expect(h.submitted[0]!.isMeta).toBeUndefined()
-    expect(h.submitted.slice(1).every(entry => entry.isMeta === true)).toBe(true)
-    expect(h.getGoal()!.continuationTurns).toBe(3)
+    expect(h.submitted.slice(1, 5).every(entry => entry.isMeta === true)).toBe(true)
+    expect(h.getGoal()!.continuationTurns).toBe(4)
     expect(h.getGoal()!.status).toBe('budget_limited')
     expect(h.getGoal()!.statusReason).toBe('turn_budget_exhausted')
   })
@@ -427,9 +432,10 @@ test('handoff suspension retains source usage and holds the goal until continuat
     expect(goal!.tokensUsed).toBe(650)
     controller.releaseHandoffReservation('goal-handoff')
     for (let i = 0; i < 20 && goal!.status === 'active'; i++) await new Promise(resolve => setTimeout(resolve, 0))
-    expect(turns).toBe(3)
-    expect(goal!.continuationTurns).toBe(1)
-    expect(goal!.tokensUsed).toBe(750)
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0))
+    expect(turns).toBe(4)
+    expect(goal!.continuationTurns).toBe(2)
+    expect(goal!.tokensUsed).toBe(850)
   } finally { attachment.detach() }
 })
 

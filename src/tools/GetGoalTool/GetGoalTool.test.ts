@@ -36,7 +36,7 @@ describe('GetGoalTool', () => {
     expect(result.data).toEqual(buildThreadGoalToolResponse(goal))
   })
 
-  test('returns the active goal and remaining token budget', async () => {
+  test('returns exact ceilings, live usage, and remaining token budget', async () => {
     const goal = {
       ...createThreadGoal('session-1', 'finish implementation', 50_000, 100),
       tokensUsed: 12_000,
@@ -44,12 +44,26 @@ describe('GetGoalTool', () => {
     }
     const result = await GetGoalTool.call(
       {},
-      createContext(goal) as never,
+      {
+        ...createContext(goal),
+        goalTurn: {
+          goalId: goal.goalId, automatic: true,
+          readUsage: () => ({ tokens: 700, seconds: 9 }),
+        },
+      } as never,
       undefined as never,
       {} as never,
     )
 
-    expect(result.data).toEqual(buildThreadGoalToolResponse(goal))
+    expect(result.data).toMatchObject({
+      goal: {
+        status: 'active', tokenBudget: 50_000, tokensUsed: 12_700,
+        continuationTurns: 1, maxContinuationTurns: 20,
+        timeUsedSeconds: 54, maxWallClockSeconds: 14_400, maxChildAgents: 16,
+      },
+      remainingTokens: 37_300,
+    })
+    expect(goal.tokensUsed).toBe(12_000)
   })
 
   test('is read-only', () => {

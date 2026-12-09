@@ -90,7 +90,7 @@ describe('UpdateGoalTool', () => {
     )
     expect(prompt).toContain('The only valid statuses are "complete" and "blocked".')
     expect(prompt).toContain(
-      'When marking a budgeted goal complete, report the final token usage and elapsed time from the tool result to the user.',
+      'The budget counters settle when this turn ends and are available through get_goal.',
     )
   })
 
@@ -134,14 +134,14 @@ describe('UpdateGoalTool', () => {
       {} as never,
     )
 
-    expect(result.data).toEqual({
-      ...buildThreadGoalToolResponse(getState().threadGoal),
-    })
+    expect(result.data).toEqual(buildThreadGoalToolResponse(getState().threadGoal, {
+      completionUsagePending: true,
+    }))
     expect(getState().threadGoal?.status).toBe('complete')
     expect(getCurrentThreadGoal(sessionId)?.status).toBe('complete')
   })
 
-  test('returns budget usage details for a budgeted goal', async () => {
+  test('marks budget usage pending until the completing turn settles', async () => {
     const { goal } = accountThreadGoalTurn(
       createThreadGoal(sessionId, 'finish phase 1A', 50_000, 100),
       {
@@ -170,11 +170,8 @@ describe('UpdateGoalTool', () => {
       {} as never,
     )
 
-    expect(result.data).toEqual({
-      ...buildThreadGoalToolResponse(getState().threadGoal, {
-        includeCompletionBudgetReport: true,
-      }),
-    })
+    expect(result.data.completionUsagePending).toBe(true)
+    expect(result.data.completionBudgetReport).toBeUndefined()
     expect(getState().threadGoal?.status).toBe('complete')
   })
 
