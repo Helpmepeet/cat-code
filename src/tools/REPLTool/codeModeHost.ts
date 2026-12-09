@@ -86,8 +86,6 @@ export class CodeModeHost {
   private disposed = false
   private lane: Promise<void> = Promise.resolve()
   private queued = 0
-  private instructionEpoch = 0
-  private authoritativeContextRevision = 0
   private fenceActive?: (reason: string) => void
   private stopActive?: () => void
   private incarnation = randomUUID()
@@ -102,7 +100,6 @@ export class CodeModeHost {
   private backgroundModelWakes = new Map<string, { enqueue?: () => void; discard?: () => void }>()
   private requiredModelMessages = new Map<string, ContextMessage>()
   private pendingMemoryMessages = new Map<string, AttachmentMessage>()
-  private awaitingContextRegistration = false
   private pendingContextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
 
   constructor(private readonly timeLimits = {
@@ -122,18 +119,6 @@ export class CodeModeHost {
     this.runtime = undefined
   }
 
-  get instructionRevision(): number {
-    return this.authoritativeContextRevision
-  }
-
-  fenceForInstructions(reason: string, messages?: readonly Message[]): void {
-    this.authoritativeContextRevision++
-    this.instructionEpoch++
-    this.awaitingContextRegistration = true
-    this.fenceActive?.(reason)
-    if (messages?.length) this.requireModelMessages(messages)
-  }
-
   private normalizeContextMessage(message: Message): ContextMessage | undefined {
     if (message.type === 'user') {
       if (!('sourceToolUseID' in message)) return message
@@ -146,15 +131,12 @@ export class CodeModeHost {
     return undefined
   }
 
-  fenceForMemory(file: MemoryFileInfo): void {
+  registerMemory(file: MemoryFileInfo): void {
     const existing = this.pendingMemoryMessages.get(file.path)?.attachment as Attachment | undefined
     if (existing?.type === 'nested_memory' && sameMemoryContext(existing.content, file)) return
     const message = createAttachmentMessage({ type: 'nested_memory', path: file.path, content: file, displayPath: relative(getCwd(), file.path) })
     this.pendingMemoryMessages.set(file.path, message)
-    this.authoritativeContextRevision++
-    this.instructionEpoch++
-    this.fenceActive?.('New applicable durable instructions require a new script before further dispatch')
-    this.requireModelMessages([message])
+    this.commitModelContext([message])
   }
 
   canonicalMemoryMessage(message: AttachmentMessage): AttachmentMessage {
@@ -163,34 +145,18 @@ export class CodeModeHost {
     const existing = this.pendingMemoryMessages.get(attachment.path)
     const value = existing?.attachment as Attachment | undefined
     if (value?.type === 'nested_memory' && sameMemoryContext(value.content, attachment.content)) return existing!
-    this.fenceForMemory(attachment.content)
+    this.registerMemory(attachment.content)
     return this.pendingMemoryMessages.get(attachment.path) ?? message
   }
 
-  requireModelMessages(messages: readonly Message[]): void {
+  commitModelContext(messages: readonly Message[]): void {
     for (const message of messages) {
       const normalized = this.normalizeContextMessage(message)
       if (!normalized) continue
       this.requiredModelMessages.set(normalized.uuid, normalized)
       this.pendingModelMessages.set(normalized.uuid, normalized)
-      if (normalized.type !== 'attachment' || (normalized.attachment as Attachment).type !== 'nested_memory') this.awaitingContextRegistration = false
     }
   }
-
-  queueContextModifier(modify: (context: ToolUseContext) => ToolUseContext): void {
-    this.pendingContextModifiers.push(modify)
-  }
-
-  commitModelContext(messages: readonly Message[], modify?: (context: ToolUseContext) => ToolUseContext): void {
-    if (modify) this.queueContextModifier(modify)
-    if (messages.every(message => message.type === 'attachment' && (message.attachment as Attachment).type === 'nested_memory')) {
-      this.requireModelMessages(messages)
-    } else if (messages.some(message => !this.requiredModelMessages.has(message.uuid))) {
-      this.fenceForInstructions('New authoritative tool context requires a fresh model decision', messages)
-    } else this.requireModelMessages(messages)
-  }
-
-  get needsContextRegistration(): boolean { return this.awaitingContextRegistration }
 
   consumeContextModifiers(context: ToolUseContext): ToolUseContext {
     for (const modify of this.pendingContextModifiers.splice(0)) context = modify(context)
@@ -223,32 +189,26 @@ export class CodeModeHost {
     return [...this.requiredModelMessages.values()].filter(message => !ids.has(message.uuid))
   }
 
-  modelEpochForContext(messages: readonly Message[]): number {
-    if (this.awaitingContextRegistration || this.pendingContextModifiers.length) return -1
+  markModelContextDelivered(messages: readonly Message[]): void {
+    // A background cell can publish context while this request is in flight.
+    // Keep anything the request did not include, without revoking tool calls.
+    if (!this.requiredModelMessages.size && !this.pendingMemoryMessages.size) return
     const ids = new Set(messages.map(message => message.uuid))
-    return [...this.requiredModelMessages.keys()].every(id => ids.has(id)) ? this.instructionEpoch : -1
-  }
-
-  markModelContextDelivered(epoch: number | undefined): void {
-    if (epoch !== this.instructionEpoch || this.awaitingContextRegistration || this.pendingContextModifiers.length) return
-    this.requiredModelMessages.clear()
-    this.pendingMemoryMessages.clear()
-  }
-
-  isModelContextCurrent(epoch: number | undefined): boolean {
-    return !this.awaitingContextRegistration && !this.pendingContextModifiers.length &&
-      (epoch === undefined ? this.requiredModelMessages.size === 0 : epoch === this.instructionEpoch)
+    for (const id of this.requiredModelMessages.keys()) {
+      if (ids.has(id)) this.requiredModelMessages.delete(id)
+    }
+    for (const [path, message] of this.pendingMemoryMessages) {
+      if (ids.has(message.uuid)) this.pendingMemoryMessages.delete(path)
+    }
   }
 
   prepareWorkspaceChange(): 'clean' | 'reset' | 'stopping' {
     const stopping = this.queued > 0 || this.backgroundDeliveries.size > 0
     const hadState = !!this.runtime
-    this.instructionEpoch++
     this.fenceActive?.('Workspace transition ended this script incarnation')
     this.pendingContextModifiers = []
     this.requiredModelMessages.clear()
     this.pendingMemoryMessages.clear()
-    this.awaitingContextRegistration = false
     for (const cancel of this.backgroundCancellations.values()) cancel()
     for (const controller of this.controllers.values()) controller.abort()
     this.runtime?.dispose()
@@ -309,11 +269,9 @@ export class CodeModeHost {
   }
 
   run(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, background = false): Promise<CodeModeHostCompletion> {
-    if (!this.isModelContextCurrent(context.codeModeModelEpoch)) return Promise.reject(new Error('New instructions require a fresh model request before another script can execute'))
     if (this.controllers.has(cellId)) return Promise.reject(new Error('This Code Mode cell identity is already in flight'))
     if (this.queued >= 8) return Promise.reject(new Error('Code Mode runtime queue is full'))
     const generation = this.generation
-    const instructionEpoch = this.instructionEpoch
     const principals = captureCodeModeToolPrincipals(context.options.tools, context)
     const controller = new AbortController()
     let started = false
@@ -337,8 +295,8 @@ export class CodeModeHost {
     this.queued++
     const operation = this.lane.then(() => {
       if (controller.signal.aborted) return cancelled()
-      if (generation !== this.generation || instructionEpoch !== this.instructionEpoch) {
-        return beforeStart('blocked', 'Interpreter state or applicable instructions changed before this queued script started. Author a new script; no queued code was replayed.')
+      if (generation !== this.generation) {
+        return beforeStart('blocked', 'Interpreter state changed before this queued script started. Author a new script; no queued code was replayed.')
       }
       if (!policyIsCurrent()) {
         return beforeStart('blocked', 'Script permission changed while this script was queued. Submit it again for a new decision.')
@@ -363,7 +321,6 @@ export class CodeModeHost {
     }
     assertCodeModeBackgroundAdmission(sessionId)
     if (this.disposed) throw new Error('Code Mode runtime incarnation has ended')
-    if (!this.isModelContextCurrent(context.codeModeModelEpoch)) throw new Error('New instructions require a fresh model request before another script can execute')
     if (this.backgroundDeliveries.size >= 8) throw new Error('At most eight background cells may await delivery in this incarnation. Finish or collect existing work before launching more.')
     const owner: CodeModeOwner = { sessionId, agentId: context.agentId, workerRunId: context.agentRunId ?? this.incarnation }
     const undelivered = Object.values(context.getAppState().tasks).filter(task => task && typeof task === 'object' &&
@@ -390,7 +347,6 @@ export class CodeModeHost {
       acceptedReceipts.add(message.uuid)
       if (needsSavedReceipt && message === selectedReceipt) {
         this.pendingModelMessages.set(selectedReceipt.uuid, selectedReceipt)
-        if (this.awaitingContextRegistration) this.requireModelMessages([selectedReceipt])
       } else this.pendingModelMessages.delete(message.uuid)
     }
     let auditDelivery: Promise<void> = Promise.resolve()
@@ -423,7 +379,6 @@ export class CodeModeHost {
       selectedReceipt = notification
       if (!needsSavedReceipt) {
         this.pendingModelMessages.set(notification.uuid, notification)
-        if (this.awaitingContextRegistration) this.requireModelMessages([notification])
       }
       if (!context.agentId) this.backgroundModelWakes.set(notification.uuid, {})
       return {
@@ -623,7 +578,7 @@ export class CodeModeHost {
       }, async message => {
         const normalized = this.normalizeContextMessage(message)
         if (!normalized) return
-        if (!this.requiredModelMessages.has(normalized.uuid)) this.fenceForInstructions('New tool context requires a fresh model decision', [normalized])
+        this.commitModelContext([normalized])
         following.push(normalized)
       }, principals, this.notebookReads.cache)
     const stop = () => {
@@ -749,10 +704,13 @@ export class CodeModeHost {
       this.stopActive = undefined
       this.fenceActive = undefined
     }
+    const modify = dispatch.contextModifier
+    if (modify && !this.disposed && !controller.signal.aborted && result.generation === this.generation) {
+      this.pendingContextModifiers.push(modify)
+    }
     return {
       result,
       messages: context.onCodeModeAudit ? following : [...audit, ...following],
-      contextModifier: background ? undefined : dispatch.contextModifier,
     }
   }
 }

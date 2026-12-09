@@ -8,7 +8,6 @@ export type { CodeModeOwner, CodeModeTaskState } from '../../tasks/CodeModeTask.
 export type CodeModeHostCompletion = {
   result: CodeModeResult
   messages: Message[]
-  contextModifier?: (context: ToolUseContext) => ToolUseContext
 }
 
 /** The promise must include host effect settlement, not just VM evaluation. The caller retains

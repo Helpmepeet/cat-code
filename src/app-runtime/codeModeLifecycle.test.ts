@@ -24,36 +24,49 @@ async function scenario(name: string) {
   } finally { await rm(root, { recursive: true, force: true }) }
 }
 
-for (const [name, pathKind] of [['instructions', 'an absolute'], ['instructions-home', 'a home-relative']] as const) {
-test(`new applicable instructions preflight before ${pathKind} Read and cannot be caught away`, async () => {
-  const evidence = await scenario(name)
-  const results = evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode').map((message: any) => message.toolUseResult)
-  expect(results[0].status).toBe('yielded')
-  expect(results[0].calls).toHaveLength(2)
-  expect(results[0].calls[0].status).toBe('blocked')
-  expect(evidence.forbidden).toBeNull()
-  expect(evidence.transcript.some((message: any) => message.type === 'attachment' && message.attachment.type === 'nested_memory')).toBe(true)
-  expect(JSON.stringify(evidence.transcript.filter((message: any) => message.codeMode))).not.toContain('must-not-be-read')
-  expect(results[1].status).toBe('completed')
-}, 30_000)
+function scriptResults(evidence: any) {
+  return evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode').map((message: any) => message.toolUseResult)
 }
 
-test('Script guards a hook-rewritten directory change and loads folder rules before an explicit-path retry', async () => {
-  const evidence = await scenario('instructions-shell')
-  const modelResult = (index: number, toolUseId: string) => evidence.modelBodies[index].messages
+function modelBlocks(evidence: any, index: number) {
+  return evidence.modelBodies[index].messages
     .flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
-    .find((block: any) => block.type === 'tool_result' && block.tool_use_id === toolUseId)?.content
-  const rejected = modelResult(1, 'cell-0')
-  expect(rejected).toContain('fixture could not use the result')
-  expect(rejected).toContain('compound directory change')
-  expect(rejected).toContain('Use explicit file paths')
-  expect(rejected).not.toContain('Remove the leading cd')
-  expect(JSON.stringify(evidence.modelBodies[1].messages)).not.toContain('SHELL-FOLDER-RULE')
-  expect(modelResult(3, 'cell-2')).toContain('[Code Mode] yielded')
-  expect(JSON.stringify(evidence.modelBodies[3].messages)).toContain('SHELL-FOLDER-RULE')
-  expect(JSON.stringify(evidence.modelBodies)).not.toContain('nested-file-content')
-  expect(evidence.shellFolderEffects).toEqual([false, false])
-  expect(evidence.forbidden).toBeNull()
+}
+
+function expectSingleModelContext(evidence: any, index: number, marker: string) {
+  expect(evidence.modelBodies.length).toBeGreaterThan(index)
+  expect(JSON.stringify(evidence.modelBodies[index - 1].messages)).not.toContain(marker)
+  for (const request of evidence.modelBodies.slice(index)) {
+    expect(JSON.stringify(request.messages).split(marker)).toHaveLength(2)
+  }
+}
+
+for (const [name, pathKind] of [['instructions', 'an absolute'], ['instructions-home', 'a home-relative']] as const) {
+  test(`new nested instructions reach the model without blocking ${pathKind} Read or its next Script child`, async () => {
+    const evidence = await scenario(name)
+    expect(scriptResults(evidence)[0]).toMatchObject({
+      status: 'completed', output: expect.stringContaining('nested-read-content'),
+      calls: [{ name: 'Read', status: 'completed' }, { name: 'Write', status: 'completed' }],
+    })
+    expect(evidence.continuedFile).toBe('continued')
+    expect(evidence.transcript.filter((message: any) => message.type === 'attachment' && message.attachment.type === 'nested_memory')).toHaveLength(1)
+    expectSingleModelContext(evidence, 1, 'NESTED-READ-RULE')
+  }, 30_000)
+}
+
+test('instruction discovery does not reject a hook-rewritten compound cd and still discovers explicit paths', async () => {
+  const evidence = await scenario('instructions-shell')
+  const [rewritten, explicitPath] = scriptResults(evidence)
+  expect(rewritten).toMatchObject({
+    status: 'completed',
+    calls: [{ name: 'Bash', status: 'completed', input: { command: 'cd nested && cat note.txt > changed.txt' } }],
+  })
+  expect(evidence.shellFolderEffects).toEqual([null, 'nested-file-content'])
+  expect(explicitPath).toMatchObject({
+    status: 'completed', output: expect.stringContaining('nested-file-content'),
+    calls: [{ name: 'Bash', status: 'completed' }],
+  })
+  expectSingleModelContext(evidence, 3, 'SHELL-FOLDER-RULE')
 }, 30_000)
 
 test('direct Agent has ordinary Auto review and model-visible worker Read delivery', async () => {
@@ -80,13 +93,14 @@ test('an explicit worker permission mode permits consecutive scripts under an eq
   }
 }, 30_000)
 
-test('Skill following instructions survive filtering and fence later operations with model change ordered', async () => {
+test('Skill instructions reach the next model request while the current Script continues', async () => {
   const evidence = await scenario('skill')
-  const results = evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode').map((message: any) => message.toolUseResult)
-  expect(results[0]?.status).toBe('yielded')
-  expect(results[0].calls).toHaveLength(2)
-  expect(evidence.forbidden).toBeNull()
-  expect(JSON.stringify(evidence.modelBodies[1].messages)).toContain('SKILL-LIFECYCLE-INSTRUCTION')
+  const results = scriptResults(evidence)
+  expect(results[0]).toMatchObject({
+    status: 'completed', calls: [{ name: 'Skill', status: 'completed' }, { name: 'Write', status: 'completed' }],
+  })
+  expect(evidence.allowedFile).toBe('allowed')
+  expectSingleModelContext(evidence, 1, 'SKILL-LIFECYCLE-INSTRUCTION')
   expect(evidence.modelBodies[1].model).toContain('haiku')
   expect(results[1].status).toBe('completed')
 }, 30_000)
@@ -96,27 +110,53 @@ for (const name of ['skill-same-turn', 'background-skill']) {
     const evidence = await scenario(name)
     const followUp = name === 'skill-same-turn' ? 1 : 2
     expect(evidence.modelBodies[followUp].model).toContain('haiku')
-    expect(JSON.stringify(evidence.modelBodies[followUp].messages)).toContain('SKILL-LIFECYCLE-INSTRUCTION')
+    expectSingleModelContext(evidence, followUp, 'SKILL-LIFECYCLE-INSTRUCTION')
     expect(evidence.allowedFile).toBe('allowed')
-    expect(evidence.forbidden).toBeNull()
-    const results = evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode').map((message: any) => message.toolUseResult)
+    const results = scriptResults(evidence)
     const result = results.find((result: any) => result.cellId === `cell-${followUp}`)
     expect(result.status).toBe('completed')
     expect(result.output).toContain('sticky-skill-state')
-    if (name === 'background-skill') expect(evidence.modelBodies[1].model).not.toContain('haiku')
+    expect(result.output).toContain('"stdout":"skill-grant-probe"')
+    if (name === 'background-skill') {
+      expect(evidence.modelBodies[1].model).not.toContain('haiku')
+      expect(results).toContainEqual(expect.objectContaining({
+        cellId: 'cell-0', status: 'completed',
+        calls: [expect.objectContaining({ name: 'Bash', status: 'completed' }),
+          expect.objectContaining({ name: 'Skill', status: 'completed' }),
+          expect.objectContaining({ name: 'Write', status: 'completed' })],
+      }))
+    } else {
+      expect(evidence.permissionRequests).toHaveLength(1)
+      expect(evidence.permissionRequests[0].request).toMatchObject({
+        tool_name: 'Bash', input: { command: "bash -c 'printf skill-grant-probe'" },
+      })
+      expect(results[0]).toMatchObject({
+        status: 'completed', output: expect.stringContaining('Skill grant not yet active'),
+        calls: [{ name: 'Skill', status: 'completed' }, { name: 'Bash', result: { isError: true } }, { name: 'Write', status: 'completed' }],
+      })
+      expect(result.calls).toMatchObject([{ name: 'Bash', status: 'completed', input: { command: "bash -c 'printf skill-grant-probe'" } }])
+    }
   }, 30_000)
 }
 
-test('a script already queued by the old model response cannot cross newly loaded Skill instructions', async () => {
+test('a queued Script from the same model response runs after Skill loads', async () => {
   const evidence = await scenario('skill-queued')
-  expect(evidence.forbidden).toBeNull()
-  expect(evidence.secondForbidden).toBeNull()
   expect(evidence.allowedFile).toBe('allowed')
+  expect(evidence.continuedFile).toBe('continued')
   expect(evidence.modelBodies[1].model).toContain('haiku')
-  const stale = evidence.transcript.filter((message: any) => message.type === 'user' &&
-    message.message.content.some?.((block: any) => block.type === 'tool_result' && block.tool_use_id === 'stale-script'))
-  expect(stale.some((message: any) => message.message.content.some((block: any) => block.is_error))).toBe(true)
-  expect(evidence.transcript.some((message: any) => message.codeMode?.cellId === 'stale-script')).toBe(false)
+  expectSingleModelContext(evidence, 1, 'SKILL-LIFECYCLE-INSTRUCTION')
+  expect(scriptResults(evidence).find((result: any) => result.cellId === 'queued-script')).toMatchObject({
+    status: 'completed', calls: [{ name: 'Write', status: 'completed' }],
+  })
+}, 30_000)
+
+test('an advisory Skill and its Script sibling can run in the same response', async () => {
+  const evidence = await scenario('native-skill-queued')
+  expect(evidence.continuedFile).toBe('continued')
+  expect(scriptResults(evidence).find((result: any) => result.cellId === 'queued-script')).toMatchObject({
+    status: 'completed', calls: [{ name: 'Write', status: 'completed' }],
+  })
+  expectSingleModelContext(evidence, 1, 'SKILL-LIFECYCLE-INSTRUCTION')
 }, 30_000)
 
 test('worker finalization cancels and durably drains its actual background tool before releasing resources', async () => {
@@ -353,26 +393,79 @@ test('an explicit background ask retains the real permission UI after its launch
   expect(task.delivery).toBe('delivered')
 }, 30_000)
 
-test('approval feedback reaches the model before the qualified Bash effect and fences later calls', async () => {
+test('approval feedback reaches the model separately while the approved Bash and next child run', async () => {
   const evidence = await scenario('feedback')
-  const results = evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode').map((message: any) => message.toolUseResult)
   expect(evidence.permissionRequests).toHaveLength(1)
-  expect(results[0].status).toBe('yielded')
-  expect(evidence.forbidden).toBeNull()
-  expect(evidence.secondForbidden).toBeNull()
-  expect(JSON.stringify(evidence.modelBodies[1].messages)).toContain('APPROVAL-FEEDBACK-INSTRUCTION')
+  const [result] = scriptResults(evidence)
+  expect(result).toMatchObject({
+    status: 'completed', calls: [{ name: 'Bash', status: 'completed' }, { name: 'Write', status: 'completed' }],
+  })
+  expect(evidence.requestedFile).toBe('requested')
+  expect(evidence.continuedFile).toBe('continued')
+  expect(result.output).not.toContain('APPROVAL-FEEDBACK-INSTRUCTION')
+  expectSingleModelContext(evidence, 1, 'APPROVAL-FEEDBACK-INSTRUCTION')
 }, 30_000)
 
-test('human refusal remains authenticated and blocks later dispatch despite guest catch', async () => {
+test('a commented human refusal remains authenticated and blocks only its own Script child', async () => {
   const evidence = await scenario('refusal')
-  const result = evidence.transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode').toolUseResult
-  expect(result.status).toBe('blocked')
+  expect(scriptResults(evidence)[0]).toMatchObject({
+    status: 'completed', output: expect.stringContaining('Caught the refused call'),
+    calls: [{ name: 'Bash', result: { isError: true } }, { name: 'Write', status: 'completed' }],
+  })
   expect(evidence.permissionRequests).toHaveLength(1)
-  expect(evidence.forbidden).toBeNull()
-  expect(evidence.secondForbidden).toBeNull()
+  expect(evidence.requestedFile).toBeNull()
+  expect(evidence.continuedFile).toBe('continued')
   const refusal = evidence.transcript.find((message: any) => message.permissionDecision?.outcome === 'rejected-by-user')
-  expect(refusal?.isVirtual).toBe(true)
+  expect(refusal).toMatchObject({
+    isVirtual: true,
+    permissionDecision: { humanDisposition: 'correction', humanFeedback: 'REFUSAL-COMMENT: Use the other local file.' },
+  })
   expect(evidence.transcript.some((message: any) => message.uuid === refusal.permissionDecision.assistantUuid && message.codeMode)).toBe(true)
+  expect(modelBlocks(evidence, 1).filter((block: any) => block.type === 'text' && block.text.includes('REFUSAL-COMMENT'))).toHaveLength(1)
+}, 30_000)
+
+test('Stop at the permission prompt still prevents later children despite a guest catch', async () => {
+  const evidence = await scenario('refusal-stop')
+  expect(evidence.permissionRequests).toHaveLength(1)
+  expect(evidence.requestedFile).toBeNull()
+  expect(evidence.continuedFile).toBeNull()
+  expect(scriptResults(evidence)[0]).toMatchObject({
+    status: 'blocked', calls: [{ name: 'Bash', status: 'blocked' }, { name: 'Write', status: 'blocked' }],
+  })
+  expect(evidence.transcript.find((message: any) => message.permissionDecision?.outcome === 'rejected-by-user'))
+    .toMatchObject({ isVirtual: true, permissionDecision: { humanDisposition: 'stop' } })
+}, 30_000)
+
+test('stdout-only tool hook output remains audit data without stopping later Script children', async () => {
+  const evidence = await scenario('hook-stdout')
+  const [result] = scriptResults(evidence)
+  expect(result).toMatchObject({
+    status: 'completed', calls: [{ name: 'Bash', status: 'completed' }, { name: 'Write', status: 'completed' }],
+  })
+  expect(evidence.requestedFile).toBe('hook-triggered')
+  expect(evidence.continuedFile).toBe('continued')
+  expect(result.output).not.toContain('FIXTURE-HOOK-STDOUT')
+  expect(evidence.transcript.filter((message: any) => message.type === 'attachment' &&
+    message.attachment.type === 'hook_success' && message.attachment.content === 'FIXTURE-HOOK-STDOUT')).toHaveLength(1)
+  expect(JSON.stringify(evidence.modelBodies[1].messages)).not.toContain('FIXTURE-HOOK-STDOUT')
+}, 30_000)
+
+test('a tool hook context note reaches the model once without stopping later Script children', async () => {
+  const evidence = await scenario('hook-context')
+  expect(evidence.continuedFile).toBe('continued')
+  expect(scriptResults(evidence)[0].status).toBe('completed')
+  expectSingleModelContext(evidence, 1, 'FIXTURE-HOOK-CONTEXT')
+}, 30_000)
+
+test('a tool hook with continue:false stops later Script children', async () => {
+  const evidence = await scenario('hook-stop')
+  expect(evidence.requestedFile).toBe('hook-triggered')
+  expect(evidence.continuedFile).toBeNull()
+  expect(scriptResults(evidence)[0]).toMatchObject({
+    status: 'yielded', calls: [{ name: 'Bash', status: 'completed' }, { name: 'Write', status: 'blocked' }],
+  })
+  expect(evidence.transcript.filter((message: any) => message.type === 'attachment' &&
+    message.attachment.type === 'hook_stopped_continuation' && message.attachment.message === 'FIXTURE-HOOK-STOP')).toHaveLength(1)
 }, 30_000)
 
 test('oversized Auto source is rejected before review or effects rather than reviewed as a truncated prefix', async () => {

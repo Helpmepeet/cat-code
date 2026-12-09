@@ -11,12 +11,13 @@ import { createPermissionContext } from '../../hooks/toolPermission/PermissionCo
 import { handleInteractivePermission } from '../../hooks/toolPermission/handlers/interactiveHandler.js'
 import { createAppRuntimeCanUseTool } from '../../app-runtime/appRuntimeCanUseTool.js'
 import { appendPostCompactRuntimeAttachments, buildPostCompactMessages } from '../../services/compact/compact.js'
-import { collectPermissionDecisionContexts, markPermissionRequestCancelled, permissionRefusalOutcome } from './permissionDecisionContext.js'
+import { collectPermissionDecisionContexts, getHumanPermissionRefusal, markPermissionRequestCancelled, permissionRefusalOutcome, readPermissionDecisionContext } from './permissionDecisionContext.js'
 import { getRecordedAutoModeOutcome, recordAutoModeOutcome, resetRecordedAutoModeOutcomesForTest } from './autoModeMeta.js'
 import { buildTranscriptForClassifier, _forTest, YOLO_CLASSIFIER_TOOL_NAME, MAX_CLASSIFIER_CONTEXT_CHARS } from './yoloClassifier.js'
 import type { sideQuery } from '../sideQuery.js'
 import { cleanMessagesForLogging, loadTranscriptFile } from '../sessionStorage.js'
 import { normalizeMessagesForAPI } from '../messages.js'
+import type { PermissionDecision } from './PermissionResult.js'
 
 // Keep renderer-only module aliases out of the engine's compiler program.
 const rendererPermissionState = '../../../app/renderer/src/permissionState.ts'
@@ -87,6 +88,63 @@ for (const path of ['terminal-feedback', 'terminal-no-feedback', 'desktop', 'una
     expect(text).toContain('original-target')
   })
 }
+
+test.each([
+  { humanOnly: false, disposition: 'stop' },
+  { humanOnly: true, feedback: ' \t', disposition: 'stop' },
+  { humanOnly: false, feedback: 'Use the test file instead', disposition: 'correction' },
+  { humanOnly: true, feedback: 'Use the test file instead', disposition: 'correction' },
+  { humanOnly: false, explicitAbort: true, disposition: 'stop' },
+  { humanOnly: false, ordinary: true, disposition: undefined },
+  { humanOnly: true, agentId: 'worker-1', disposition: 'skip' },
+])('marks only main virtual Script child stops and corrections: %j', async ({
+  humanOnly, feedback, explicitAbort, ordinary, agentId, disposition,
+}) => {
+  const abortController = new AbortController()
+  const context = {
+    abortController, agentId,
+    getAppState: () => ({ toolPermissionContext: { mode: 'default' } }),
+  } as ToolUseContext
+  const parent: AssistantMessage = {
+    type: 'assistant', uuid: randomUUID(), message: { model: 'fixture', content: [] },
+    codeMode: { cellId: 'cell-1', generation: 'generation-1' },
+    ...(!ordinary && { isVirtual: true }),
+  }
+  let confirm: { onReject: (feedback?: string) => void; onAbort: () => void } | undefined
+  const ctx = {
+    ...createPermissionContext({ name: 'Read' } as never, {}, context, parent, 'script-child', () => {}, {
+      push(item) { confirm = item }, remove() {}, update() {},
+    }),
+    async runHooks() { return null },
+    logDecision() {},
+    logCancelled() {},
+  }
+  const decision = await new Promise<PermissionDecision>(resolve => {
+    handleInteractivePermission({
+      ctx,
+      description: 'Read a file',
+      result: { behavior: 'ask', message: 'Need approval', humanOnly },
+      awaitAutomatedChecksBeforeDialog: true,
+    }, resolve)
+    if (!confirm) throw new Error('Expected a permission prompt')
+    if (explicitAbort) confirm.onAbort()
+    else confirm.onReject(feedback)
+  })
+  expect(decision.behavior).toBe('ask')
+  expect(getHumanPermissionRefusal(decision)).toEqual({
+    disposition,
+    feedback: disposition === 'correction' ? feedback : undefined,
+  })
+  expect(abortController.signal.aborted).toBe(Boolean(explicitAbort || ordinary))
+})
+
+test.each(['skip', 'stop'])('persisted permission history reads disposition %s', humanDisposition => {
+  const record = {
+    version: 1, toolUseId: 'tool-use', assistantUuid: 'assistant-uuid', toolName: 'Read',
+    input: {}, outcome: 'rejected-by-user', humanDisposition,
+  }
+  expect(readPermissionDecisionContext(record)).toEqual(record)
+})
 
 test('alias refusal keeps exact invoked-name correlation without accepting another tool name', async () => {
   const { messages, tool } = await refuse('desktop', 'OldRefusalSentinel')

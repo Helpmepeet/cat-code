@@ -5,6 +5,12 @@ import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
 import type { Tool, ToolUseContext } from '../Tool.js'
 import type { AssistantMessage } from '../types/message.js'
 import type { PermissionDecision } from '../utils/permissions/PermissionResult.js'
+import {
+  getHumanPermissionRefusal,
+  isPermissionRequestCancelled,
+  markPermissionRequestCancelled,
+  permissionRefusalOutcome,
+} from '../utils/permissions/permissionDecisionContext.js'
 import { createAppRuntimeCanUseTool } from './appRuntimeCanUseTool.js'
 import {
   authorizeFinalToolInput,
@@ -117,6 +123,75 @@ describe('createAppRuntimeCanUseTool', () => {
         'toolu_2',
       ),
     ).resolves.toBe(askDecision)
+  })
+
+  test.each([
+    { humanOnly: true, message: 'Denied by user', disposition: 'stop' },
+    { humanOnly: false, message: ' \t', disposition: 'stop' },
+    { humanOnly: false, message: 'Denied by user', disposition: 'stop' },
+    { humanOnly: true, message: 'Use the test file instead', disposition: 'correction' },
+    { humanOnly: false, message: 'Use the test file instead', disposition: 'correction' },
+    { humanOnly: false, message: 'Explicit interrupt', interrupt: true, disposition: 'stop' },
+  ])('marks a main Script child refusal: %j', async ({ humanOnly, message, interrupt, disposition }) => {
+    const abortController = new AbortController()
+    const canUseTool = createAppRuntimeCanUseTool({
+      baseCanUseTool: async () => ({ behavior: 'ask', message: 'Need approval', humanOnly }),
+      getPermissionRequestHandler: () => async () => ({ behavior: 'deny', message, interrupt }),
+    })
+    const decision = await canUseTool(
+      { name: 'Read' } as Tool,
+      {},
+      { abortController } as ToolUseContext,
+      { isVirtual: true, codeMode: { cellId: 'cell-1', generation: 'generation-1' } } as AssistantMessage,
+      'script-child-refusal',
+    )
+    expect(decision.behavior).toBe('deny')
+    expect(getHumanPermissionRefusal(decision)).toEqual({
+      disposition,
+      feedback: disposition === 'correction' ? message : undefined,
+    })
+    expect(permissionRefusalOutcome(decision, 'script-child-refusal')).toBe('rejected-by-user')
+    expect(abortController.signal.aborted).toBe(interrupt === true)
+  })
+
+  test.each([
+    { scenario: 'whole Script', humanOnly: false, disposition: undefined, hasCodeMode: false },
+    { scenario: 'nonvirtual message', humanOnly: true, disposition: 'skip', hasCodeMode: true },
+    { scenario: 'subagent Script child', humanOnly: true, disposition: 'skip', hasCodeMode: true, isVirtual: true, agentId: 'worker-1' },
+  ])('preserves ordinary refusal marks: $scenario', async ({ humanOnly, disposition, hasCodeMode, isVirtual, agentId }) => {
+    const canUseTool = createAppRuntimeCanUseTool({
+      baseCanUseTool: async () => ({ behavior: 'ask', message: 'Need approval', humanOnly }),
+      getPermissionRequestHandler: () => async () => ({ behavior: 'deny', message: 'Denied by user' }),
+    })
+    const decision = await canUseTool(
+      { name: 'Script' } as Tool,
+      {},
+      { agentId } as ToolUseContext,
+      { isVirtual, codeMode: hasCodeMode ? { cellId: 'cell-1', generation: 'generation-1' } : undefined } as AssistantMessage,
+      'ordinary-refusal',
+    )
+    expect(getHumanPermissionRefusal(decision)).toEqual({ disposition, feedback: undefined })
+  })
+
+  test.each([false, true])('does not mark Script child policy denials or cancellations as human refusals (%s)', async cancelled => {
+    const policyDeny: PermissionDecision = { behavior: 'deny', message: 'Policy blocked this action' }
+    const canUseTool = createAppRuntimeCanUseTool({
+      baseCanUseTool: async () => cancelled ? { behavior: 'ask', message: 'Need approval' } : policyDeny,
+      getPermissionRequestHandler: () => async () => markPermissionRequestCancelled({
+        behavior: 'deny',
+        message: 'Denied by user',
+      }),
+    })
+    const decision = await canUseTool(
+      { name: 'Read' } as Tool,
+      {},
+      {} as ToolUseContext,
+      { isVirtual: true, codeMode: { cellId: 'cell-1', generation: 'generation-1' } } as AssistantMessage,
+      'script-child-non-human-denial',
+    )
+    expect(isPermissionRequestCancelled(decision)).toBe(cancelled)
+    if (!cancelled) expect(decision).toBe(policyDeny)
+    expect(getHumanPermissionRefusal(decision)).toBeUndefined()
   })
 
   test.each([

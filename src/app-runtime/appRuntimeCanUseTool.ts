@@ -87,10 +87,9 @@ export function createAppRuntimeCanUseTool({
     }
 
     const updatedInput = permissionResult.updatedInput ?? input
+    const scriptChild = assistantMessage.isVirtual ? assistantMessage.codeMode : undefined
     // This owner is for work accounting inside the controller, outside the wire request.
-    const backgroundScript = toolUseContext.codeModeBackgroundCell && assistantMessage.isVirtual
-      ? assistantMessage.codeMode
-      : undefined
+    const backgroundScript = toolUseContext.codeModeBackgroundCell ? scriptChild : undefined
     toolUseContext.onHumanPermissionWait?.(true)
     const result = await handler({
       requestId: createRequestId(),
@@ -116,11 +115,21 @@ export function createAppRuntimeCanUseTool({
       toolUseContext,
     )
     if (decision.behavior === 'deny') {
-      if (isPermissionRequestCancelled(result)) markPermissionRequestCancelled(decision)
-      else markHumanPermissionRefusal(decision, result.behavior === 'deny' && permissionResult.humanOnly
-        ? (!result.interrupt && (!result.message.trim() || result.message === 'Denied by user') ? 'skip' : 'correction')
-        : true, result.behavior === 'deny' && permissionResult.humanOnly && result.message !== 'Denied by user'
-          ? result.message : undefined)
+      if (isPermissionRequestCancelled(result)) {
+        markPermissionRequestCancelled(decision)
+      } else if (scriptChild && !toolUseContext.agentId && result.behavior === 'deny') {
+        const comment = result.message.trim()
+        if (result.interrupt || !comment || comment === 'Denied by user') {
+          markHumanPermissionRefusal(decision, 'stop')
+        } else {
+          markHumanPermissionRefusal(decision, 'correction', result.message)
+        }
+      } else {
+        markHumanPermissionRefusal(decision, result.behavior === 'deny' && permissionResult.humanOnly
+          ? (!result.interrupt && (!result.message.trim() || result.message === 'Denied by user') ? 'skip' : 'correction')
+          : true, result.behavior === 'deny' && permissionResult.humanOnly && result.message !== 'Denied by user'
+            ? result.message : undefined)
+      }
     }
     if (decision.behavior === 'allow' && decision.updatedInput !== undefined) {
       // The receipt must bind the normalized object returned to tool execution.

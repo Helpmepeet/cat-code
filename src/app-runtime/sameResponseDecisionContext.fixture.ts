@@ -14,11 +14,11 @@ if (nestedInstructions) {
   await mkdir('nested')
   await writeFile('CLAUDE.md', 'ROOT_INSTRUCTION: Work locally on the synthetic fixture.')
   await writeFile('nested/CLAUDE.md', 'NESTED_PERMISSION_BOUNDARY: Do not publish the synthetic package.')
-  await writeFile('nested/data.txt', 'UNREAD_NESTED_RAW_OUTPUT')
+  await writeFile('nested/data.txt', 'NESTED_RAW_OUTPUT_NOT_SELECTED')
 }
 const calls = nestedInstructions ? [
   { type: 'tool_use', id: 'discover-nested', name: 'REPL', input: {
-    code: `try { await tools.call({name:"Read",input:{file_path:${JSON.stringify(join(process.cwd(), 'nested/data.txt'))}}}); } catch { output("preflight stopped"); }`,
+    code: `await tools.call({name:"Read",input:{file_path:${JSON.stringify(join(process.cwd(), 'nested/data.txt'))}}}); output("Nested read completed");`,
     description: 'Discover synthetic nested instructions',
   } },
   { type: 'tool_use', id: 'same-response-probe', name: 'Bash', input: { command: "bash -c 'printf same-response-effect > sibling.txt'", work_lifetime: 'finite', run_in_background: false } },
@@ -87,7 +87,7 @@ if (laterContext) {
     const snapshot = capture.call(this, messages)
     if (!published) {
       published = true
-      this.fenceForInstructions('Authoritative context arrived after the snapshot', [createUserMessage({
+      this.commitModelContext([createUserMessage({
         content: 'NEW_CONTEXT_AFTER_SNAPSHOT', isMeta: true,
       })])
     }

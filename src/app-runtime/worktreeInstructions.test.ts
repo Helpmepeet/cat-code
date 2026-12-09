@@ -67,7 +67,7 @@ test('worktree transitions change main and reviewer instructions at the next mod
     if (exit !== 0) throw new Error(`Worktree fixture failed (${exit}): ${stderr}\n${stdout}`)
     const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as Evidence
     expect(evidence.failures).toHaveLength(2)
-    for (const failure of evidence.failures) expect(failure).toContain('New instructions')
+    for (const failure of evidence.failures) expect(failure).toContain('The checkout changed before this tool call started')
     expect(evidence.models.map(request => request.modelRound)).toEqual([1, 2, 3, 4, 5])
     for (const request of [...evidence.models, ...evidence.reviews]) {
       const expected = request.modelRound === 2 || request.modelRound === 3 ? 'WORKTREE_POLICY' : 'ROOT_POLICY'

@@ -1855,7 +1855,7 @@ export function memoryFilesToAttachments(
       })
       toolUseContext.loadedNestedMemoryPaths?.add(memoryFile.path)
       if (isInstructionsMemoryType(memoryFile.type)) {
-        toolUseContext.codeModeHost?.fenceForMemory(memoryFile)
+        toolUseContext.codeModeHost?.registerMemory(memoryFile)
       }
 
       // Mark as loaded in readFileState — this provides cross-function and

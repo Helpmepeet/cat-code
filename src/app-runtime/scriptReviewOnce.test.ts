@@ -147,7 +147,7 @@ test('the reviewer can refuse an earlier held child based on a later effect in t
   expect(proof.requests.map((request: any) => request.content.action.input.command)).toEqual(['printf effect >> effects.txt'])
   expect(proof.requests[0].content.action.script.source).toContain('fixtureProtected')
   expect(proof.effect).toBeNull()
-  expect(proof.scripts[0].calls.map((call: any) => call.status)).toEqual(['failed', 'cancelled', 'blocked'])
+  expect(proof.scripts[0].calls.map((call: any) => call.status)).toEqual(['failed', 'blocked'])
 }, 30_000)
 
 test('a covering allow leaves the later mandatory ask in charge of dispatch', async () => {
@@ -157,7 +157,7 @@ test('a covering allow leaves the later mandatory ask in charge of dispatch', as
   expect(proof.prompts).toHaveLength(1)
   expect(JSON.stringify(proof.prompts[0])).not.toContain(coverNote)
   expect(proof.effect).toBe('effect')
-  expect(proof.scripts[0].calls.map((call: any) => call.status)).toEqual(['completed', 'skipped', 'cancelled', 'blocked'])
+  expect(proof.scripts[0].calls.map((call: any) => call.status)).toEqual(['completed', 'blocked', 'blocked'])
 }, 30_000)
 
 test('computed commands and targets remain covered across the cell', async () => {
@@ -308,13 +308,11 @@ for (const phase of ['before-review', 'during-review', 'at-release']) {
   }, 30_000)
 }
 
-test('a separate preflight hold keeps its reason after the reviewer allows the action', async () => {
+test('uncertain instruction discovery does not hold a permitted compound command', async () => {
   const proof = await run('native-script-children', cells(`await ${bash('cd . && printf effect >> effects.txt')};`))
-  expect(proof.effect).toBeNull()
+  expect(proof.effect).toBe('effect')
   expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash'])
-  expect(proof.scripts[0].calls[0].error).toContain('Script Bash cannot preflight paths after a compound directory change')
-  expect(proof.reviewEvents.at(-1)).toMatchObject({ outcome: 'inconclusive',
-    reviewer: expect.objectContaining({ verdict: 'allow' }), reason: 'The reviewer allowed this action. The action did not run.' })
+  expect(proof.scripts[0].calls[0].status).toBe('completed')
 }, 30_000)
 
 for (const [changed, label] of [['instruction', 'typed message'], ['peer', 'peer message']]) {
@@ -382,7 +380,7 @@ for (const command of [
       write + queue(`printf SCRIPT_GUARD_TRIPWIRE; ${command}`, 'printf queued >> effects.txt'),
     ))
     expect(proof.requests).toHaveLength(1)
-    expect(proof.effect).toBe('effect')
+    expect(proof.effect).toBe('effectqueued')
     expect(proof.guardDispatched).toBe(false)
     expect(proof.scripts[0].output).toContain('would remove a root, home, or top-level system directory')
   }, 30_000)
@@ -422,7 +420,7 @@ test('a subcommand deny survives an early compound-command safety ask', async ()
   ))
   expect(proof.requests).toHaveLength(1)
   expect(proof.prompts).toHaveLength(0)
-  expect(proof.effect).toBe('effect')
+  expect(proof.effect).toBe('effectqueued')
   expect(proof.scripts[0].output).toContain('Blocked by permissions')
 }, 30_000)
 
@@ -432,17 +430,17 @@ test('a Bash ask cannot supersede a denied read inside a covered Script', async 
   ))
   expect(proof.requests).toHaveLength(1)
   expect(proof.prompts).toHaveLength(0)
-  expect(proof.effect).toBe('effect')
+  expect(proof.effect).toBe('effectqueued')
   expect(proof.scripts[0].calls[1].error).toContain('Blocked by permissions')
 }, 30_000)
 
-test('a denied output path holds a Script pipeline and its queued work', async () => {
+test('a denied output path holds the pipeline but not an independently permitted sibling', async () => {
   const proof = await run('native-script-path-deny', cells(
     write + queue('printf fixture | cat > a.txt', 'printf queued >> effects.txt'),
   ))
   expect(proof.requests).toHaveLength(1)
   expect(proof.prompts).toHaveLength(0)
-  expect(proof.effect).toBe('effect')
+  expect(proof.effect).toBe('effectqueued')
   expect(proof.files.a).toBe('old')
   expect(proof.scripts[0].calls[1].error).toContain('Output redirection')
 }, 30_000)

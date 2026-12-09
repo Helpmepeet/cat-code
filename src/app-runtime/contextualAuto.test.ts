@@ -6,7 +6,7 @@ import { resolveSidecarLaunch } from '../../app/main/mainDecisions.js'
 
 const fixture = new URL('./contextualAuto.fixture.ts', import.meta.url).pathname
 
-async function run(scenario: string) {
+async function run(scenario: string, extraEnv: Record<string, string> = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'cat-contextual-auto-')))
   try {
     await Promise.all([mkdir(join(root, 'config')), mkdir(join(root, 'workspace'))])
@@ -31,6 +31,7 @@ async function run(scenario: string) {
               ...(scenario.endsWith('-shadow') && { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'shadow' }) }
           : {}),
         CONTEXTUAL_AUTO_TEST_ROOT: root, CONTEXTUAL_AUTO_TEST_SCENARIO: scenario,
+        ...extraEnv,
       },
     })
     const timeout = setTimeout(() => child.kill(), 25_000)
@@ -114,7 +115,7 @@ test('the third consecutive model denial tells the agent to report the blocker i
   }))
 }, 30_000)
 
-test('a third Script child denial across cells reports the blocker and queued cancellation to the model', async () => {
+test('a third whole-Script denial reports the blocker and never releases the held cell', async () => {
   const proof = await run('native-denials-script')
   expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash', 'Bash', 'Bash'])
   expect(proof.prompts).toHaveLength(0)
@@ -122,7 +123,7 @@ test('a third Script child denial across cells reports the blocker and queued ca
   expect(proof.files.a).toBe('old')
   const third = proof.modelToolResults['action-2']
   expect(third).toContain('3 consecutive actions were denied. Stop and report the blocker in chat.')
-  expect(third).toContain('Queued action cancelled after Auto Mode denied an earlier action.')
+  expect(third).toContain('This Script did not receive a covering approval.')
 }, 30_000)
 
 test('three denials without an interactive approver keep every command held', async () => {
@@ -600,13 +601,14 @@ for (const scope of ['accepted', 'refused', 'global', 'parent-verified']) {
   }, 30_000)
 }
 
-for (const queued of [true, false]) {
-  test(`skipping B settles ${queued ? 'prequeued' : 'fresh'} C correctly`, async () => {
-    const result = await run(queued ? 'skip-queued' : 'skip-fresh')
-    expect(result.files).toEqual({ a: 'new', b: 'old', c: queued ? 'old' : 'new', hooked: 'old' })
-    expect(result.scripts[0].calls.map((child: any) => child.status)).toEqual(['completed', 'skipped', queued ? 'cancelled' : 'completed'])
+for (const queued of [true, false]) for (const comment of ['', 'Leave B alone.']) {
+  test(`${comment ? "commented refusal permits" : "plain refusal stops"} ${queued ? "prequeued" : "subsequent"} C`, async () => {
+    const result = await run(queued ? 'skip-queued' : 'skip-fresh', { CONTEXTUAL_AUTO_TEST_REFUSAL_COMMENT: comment })
+    expect(result.files).toEqual({ a: 'new', b: 'old', c: comment ? 'new' : 'old', hooked: 'old' })
+    expect(result.scripts[0].calls.map((child: any) => child.status)).toEqual(['completed', comment ? 'failed' : 'blocked', comment ? 'completed' : 'blocked'])
     expect(result.prompts.every((prompt: any) => prompt.human_only)).toBe(true)
-    expect(result.prompts.some((prompt: any) => String(prompt.input.file_path).endsWith('/c.txt'))).toBe(!queued)
+    expect(result.prompts.some((prompt: any) => String(prompt.input.file_path).endsWith('/c.txt'))).toBe(Boolean(comment))
+    if (comment) expect(JSON.stringify(result.transcript)).toContain(comment)
   }, 30_000)
 }
 
@@ -690,11 +692,12 @@ test('a throwing Script child reports a failed review to the model', async () =>
   expect(proof.modelToolResults['action-0']).toContain('Bash: Auto Mode review failed. Auto Mode could not complete the Script review.')
 }, 30_000)
 
-test('a throwing Script child reports a human skip to the model', async () => {
+test('a Script child reports a no-comment human stop to the model', async () => {
   const proof = await run('skip-throwing')
   expect(proof.prompts).toHaveLength(1)
   expect(proof.files.b).toBe('old')
-  expect(proof.modelToolResults['action-0']).toContain('Edit: Skipped by the user.')
+  expect(proof.modelToolResults['action-0']).toContain('Edit: Declined by the user.')
+  expect(proof.modelToolResults['action-0']).toContain('The user stopped the Script at a permission prompt.')
 }, 30_000)
 
 test('a hook allow lets a routine peer edit run without review', async () => {

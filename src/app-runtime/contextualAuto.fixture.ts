@@ -210,7 +210,7 @@ const candidate = scenario.includes('-bash-') ? command : verifiedParentEdit
 const code = scenario === 'skip-queued'
   ? `const results = await Promise.all([${call('a')}, ${call('b')}, ${call('c')}]); output(results.map(x => x.permission || "done"));`
   : scenario === 'skip-fresh'
-    ? `await ${call('a')}; const denied = await ${call('b')}; if (denied.permission === "skipped") await ${call('c')}; output("continued");`
+    ? `await ${call('a')}; await ${call('b')}; await ${call('c')}; output("continued");`
     : scenario === 'skip-throwing' ? `await tools.call(${child('b')});`
     : repeatedScriptDenials ? `await Promise.all([tools.call(${JSON.stringify(command)}), tools.call(${child('a')})]);`
     : scenario.startsWith('timeout') ? 'for (;;) {}'
@@ -722,7 +722,7 @@ controller.subscribe(event => {
     } else if (scenario.startsWith('skip-') && !String(request.input.file_path).endsWith('/b.txt')) {
       controller.respondToPermissionRequest(requestId, { behavior: 'allow', updatedInput: request.input })
     } else {
-      controller.respondToPermissionRequest(requestId, { behavior: 'deny', message: '' })
+      controller.respondToPermissionRequest(requestId, { behavior: 'deny', message: process.env.CONTEXTUAL_AUTO_TEST_REFUSAL_COMMENT ?? '' })
     }
   })())
 })

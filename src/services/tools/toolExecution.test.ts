@@ -1570,7 +1570,7 @@ test.each(['abort', 'permission change'] as const)('%s during asynchronous final
   expect(effect).toBe(false)
 })
 
-test('a failed approved tool delivers the approval note and releases Script context registration', async () => {
+test('a failed approved tool delivers its approval note without registering new Script context', async () => {
   const { CodeModeHost } = await import('../../tools/REPLTool/codeModeHost.js')
   const tool = makeTool('ApprovedFailureFixture', async () => { throw new Error('Fixture failed') })
   const context = createToolUseContext([tool])
@@ -1588,8 +1588,8 @@ test('a failed approved tool delivers the approval note and releases Script cont
       { type: 'tool_result', tool_use_id: call.id, is_error: true },
       { type: 'text', text: 'Please report the failure.' },
     ] } })
-    expect(host.needsContextRegistration).toBe(false)
-    expect(host.isModelContextCurrent(host.modelEpochForContext([assistant, paired!]))).toBe(true)
+    expect(host.takePendingModelMessages([assistant, paired!])).toEqual([])
+    expect(host.missingRequiredModelMessages([])).toEqual([])
   } finally { host.dispose() }
 })
 

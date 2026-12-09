@@ -22,7 +22,6 @@ export function createAgentInterruptedTools(context: ToolUseContext, options: {
   context.codeModeHost = codeModeHost
   context.onCodeModeAudit = undefined
   context.getCodeModeDispatchFence = undefined
-  context.codeModeModelEpoch = undefined
   context.codeModeBackgroundCell = false
   context.publishCodeModeActivity = options.publish
   const agentId = context.agentId

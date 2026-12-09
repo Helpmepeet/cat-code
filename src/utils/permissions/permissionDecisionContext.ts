@@ -22,11 +22,12 @@ export function askUserQuestionAnswerText(
 }
 
 // These marks cannot be supplied through a tool argument or a permission wire response.
-type HumanRefusal = { disposition?: 'skip' | 'correction'; feedback?: string }
+type HumanRefusalDisposition = 'skip' | 'correction' | 'stop'
+type HumanRefusal = { disposition?: HumanRefusalDisposition; feedback?: string }
 const humanRefusals = new WeakMap<object, HumanRefusal>()
 const cancelledRequests = new WeakSet<object>()
 
-export function markHumanPermissionRefusal<T extends PermissionDecision>(decision: T, disposition: 'skip' | 'correction' | true = true, feedback?: string): T {
+export function markHumanPermissionRefusal<T extends PermissionDecision>(decision: T, disposition: HumanRefusalDisposition | true = true, feedback?: string): T {
   humanRefusals.set(decision, {
     disposition: disposition === true ? undefined : disposition,
     feedback: feedback?.slice(0, 16_384),
@@ -66,7 +67,7 @@ const permissionDecisionContextSchema = z.strictObject({
   assistantUuid: z.string().min(1),
   toolName: z.string().min(1),
   input: z.record(z.string(), z.unknown()),
-  humanDisposition: z.enum(['skip', 'correction']).optional(),
+  humanDisposition: z.enum(['skip', 'correction', 'stop']).optional(),
   humanFeedback: z.string().max(16_384).optional(),
   contextual: z.literal(true).optional(),
   outcome: z.enum(['rejected-by-user', 'unanswered', 'blocked-by-permissions', 'automode-blocked', 'automode-unavailable', 'automode-parsing-error', 'automode-expired', 'interrupted']),

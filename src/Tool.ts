@@ -207,8 +207,8 @@ export type ToolUseContext = {
   codeModeUntrimmedBashOutput?: boolean
   /** Worker-owned transient display route; durability remains with its receipt owner. */
   publishCodeModeActivity?: (message: Message) => void | Promise<void>
-  /** Instruction epoch actually supplied to this model request, never tool input. */
-  codeModeModelEpoch?: number
+  /** Checkout in which the provider authored this tool batch. Ordinary cd does not change it. */
+  authoringWorkspace?: string
   codeModeBackgroundCell?: boolean
   /** Launching turn's signal when a Script cell has its own execution controller. */
   launchingTurnSignal?: AbortSignal
@@ -296,10 +296,6 @@ export type ToolUseContext = {
   contextualAutoAttempt?: import('./utils/permissions/contextualAuthorization.js').ContextualAutoAttempt
   onHumanPermissionWait?: (waiting: boolean) => void
 
-  /** Whether the tool's authoring response still reflects the current instructions. */
-  isInstructionContextCurrent?: () => boolean
-  /** Require a new provider request after loading instructions for a tool target. */
-  invalidateInstructionContextForRound?: () => void
   /** Internal executor hook fired immediately before a permitted tool effect starts. */
   onToolExecutionStart?: () => void
   /** Engine-only audit of the final authorized executable input, before effect. */

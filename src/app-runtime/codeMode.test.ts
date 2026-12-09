@@ -58,13 +58,13 @@ test('workspace rules precede the first Script read and stay in the prefix throu
   })
 }, 35_000)
 
-test('workspace rules above the combined cap still fence the first matching Script read', async () => {
+test('workspace rules above the combined cap reach the model without stopping the matching read', async () => {
   await withCodingEvidence('scoped-rules-over-cap', async ({ modelBodies }) => {
     expect(JSON.stringify(modelBodies[0].messages)).not.toContain('SCOPED_MIGRATION_POLICY')
     expect(JSON.stringify(modelBodies[0].messages)).not.toContain('SCOPED_DOCS_POLICY')
     const result = scriptResultInRequest(modelBodies[1].messages, 'cell-0')
-    expect(result).toContain('[Code Mode] yielded')
-    expect(result).not.toContain('scoped-read-before-compact')
+    expect(result).toContain('[Code Mode] completed')
+    expect(result).toContain('scoped-read-before-compact')
     const followUp = JSON.stringify(modelBodies[1].messages)
     expect(followUp).toContain('SCOPED_MIGRATION_POLICY')
     expect(followUp).not.toContain('SCOPED_DOCS_POLICY')
@@ -122,14 +122,13 @@ test('ordinary child failure details reach the Script catch and uncaught cell re
   })
 }, 35_000)
 
-test('the next model sees rejected searches, empty stdout, and an oversized delivery failure', async () => {
+test('the next model sees empty searches and an oversized output delivery failure', async () => {
   await withCodingEvidence('shell-result-errors', async (evidence, workspace) => {
     const prompt = evidence.modelBodies[0].tools.find((tool: { name: string }) => tool.name === 'REPL').description
     expect(prompt).toContain('Do not prepend cd when already in the target directory')
     const searches = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-    expect(JSON.parse(searches.split('\n\n[Code Mode]')[0]!)).toEqual({ empty: '', emptyFailed: false })
-    expect(searches).toContain('2 failed, blocked, or cancelled')
-    expect(searches).toContain('Remove the leading cd and retry')
+    expect(JSON.parse(searches.split('\n\n[Code Mode]')[0]!)).toEqual({ a: '', b: '', empty: '', emptyFailed: false })
+    expect(searches).toContain('3 child calls completed; 0 failed')
     expect(searches).not.toContain('Non-JSON data')
 
     const oversized = scriptResultInRequest(evidence.modelBodies[3].messages, 'cell-2')
@@ -187,22 +186,22 @@ for (const [scenario, marker] of [['shell-many-paths', 'item-69.txt'], ['shell-h
   }, 35_000)
 }
 
-test('instruction preflight still yields for a qualifying Bash path after the 64th operand', async () => {
+test('instruction discovery still finds a qualifying Bash path after the 64th operand', async () => {
   await withCodingEvidence('shell-late-instructions', async evidence => {
     const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-    expect(result).toContain('[Code Mode] yielded')
+    expect(result).toContain('[Code Mode] completed')
     expect(JSON.stringify(evidence.modelBodies[1].messages)).toContain('LATE-SHELL-INSTRUCTIONS')
-    expect(result).not.toContain('must-not-be-read')
+    expect(result).toContain('must-not-be-read')
   })
 }, 35_000)
 
-test('a real path after a quoted heredoc still activates its instructions before Bash runs', async () => {
+test('a real path after a quoted heredoc loads scoped instructions without stopping Bash', async () => {
   await withCodingEvidence('shell-heredoc-instructions', async evidence => {
-    expect(scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')).toContain('[Code Mode] yielded')
+    expect(scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')).toContain('[Code Mode] completed')
     const messages = JSON.stringify(evidence.modelBodies[1].messages)
     expect(messages).toContain('HEREDOC-FOLLOW-UP-INSTRUCTIONS')
     expect(messages).not.toContain('HEREDOC-DATA-MUST-NOT-LOAD')
-    expect(messages).not.toContain('must-not-be-read')
+    expect(messages).toContain('must-not-be-read')
   })
 }, 35_000)
 
@@ -267,7 +266,7 @@ test('sh reports the authenticated Bash refusal even if guest output repeats the
     expect(evidence.permissionRequests[0].request.tool_name).toBe('Bash')
     expect(evidence.forbidden).toBeNull()
     const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-    expect(result).toContain('[Code Mode] blocked')
+    expect(result).toContain('[Code Mode] completed')
     const [guest, receipt] = result.split('\n\n[Code Mode]')
     expect(guest).toContain('Declined by the user.')
     expect(receipt).toContain('Bash: Declined by the user.')
@@ -388,10 +387,12 @@ for (const command of ["echo hi\nrm nested/note.txt", "printf 'x'\ncat nested/no
   test(`Bash instruction preflight treats shell newlines correctly for ${JSON.stringify(command)}`, async () => {
     await withCodingEvidence('shell-newline', async (evidence, workspace) => {
       const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-      expect(result).toContain(isQuotedData ? '[Code Mode] completed' : '[Code Mode] yielded')
+      expect(result).toContain('[Code Mode] completed')
       const modelMessages = JSON.stringify(evidence.modelBodies[1].messages)
       expect(modelMessages.includes('NEWLINE-INSTRUCTIONS')).toBe(!isQuotedData)
-      expect(await readFile(join(workspace, 'nested/note.txt'), 'utf8')).toBe('fixture-note')
+      const note = join(workspace, 'nested/note.txt')
+      if (command.includes('rm nested/note.txt')) await expect(readFile(note, 'utf8')).rejects.toThrow('ENOENT')
+      else expect(await readFile(note, 'utf8')).toBe('fixture-note')
     }, { CODE_MODE_NEWLINE_COMMAND: command })
   }, 35_000)
 }
@@ -424,9 +425,9 @@ for (const [label, command, load] of preflightCases) {
   test(`nested Bash preflight handles ${label}`, async () => {
     await withCodingEvidence('shell-newline', async evidence => {
       const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-      expect(result).toContain(load ? '[Code Mode] yielded' : '[Code Mode] completed')
+      expect(result).toContain(label === 'negation' ? '[Code Mode] failed' : '[Code Mode] completed')
+      if (label === 'negation') expect(result).toContain('Exit code 1')
       expect(JSON.stringify(evidence.modelBodies[1].messages).includes('NEWLINE-INSTRUCTIONS')).toBe(load)
-      if (load) expect(result).not.toContain('fixture-note')
     }, { CODE_MODE_NEWLINE_COMMAND: command })
   }, 35_000)
 }
@@ -458,13 +459,13 @@ for (const [setting, expectedPeak] of [[undefined, 10], ['2', 2], ['20', 10], ['
   }, 35_000)
 }
 
-test('final-input instructions fence queued Glob and Write calls before their effects', async () => {
+test('final-input instructions are reported while queued Glob and Write calls finish', async () => {
   await withCodingEvidence('parallel-glob-fence', async evidence => {
-    expect(evidence.globTrace).toEqual([])
-    expect(evidence.forbidden).toBeNull()
+    expect(evidence.globTrace.length).toBeGreaterThan(0)
+    expect(evidence.forbidden).not.toBeNull()
     const result = evidence.transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode').toolUseResult
-    expect(result.status).toBe('yielded')
-    expect(result.calls.map((call: any) => call.status)).toEqual(['blocked', 'blocked', 'blocked'])
+    expect(result.status).toBe('completed')
+    expect(result.calls.map((call: any) => call.status)).toEqual(['completed', 'completed', 'completed'])
     expect(JSON.stringify(evidence.modelBodies)).toContain('PARALLEL-GLOB-INSTRUCTIONS')
   })
 }, 35_000)
@@ -496,12 +497,25 @@ test('Script Read sends a native PNG without exposing its bytes to Script', asyn
     })
     expect(blocks.filter(block => block.type === 'tool_use').map(block => block.name)).toEqual(['REPL'])
     expect(blocks.filter(block => block.type === 'tool_result').map(block => block.tool_use_id)).toEqual(['cell-0'])
-    expect(scriptResultInRequest(request, 'cell-0')).toContain('"originalType":"image"')
+    const result = scriptResultInRequest(request, 'cell-0')
+    expect(result).toContain('"originalType":"image"')
+    expect(result).toContain('2 child calls completed; 0 failed')
     const png = (await readFile(join(workspace, 'pixel.png'))).toString('base64')
     expect(images.map(image => image.source)).toEqual([
       { type: 'base64', media_type: 'image/png', data: png },
     ])
     expect(JSON.stringify(request).split(png)).toHaveLength(2)
+  })
+}, 35_000)
+
+test('Script bounds image delivery without stopping later children', async () => {
+  await withCodingEvidence('script-image-cap', async ({ modelBodies }) => {
+    const request: BetaMessageParam[] = modelBodies[1].messages
+    const blocks = request.flatMap(message => typeof message.content === 'string' ? [] : message.content)
+    expect(blocks.filter(block => block.type === 'image')).toHaveLength(8)
+    const result = scriptResultInRequest(request, 'cell-0')
+    expect(result).toContain('MEDIA-FOLLOW-UP')
+    expect(result).toContain('11 child calls completed; 0 failed')
   })
 }, 35_000)
 
@@ -514,7 +528,9 @@ test('Script Read delivers the supplemental PDF once, outside its guest result',
       { type: 'base64', media_type: 'application/pdf', data: pdf },
     ])
     expect(JSON.stringify(request).split(pdf)).toHaveLength(2)
-    const guest = JSON.parse(scriptResultInRequest(request, 'cell-0').split('\n\n[Code Mode]')[0]!)
+    const result = scriptResultInRequest(request, 'cell-0')
+    expect(result).toContain('2 child calls completed; 0 failed')
+    const guest = JSON.parse(result.split('\n\n[Code Mode]')[0]!)
     expect(guest).toMatchObject({ dataComplete: false, isError: false })
   })
 }, 35_000)

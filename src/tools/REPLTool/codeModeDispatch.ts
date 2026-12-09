@@ -1,5 +1,5 @@
-import { mayChangeState } from '../../utils/permissions/contextualAuthorization.js'
 import { randomUUID } from 'node:crypto'
+import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import { findToolByName, type ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
@@ -11,7 +11,7 @@ import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue } from '
 import { BashTool, type Out as BashOutput } from '../BashTool/BashTool.js'
 import { PERSISTED_OUTPUT_TAG } from '../../utils/toolResultStorage.js'
 import { withCodeModeRead, type FileStateCache } from '../../utils/fileStateCache.js'
-import { preflightCodeModeInstructions } from './codeModeInstructions.js'
+import { discoverCodeModeInstructions } from './codeModeInstructions.js'
 import type { Attachment } from '../../utils/attachments.js'
 import { hasScriptReadHooks } from '../../utils/hooks.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
@@ -52,13 +52,14 @@ function projectGuestData(value: unknown, limit: number): { complete: boolean; v
 export class CodeModeDispatch {
   private tail: Promise<void> = Promise.resolve()
   private readonly activeReads = new Set<Promise<void>>()
-  private readonly queued = new Set<CodeModeCall>()
   private readonly activeCalls = new Set<CodeModeCall>()
   private readonly waitingCalls = new Set<CodeModeCall>()
   private readonly readConcurrency = getScriptToolConcurrency()
   private fence?: string
   private inputBytes = 0
   private resultBytes = 0
+  private modelImages = 0
+  private modelDocuments = 0
   private readonly principals: Map<string, string>
   private readonly contextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
   permissionBlocked = false
@@ -79,13 +80,12 @@ export class CodeModeDispatch {
     this.context.onHumanPermissionWait?.(this.activeCalls.size > 0 && this.activeCalls.size === this.waitingCalls.size)
   }
 
-  private cancelQueuedAfterRefusal(reason: string): void {
-    for (const child of this.queued) {
-      if (child.status !== 'running' || !mayChangeState(findToolByName(this.context.options.tools, child.name))) continue
-      child.status = 'cancelled'
-      child.error = reason
-      this.permissionFailures.set(child, reason)
-    }
+  private takeMedia(blocks: readonly ContentBlockParam[]): ContentBlockParam[] {
+    return blocks.filter(block => {
+      if (block.type === 'image' && this.modelImages < 8) { this.modelImages++; return true }
+      if (block.type === 'document' && this.modelDocuments < 4) { this.modelDocuments++; return true }
+      return false
+    })
   }
 
   stop(reason: string): void { this.fence ??= reason }
@@ -126,7 +126,6 @@ export class CodeModeDispatch {
     const original = this.principals.get(name)
     if (original !== undefined && original !== principal) {
       this.stop('This tool name now resolves to a different principal. Author a new script for the refreshed pool.')
-      this.context.codeModeHost?.fenceForInstructions(this.fence!)
       throw new RuntimeRequestError(this.fence)
     }
     if (original === undefined) this.principals.set(name, principal)
@@ -171,16 +170,8 @@ export class CodeModeDispatch {
     this.inputBytes += inputBytes
     const call: CodeModeCall = { toolUseId: `code_${randomUUID()}`, name, input, status: 'running', ...(line === undefined ? {} : { line }) }
     this.calls.push(call)
-    this.queued.add(call)
     const lane = Promise.withResolvers<void>()
     const operation = this.tail.then(() => {
-      this.queued.delete(call)
-      if (call.status === 'cancelled') {
-        const result = { content: call.error ?? 'Queued action cancelled', isError: true, permission: 'cancelled' }
-        call.result = result
-        if (!nothrow) throw new RuntimeRequestError(result.content)
-        return result
-      }
       this.activeCalls.add(call)
       this.syncHumanWait()
       return this.execute(call, nothrow, shellHelper, () => {
@@ -216,7 +207,6 @@ export class CodeModeDispatch {
     const current = resolveCodeModeTool(this.currentContext, name)
     if (codeModeToolPrincipal(current, this.context) !== principal) {
       this.stop('Tool principal changed before execution. Author a new script for the refreshed pool.')
-      this.context.codeModeHost?.fenceForInstructions(this.fence!)
       throw new RuntimeRequestError(this.fence)
     }
     return current
@@ -259,19 +249,7 @@ export class CodeModeDispatch {
       for await (const update of runToolUse(
         { type: 'tool_use', id: toolUseId, name: tool.name, input: input as Record<string, unknown>, caller: { type: 'direct' } },
         assistant,
-        async (...args) => {
-          const decision = await this.canUseTool(...args)
-          if (args[4] === toolUseId && decision.behavior === 'allow' && (decision.acceptFeedback || decision.contentBlocks?.length)) {
-            this.stop('Approval feedback requires a new model decision before execution')
-            this.context.codeModeHost?.fenceForInstructions('Approval feedback requires a new model decision before execution')
-            await this.following(createUserMessage({ origin: { kind: 'human' }, content: [
-              ...(decision.acceptFeedback ? [{ type: 'text' as const, text: decision.acceptFeedback }] : []),
-              ...(decision.contentBlocks ?? []),
-            ] }))
-            return { behavior: 'deny', message: this.fence!, decisionReason: { type: 'other', reason: this.fence! } }
-          }
-          return decision
-        },
+        this.canUseTool,
         {
           ...this.context, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: shellHelper,
           onHumanPermissionWait: waiting => {
@@ -304,13 +282,8 @@ export class CodeModeDispatch {
             else delete call.inputOmission
             const qualifiedPath = current.getPath?.(finalInput)
             const instructions = !current.isMcp && !current.mcpInfo || qualifiedPath
-              ? await preflightCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
-            if (instructions.length) {
-              this.stop('Final executable input activates instructions; author a new script')
-              this.context.codeModeHost?.requireModelMessages(instructions)
-              for (const message of instructions) await this.following(message)
-              throw new RuntimeRequestError(this.fence)
-            }
+              ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
+            for (const message of instructions) await this.following(message)
             const finalTool = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (canOverlap && finalTool === GlobTool && canOverlapGlob(executionContext, finalName, finalInput)) {
               preparedGlob = finalInput
@@ -319,16 +292,15 @@ export class CodeModeDispatch {
         },
       )) {
         if (update.contextModifier) {
-          const modify = update.contextModifier.modifyContext
-          this.context = modify(this.context)
-          this.contextModifiers.push(modify)
+          // Skill grants and model choices belong to the next model request,
+          // not to children already authored under the current context.
+          this.contextModifiers.push(update.contextModifier.modifyContext)
         }
         const message = update.message
         if (!message) continue
         const attachment = message.type === 'attachment' ? message.attachment as Attachment : undefined
-        if (message.type === 'attachment' &&
-            ((attachment?.type === 'hook_success' && attachment.content === '') ||
-             (attachment?.type === 'hook_permission_decision' && attachment.decision === 'allow'))) {
+        if (attachment?.type === 'hook_stopped_continuation') this.stop(attachment.message)
+        if (attachment?.type === 'hook_success' || attachment?.type === 'hook_permission_decision') {
           await this.deliver(message)
           continue
         }
@@ -340,8 +312,8 @@ export class CodeModeDispatch {
             failed = Boolean(paired.is_error)
             const releaseExpiry = this.context.contextualScriptGrant?.releaseExpiry
             const expired = failed && releaseExpiry?.toolUseId === toolUseId ? releaseExpiry.reason : undefined
-            const modelImages = tool === FileReadTool && !failed && Array.isArray(paired.content)
-              ? paired.content.filter(block => block.type === 'image')
+            const modelMedia = (tool === FileReadTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
+              ? this.takeMedia(paired.content)
               : []
             // Effective content is produced after applicable PostToolUse replacement.
             // Never expose pre-hook data, MCP metadata, or host objects to the guest.
@@ -349,8 +321,8 @@ export class CodeModeDispatch {
               (paired.content ?? []).map(block => block.type === 'text' ? { type: 'text', text: block.text } : ({
                 type: 'direct-only-content',
                 originalType: block.type,
-                reason: block.type === 'image' && modelImages.length
-                  ? 'This image is sent separately to the model'
+                reason: modelMedia.includes(block)
+                  ? 'This media is sent separately to the model'
                   : 'This content requires direct tool delivery; media bytes are not exposed to the interpreter',
               })))
             const contentFits = Buffer.byteLength(JSON.stringify(content)) <= CODE_MODE_GUEST_DATA_BYTES
@@ -392,8 +364,7 @@ export class CodeModeDispatch {
             }
             const extra = Array.isArray(blocks) ? blocks.filter(block => block !== paired) : []
             if (extra.length) {
-              this.stop('Approval feedback requires a new model decision')
-              await this.following({ ...message, message: { ...message.message, content: extra } })
+              await this.following(createUserMessage({ content: extra, origin: { kind: 'human' }, isMeta: true }))
             }
             const auditMessage = Object.assign({ ...message, isVirtual: true as const }, { codeMode: identity })
             if (expired) {
@@ -402,7 +373,7 @@ export class CodeModeDispatch {
               this.permissionBlocked = true
               this.stop(expired)
             } else if ('permissionDecision' in message && message.permissionDecision) {
-              const { outcome, contextual, humanDisposition } = message.permissionDecision
+              const { outcome, humanDisposition, humanFeedback } = message.permissionDecision
               const label = {
                 'rejected-by-user': humanDisposition === 'skip' ? 'Skipped by the user' : 'Declined by the user',
                 'automode-blocked': 'Denied by Auto Mode',
@@ -417,23 +388,16 @@ export class CodeModeDispatch {
               call.error = reason
                 ? `${label}. ${reason.slice(0, 1024)}${reason.length > 1024 ? '…' : ''}` : `${label}.`
               this.permissionFailures.set(call, call.error)
-              if (!this.fence?.startsWith('Approval feedback')) this.permissionBlocked = true
+              this.permissionBlocked = true
               if (humanDisposition === 'skip') {
-                if (this.context.contextualScriptGrant?.granted) this.stop('A covered Script action was declined. Author a new Script for any remaining work.')
-                this.cancelQueuedAfterRefusal('Queued action cancelled after the user skipped an earlier action.')
                 call.status = 'skipped'
                 result = { ...(result as Record<string, unknown>), permission: 'skipped' }
-              } else if (contextual && outcome === 'automode-blocked') {
-                if (this.context.contextualScriptGrant?.granted) this.stop('A covered Script action was denied. Author a new Script after resolving the refusal.')
-                this.cancelQueuedAfterRefusal('Queued action cancelled after Auto Mode denied an earlier action.')
-                result = { ...(result as Record<string, unknown>), permission: 'denied' }
               } else {
-                this.stop('Child permission decision requires a new model decision')
+                result = { ...(result as Record<string, unknown>), permission: 'denied' }
+                if (humanDisposition === 'stop') this.stop('The user stopped the Script at a permission prompt.')
                 if (outcome === 'rejected-by-user') {
-                  const words = typeof paired.content === 'string' ? paired.content : JSON.stringify(content)
-                  const refusal = createUserMessage({ content: `User refused a scripted ${tool.name} action. Feedback for that action:\n${words}`, isMeta: true })
-                  this.context.codeModeHost?.fenceForInstructions('Human refusal requires a new model decision', [assistant, auditMessage, refusal])
-                  await this.following(refusal)
+                  const words = humanFeedback ?? (typeof paired.content === 'string' ? paired.content : JSON.stringify(content))
+                  await this.following(createUserMessage({ content: `User refused a scripted ${tool.name} action. Feedback for that action:\n${words}`, isMeta: true }))
                 }
               }
             }
@@ -443,40 +407,32 @@ export class CodeModeDispatch {
               call.error = boundRuntimeError(text || `${call.name} failed`)
             }
             await this.deliver(auditMessage)
-            if (modelImages.length) {
-              this.stop('Read yielded to deliver an image to the model')
-              await this.following(createUserMessage({ content: modelImages, isMeta: true }))
+            if (modelMedia.length) {
+              await this.following(createUserMessage({ content: modelMedia, isMeta: true }))
             }
             continue
           }
           if (tool === FileReadTool && received && !failed && message.sourceToolAssistantUUID === assistant.uuid &&
               Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block.type === 'image' || block.type === 'document')) {
             // FileRead emits PDF documents and rendered pages as supplemental messages.
-            this.stop('Read yielded to deliver media to the model')
-            await this.following(message)
+            const media = this.takeMedia(blocks)
+            if (media.length) await this.following({ ...message, message: { ...message.message, content: media } })
             continue
           }
           if (Array.isArray(blocks) && blocks.some(block => block.type !== 'text')) {
-            this.stop('Supplemental media requires direct tool delivery')
             await this.deliver(Object.assign({ ...message, isVirtual: true as const }, { codeMode: identity }))
             continue
           }
         }
-        // Supplemental Skill instructions, hooks, and attachments cannot be selected
-        // away by JavaScript. Conservatively yield before every subsequent call.
+        // Supplemental context is delivered independently of guest output.
         if (message.type !== 'progress') {
-          this.stop('New tool instructions require a new model decision')
           await this.following(message)
         }
       }
       for (const path of this.context.nestedMemoryAttachmentTriggers ?? []) {
         this.context.nestedMemoryAttachmentTriggers?.delete(path)
-        const instructions = await preflightCodeModeInstructions(this.context, 'Read', { file_path: path })
-        if (instructions.length) {
-          this.stop('Tool-discovered instructions require a new script before further dispatch')
-          this.context.codeModeHost?.requireModelMessages(instructions)
-          for (const message of instructions) await this.following(message)
-        }
+        const instructions = await discoverCodeModeInstructions(this.context, 'Read', { file_path: path })
+        for (const message of instructions) await this.following(message)
       }
       if (!received) throw new RuntimeRequestError('Child execution ended without a result receipt')
       if (shellHelper) {

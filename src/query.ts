@@ -159,6 +159,7 @@ import type { Terminal, Continue } from './query/transitions.js'
 import { feature } from 'bun:bundle'
 import {
   getCurrentTurnTokenBudget,
+  getOriginalCwd,
   getSessionId,
   getTurnOutputTokens,
   incrementBudgetContinuationCount,
@@ -864,19 +865,11 @@ async function* queryLoop(
       for (const message of requiredCodeModeMessages) if (!existing.has(message.uuid)) yield message
       messagesForQuery = [...messagesForQuery, ...requiredCodeModeMessages]
     }
-    const roundInstructionRevision = userContextRevision
-    const roundCodeModeInstructionRevision = codeModeHost?.instructionRevision
-    const codeModeModelEpoch = codeModeHost?.modelEpochForContext(messagesForQuery)
-    let nestedInstructionsPending = false
     //TODO: no need to set toolUseContext.messages during set-up since it is updated here
     toolUseContext = {
       ...toolUseContext,
       messages: messagesForQuery,
-      codeModeModelEpoch,
-      isInstructionContextCurrent: () => !nestedInstructionsPending && codeModeModelEpoch !== -1 &&
-        getUserContextRevision() === roundInstructionRevision &&
-        codeModeHost?.instructionRevision === roundCodeModeInstructionRevision,
-      invalidateInstructionContextForRound: () => { nestedInstructionsPending = true },
+      authoringWorkspace: getOriginalCwd(),
     }
 
     const assistantMessages: AssistantMessage[] = []
@@ -1291,9 +1284,9 @@ async function* queryLoop(
             )) {
               backgroundOutputsSeen = true
               codeModeHost?.markBackgroundModelOutputsSeen(messagesForQuery)
+              codeModeHost?.markModelContextDelivered(messagesForQuery)
             }
             if (message.type === 'assistant') {
-              if (!message.isApiErrorMessage) codeModeHost?.markModelContextDelivered(toolUseContext.codeModeModelEpoch)
               assistantMessages.push(message)
               if (message.isApiErrorMessage) {
                 streamingToolExecutor?.stopUnstartedTools('stream_interrupted')

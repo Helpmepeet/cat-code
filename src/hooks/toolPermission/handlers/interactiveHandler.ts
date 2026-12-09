@@ -26,6 +26,7 @@ import {
   setYoloClassifierApproval,
 } from '../../../utils/classifierApprovals.js'
 import { errorMessage } from '../../../utils/errors.js'
+import { REJECT_MESSAGE } from '../../../utils/messages.js'
 import type { PermissionDecision } from '../../../utils/permissions/PermissionResult.js'
 import type { PermissionUpdate } from '../../../utils/permissions/PermissionUpdateSchema.js'
 import { hasPermissionsToUseTool } from '../../../utils/permissions/permissions.js'
@@ -70,6 +71,8 @@ function handleInteractivePermission(
   } = params
 
   const humanOnly = result.humanOnly === true
+  const mainScriptChild = !ctx.toolUseContext.agentId &&
+    ctx.assistantMessage.isVirtual && ctx.assistantMessage.codeMode
   const bridgeCallbacks = humanOnly ? undefined : bridgeRoute
   const channelCallbacks = humanOnly ? undefined : channelRoute
   ctx.toolUseContext.onHumanPermissionWait?.(true)
@@ -158,7 +161,8 @@ function handleInteractivePermission(
         { decision: 'reject', source: { type: 'user_abort' } },
         { permissionPromptStartTimeMs },
       )
-      resolveOnce(ctx.cancelAndAbort(undefined, true))
+      const decision = ctx.cancelAndAbort(undefined, true)
+      resolveOnce(mainScriptChild ? markHumanPermissionRefusal(decision, 'stop') : decision)
     },
     async onAllow(
       updatedInput,
@@ -209,7 +213,15 @@ function handleInteractivePermission(
         },
         { permissionPromptStartTimeMs },
       )
-      if (humanOnly && ctx.assistantMessage.codeMode && !feedback && !contentBlocks?.length) {
+      if (mainScriptChild) {
+        const comment = feedback?.trim() ? feedback : undefined
+        if (comment || contentBlocks?.length) {
+          resolveOnce(markHumanPermissionRefusal(ctx.cancelAndAbort(comment, undefined, contentBlocks), 'correction', comment))
+        } else {
+          // Let Script fence dispatch after it records the refusal.
+          resolveOnce(markHumanPermissionRefusal({ behavior: 'ask', message: REJECT_MESSAGE }, 'stop'))
+        }
+      } else if (humanOnly && ctx.assistantMessage.codeMode && !feedback && !contentBlocks?.length) {
         resolveOnce(markHumanPermissionRefusal({ behavior: 'ask', message: 'The user skipped this action.' }, 'skip'))
       } else {
         resolveOnce(markHumanPermissionRefusal(ctx.cancelAndAbort(feedback, undefined, contentBlocks), humanOnly ? 'correction' : true, humanOnly ? feedback : undefined))

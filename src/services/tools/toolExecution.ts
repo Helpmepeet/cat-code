@@ -36,6 +36,7 @@ import {
 import {
   addToToolDuration,
   getCodeEditToolDecisionCounter,
+  getOriginalCwd,
   getStatsStore,
 } from '../../bootstrap/state.js'
 import { beginWorkspaceToolUse, WORKTREE_BUSY } from '../../utils/workspaceTransition.js'
@@ -504,27 +505,14 @@ function getMcpServerBaseUrlFromToolName(
   return getLoggingSafeMcpBaseUrl(serverConnection.config)
 }
 
-const STALE_INSTRUCTION_RESULT = 'New instructions arrived after this tool call was authored. Review the updated context before calling the tool again.'
-
-function staleInstructionContext(context: ToolUseContext, tool: Tool | undefined): boolean {
-  // Task controls must remain available to observe or settle existing work.
-  if (tool && !tool.isMcp && !tool.mcpInfo &&
-      (tool.name === 'TaskStop' || tool.name === 'TaskOutput')) return false
-  return context.isInstructionContextCurrent?.() === false
+function authoringWorkspaceChanged(context: ToolUseContext, tool: Tool | undefined): boolean {
+  if (tool && !tool.isMcp && !tool.mcpInfo && (tool.name === 'TaskStop' || tool.name === 'TaskOutput')) return false
+  return context.authoringWorkspace !== undefined && context.authoringWorkspace !== getOriginalCwd()
 }
 
-function createStaleInstructionResult(
-  toolUseID: string,
-  assistantMessage: AssistantMessage,
-  approvalBlocks: ContentBlockParam[] = [],
-  imagePasteIds?: number[],
-): UserMessage {
+function checkoutChangedResult(toolUseId: string, assistantMessage: AssistantMessage): UserMessage {
   return createUserMessage({
-    content: [
-      { type: 'tool_result', tool_use_id: toolUseID, is_error: true, content: STALE_INSTRUCTION_RESULT },
-      ...approvalBlocks,
-    ],
-    imagePasteIds,
+    content: [{ type: 'tool_result', tool_use_id: toolUseId, is_error: true, content: 'The checkout changed before this tool call started. Reissue it from the current workspace.' }],
     sourceToolAssistantUUID: assistantMessage.uuid as UUID,
     toolResultStatus: 'cancelled',
   })
@@ -579,15 +567,15 @@ async function* runToolUseUnscheduled(
   const resolvedTool = findToolByName(toolUseContext.options.tools, toolUse.name)
   const canonicalName = resolvedTool?.name
   const taskControl = !resolvedTool?.isMcp && !resolvedTool?.mcpInfo && (canonicalName === 'TaskStop' || canonicalName === 'TaskOutput')
+  if (authoringWorkspaceChanged(toolUseContext, resolvedTool)) {
+    yield { message: checkoutChangedResult(toolUse.id, assistantMessage) }
+    return
+  }
   if (toolUseContext.interruptedToolRun?.blocked && !taskControl) {
     yield { message: createUserMessage({
       content: [{ type: 'tool_result', tool_use_id: toolUse.id, is_error: true, content: `${UNRESOLVED_TOOL_MESSAGE} End this turn and wait for the results.` }],
       sourceToolAssistantUUID: assistantMessage.uuid as UUID,
     }) }
-    return
-  }
-  if (staleInstructionContext(toolUseContext, resolvedTool)) {
-    yield { message: createStaleInstructionResult(toolUse.id, assistantMessage) }
     return
   }
   const codeModeFence = toolUseContext.getCodeModeDispatchFence?.()
@@ -1165,6 +1153,17 @@ async function checkPermissionsAndCallTool(
         return resultingMessages
     }
   }
+  if (shouldPreventContinuation) {
+    resultingMessages.push({
+      message: createAttachmentMessage({
+        type: 'hook_stopped_continuation',
+        message: stopReason || 'Execution stopped by hook',
+        hookName: 'PreToolUse:' + tool.name,
+        toolUseID,
+        hookEvent: 'PreToolUse',
+      }),
+    })
+  }
   const preToolHookDurationMs = Date.now() - preToolHookStart
   getStatsStore()?.observe('pre_tool_hook_duration_ms', preToolHookDurationMs)
   if (preToolHookDurationMs >= SLOW_PHASE_LOG_THRESHOLD_MS) {
@@ -1482,7 +1481,8 @@ async function checkPermissionsAndCallTool(
     }
   }
 
-  if (contextualAttempt?.mode === 'experimental' && permissionDecision.behavior === 'allow' && userApprovalFeedback) {
+  if (!assistantMessage.codeMode && !scriptPolicyIsCurrent && contextualAttempt?.mode === 'experimental' &&
+      permissionDecision.behavior === 'allow' && userApprovalFeedback) {
     permissionDecision = markHumanPermissionRefusal({
       behavior: 'ask',
       message: 'The user added instructions to this approval. Reconsider the action with their feedback.',
@@ -1812,7 +1812,6 @@ async function checkPermissionsAndCallTool(
   const startImageId = imageCount ? getNextImagePasteId(toolUseContext.messages) : 0
   const approvalImageIds = imageCount
     ? Array.from({ length: imageCount }, (_, i) => startImageId + i) : undefined
-  let feedbackFenced = false
   const recordExecutionEnd = (
     outcome: ModelAttemptOutcome,
     elapsedMs = performance.now() - executionStarted,
@@ -1881,18 +1880,9 @@ async function checkPermissionsAndCallTool(
         for (const path of targets) {
           if (path) instructions.push(...await getNestedMemoryAttachmentsForFile(path, executionContext, appState))
         }
-        if (instructions.length) {
-          toolUseContext.invalidateInstructionContextForRound?.()
-          recordExecutionEnd('cancelled')
-          endToolExecutionSpan({ success: false, error: STALE_INSTRUCTION_RESULT })
-          endToolSpan()
-          const result = createStaleInstructionResult(toolUseID, assistantMessage, approvalBlocks, approvalImageIds)
-          if (approvalBlocks.length) toolUseContext.codeModeHost?.requireModelMessages([result])
-          return [
-            ...resultingMessages,
-            { message: result },
-            ...instructions.map(attachment => ({ message: createAttachmentMessage(attachment) })),
-          ]
+        for (const attachment of instructions) {
+          const message = createAttachmentMessage(attachment)
+          resultingMessages.push({ message: toolUseContext.codeModeHost?.canonicalMemoryMessage(message) ?? message })
         }
       }
       // A preflight can await while the user stops work or workspace ownership changes.
@@ -1910,15 +1900,11 @@ async function checkPermissionsAndCallTool(
         throw new Error('Tool permissions changed during preparation. Review the current permissions and try again.')
       }
     }
-    if (staleInstructionContext(toolUseContext, tool)) {
+    if (authoringWorkspaceChanged(toolUseContext, tool)) {
       recordExecutionEnd('cancelled')
-      endToolExecutionSpan({ success: false, error: STALE_INSTRUCTION_RESULT })
+      endToolExecutionSpan({ success: false, error: 'Workspace ownership changed before execution' })
       endToolSpan()
-      return [...resultingMessages, { message: createStaleInstructionResult(toolUseID, assistantMessage) }]
-    }
-    if (approvalBlocks.length) {
-      toolUseContext.codeModeHost?.fenceForInstructions('New approval feedback requires a new script before further dispatch')
-      feedbackFenced = true
+      return [...resultingMessages, { message: checkoutChangedResult(toolUseID, assistantMessage) }]
     }
     const workspaceReset = !tool.isMcp && ['JumpToProject', 'EnterWorktree', 'ExitWorktree'].includes(tool.name)
       ? toolUseContext.codeModeHost?.prepareWorkspaceChange() : undefined
@@ -1978,12 +1964,6 @@ async function checkPermissionsAndCallTool(
           isMeta: true,
         })],
       }
-    }
-    if (!tool.isMcp && tool.name === 'Skill' && result.contextModifier && !result.newMessages?.length) {
-      result = { ...result, newMessages: [createUserMessage({ content: 'Skill context was loaded. Read the skill result before authoring the next script.', isMeta: true })] }
-    }
-    if (!tool.isMcp && tool.name === 'Skill' && result.newMessages?.length) {
-      toolUseContext.codeModeHost?.fenceForInstructions('New Skill instructions require a new script before further dispatch')
     }
     const executionDurationMs = performance.now() - executionStarted
     const durationMs = Date.now() - startTime
@@ -2175,7 +2155,6 @@ async function checkPermissionsAndCallTool(
     const hookResults = []
     const toolContextModifier = result.contextModifier
     let mcpMeta = result.mcpMeta
-    let pairedMessage: UserMessage | undefined
 
     async function addToolResult(
       toolUseResult: unknown,
@@ -2194,7 +2173,7 @@ async function checkPermissionsAndCallTool(
           )
         : await processToolResultBlock(tool, toolUseResult, toolUseID)
 
-      pairedMessage = createUserMessage({
+      const pairedMessage = createUserMessage({
         content: [toolResultBlock, ...approvalBlocks],
         imagePasteIds: approvalImageIds,
         toolUseResult:
@@ -2320,42 +2299,23 @@ async function checkPermissionsAndCallTool(
           : message })
       }
     }
-    // If hook indicated to prevent continuation after successful execution, yield a stop reason message
-    if (shouldPreventContinuation) {
-      resultingMessages.push({
-        message: createAttachmentMessage({
-          type: 'hook_stopped_continuation',
-          message: stopReason || 'Execution stopped by hook',
-          hookName: `PreToolUse:${tool.name}`,
-          toolUseID: toolUseID,
-          hookEvent: 'PreToolUse',
-        }),
-      })
-    }
-
     // Yield the remaining hook results after the other messages are sent
     for (const hookResult of hookResults) {
       resultingMessages.push(hookResult)
     }
-    if (toolUseContext.codeModeHost) {
-      if (pairedMessage && (approvalBlocks.length ||
-          (!tool.isMcp && tool.name === REPL_TOOL_NAME && toolUseContext.codeModeHost.needsContextRegistration))) {
-        toolUseContext.codeModeHost.requireModelMessages([pairedMessage])
-      }
-      const authoritativeSupplemental = !tool.isMcp && !tool.mcpInfo &&
+    // Script children publish their supplemental context through their dispatcher.
+    if (toolUseContext.codeModeHost && !assistantMessage.codeMode) {
+      const carriesSupplementalContext = !tool.isMcp && !tool.mcpInfo &&
         (['Skill', AGENT_TOOL_NAME, 'ResumeAgent', REPL_TOOL_NAME].includes(tool.name) || workspaceReset === 'reset')
-      const supplemental = new Set(authoritativeSupplemental ? result.newMessages?.map(message => message.uuid) : [])
-      const controlMessages = resultingMessages.flatMap(update => {
+      const supplemental = new Set(carriesSupplementalContext ? result.newMessages?.map(message => message.uuid) : [])
+      const contextMessages = resultingMessages.flatMap(update => {
         const message = update.message
         if (supplemental.has(message.uuid)) return [message]
         if (message.type !== 'attachment') return []
         const attachment = message.attachment as Attachment
         return ['hook_stopped_continuation', 'hook_additional_context', 'nested_memory'].includes(attachment.type) ? [message] : []
       })
-      if (controlMessages.length) toolUseContext.codeModeHost.commitModelContext(
-        controlMessages,
-        toolUseContext.codeModeBackgroundCell && !tool.isMcp && tool.name === 'Skill' ? result.contextModifier : undefined,
-      )
+      toolUseContext.codeModeHost.commitModelContext(contextMessages)
     }
     return resultingMessages
   } catch (error) {
@@ -2526,10 +2486,6 @@ async function checkPermissionsAndCallTool(
       sourceToolAssistantUUID: assistantMessage.uuid,
       toolExecutionEvidence,
     })
-    if (approvalBlocks.length && toolUseContext.codeModeHost) {
-      if (feedbackFenced) toolUseContext.codeModeHost.requireModelMessages([pairedErrorMessage])
-      else toolUseContext.codeModeHost.commitModelContext([pairedErrorMessage])
-    }
     return [
       ...resultingMessages.slice(0, preCallMessageCount),
       { message: pairedErrorMessage },

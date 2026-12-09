@@ -12,11 +12,10 @@ import { extractHeredocs } from '../../utils/bash/heredoc.js'
 import { getParserModule, type TsNode } from '../../utils/bash/bashParser.js'
 import { isNormalizedCdCommand } from '../BashTool/bashPermissions.js'
 import { getPatchMutationPaths } from '../FilePatchTool/parser.js'
-import { RuntimeRequestError } from './runtime/protocol.js'
+import { logError } from '../../utils/log.js'
 
 function addTarget(paths: Set<string>, path: string): void {
-  if (!paths.has(path) && paths.size >= 64) throw new RuntimeRequestError('Too many filesystem targets for one instruction preflight. Split the operation into smaller calls.')
-  paths.add(path)
+  if (paths.size < 256) paths.add(path)
 }
 
 // A standalone cat can copy its literal stdin to a static file. Keep that
@@ -39,23 +38,18 @@ function withoutLiteralStdin(command: string): string {
 }
 
 function literalShellPaths(command: string, base: string, paths: Set<string>, depth = 0, checkDirectoryChanges = true): void {
-  if (depth > 3) throw new RuntimeRequestError('Shell nesting exceeds the instruction preflight limit. Use simpler commands or explicit file tools.')
+  if (depth > 3) return
   const legacyCommand = withoutLiteralStdin(command)
   const root = getParserModule()?.parse(command)
-  if (!root) throw new RuntimeRequestError('Shell instruction preflight could not parse this command. Split the command or use explicit file tools.')
+  if (!root) return
   if (checkDirectoryChanges) {
     const commands = splitCommand_DEPRECATED(legacyCommand)
     const newlineCommands = legacyCommand.includes('\n') ? outerShellCommands(root) : []
     if ((commands.length > 1 && commands.some(isNormalizedCdCommand)) ||
         (newlineCommands.length > 1 && newlineCommands.some(part => splitCommand_DEPRECATED(part).some(isNormalizedCdCommand)))) {
-      const leadingCd = depth === 0 ? /^[ \t]*cd[ \t]+(\/[A-Za-z0-9_./-]+|'[^'\r\n]+')[ \t]*&&/.exec(command)?.[1] : undefined
-      const literalTarget = leadingCd?.startsWith("'") ? leadingCd.slice(1, -1) : leadingCd
-      // This is a retry hint only. A shell alias or function can change what cd does.
-      if (literalTarget === base && !commands.slice(1).some(isNormalizedCdCommand) &&
-          !newlineCommands.slice(1).some(part => splitCommand_DEPRECATED(part).some(isNormalizedCdCommand))) {
-        throw new RuntimeRequestError('Script Bash cannot preflight a compound command with a leading cd to the current directory. Remove the leading cd and retry the remaining command.')
-      }
-      throw new RuntimeRequestError('Script Bash cannot preflight paths after a compound directory change. Use explicit file paths or run the directory change separately.')
+      // Bash's permission checks still govern execution. Instruction discovery
+      // cannot reliably infer relative targets after a compound directory change.
+      return
     }
   }
   const { commands, literalStdin, backtickBodies } = parsedShellPaths(root)
@@ -152,7 +146,7 @@ function scanLiteralShellPaths(command: string, base: string, paths: Set<string>
     }
     if (!executable) {
       if (/^[A-Za-z_]\w*=/.test(token)) continue
-      if (token.includes('/') || token.startsWith('.')) paths.add(resolve(base, token))
+      if (token.includes('/') || token.startsWith('.')) addTarget(paths, resolve(base, token))
       executable = basename(token)
       continue
     }
@@ -164,13 +158,13 @@ function scanLiteralShellPaths(command: string, base: string, paths: Set<string>
     const filesystemArgument = ['cd', 'cat', 'head', 'tail', 'ls', 'stat', 'find', 'touch', 'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'chmod', 'chown'].includes(executable)
     const patternArgument = ['grep', 'rg', 'sed', 'awk'].includes(executable) && argument === 1
     const pathArgument = !['printf', 'echo'].includes(executable) && !patternArgument && (token.includes('/') || token.startsWith('.'))
-    if (redirected || filesystemArgument || pathArgument) paths.add(resolve(base, token))
+    if (redirected || filesystemArgument || pathArgument) addTarget(paths, resolve(base, token))
     redirected = false
   }
 }
 
 /** Uses ordinary managed-session, allowed-path, conditional-rule and dedup policy. */
-export async function preflightCodeModeInstructions(context: ToolUseContext, name: string, input: unknown, qualifiedPath?: string): Promise<Message[]> {
+export async function discoverCodeModeInstructions(context: ToolUseContext, name: string, input: unknown, qualifiedPath?: string): Promise<Message[]> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return []
   if (!qualifiedPath && !['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'PowerShell', 'apply_patch', 'NotebookEdit', 'LSP'].includes(name)) return []
   const args = input as Record<string, unknown>
@@ -194,7 +188,8 @@ export async function preflightCodeModeInstructions(context: ToolUseContext, nam
   if (name === 'Bash' && typeof args.command === 'string') {
     // Literal shell arguments are known before execution. Expansions and computed
     // destinations are not interpreted as authority or guessed filesystem targets.
-    literalShellPaths(args.command, base, paths)
+    try { literalShellPaths(args.command, base, paths) }
+    catch (error) { logError(error) }
   }
   if (name === 'apply_patch' && !mutationSet) for (const path of getPatchMutationPaths(input)) addTarget(paths, expandPath(path, base))
   context.loadedNestedMemoryPaths ??= new Set()
@@ -203,12 +198,10 @@ export async function preflightCodeModeInstructions(context: ToolUseContext, nam
     if (process.platform === 'win32' && (path.startsWith('\\\\') || path.startsWith('//'))) continue
     const attachments = await getNestedMemoryAttachmentsForFile(path, context, context.getAppState())
     messages.push(...attachments.map(createAttachmentMessage))
-    if (messages.length) return messages
     const directory = await stat(path).then(value => value.isDirectory(), () => false)
     if (directory) {
       const nested = await getNestedMemoryAttachmentsForFile(resolve(path, '__code_mode_instruction_preflight__'), context, context.getAppState())
       messages.push(...nested.map(createAttachmentMessage))
-      if (messages.length) return messages
     }
   }
   return messages
