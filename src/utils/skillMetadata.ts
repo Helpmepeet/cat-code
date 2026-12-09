@@ -5,7 +5,7 @@ export type SkillScope =
   | { kind: 'goal'; goalId: string }
   | { kind: 'task'; listId: string; taskId: string }
 
-export type SkillSourceFile = { path: string; sha256: string }
+export type SkillSourceFile = { path: string; sha256: string; size?: number }
 
 export type SkillRestoreMetadata = {
   scope?: SkillScope
@@ -14,7 +14,7 @@ export type SkillRestoreMetadata = {
 }
 
 export function skillSourceFile(path: string, bytes: Buffer): SkillSourceFile {
-  return { path: resolve(path), sha256: createHash('sha256').update(bytes).digest('hex') }
+  return { path: resolve(path), sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }
 }
 
 export function skillInvocationScope(context: {

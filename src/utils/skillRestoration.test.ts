@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ToolUseContext } from '../Tool.js'
@@ -12,6 +12,7 @@ import { createAttachmentMessage } from './attachments.js'
 import { loadConversationForResume } from './conversationRecovery.js'
 import { createAssistantMessage, createCompactBoundaryMessage, createUserMessage, normalizeMessagesForAPI } from './messages.js'
 import { skillSourceFile } from './skillMetadata.js'
+import { shouldRestoreSkill } from './skillRestoration.js'
 import { createTask, updateTask } from './tasks.js'
 import { createThreadGoal, updateThreadGoalStatus } from './threadGoal.js'
 import { materializeWorkspaceResumeAttachments } from './workspaceResumeAttachments.js'
@@ -31,6 +32,18 @@ afterEach(async () => {
   if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
   await rm(root, { recursive: true, force: true })
+})
+
+test('a source that outgrows the restoration bound is skipped even with legacy digest metadata', async () => {
+  const path = join(root, 'expanded.md')
+  const bytes = Buffer.from('Use the project formatter.')
+  await writeFile(path, bytes)
+  const { sha256 } = skillSourceFile(path, bytes)
+  const legacy = { sourceFile: { path, sha256 } }
+  expect(shouldRestoreSkill(legacy)).toBe(true)
+
+  await truncate(path, 8 * 1024 * 1024)
+  expect(shouldRestoreSkill(legacy)).toBe(false)
 })
 
 test('resume filters completed work from state and provider prompts after a new goal starts', async () => {
@@ -108,7 +121,7 @@ test('resume filters completed work from state and provider prompts after a new 
   expect(fork).toContain('Current goal text')
   expect(fork).not.toContain('Completed goal text')
 
-  await writeFile(validPath, 'This skill changed after resume')
+  await writeFile(validPath, Buffer.alloc(original.length, 'x'))
   expect(JSON.stringify(normalizeMessagesForAPI(loaded!.messages, [], 'openai'))).not.toContain('Current goal text')
   const compacted = createSkillAttachmentIfNeeded()
   expect(compacted?.attachment).toMatchObject({ type: 'invoked_skills' })
@@ -130,7 +143,7 @@ test('the local loader records the digest of raw bytes before rendering a skill'
   } as unknown as ToolUseContext)
   const content = blocks.map(block => block.type === 'text' ? block.text : '').join('')
   expect(content).toContain('Use the rendered argument.')
-  expect(command.sourceFile).toEqual({ path, sha256: createHash('sha256').update(bytes).digest('hex') })
+  expect(command.sourceFile).toEqual({ path, sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length })
 
   addInvokedSkill(command.name, 'userSettings:scope-fixture', content, null, { sourceFile: command.sourceFile })
   expect(createSkillAttachmentIfNeeded()?.attachment).toMatchObject({

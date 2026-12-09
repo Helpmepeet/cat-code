@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
+import { extname, isAbsolute } from 'node:path'
 import { getSessionId } from '../bootstrap/state.js'
 import { skillSourceFile, type SkillRestoreMetadata } from './skillMetadata.js'
 import { getTaskPath } from './tasks.js'
@@ -7,6 +7,10 @@ import type { ThreadGoal } from './threadGoal.js'
 
 const completedBySession = new Map<string, Set<string>>()
 const attachmentSessions = new WeakMap<object, string>()
+const MAX_SKILL_SOURCE_BYTES = 4 * 1024 * 1024
+const MAX_TASK_RECORD_BYTES = 256 * 1024
+const MAX_CACHED_DIGESTS = 128
+const skillDigests = new Map<string, { identity: string; sha256: string }>()
 
 export function rememberCompletedSkillGoals(sessionId: string, goalIds: Iterable<string>): void {
   for (const goalId of goalIds) {
@@ -20,19 +24,53 @@ export function bindArchivedSkillAttachment(attachment: object, sessionId: strin
   attachmentSessions.set(attachment, sessionId)
 }
 
-function readRegularFile(path: string): Buffer | undefined {
-  // Archived metadata can name a path that was replaced by a FIFO or device.
-  // Open without waiting and check the actual descriptor before reading.
+function withRegularFile<T>(
+  path: string,
+  maxBytes: number,
+  expectedSize: number | undefined,
+  read: (fd: number, size: number, identity: string) => T | undefined,
+): T | undefined {
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
-      return fstatSync(fd).isFile() ? readFileSync(fd) : undefined
+      const stat = fstatSync(fd, { bigint: true })
+      if (!stat.isFile() || stat.size > BigInt(maxBytes) ||
+          (expectedSize !== undefined && BigInt(expectedSize) !== stat.size)) return
+      return read(fd, Number(stat.size), `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`)
     } finally {
       closeSync(fd)
     }
   } catch {
     return undefined
   }
+}
+
+function readBytes(fd: number, size: number): Buffer | undefined {
+  const bytes = Buffer.alloc(size)
+  let offset = 0
+  while (offset < size) {
+    const count = readSync(fd, bytes, offset, size - offset, offset)
+    if (count === 0) return
+    offset += count
+  }
+  return bytes
+}
+
+function currentSkillDigest(path: string, size?: number): string | undefined {
+  return withRegularFile(path, MAX_SKILL_SOURCE_BYTES, size, (fd, length, identity) => {
+    const cached = skillDigests.get(path)
+    if (cached?.identity === identity) return cached.sha256
+    const bytes = readBytes(fd, length)
+    if (!bytes) return
+    const { sha256 } = skillSourceFile(path, bytes)
+    skillDigests.delete(path)
+    if (skillDigests.size >= MAX_CACHED_DIGESTS) {
+      const first = skillDigests.keys().next().value
+      if (first !== undefined) skillDigests.delete(first)
+    }
+    skillDigests.set(path, { identity, sha256 })
+    return sha256
+  })
 }
 
 export function shouldRestoreSkill(
@@ -47,7 +85,7 @@ export function shouldRestoreSkill(
     return false
   }
   if (scope?.kind === 'task' && typeof scope.listId === 'string' && typeof scope.taskId === 'string') {
-    const bytes = readRegularFile(getTaskPath(scope.listId, scope.taskId))
+    const bytes = withRegularFile(getTaskPath(scope.listId, scope.taskId), MAX_TASK_RECORD_BYTES, undefined, readBytes)
     if (bytes) {
       try {
         const task = JSON.parse(bytes.toString('utf8'))
@@ -56,8 +94,8 @@ export function shouldRestoreSkill(
     }
   }
   if (!skill.sourceFile) return true
-  const { path, sha256 } = skill.sourceFile
-  if (typeof path !== 'string' || !isAbsolute(path) || !/^[a-f0-9]{64}$/.test(sha256)) return false
-  const bytes = readRegularFile(path)
-  return bytes !== undefined && skillSourceFile(path, bytes).sha256 === sha256
+  const { path, sha256, size } = skill.sourceFile
+  if (typeof path !== 'string' || !isAbsolute(path) || extname(path).toLowerCase() !== '.md' ||
+      !/^[a-f0-9]{64}$/.test(sha256) || (size !== undefined && (!Number.isSafeInteger(size) || size < 0))) return false
+  return currentSkillDigest(path, size) === sha256
 }
