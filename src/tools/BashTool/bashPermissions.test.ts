@@ -7,13 +7,21 @@ import {
   mock,
   test,
 } from 'bun:test'
+import { feature } from 'bun:bundle'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { ToolPermissionContext, ToolUseContext } from '../../Tool.js'
+import { getCwdState, getOriginalCwd, setCwdState, setOriginalCwd } from '../../bootstrap/state.js'
 import {
   ensureParserInitialized,
   getParserModule,
 } from '../../utils/bash/bashParser.js'
 import * as actualParser from '../../utils/bash/parser.js'
 import { bashToolHasPermission } from './bashPermissions.js'
+import { bindAutoReadExecution } from './autoReadOnly.js'
+import { BashTool } from './BashTool.js'
+import { checkReadOnlyConstraints } from './readOnlyValidation.js'
 
 // parseCommandRaw is gated on feature('TREE_SITTER_BASH'), which compiles to
 // false outside a built binary — under `bun test` every command would take the
@@ -50,9 +58,10 @@ function toolUseContext(
   allowRules: string[] = [],
   denyRules: string[] = [],
   askRules: string[] = [],
+  mode: ToolPermissionContext['mode'] = 'default',
 ): ToolUseContext {
   const toolPermissionContext: ToolPermissionContext = {
-    mode: 'default',
+    mode,
     additionalWorkingDirectories: new Map(),
     alwaysAllowRules: allowRules.length > 0 ? { localSettings: allowRules } : {},
     alwaysDenyRules: denyRules.length > 0 ? { localSettings: denyRules } : {},
@@ -70,6 +79,242 @@ function toolUseContext(
 
 async function decide(command: string, allowRules: string[] = []) {
   return await bashToolHasPermission({ command }, toolUseContext(allowRules))
+}
+
+if (feature('TRANSCRIPT_CLASSIFIER')) {
+  test.each(['deny', 'ask'] as const)('a new %s rule blocks a previously verified read at dispatch', async behavior => {
+    const input = { command: 'cat src/{Tool.ts,context.ts}' }
+    const attempt = {
+      mode: 'experimental', id: 'contextual-read', recordAllowedOutsideRead() {},
+    } as NonNullable<ToolUseContext['contextualAutoAttempt']>
+    const original = toolUseContext([], [], [], 'auto').getAppState()
+    let state = original
+    const context = {
+      ...toolUseContext(),
+      toolUseId: attempt.id,
+      contextualAutoAttempt: attempt,
+      getAppState: () => state,
+    }
+    const decision = await bashToolHasPermission(input, context)
+    if (decision.behavior !== 'allow') throw new Error('Expected the initial Bash read proof to succeed')
+
+    // The rule matches the expanded argv, so checking just the original input misses it.
+    const rule = ['Bash(cat src/Tool.ts src/context.ts)']
+    state = toolUseContext([], behavior === 'deny' ? rule : [], behavior === 'ask' ? rule : [], 'auto').getAppState()
+    expect(() => bindAutoReadExecution(decision, input, context, attempt)).toThrow('verified read no longer matches')
+  })
+
+  const auto = (command: string, deny: string[] = [], ask: string[] = []) =>
+    bashToolHasPermission({ command }, {
+      ...toolUseContext([], deny, ask, 'auto'),
+      toolUseId: 'contextual-read',
+      contextualAutoAttempt: {
+        mode: 'experimental',
+        id: 'contextual-read',
+        recordAllowedOutsideRead() {},
+      } as NonNullable<ToolUseContext['contextualAutoAttempt']>,
+    })
+
+  for (const parser of ['tree-sitter', 'legacy'] as const) {
+    describe(`Auto Bash reads (${parser})`, () => {
+      beforeEach(() => { legacyParse = parser === 'legacy' })
+      afterEach(() => { legacyParse = false })
+
+      for (const command of [
+        "printf '== files ==\\n'",
+        "printf '== files == '; ls src",
+        "cat src/{Tool.ts,context.ts}",
+        "sed -n '1,5p' 'src/jobs.$jobId.tsx'",
+        '/bin/echo label',
+      ]) {
+        test(command, async () => {
+          const input = { command }
+          expect((await auto(command)).behavior).toBe('allow')
+          expect((await bashToolHasPermission(input, toolUseContext([], [], [], 'auto'))).behavior).not.toBe('allow')
+          expect((await decide(command)).behavior).not.toBe('allow')
+          expect(BashTool.isReadOnly(input)).toBe(false)
+          expect(BashTool.isConcurrencySafe(input)).toBe(false)
+          expect(checkReadOnlyConstraints(input, false).behavior).not.toBe('allow')
+        })
+      }
+
+      test('a newly recognized read cannot unlock the acceptEdits fallback', async () => {
+        const command = "printf 'x'; rm -rf logs"
+        expect((await auto(command)).behavior).not.toBe('allow')
+        const acceptEdits = toolUseContext([], [], [], 'acceptEdits')
+        expect((await bashToolHasPermission({ command: 'rm -rf logs' }, acceptEdits)).behavior).toBe('allow')
+        expect((await bashToolHasPermission({ command }, acceptEdits)).behavior).not.toBe('allow')
+      })
+
+      test('original command rules still apply to newly recognized forms', async () => {
+        expect((await auto("printf 'x'; /bin/echo y", ['Bash(echo:*)'])).behavior).not.toBe('allow')
+        expect((await auto("printf 'x'; cat src/{Tool.ts,context.ts}", [], ['Bash(cat:*)'])).behavior).toBe('ask')
+        expect((await auto('/bin/echo y', ['Bash(/bin/echo:*)'])).behavior).toBe('deny')
+      })
+
+      test('each brace choice and the unexpanded spelling keep their path checks', async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'cat-auto-paths-')))
+        const workspace = join(root, 'workspace')
+        const previousCwd = getCwdState()
+        const previousOriginalCwd = getOriginalCwd()
+        try {
+          mkdirSync(workspace)
+          writeFileSync(join(workspace, 'okay'), 'fixture')
+          writeFileSync(join(workspace, 'credentials.txt'), 'fixture')
+          writeFileSync(join(workspace, '.env'), 'synthetic')
+          writeFileSync(join(root, 'outside'), 'fixture')
+          symlinkSync(join(root, 'outside'), join(workspace, 'outside-link'))
+          symlinkSync('credentials.txt', join(workspace, 'credential-link'))
+          symlinkSync(join(root, 'outside'), join(workspace, '{okay,other}'))
+          setCwdState(workspace)
+          setOriginalCwd(workspace)
+          expect((await auto('cat ./{okay,missing}')).behavior).toBe('allow')
+          for (const command of [
+            'cat ./{okay,outside-link}',
+            'cat ./{okay,credential-link}',
+            'cat ./{okay,other}',
+            'cat {okay,-n}',
+            "printf 'label'; cat .env",
+            'cat ./*',
+          ]) {
+            expect({ command, behavior: (await auto(command)).behavior }).not.toEqual({ command, behavior: 'allow' })
+          }
+          expect((await auto('cat ./{okay,missing}', ['Read(./missing)'])).behavior).toBe('deny')
+          expect((await auto('cat ./{okay,missing}', [], ['Read(./missing)'])).behavior).toBe('ask')
+        } finally {
+          setCwdState(previousCwd)
+          setOriginalCwd(previousOriginalCwd)
+          rmSync(root, { recursive: true, force: true })
+        }
+      })
+
+      test('verified ripgrep reads honor descendant rules and credential paths', async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'cat-auto-rg-')))
+        const previousCwd = getCwdState()
+        const previousOriginalCwd = getOriginalCwd()
+        try {
+          expect(Bun.spawnSync(['/usr/bin/git', 'init', '-q', '--template=', root], {
+            env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+          }).exitCode).toBe(0)
+          const src = join(root, 'src')
+          mkdirSync(src)
+          writeFileSync(join(src, 'a.txt'), 'fixture')
+          setCwdState(root)
+          setOriginalCwd(root)
+          const command = "printf 'label'; rg -n 'fixture' src | head -10"
+          expect((await auto(command)).behavior).toBe('allow')
+          expect((await auto(command, ['Read(./src/a.txt)'])).behavior).toBe('deny')
+          expect((await auto(command, [], ['Read(./src/a.txt)'])).behavior).toBe('ask')
+          writeFileSync(join(src, '.credentials.txt'), 'synthetic')
+          writeFileSync(join(src, 'ignored-credentials.txt'), 'synthetic')
+          writeFileSync(join(src, '.gitignore'), 'ignored-credentials.txt\n')
+          expect((await auto(command)).behavior).toBe('allow')
+          for (const flags of ['--hidden', '--no-ignore', '-u', '-uu', '-uuu']) {
+            expect((await auto(command.replace('rg -n', `rg -n ${flags}`))).behavior).not.toBe('allow')
+          }
+          writeFileSync(join(root, 'credentials.txt'), 'synthetic')
+          symlinkSync('../credentials.txt', join(src, 'linked.txt'))
+          expect((await auto("printf 'label'; rg -n fixture src/linked.txt | head -10")).behavior).not.toBe('allow')
+          writeFileSync(join(src, 'visible-credentials.txt'), 'synthetic')
+          expect((await auto(command)).behavior).not.toBe('allow')
+        } finally {
+          setCwdState(previousCwd)
+          setOriginalCwd(previousOriginalCwd)
+          rmSync(root, { recursive: true, force: true })
+        }
+      })
+
+      test('the verified route accepts ordinary Git reads and file inspection in a simple repository', async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'cat-auto-git-')))
+        const previousCwd = getCwdState()
+        const previousOriginalCwd = getOriginalCwd()
+        try {
+          expect(Bun.spawnSync(['/usr/bin/git', 'init', '-q', '--template=', root], {
+            env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+          }).exitCode).toBe(0)
+          setCwdState(root)
+          setOriginalCwd(root)
+          writeFileSync(join(root, 'fixture.txt'), 'fixture')
+          for (const subcommand of ['status --short --branch', 'log -10 --oneline', 'show --stat HEAD',
+            'grep -n fixture -- fixture.txt', 'diff -- fixture.txt', 'ls-files -- fixture.txt']) {
+            expect((await auto(`printf 'label'; git ${subcommand}`)).behavior).toBe('allow')
+          }
+          expect((await auto("printf 'label'; file -b fixture.txt")).behavior).toBe('allow')
+          for (const flag of ['-z', '-p', '-m fixture.txt', '-f fixture.txt', '-s']) {
+            expect((await auto(`printf 'label'; file ${flag} fixture.txt`)).behavior).not.toBe('allow')
+          }
+          expect((await auto("printf 'label'; file fixture.txt", ['Read(./fixture.txt)'])).behavior).toBe('deny')
+          expect((await auto("printf 'label'; git diff -- fixture.txt", ['Read(./fixture.txt)'])).behavior).toBe('deny')
+          expect((await auto("printf 'label'; git log --format='%G?'")).behavior).not.toBe('allow')
+          appendFileSync(join(root, '.git', 'config'), '\n[include]\n\tpath = untrusted.config\n')
+          expect((await auto("printf 'label'; git status --short")).behavior).not.toBe('allow')
+        } finally {
+          setCwdState(previousCwd)
+          setOriginalCwd(previousOriginalCwd)
+          rmSync(root, { recursive: true, force: true })
+        }
+      })
+
+      test('dangerous syntax and options stay on the approval path', async () => {
+        for (const command of [
+          "printf '%n' 'a[`echo marker`]'",
+          "printf '%n' assigned",
+          "printf -v NAME 'label'",
+          "printf '\\045n' 'a[`echo marker`]'",
+          "printf 'label%percent'",
+          "printf 'label' > marker",
+          "printf 'label'; cat <(echo marker)",
+          "printf 'label'; cat $'src/context.ts'",
+          "cat src/*(e:'echo marker':)",
+          'cat src/*(#qe:echo marker:)',
+          'rg -n pattern --*',
+          'cat src/{Tool.ts,../../outside}',
+          "printf 'label'; git diff -U1 --output=marker",
+          "printf 'label'; git status --short -uno",
+          "printf 'label'; git diff -U1 -- src/context.ts",
+          'git ls-tree -r --name-only HEAD -- src',
+          "printf 'label' | git hash-object --stdin",
+          "printf 'label' | git hash-object --stdin -w",
+          "printf 'label' | git hash-object --stdin --path=src/context.ts",
+          "printf 'label'; sed -n '1w marker' src/context.ts",
+          "printf 'label'; rg -n --pre=sh pattern src",
+          "printf 'label'; grep -f /etc/hosts src/context.ts",
+          'cat "src/$NAME"',
+          "printf 'label'; awk '{print $1}' src/context.ts",
+          "printf 'label'; for x in src; do ls; done",
+          'cat "$(echo marker)"',
+        ]) {
+          expect({ command, behavior: (await auto(command)).behavior }).not.toEqual({
+            command, behavior: 'allow',
+          })
+        }
+      })
+    })
+  }
+
+  for (const shell of ['/bin/bash', '/bin/zsh']) {
+    test.skipIf(process.platform !== 'darwin')(`literal labels and braces agree with ${shell}`, () => {
+      const root = mkdtempSync(join(tmpdir(), 'cat-auto-shell-'))
+      try {
+        writeFileSync(join(root, 'one'), 'one\n')
+        writeFileSync(join(root, 'two'), 'two\n')
+        writeFileSync(join(root, 'jobs.$jobId.tsx'), 'three\n')
+        const options = { cwd: root, env: { HOME: root, PATH: '/usr/bin:/bin', LC_ALL: 'C' } }
+        const flags = shell.endsWith('bash') ? ['--noprofile', '--norc'] : ['-f']
+        const read = Bun.spawnSync([shell, ...flags, '-c', "printf 'label\\n'; cat ./{one,two} 'jobs.$jobId.tsx'"], options)
+        expect(read.exitCode).toBe(0)
+        expect(read.stdout.toString()).toBe('label\none\ntwo\nthree\n')
+        const assignment = Bun.spawnSync([shell, ...flags, '-c', "printf '%n' assigned; test \"$assigned\" = 0"], options)
+        expect(assignment.exitCode).toBe(0)
+        Bun.spawnSync([shell, ...flags, '-c', "typeset -a a; printf '%n' 'a[`printf marker > printf-marker; echo 1`]'"], options)
+        Bun.spawnSync([shell, ...flags, '-c', "cat ./*(e:'printf marker > glob-marker':)"], options)
+        expect(existsSync(join(root, 'printf-marker'))).toBe(shell.endsWith('zsh'))
+        expect(existsSync(join(root, 'glob-marker'))).toBe(shell.endsWith('zsh'))
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+  }
 }
 
 // A command made only of assignments parses to zero commands. Both

@@ -1,4 +1,5 @@
 import { checkWorkspaceFingerprint } from './readOnlyValidation.js'
+import { proveAutoReadOnly } from './autoReadOnly.js'
 import { feature } from 'bun:bundle'
 import { APIUserAbortError } from '@anthropic-ai/sdk'
 import type { z } from 'zod/v4'
@@ -55,6 +56,8 @@ import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateS
 import { permissionRuleValueToString } from '../../utils/permissions/permissionRuleParser.js'
 import {
   createPermissionRequestMessage,
+  getAskRuleForTool,
+  getDenyRuleForTool,
   getRuleByContentsForTool,
 } from '../../utils/permissions/permissions.js'
 import {
@@ -69,8 +72,8 @@ import { getPlatform } from '../../utils/platform.js'
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import { windowsPathToPosixPath } from '../../utils/windowsPaths.js'
-import { BashTool } from './BashTool.js'
 import { findCriticalRemoval } from './criticalRemoval.js'
+import { BashTool, type BashToolInput } from './BashTool.js'
 import { checkCommandOperatorPermissions } from './bashCommandHelpers.js'
 import {
   bashCommandIsSafeAsync_DEPRECATED,
@@ -1838,7 +1841,44 @@ export async function bashToolHasPermission(
     if (exact.behavior === 'ask') return exact
   }
   if (outsideRead && result.behavior === 'allow') attempt?.recordAllowedOutsideRead()
+  if (feature('TRANSCRIPT_CLASSIFIER')) {
+    const autoRead = checkAdditionalAutoRead(input, context, result)
+    if (autoRead) return autoRead
+  }
   return result
+}
+
+function hasBlockingBashDecision(result: PermissionResult): boolean {
+  if (result.behavior === 'deny') return true
+  const reason = result.decisionReason
+  if (reason?.type === 'subcommandResults') {
+    return Array.from(reason.reasons.values()).some(hasBlockingBashDecision)
+  }
+  return result.behavior === 'ask' && (reason?.type === 'rule' || reason?.type === 'safetyCheck')
+}
+
+function checkAdditionalAutoRead(
+  input: BashToolInput,
+  context: ToolUseContext,
+  result: PermissionResult,
+): PermissionResult | undefined {
+  // Operator recursion and Auto's acceptEdits retry must never see this
+  // exception. Every segment of the original command must pass in Auto.
+  if ((process.platform !== 'darwin' && process.platform !== 'linux') ||
+    context.abortController.signal.aborted || context.inlineCommand || input.dangerouslyDisableSandbox ||
+    input.run_in_background || input.work_lifetime === 'service' ||
+    result.behavior === 'allow' || hasBlockingBashDecision(result)) return
+  const policy = context.getAppState().toolPermissionContext
+  if (policy.mode !== 'auto' || context.contextualAutoAttempt?.mode !== 'experimental' ||
+    context.contextualAutoAttempt.id !== context.toolUseId) return
+  const proven = proveAutoReadOnly(input.command, policy, matchesBlockingAutoReadRule, context.contextualAutoAttempt)?.decision
+  return proven?.behavior === 'allow' ? { ...proven, updatedInput: input } : proven
+}
+
+function matchesBlockingAutoReadRule(command: string, policy: ToolPermissionContext): boolean {
+  if (getDenyRuleForTool(policy, BashTool) || getAskRuleForTool(policy, BashTool)) return true
+  const { matchingDenyRules, matchingAskRules } = matchingRulesForInput({ command }, policy, 'prefix')
+  return matchingDenyRules.length > 0 || matchingAskRules.length > 0
 }
 
 function mandatoryBashAsk(result: PermissionResult): PermissionResult | undefined {

@@ -759,7 +759,12 @@ function normalizedCredentialPath(path: string): string {
   return path.replaceAll('\\', '/').toLowerCase()
 }
 
-function touchesCredentialPath(path: string, cwd: string, recursive: boolean): boolean {
+export function touchesCredentialPath(
+  path: string,
+  cwd: string,
+  recursive: boolean,
+  scan = { remaining: 4_096 },
+): boolean {
   const protectedPaths = CONTEXTUAL_BASH_CREDENTIAL_PATHS.home.map(path =>
     normalizedCredentialPath(resolve(homedir(), path)),
   )
@@ -778,7 +783,6 @@ function touchesCredentialPath(path: string, cwd: string, recursive: boolean): b
   // directory. Inspect names only and defer large or unreadable trees to review.
   const pending = [candidates.at(-1)!]
   const visited = new Set<string>()
-  let remaining = 4_096
   while (pending.length > 0) {
     const directory = pending.pop()!
     if (visited.has(directory)) continue
@@ -787,7 +791,7 @@ function touchesCredentialPath(path: string, cwd: string, recursive: boolean): b
       const entries = opendirSync(directory)
       try {
         for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
-          if (--remaining < 0) return true
+          if (--scan.remaining < 0) return true
           const child = resolve(directory, entry.name)
           if (isProtected(child)) return true
           if (entry.isDirectory()) pending.push(child)

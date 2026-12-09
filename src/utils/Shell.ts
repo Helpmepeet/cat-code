@@ -4,6 +4,7 @@ import { type FileHandle, mkdir, open, realpath } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
 import { isAbsolute, resolve } from 'path'
 import { join as posixJoin } from 'path/posix'
+import { tmpdir } from 'os'
 import { logEvent } from 'src/services/analytics/index.js'
 import {
   getOriginalCwd,
@@ -11,7 +12,7 @@ import {
   setCwdState,
 } from '../bootstrap/state.js'
 import { generateTaskId } from '../Task.js'
-import { readExitEvidence } from './bash/exitAttribution.js'
+import { planVerifiedSearchExit, readExitEvidence, readVerifiedSearchExit, type VerifiedTerminalSearch } from './bash/exitAttribution.js'
 import { pwd } from './cwd.js'
 import { logForDebugging } from './debug.js'
 import { errorMessage, isENOENT } from './errors.js'
@@ -52,6 +53,22 @@ const DEFAULT_TIMEOUT = 30 * 60 * 1000 // 30 minutes
 export type ShellConfig = {
   provider: ShellProvider
 }
+
+export type VerifiedShellRead = {
+  readonly command: string
+  readonly cwd: string
+  readonly terminalSearch?: VerifiedTerminalSearch
+}
+export const VERIFIED_SHELL_READ_ENV = Object.freeze({
+  PATH: '/usr/bin:/bin',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_ATTR_NOSYSTEM: '1',
+  GIT_OPTIONAL_LOCKS: '0',
+  GIT_ALLOW_PROTOCOL: '',
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_TERMINAL_PROMPT: '0',
+})
 
 function isExecutable(shellPath: string): boolean {
   try {
@@ -194,6 +211,8 @@ export type ExecOptions = {
    * the shell proved that command ran.
    */
   exitSemanticCommands?: ReadonlySet<string>
+  /** Compiled by the Bash Auto read proof and bound at final tool release. */
+  verifiedRead?: VerifiedShellRead
 }
 
 /**
@@ -215,11 +234,12 @@ export async function exec(
     onStdout,
     agentId,
     exitSemanticCommands,
+    verifiedRead,
   } = options ?? {}
   const commandTimeout = timeout || DEFAULT_TIMEOUT
   const workerScoped = isWorkerScopedExec(agentId)
 
-  const provider = await resolveProvider[shellType]()
+  const provider = verifiedRead ? undefined : await resolveProvider[shellType]()
 
   const id = Math.floor(Math.random() * 0x10000)
     .toString(16)
@@ -235,25 +255,28 @@ export async function exec(
     commandString: builtCommand,
     cwdFilePath,
     exitAttributionPlan,
-  } = await provider.buildExecCommand(command, {
+  } = provider ? await provider.buildExecCommand(command, {
     id,
     sandboxTmpDir: shouldUseSandbox ? sandboxTmpDir : undefined,
     useSandbox: shouldUseSandbox ?? false,
     workerScoped,
     exitSemanticCommands,
     requireExactCommand: options?.requireExactCommand,
-  })
+  }) : { commandString: verifiedRead!.command, cwdFilePath: undefined, exitAttributionPlan: undefined }
 
-  let commandString = builtCommand
+  const verifiedSearchExit = verifiedRead?.terminalSearch && planVerifiedSearchExit(
+    builtCommand, verifiedRead.terminalSearch, shouldUseSandbox ? sandboxTmpDir : tmpdir(),
+  )
+  let commandString = verifiedSearchExit?.instrumentedCommand ?? builtCommand
 
-  let cwd = options?.cwd ?? pwd()
+  let cwd = verifiedRead?.cwd ?? options?.cwd ?? pwd()
 
   // Recover if the current working directory no longer exists on disk.
   // This can happen when a command deletes its own CWD (e.g., temp dir cleanup).
   try {
     await realpath(cwd)
   } catch {
-    if (options?.cwd) throw new Error(`Working directory "${cwd}" no longer exists.`)
+    if (verifiedRead || options?.cwd) throw new Error(`Working directory "${cwd}" no longer exists.`)
     const fallback = getOriginalCwd()
     logForDebugging(
       `Shell CWD "${cwd}" no longer exists, recovering to "${fallback}"`,
@@ -274,7 +297,7 @@ export async function exec(
     return createAbortedCommand()
   }
 
-  const binShell = provider.shellPath
+  const binShell = provider?.shellPath ?? '/bin/bash'
 
   // Sandboxed PowerShell: wrapWithSandbox hardcodes `<binShell> -c '<cmd>'` —
   // using pwsh there would lose -NoProfile -NonInteractive (profile load
@@ -308,8 +331,8 @@ export async function exec(
   const spawnBinary = isSandboxedPowerShell ? '/bin/sh' : binShell
   const shellArgs = isSandboxedPowerShell
     ? ['-c', commandString]
-    : provider.getSpawnArgs(commandString)
-  const envOverrides = await provider.getEnvironmentOverrides(command)
+    : provider ? provider.getSpawnArgs(commandString) : ['--noprofile', '--norc', '-c', commandString]
+  const envOverrides = await provider?.getEnvironmentOverrides(command)
 
   // When onStdout is provided, use pipe mode: stdout flows through
   // StreamWrapper → TaskOutput in-memory buffer instead of a file fd.
@@ -348,7 +371,9 @@ export async function exec(
   // Composed first so the worker allowlist can filter the whole thing. Filtering
   // only subprocessEnv() would miss envOverrides, which carries the session env
   // vars set via /env and would put arbitrary names back after the filter ran.
-  const composedEnv: NodeJS.ProcessEnv = {
+  // The verified argv plan cannot share a login profile, aliases, BASH_ENV,
+  // exported functions, dynamic loader options, or application CLI config.
+  const composedEnv: NodeJS.ProcessEnv = verifiedRead ? VERIFIED_SHELL_READ_ENV : {
     ...subprocessEnv(),
     SHELL: shellType === 'bash' ? binShell : undefined,
     GIT_EDITOR: 'true',
@@ -374,13 +399,13 @@ export async function exec(
 
   try {
     const childProcess = spawn(spawnBinary, shellArgs, {
-      env: workerScoped ? applyWorkerEnvAllowlist(composedEnv) : composedEnv,
+      env: workerScoped && !verifiedRead ? applyWorkerEnvAllowlist(composedEnv) : composedEnv,
       cwd,
       stdio: usePipeMode
         ? [options?.stdin ?? 'pipe', 'pipe', 'pipe']
         : [options?.stdin ?? 'pipe', outputHandle?.fd, outputHandle?.fd],
       // Don't pass the signal - we'll handle termination ourselves with tree-kill
-      detached: provider.detached,
+      detached: provider?.detached ?? true,
       // Prevent visible console window on Windows (no-op on other platforms)
       windowsHide: true,
     })
@@ -421,10 +446,10 @@ export async function exec(
     // On Windows, cwdFilePath is a POSIX path (for bash's `pwd -P >| $path`),
     // but Node.js needs a native Windows path for readFileSync/unlinkSync.
     // Similarly, `pwd -P` outputs a POSIX path that must be converted before setCwd.
-    const nativeCwdFilePath =
+    const nativeCwdFilePath = cwdFilePath && (
       getPlatform() === 'windows'
         ? posixPathToWindowsPath(cwdFilePath)
-        : cwdFilePath
+        : cwdFilePath)
 
     const settledResult = shellCommand.result.then(async result => {
       // On Linux, bwrap creates 0-byte mount-point files on the host to deny
@@ -454,8 +479,11 @@ export async function exec(
         }
         result.exitAttribution = readExitEvidence(evidence, exitAttributionPlan)
       }
+      if (verifiedSearchExit && result) {
+        result.exitAttribution = readVerifiedSearchExit(verifiedSearchExit, result.code)
+      }
       // Only foreground tasks update the cwd
-      if (result && !preventCwdChanges && !result.backgroundTaskId) {
+      if (nativeCwdFilePath && result && !preventCwdChanges && !result.backgroundTaskId) {
         let changingCwd = false
         try {
           let newCwd = readFileSync(nativeCwdFilePath, {
@@ -479,10 +507,12 @@ export async function exec(
         }
       }
       // Clean up the temp file used for cwd tracking
-      try {
-        unlinkSync(nativeCwdFilePath)
-      } catch {
-        // File may not exist if command failed before pwd -P ran
+      if (nativeCwdFilePath) {
+        try {
+          unlinkSync(nativeCwdFilePath)
+        } catch {
+          // File may not exist if command failed before pwd -P ran
+        }
       }
       return result
     })

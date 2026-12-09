@@ -37,7 +37,7 @@ import {
 } from '../../utils/fileAuthorization.js';
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js';
 import { maybeRecordPluginHint } from '../../utils/plugins/hintRecommendation.js';
-import { exec } from '../../utils/Shell.js';
+import { exec, type VerifiedShellRead } from '../../utils/Shell.js';
 import type { ExecResult } from '../../utils/ShellCommand.js';
 import { SandboxManager } from '../../utils/sandbox/sandbox-adapter.js';
 import { BORROWED_GIT_WRITE_UNAVAILABLE, isBorrowedGitWrite, prepareBorrowedGitWrite, type BorrowedGitWrite } from '../../utils/borrowedWorktree.js';
@@ -54,6 +54,7 @@ import { userFacingName as fileEditUserFacingName } from '../FileEditTool/UI.js'
 import { CODE_MODE_GUEST_DATA_BYTES } from '../REPLTool/constants.js';
 import { trackGitOperations } from '../shared/gitOperationTracking.js';
 import { bashToolHasPermission, commandHasAnyCd, matchWildcardPattern, permissionRuleExtractPrefix } from './bashPermissions.js';
+import { consumeAutoReadExecution } from './autoReadOnly.js';
 import { interpretCommandResult, SEMANTIC_COMMAND_NAMES } from './commandSemantics.js';
 import { checkKillOwnership } from './killOwnership.js';
 import { getBashPrompt, getDefaultTimeoutMs, getMaxTimeoutMs } from './prompt.js';
@@ -744,6 +745,7 @@ export const BashTool = buildTool({
         borrowedGitWrite = prepared.scope;
       }
     }
+    const verifiedRead = consumeAutoReadExecution(toolUseContext);
     registerLidShellTool(toolUseContext.toolUseId, input.work_lifetime === 'finite' || !input.run_in_background && input.work_lifetime !== 'service');
     const trustedSedEdit = consumeTrustedSedEditForExecution(toolUseContext);
     const preparedSedState = toolUseContext.preparedExecution?.state;
@@ -796,6 +798,7 @@ export const BashTool = buildTool({
         toolUseId: toolUseContext.toolUseId,
         agentId: toolUseContext.agentId,
         borrowedGitWrite,
+        verifiedRead
       });
 
       // Consume the generator and capture the return value
@@ -1066,6 +1069,7 @@ async function* runShellCommand({
   toolUseId,
   agentId,
   borrowedGitWrite,
+  verifiedRead
 }: {
   input: BashToolInput;
   abortController: AbortController;
@@ -1077,6 +1081,7 @@ async function* runShellCommand({
   toolUseId?: string;
   agentId?: AgentId;
   borrowedGitWrite?: BorrowedGitWrite;
+  verifiedRead?: VerifiedShellRead;
 }): AsyncGenerator<{
   type: 'progress';
   output: string;
@@ -1143,7 +1148,7 @@ async function* runShellCommand({
     preventCwdChanges: preventCwdChanges || Boolean(borrowedGitWrite),
     cwd: borrowedGitWrite?.identity.checkout ?? inlineCommand?.cwd,
     requireExactCommand: Boolean(inlineCommand || borrowedGitWrite),
-    stdin: inlineCommand || borrowedGitWrite ? 'ignore' : undefined,
+    stdin: inlineCommand || verifiedRead || borrowedGitWrite ? 'ignore' : undefined,
     shouldUseSandbox: settings.sandbox,
     shouldAutoBackground: !borrowedGitWrite && shouldAutoBackground,
     borrowedGitWrite,
@@ -1151,7 +1156,8 @@ async function* runShellCommand({
     // exec needs the same fact to decide whether the child gets the worker
     // environment allowlist.
     agentId,
-    exitSemanticCommands: SEMANTIC_COMMAND_NAMES
+    exitSemanticCommands: SEMANTIC_COMMAND_NAMES,
+    verifiedRead
   });
 
   // Start the command execution

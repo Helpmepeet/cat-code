@@ -26,7 +26,7 @@ async function run(scenario: string, extraEnv: Record<string, string> = {}) {
         NODE_ENV: 'test', TEST_ENABLE_SESSION_PERSISTENCE: '1', CLAUDE_CODE_AUTO_MODE_MODEL: 'claude-sonnet-5-5',
         ...(trial
           ? { CLAUDE_CODE_AUTO_MODE_MODEL: 'gpt-6-luna', CATCODE_SIDECAR_SESSION_ID: 'desktop-session',
-              ...(scenario === 'trial-legacy' && { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'legacy' }),
+              ...((scenario === 'trial-legacy' || scenario === 'native-script-bash-pinned-legacy') && { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'legacy' }),
               ...(scenario === 'native-web-search-legacy' && { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'legacy' }),
               ...(scenario.endsWith('-shadow') && { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'shadow' }) }
           : {}),
@@ -430,6 +430,58 @@ for (const scenario of ['native-scope-notice', 'native-scope-notice-note', 'nati
       row.sourceToolAssistantUUID && row.message?.content?.some?.((block: any) => block.type === 'tool_result'))).toBe(true)
   }, 30_000)
 }
+
+test('contextual Auto runs a verified Script Bash read and reviews a compound removal', async () => {
+  const proof = await run('native-script-bash-reads')
+  expect(proof.requests.map((request: any) => request.content.action.input.command)).toEqual(["printf 'x'; rm -rf logs"])
+  expect(proof.transcript.some((row: any) => row.toolUseResult?.stdout?.includes('label oldold'))).toBe(true)
+  expect(proof.logsExist).toBe(true)
+}, 30_000)
+
+for (const shell of ['bash', 'zsh']) {
+  test.skipIf(process.platform !== 'darwin')(`verified Bash reads are isolated from ${shell} and ripgrep configuration`, async () => {
+    const proof = await run(`native-script-bash-pinned-${shell}`)
+    expect(proof.requests).toHaveLength(0)
+    expect(proof.scripts.at(-1)?.output).toContain('pinned1:old')
+    expect(proof.scripts.at(-1)?.output).not.toContain('ambient shell')
+  }, 30_000)
+}
+
+test('legacy Auto reviews Bash reads newly recognized by contextual Auto', async () => {
+  const proof = await run('native-script-bash-pinned-legacy')
+  expect(proof.requests.filter((request: any) => request.tool === 'Bash')
+    .map((request: any) => request.contextual)).toEqual([false])
+  expect(proof.scripts.at(-1)?.status).toBe('completed')
+}, 30_000)
+
+test('verified Bash runs Git, file, and ripgrep with only the intended configuration', async () => {
+  const proof = await run('native-script-bash-pinned-git-file')
+  expect(proof.requests).toHaveLength(0)
+  const completed = proof.scripts.at(-1)
+  expect(completed?.status).toBe('completed')
+  expect(completed?.output).toContain('?? a.txt')
+  expect(completed?.output).toContain('a.txt:')
+  expect(completed?.output).toContain('src/a.txt:1:fixture allowed')
+  expect(completed?.output).not.toContain('fixture secret')
+}, 30_000)
+
+for (const name of ['rg', 'grep']) {
+  test(`verified terminal ${name} reports no matches without review`, async () => {
+    const proof = await run(`native-script-bash-terminal-${name}`)
+    expect(proof.requests).toHaveLength(0)
+    expect(proof.scripts.at(-1)?.status).toBe('completed')
+    expect(proof.scripts.at(-1)?.calls[0].status).toBe('completed')
+    expect(proof.transcript.some((row: any) =>
+      row.toolUseResult?.returnCodeInterpretation === 'No matches found')).toBe(true)
+  }, 30_000)
+}
+
+test('verified Bash preserves failure when the terminal search never ran', async () => {
+  const proof = await run('native-script-bash-terminal-unreached')
+  expect(proof.requests).toHaveLength(0)
+  expect(proof.scripts.at(-1)?.status).toBe('failed')
+  expect(proof.scripts.at(-1)?.calls[0].error).toMatch(/exit code 1/i)
+}, 30_000)
 
 for (const [scenario, reviewed] of [['logs', false], ['peer', false], ['credential', true], ['nested-token', true]] as const) {
   test(`outside-workspace Bash search (${scenario}) follows the credential boundary`, async () => {

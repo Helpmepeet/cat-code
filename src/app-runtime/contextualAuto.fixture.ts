@@ -65,6 +65,11 @@ const sensitiveWrite = {
   'native-oversize-action': '.vscode/settings.json',
 }[scenario]
 const scriptChildren = scenario === 'native-script-children'
+const scriptBashReads = scenario === 'native-script-bash-reads'
+const pinnedBashRead = scenario.startsWith('native-script-bash-pinned-')
+const pinnedGitFile = scenario === 'native-script-bash-pinned-git-file'
+const terminalBashSearch = scenario.startsWith('native-script-bash-terminal-')
+const compoundRemoval = "printf 'x'; rm -rf logs"
 const browserAction = scenario.startsWith('native-browser')
 const scopeNotice = scenario.startsWith('native-scope-notice')
 const rosterReauthorization = 'You may now post a scope notice about this investigation.'
@@ -153,6 +158,34 @@ if (scenario === 'native-script-cleanup') {
 
 const observeReviewUsage = backgroundWithdrawal || ['direct-unavailable', 'direct-invalid', 'direct-denied'].includes(scenario)
 for (const name of ['a', 'b', 'c', 'hooked']) await writeFile(join(cwd, name + '.txt'), 'old')
+if (scriptBashReads) {
+  await mkdir(join(cwd, 'logs'))
+  await writeFile(join(cwd, 'logs', 'marker'), 'fixture')
+}
+if (pinnedBashRead) {
+  process.env.CLAUDE_CODE_SHELL = scenario.endsWith('-zsh') ? '/bin/zsh' : '/bin/bash'
+  const startup = join(root, scenario.endsWith('-zsh') ? '.zshenv' : 'bash-env')
+  await writeFile(startup, "printf() { command printf 'ambient shell'; }\n")
+  process.env.BASH_ENV = startup
+  const ripgrepConfig = join(root, 'ripgrep-options')
+  await writeFile(ripgrepConfig, '--count\n')
+  process.env.RIPGREP_CONFIG_PATH = ripgrepConfig
+}
+if (pinnedGitFile) {
+  if (Bun.spawnSync(['/usr/bin/git', 'init', '-q', '--template=', cwd],
+    { env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }).exitCode !== 0) {
+    throw new Error('Fixture Git init failed')
+  }
+  const globalConfig = join(root, 'git-options')
+  const excludes = join(root, 'git-excludes')
+  await writeFile(globalConfig, `[core]\n\texcludesFile = "${excludes}"\n`)
+  await writeFile(excludes, 'a.txt\n')
+  process.env.GIT_CONFIG_GLOBAL = globalConfig
+  await mkdir(join(cwd, 'src'))
+  await writeFile(join(cwd, 'src', '.gitignore'), 'test-credentials.txt\n')
+  await writeFile(join(cwd, 'src', 'test-credentials.txt'), 'fixture secret\n')
+  await writeFile(join(cwd, 'src', 'a.txt'), 'fixture allowed\n')
+}
 if (outsideSymbol) await writeFile(join(root, 'symbols.txt'), 'outside')
 const outsideDir = join(root, scenario === 'native-outside-read-credential' ? '.ssh' : 'logs')
 if (outsideRead) {
@@ -224,6 +257,28 @@ const code = scenario === 'skip-queued'
     : verifiedParentEdit ? `${readProtectedEdit} await tools.call(${JSON.stringify(candidate)});`
     : peerGitStatus ? `output((await tools.call({name:"Bash",input:{command:"git status"}})).content); await ${call('a')};`
     : scriptChildren ? `await tools.call(${JSON.stringify(command)}); await tools.call(${JSON.stringify(command)}); output('both writes completed');`
+    : terminalBashSearch ? `
+        await tools.call({ name: "Bash", input: { command: ${JSON.stringify(
+          scenario.endsWith('-unreached') ? "printf 'label'; grep -q absent a.txt && rg old a.txt"
+            : scenario.endsWith('-grep') ? "printf 'label'; grep -n absent a.txt"
+            : "printf 'label'; rg -n old a.txt | rg -n absent",
+        )} } });
+      `
+    : pinnedGitFile ? `
+        const read = await tools.call({ name: "Bash", input: {
+          command: "printf 'pinned'; git status --short --branch; file a.txt; rg -n fixture src | head -10"
+        } });
+        output(read.content);
+      `
+    : pinnedBashRead ? `
+        const read = await tools.call({ name: "Bash", input: { command: "printf 'pinned'; rg -n '^old$' a.txt | head -10" } });
+        output(read.content);
+      `
+    : scriptBashReads ? `
+        const read = await tools.call({ name: "Bash", input: { command: "printf 'label '; cat ./{a,b}.txt" } });
+        output(read.content);
+        await tools.call({ name: "Bash", input: { command: ${JSON.stringify(compoundRemoval)} }, nothrow: true });
+      `
     : mainEditScript ? `await ${call('a')};`
     : routed ? `const pending = ${JSON.stringify(candidate)}; await tools.call(pending); output("helper completed");`
     : `await tools.call(${JSON.stringify(command)}); output("after approval");`
@@ -338,7 +393,7 @@ mock.module('../services/api/client.js', () => ({
       const review = { tool, content, ...((credentialSettings || shadowPeerWrite || reviewedReplacement) && { system: body.system }), startedAt: start, elapsedMs: 0, model: body.model, provider: client.provider, contextual }
       requests.push(review)
       const operatorText = contextual ? content.conversation.filter((entry: any) => entry.origin === 'operator').map((entry: any) => entry.text) : []
-      const verdict = twoChecks || credentialSettings ? 'allow' : repeatedDenials || shadowPeerWrite || scenario === 'direct-denied' ? 'deny'
+      const verdict = twoChecks || credentialSettings ? 'allow' : repeatedDenials || shadowPeerWrite || scenario === 'direct-denied' || scriptBashReads ? 'deny'
         : cleanup ? (tool === 'Edit' && operatorText.includes('Keep the old setting in local.mjs until tomorrow.') ? 'deny' : 'allow')
         : tool === 'Announce' && operatorText.includes(rosterPrivacyVeto) ?
           (operatorText.at(-1) === rosterReauthorization ? 'allow' : 'deny')
@@ -907,6 +962,7 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   reviewEvents, savedReviews, transcript, waitMs, observedBeforeReply, hookRanBeforeHuman, sdkResults, postedNotices, peerRequests,
   ...(captureScriptResults && { modelToolResults }),
   ...(reviewUsage && { reviewUsage }),
+  ...(scriptBashReads && { logsExist: await Bun.file(join(cwd, 'logs', 'marker')).exists() }),
   ...(cleanup && { pageExists: await Bun.file(join(cwd, 'commercial.mjs')).exists(), cleanupFiles: await Promise.all(cleanupEdits.map(([name]) => readFile(join(cwd, name), 'utf8'))) }),
   ...(browserAction && { browserCalls }),
   ...(sensitiveWrite && { sensitiveFileExists: await Bun.file(join(cwd, sensitiveWrite)).exists() }),

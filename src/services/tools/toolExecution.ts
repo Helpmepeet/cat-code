@@ -53,6 +53,7 @@ import {
   type ToolUseContext,
 } from '../../Tool.js'
 import type { BashToolInput } from '../../tools/BashTool/BashTool.js'
+import { bindAutoReadExecution } from '../../tools/BashTool/autoReadOnly.js'
 import { startSpeculativeClassifierCheck } from '../../tools/BashTool/bashPermissions.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { checkCuaDriverToolCall, getCuaDriverMcpServer } from '../../utils/cuaDriver/guard.js'
@@ -1944,6 +1945,7 @@ async function checkPermissionsAndCallTool(
       throw new Error('The approval no longer matches the current action, assignment or permissions.')
     }
     if (contextualAttempt?.mode === 'experimental' && tool.name === BASH_TOOL_NAME && !isMcpTool(tool)) {
+      bindAutoReadExecution(permissionDecision, callInput as BashToolInput, executionContext, contextualAttempt)
       toolExecutionEvidence = {
         ...toolExecutionEvidence, toolUseId: toolUseID,
         bashDispatch: { sandboxOverrideRequested: callInput.dangerouslyDisableSandbox === true },

@@ -33,6 +33,8 @@
  */
 
 import { randomBytes } from 'crypto'
+import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync } from 'fs'
+import { join } from 'path'
 import { getParserModule, type TsNode } from './bashParser.js'
 import { quote } from './shellQuote.js'
 
@@ -42,6 +44,59 @@ export type CommandAttribution = {
   semanticCommandStarted: boolean
   pipelineHasMultipleCommands: boolean
   pipefailEnabled: boolean
+}
+
+export type VerifiedTerminalSearch = {
+  readonly name: 'rg' | 'grep'
+  readonly start: number
+  readonly piped: boolean
+}
+
+/** The compiler supplies the terminal stage, including its position in a
+ * pipeline or conditional list. Record status only after that stage runs. */
+export function planVerifiedSearchExit(
+  command: string,
+  terminal: VerifiedTerminalSearch,
+  tmpDir: string,
+) {
+  const token = randomBytes(16).toString('hex')
+  const evidenceFilePath = join(tmpDir, `cat-verified-search-${token}`)
+  const prefix = command.slice(0, terminal.start)
+  const search = command.slice(terminal.start)
+  const evidence = quote([evidenceFilePath])
+  const status = '__cat_search_status'
+  const instrumentedCommand = `${prefix}( ${search}; ${status}=$?; ` +
+    `if [ "$${status}" -eq 1 ]; then (umask 077; set -C; builtin printf '%s' ${token} >${evidence}) 2>/dev/null; fi; ` +
+    `exit "$${status}" )`
+  return { instrumentedCommand, evidenceFilePath, token, terminal }
+}
+
+export function readVerifiedSearchExit(
+  plan: ReturnType<typeof planVerifiedSearchExit>,
+  status: number,
+): CommandAttribution | undefined {
+  try {
+    if (status !== 1) return
+    const fd = openSync(plan.evidenceFilePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.size !== plan.token.length) return
+      const bytes = Buffer.alloc(plan.token.length)
+      if (readSync(fd, bytes) !== bytes.length || bytes.toString('ascii') !== plan.token) return
+      return {
+        semanticCommand: plan.terminal.name,
+        semanticCommandStarted: true,
+        pipelineHasMultipleCommands: plan.terminal.piped,
+        pipefailEnabled: false,
+      }
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    // Without the receipt, preserve the shell's original failure.
+  } finally {
+    try { unlinkSync(plan.evidenceFilePath) } catch { /* The stage may never have run. */ }
+  }
 }
 
 /** What the snapshot lets the marker rely on; null means never instrument. */

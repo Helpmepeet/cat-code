@@ -50,14 +50,14 @@ const getRipgrepConfig = memoize((): RipgrepConfig => {
     }
   }
 
-  const rgRoot = path.resolve(__dirname, '..', 'vendor', 'ripgrep')
-  const command =
-    process.platform === 'win32'
-      ? path.resolve(rgRoot, `${process.arch}-win32`, 'rg.exe')
-      : path.resolve(rgRoot, `${process.arch}-${process.platform}`, 'rg')
-
-  return { mode: 'builtin', command, args: [] }
+  return { mode: 'builtin', command: bundledRipgrepPath(), args: [] }
 })
+
+export function bundledRipgrepPath(): string {
+  const rgRoot = path.resolve(__dirname, '..', 'vendor', 'ripgrep')
+  const executable = process.platform === 'win32' ? 'rg.exe' : 'rg'
+  return path.resolve(rgRoot, `${process.arch}-${process.platform}`, executable)
+}
 
 export function ripgrepCommand(): {
   rgPath: string
