@@ -2515,7 +2515,7 @@ test('D1b — a recall leaves subagent work and task notifications alone', async
 test('D1b — a recall racing the engine reports the message as already delivered', async () => {
   // The window is real and unclosable from here: a drain takes the command off
   // the queue and awaits before the message stops being staged
-  // (`drainOneQueuedPrompt`; `src/query.ts:1768` → `:1842` has the same shape).
+  // (`drainQueuedPrompts`; `src/query.ts:1768` → `:1842` has the same shape).
   // A recall landing inside it must not claim it took anything back.
   const { server, conn, received, end } =
     await serverWithStagedPrompt('and the logs')
@@ -3149,14 +3149,16 @@ test('T4 — a mid-turn submit carrying a goalSnapshot is refused, not silently 
 })
 
 for (const persisted of [false, true]) {
-  test(`a queued prompt rejection is visible and ${persisted ? 'never retried after acceptance' : 'retried only once before acceptance'}`, async () => {
+  test(`a queued batch rejection is visible and ${persisted ? 'never retried after acceptance' : 'retried only once before acceptance'}`, async () => {
     const attempts: string[] = []
+    const batchFollowers: unknown[] = []
     let release!: () => void
     const firstTurn = new Promise<void>(resolve => { release = resolve })
     const controller = new AppSessionController({
       async *runTurn({ prompt, options }) {
         attempts.push(String(prompt))
         if (String(prompt) === 'doomed') {
+          batchFollowers.push(options?.additionalQueuedInputs?.map(input => input.prompt))
           if (persisted) await options?.onInputPersisted?.()
           throw new Error('engine refused')
         }
@@ -3179,11 +3181,12 @@ for (const persisted of [false, true]) {
         options: { submitId: 'queued-submit' },
       }),
     )
+    server.handleData(conn, clientFrame({ type: 'app.submit', requestId: 'image', prompt: IMAGE_PROMPT }))
     await waitFor(() => received.some(frame => frame.kind === 'submit.result' && frame.submitId === 'queued-submit'))
     expect(received.find(frame => frame.kind === 'submit.result')).toMatchObject({
       submitId: 'queued-submit', accepted: true,
     })
-    expect(queuedPromptSnapshots(received).at(-1)).toHaveLength(1)
+    expect(queuedPromptSnapshots(received).at(-1)).toHaveLength(2)
     expect(userMessageTexts(received)).toEqual(['first'])
 
     // A reader attached after admission must also learn the terminal failure.
@@ -3193,8 +3196,11 @@ for (const persisted of [false, true]) {
     await waitFor(() => attempts.length === (persisted ? 2 : 3) && !controller.isTurnActive())
     await new Promise(resolve => setTimeout(resolve, 10))
     expect(attempts.slice(1)).toEqual(persisted ? ['doomed'] : ['doomed', 'doomed'])
+    expect(batchFollowers).toEqual(persisted ? [[IMAGE_PROMPT]] : [[IMAGE_PROMPT], [IMAGE_PROMPT]])
     expect(getCommandQueueSnapshot()).toHaveLength(0)
     expect(userMessageTexts(received)).toEqual(['first', 'doomed'])
+    expect(received.filter(frame => frame.kind === 'event' && frame.event.type === 'message' &&
+      frame.event.message.type === 'user' && Array.isArray(frame.event.message.message?.content))).toHaveLength(1)
     for (const frames of [received, second.received]) {
       const errors = frames.filter(frame => frame.kind === 'error')
       expect(errors).toHaveLength(1)

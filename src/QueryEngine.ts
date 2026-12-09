@@ -582,6 +582,7 @@ export class QueryEngine {
       priorAssistantContext?: import('./types/message.js').PriorAssistantContext | null
       onInputPersisted?: () => void | Promise<void>
       acceptedInputUuids?: string[]
+      additionalQueuedInputs?: import('./app-runtime/AppSessionController.js').AppSessionSubmitOptions['additionalQueuedInputs']
       resumeHooksDeferred?: boolean
       onResumeHooksApplied?: () => void
       inlineCommand?: InlineCommandOperation
@@ -924,33 +925,46 @@ export class QueryEngine {
       !savedReconciliationContext.isMeta || savedReconciliationContext.message.content !== handoffReconciliationPrompt())) {
       throw new Error('Reconciliation retry lacks its accepted context')
     }
-    const {
-      messages: messagesFromUserInput,
-      shouldQuery,
-      allowedTools,
-      model: modelFromUserInput,
-      resultText,
-    } = savedReconciliationInput ? { messages: [savedReconciliationInput], shouldQuery: true, allowedTools: undefined, model: undefined, resultText: undefined } : await processUserInput({
-      input: prompt,
+    const processInput = (input: typeof prompt, uuid: string | undefined, messages = this.mutableMessages) => processUserInput({
+      input,
       mode: 'prompt',
       setToolJSX: () => {},
       context: {
         ...processUserInputContext,
-        messages: this.mutableMessages,
+        messages,
       },
-      messages: this.mutableMessages,
-      uuid: options?.uuid,
+      messages,
+      uuid,
       isMeta: options?.isMeta,
       trustedInternalContinuation: Boolean(options?.handoffContinuation),
       skipSlashCommands: Boolean(options?.handoffContinuation),
       querySource: 'sdk',
     })
 
+    const {
+      messages: messagesFromUserInput,
+      shouldQuery: shouldQueryFromHead,
+      allowedTools,
+      model: modelFromUserInput,
+      resultText,
+    } = savedReconciliationInput ? { messages: [savedReconciliationInput], shouldQuery: true, allowedTools: undefined, model: undefined, resultText: undefined } : await processInput(prompt, options.uuid)
+    let shouldQuery = shouldQueryFromHead
+
     if (!savedReconciliationInput) {
-      const primary = messagesFromUserInput.find(message =>
-        message.type === 'user' && message.uuid === options.uuid && !message.isMeta,
-      )
-      if (primary?.type === 'user') primary.priorAssistantContext = options.priorAssistantContext ?? null
+      const bindInput = (rows: Message[], uuid: string | undefined, context: typeof options.priorAssistantContext) => {
+        const primary = rows.find(message => message.type === 'user' && message.uuid === uuid && !message.isMeta)
+        if (primary?.type === 'user') primary.priorAssistantContext = context ?? null
+      }
+      bindInput(messagesFromUserInput, options.uuid, options.priorAssistantContext)
+      for (const input of options.additionalQueuedInputs ?? []) {
+        // Keep prompt-derived attachments such as @mentions, but give delta
+        // producers the earlier inputs so they don't repeat turn context.
+        const result = await processInput(input.prompt, input.uuid, [...this.mutableMessages, ...messagesFromUserInput])
+        bindInput(result.messages, input.uuid, input.priorAssistantContext)
+        messagesFromUserInput.push(...result.messages)
+        // A submit hook that stops continuation must still stop the shared turn.
+        shouldQuery &&= result.shouldQuery
+      }
     }
     if (options?.handoffReconciliationContext) {
       messagesFromUserInput.push((savedReconciliationContext as UserMessage | undefined) ?? createUserMessage({
@@ -1010,7 +1024,9 @@ export class QueryEngine {
       const transcriptPromise = recordTranscriptFn(messages)
       inputTranscriptTip = await transcriptPromise
       if (inputTranscriptTip !== null) {
-        await flushCurrentTranscriptDurablyFn(messagesFromUserInput.find(message => message.type === 'user')?.uuid)
+        await flushCurrentTranscriptDurablyFn(options.additionalQueuedInputs?.length
+          ? inputTranscriptTip
+          : messagesFromUserInput.find(message => message.type === 'user')?.uuid)
         inputPersisted = true
       }
     }

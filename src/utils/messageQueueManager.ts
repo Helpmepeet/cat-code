@@ -375,6 +375,26 @@ export function dequeueAllMatching(
   return matched
 }
 
+/** Reserve a consecutive group in dispatch order with one queue notification. */
+export function reserveCommandBatch(
+  filter: (command: QueuedCommand) => boolean,
+  canBatch: (command: QueuedCommand) => boolean,
+  limit: number,
+): QueuedCommand[] {
+  const ordered = commandQueue.filter(filter).sort((a, b) =>
+    PRIORITY_ORDER[a.priority ?? 'next'] - PRIORITY_ORDER[b.priority ?? 'next'],
+  )
+  if (ordered.length === 0) return []
+  let length = 1
+  if (canBatch(ordered[0]!)) {
+    while (length < limit && length < ordered.length && canBatch(ordered[length]!)) length++
+  }
+  const batch = ordered.slice(0, length)
+  const selected = new Set(batch)
+  dequeueAllMatching(command => selected.has(command), 'reserve')
+  return batch
+}
+
 /**
  * Remove specific commands from the queue by reference identity.
  * Callers must pass the same object references that are in the queue

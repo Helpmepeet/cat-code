@@ -13,6 +13,7 @@ import {
   type AppSessionAbortIntent,
   type AppSessionPrompt,
   type AppSessionControllerAdapter,
+  type AppSessionSubmitOptions,
 } from './AppSessionController.js'
 import type { AppPermissionRequestHandler } from './appRuntimeCanUseTool.js'
 
@@ -24,6 +25,7 @@ export type QueryEngineSessionOptions = HandoffTurnLifecycleOptions & {
   isMeta?: boolean
   origin?: MessageOrigin
   onInputPersisted?: () => void | Promise<void>
+  additionalQueuedInputs?: AppSessionSubmitOptions['additionalQueuedInputs']
   inlineCommand?: InlineCommandOperation
   handoffContinuation?: { operationId: string }
   /** Internal controller admission requirement, never renderer input. */

@@ -89,6 +89,7 @@ export function createQueryEngineAppSession(
           origin: options?.origin,
           priorAssistantContext: options?.priorAssistantContext,
           onInputPersisted: options?.onInputPersisted,
+          additionalQueuedInputs: options?.additionalQueuedInputs,
           handoffReconciliationAdmission: options?.handoffReconciliationAdmission,
           onHandoffInputCommitted: options?.onHandoffInputCommitted,
           onExecutionClosed: options?.onExecutionClosed,

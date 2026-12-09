@@ -48,6 +48,7 @@ import z from 'zod/v4'
 import type {
   AppSessionController,
   AppSessionPrompt,
+  AppQueuedTurnInput,
 } from '../../src/app-runtime/AppSessionController.js'
 import { createMessageEvent } from '../../src/app-runtime/sessionEvents.js'
 import { createTurnFrameOwnership } from '../../src/app-runtime/turnFrameOwnership.js'
@@ -74,6 +75,7 @@ import {
   getCommandQueueSnapshot,
   removeByFilter,
   releaseTaskNotificationReservation,
+  reserveCommandBatch,
   reserveTaskNotification,
   subscribeToCommandQueue,
 } from '../../src/utils/messageQueueManager.js'
@@ -754,7 +756,7 @@ export class SidecarServer {
    *
    * Exactly one path removes an entry, and each removal announces the message:
    * the engine consuming it mid-turn (the lifecycle listener below), or
-   * `drainOneQueuedPrompt` starting a turn of its own for it. A staged row is
+   * `drainQueuedPrompts` starting a turn of its own for it. A staged row is
    * additionally intersected with the LIVE queue when the snapshot is built, so
    * a row cannot outlive the message even if a future path drops a command
    * without telling this map.
@@ -2166,7 +2168,7 @@ export class SidecarServer {
    * `drainOneTaskNotification`: it holds back worker RESULTS specifically, and
    * every path out of a queued human prompt supplies the durable boundary it is
    * waiting for. Either the running turn consumed the prompt (so that turn
-   * persisted it), or it did not and `drainOneQueuedPrompt` below starts a human
+   * persisted it), or it did not and `drainQueuedPrompts` below starts a human
    * turn for it right here, ahead of any worker result.
    */
   private scheduleBoundaryDrain(): void {
@@ -2178,7 +2180,7 @@ export class SidecarServer {
       if (this.closed) return
       // A user prompt outranks a worker result, the same way the engine's own
       // queue orders 'next' ahead of 'later'.
-      if (this.drainOneQueuedPrompt()) return
+      if (this.drainQueuedPrompts()) return
       this.drainOneTaskNotification()
       this.scheduleDiagnostics()
     })
@@ -2460,7 +2462,7 @@ export class SidecarServer {
         try { await this.controller.settleWorkspaceHandoff(message.outcome) }
         finally { this.inFlightDurableWrites-- }
         if (message.outcome === 'cancelled') this.forcedReconciliationPromptIds.clear()
-        else this.drainOneQueuedPrompt(true)
+        else this.drainQueuedPrompts(true)
       } else if (message.action === 'release') {
         if (state.release.authorizedRevision !== message.authorizationRevision || state.release.target === 'held') throw new Error()
         // A release already in flight must not drain the queue ahead of the
@@ -2487,7 +2489,7 @@ export class SidecarServer {
       action: message.action, disposition, ...(reason ? { reason } : {}), ...(status ? { status } : {}) })
   }
 
-  private drainOneQueuedPrompt(allowUserReconciliation = false): boolean {
+  private drainQueuedPrompts(allowUserReconciliation = false): boolean {
     if (this.manualCloseRequested) return false
     const canStart = allowUserReconciliation
       ? this.controller.requiresHandoffReconciliation() &&
@@ -2504,35 +2506,37 @@ export class SidecarServer {
 
     // Re-read at drain time: the turn we were scheduled behind may have drained
     // this prompt itself on its way out.
-    const command = dequeue(command =>
+    const deliverable = (command: QueuedCommand) =>
       isDeliverableParentPrompt(command) &&
       (this.controller.canStartAutomaticTurn() || command.origin?.kind === 'question-reply' ||
         command.origin === undefined && !command.isMeta) &&
       (!allowUserReconciliation ||
         (command.uuid !== undefined &&
-          this.forcedReconciliationPromptIds.has(command.uuid))),
+          this.forcedReconciliationPromptIds.has(command.uuid)))
+    // Slash commands and inputs with their own provenance (such as question
+    // replies) must start separately and keep their place in dispatch order.
+    const [command, ...additional] = reserveCommandBatch(
+      deliverable,
+      isBatchableParentPrompt,
+      allowUserReconciliation ? 1 : MAX_QUEUED_PROMPTS,
     )
     if (!command) return false
+    const inputState = <T extends QueuedCommand>(command: T) => ({
+      command,
+      retryKey: command.uuid ?? promptText(command.value),
+      // An already announced input must not print again on retry.
+      announcePrompt: command.uuid !== undefined && this.stagedPrompts.has(command.uuid),
+    })
+    const head = inputState(command)
+    const followers = additional.filter(isBatchableParentPrompt).map(inputState)
+    const inputs = [head, ...followers]
+    const clearRetry = (key: string) => {
+      this.retriedQueuedPromptKeys.delete(key)
+      this.forcedReconciliationPromptIds.delete(key)
+    }
 
-    // D1a — this turn is where a still-staged message becomes a transcript row,
-    // so it announces. A command that is NOT staged has already been announced:
-    // the only way back onto the queue is the retry below, after a turn that
-    // announced it and then failed. Announcing on that retry would print it
-    // twice.
-    const stagedUuid =
-      command.uuid !== undefined && this.stagedPrompts.has(command.uuid)
-        ? command.uuid
-        : null
-
-    // The user already watched this leave the composer and saw it staged above
-    // the composer, so a turn that never accepts it must not end in silence.
-    // `onInputPersisted` is the durable-acceptance signal: past it the prompt
-    // must not be retried, and an unexpected rejection is surfaced below.
-    // Before it, nothing took the prompt, so requeue for the next boundary.
-    // Retry ONCE per prompt: `startTurn`'s finalizer
-    // schedules the next drain, so an unconditional requeue on a turn that
-    // always rejects would spin at microtask speed.
-    const retryKey = command.uuid ?? promptText(command.value)
+    // A persisted input must not be retried. Before that boundary each
+    // command can retry once; unbounded retries would spin at microtask speed.
     let persisted = false
     const started = this.startTurn({
       prompt: command.value,
@@ -2541,26 +2545,43 @@ export class SidecarServer {
       priorAssistantContext: command.priorAssistantContext ?? null,
       ...(command.origin ? { origin: command.origin } : {}),
       generateTitle: true,
-      announcePrompt: stagedUuid !== null,
+      announcePrompt: head.announcePrompt,
+      ...(followers.length > 0 ? {
+        additionalQueuedInputs: followers.map(({ command, announcePrompt }) => ({
+          prompt: command.value,
+          uuid: command.uuid,
+          priorAssistantContext: command.priorAssistantContext ?? null,
+          announcePrompt,
+        })),
+      } : {}),
       onInputPersisted: () => {
         persisted = true
-        this.retriedQueuedPromptKeys.delete(retryKey)
-        this.forcedReconciliationPromptIds.delete(retryKey)
+        for (const { retryKey } of inputs) clearRetry(retryKey)
       },
       onSettled: error => {
         if (!error) return
         if (this.manualCloseRequested) {
           if (!persisted) {
-            this.retainOrCancelCloseInput(command, stagedUuid !== null || this.retriedQueuedPromptKeys.has(retryKey))
+            for (const { command, announcePrompt, retryKey } of inputs) {
+              this.retainOrCancelCloseInput(command, announcePrompt || this.retriedQueuedPromptKeys.has(retryKey))
+            }
           }
           return
         }
-        if (persisted || this.retriedQueuedPromptKeys.has(retryKey)) {
-          if (!persisted) {
-            this.log(
-              `[sidecar] queued prompt was refused twice; giving up: ${error.message}`,
-            )
+        let exhausted = 0
+        if (!persisted) {
+          for (const { command, retryKey } of inputs) {
+            if (this.retriedQueuedPromptKeys.has(retryKey)) {
+              clearRetry(retryKey)
+              exhausted++
+            } else {
+              this.retriedQueuedPromptKeys.add(retryKey)
+              enqueue(command)
+            }
           }
+        }
+        if (exhausted > 0) this.log(`[sidecar] queued input was refused twice; giving up on ${exhausted} message(s): ${error.message}`)
+        if (persisted || exhausted > 0) {
           this.broadcastToConnections(connection =>
             this.sendError(
               connection,
@@ -2568,34 +2589,28 @@ export class SidecarServer {
               'internal_error',
               persisted
                 ? error.message
-                : `The queued message could not be sent. Send it again. ${error.message}`,
+                : exhausted === 1
+                  ? `The queued message could not be sent. Send it again. ${error.message}`
+                  : `${exhausted} queued messages could not be sent. Send them again. ${error.message}`,
               false,
             ),
           )
-          this.retriedQueuedPromptKeys.delete(retryKey)
-          this.forcedReconciliationPromptIds.delete(retryKey)
-          return
         }
-        this.retriedQueuedPromptKeys.add(retryKey)
-        enqueue(command)
       },
     })
-    if (started && stagedUuid !== null) {
-      // Announced by `startTurn` a moment ago, so it is transcript history now
-      // and must stop being staged. Deliberately AFTER the start: an unstarted
-      // turn leaves the message staged, which is the honest state.
-      this.stagedPrompts.delete(stagedUuid)
+    if (started) {
+      for (const { command, announcePrompt } of inputs) {
+        if (announcePrompt) this.stagedPrompts.delete(command.uuid!)
+      }
       this.broadcastQueuedPrompts()
-    }
-    if (!started) {
-      // Put it back rather than dropping it; the next boundary retries. Note
-      // this appends, so with several queued prompts a refused one loses its
-      // place. Unreachable today: nothing awaits between the gate above and
-      // `startTurn`, so the two conditions it refuses on cannot have changed.
-      if (this.manualCloseRequested) {
-        this.retainOrCancelCloseInput(command, stagedUuid !== null || this.retriedQueuedPromptKeys.has(retryKey))
-      } else {
-        enqueue(command)
+    } else {
+      // An unstarted turn still owes every reserved command its input row.
+      for (const { command, announcePrompt, retryKey } of inputs) {
+        if (this.manualCloseRequested) {
+          this.retainOrCancelCloseInput(command, announcePrompt || this.retriedQueuedPromptKeys.has(retryKey))
+        } else {
+          enqueue(command)
+        }
       }
     }
     return started
@@ -2709,6 +2724,7 @@ export class SidecarServer {
     goalSnapshot,
     origin,
     priorAssistantContext = null,
+    additionalQueuedInputs,
     onInputPersisted,
     generateTitle,
     announcePrompt = true,
@@ -2722,12 +2738,13 @@ export class SidecarServer {
     goalSnapshot?: ReturnType<typeof parseThreadGoal>
     origin?: MessageOrigin
     priorAssistantContext?: import('../../src/types/message.js').PriorAssistantContext | null
+    additionalQueuedInputs?: readonly (AppQueuedTurnInput & { announcePrompt: boolean })[]
     onInputPersisted?: () => void
     generateTitle: boolean
     /**
      * False only for a prompt whose user message has ALREADY been broadcast: a
      * boundary-drained message whose turn failed and was requeued
-     * (`drainOneQueuedPrompt`). Announcing it again would print it twice. A
+     * (`drainQueuedPrompts`). Announcing it again would print it twice. A
      * message still waiting for its first turn announces here, which is what
      * makes the announcement happen at delivery rather than at send time (D1a).
      */
@@ -2746,6 +2763,9 @@ export class SidecarServer {
     if (announcePrompt) {
       this.broadcastPromptMessage(prompt, uuid, isMeta, origin)
     }
+    for (const input of additionalQueuedInputs ?? []) {
+      if (input.announcePrompt) this.broadcastPromptMessage(input.prompt, input.uuid)
+    }
     const titlePrompt = generateTitle ? promptText(prompt).trim() : ''
 
     let submitPromise: Promise<void>
@@ -2754,6 +2774,7 @@ export class SidecarServer {
         uuid,
         isMeta,
         priorAssistantContext,
+        additionalQueuedInputs,
         ...(goalSnapshot !== undefined ? { goalSnapshot } : {}),
         ...(origin !== undefined ? { origin } : {}),
         onInputPersisted: () => {
@@ -2986,8 +3007,8 @@ export class SidecarServer {
    * staged instead (`stagedPrompts` + the outbound snapshot), which is what the
    * terminal does with a queued message, and announced exactly once by whichever
    * path delivers it: `commitStagedPrompt` when the running turn consumes it, or
-   * `drainOneQueuedPrompt` when the turn ends first and it gets a turn of its
-   * own. Staging BEFORE the enqueue matters: the queue's change signal is
+   * `drainQueuedPrompts` when the turn ends first and it joins the next turn.
+   * Staging BEFORE the enqueue matters: the queue's change signal is
    * synchronous, so the snapshot it publishes must already know about this one.
    */
   private enqueueMidTurnPrompt(prompt: AppSubmitPrompt, isMeta?: boolean, priorAssistantContext: import('../../src/types/message.js').PriorAssistantContext | null = null, submitId?: string): void {
@@ -3278,7 +3299,7 @@ export class SidecarServer {
    *
    * The staged intersection narrows it once more, to exactly what the user was
    * shown: a prompt that is queued but NOT staged is one whose turn already
-   * announced it and failed (`drainOneQueuedPrompt`'s requeue). It has a
+   * announced it and failed (`drainQueuedPrompts`'s requeue). It has a
    * transcript row, so handing it back to the composer would duplicate it.
    */
   private handlePromptRecall(connection: Connection, rawMessage: unknown): void {
@@ -3559,7 +3580,7 @@ export class SidecarServer {
         'The message will send after the workspace change finishes.'
     } else if (this.controller.requiresHandoffReconciliation()) {
       this.forcedReconciliationPromptIds.add(head.id)
-      resultOk = this.drainOneQueuedPrompt(true)
+      resultOk = this.drainQueuedPrompts(true)
       if (!resultOk) resultMessage = 'The message is still waiting to be sent.'
     } else if (this.activeTurn) {
       this.controller.abort('force-send', 'interrupt')
@@ -6892,6 +6913,16 @@ const MAX_ERROR_MESSAGE_CHARS = 1_000
  */
 function isDeliverableParentPrompt(command: QueuedCommand): boolean {
   return command.mode === 'prompt' && command.agentId === undefined
+}
+
+type BatchableParentPrompt = QueuedCommand & { uuid: NonNullable<QueuedCommand['uuid']> }
+
+function isBatchableParentPrompt(command: QueuedCommand): command is BatchableParentPrompt {
+  if (!command.uuid || command.origin || command.isMeta) return false
+  // QueryEngine reads the last block as the command when that block is text.
+  const last = typeof command.value === 'string' ? undefined : command.value.at(-1)
+  const text = typeof command.value === 'string' ? command.value : last?.type === 'text' ? last.text : ''
+  return !text.trimStart().startsWith('/')
 }
 
 function isCloseCancellablePrompt(command: QueuedCommand, knownManual: boolean): boolean {

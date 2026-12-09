@@ -35,6 +35,12 @@ import {
 
 export type AppSessionAbortIntent = 'interrupt'
 
+export type AppQueuedTurnInput = {
+  prompt: AppSessionPrompt
+  uuid: string
+  priorAssistantContext: PriorAssistantContext | null
+}
+
 export type AppSessionSubmitOptions = {
   priorAssistantContext?: PriorAssistantContext | null
   uuid?: string
@@ -44,6 +50,8 @@ export type AppSessionSubmitOptions = {
   origin?: MessageOrigin
   /** Input persistence acknowledgement; reconciliation includes a durable barrier. */
   onInputPersisted?: () => void | Promise<void>
+  /** Internal desktop queue input; never taken from an app.submit frame. */
+  additionalQueuedInputs?: readonly AppQueuedTurnInput[]
 }
 
 export type AppSessionPrompt = string | ContentBlockParam[]
@@ -65,6 +73,7 @@ export type AppSessionControllerAdapter = {
       isMeta?: boolean
       origin?: MessageOrigin
       onInputPersisted?: () => void | Promise<void>
+      additionalQueuedInputs?: AppSessionSubmitOptions['additionalQueuedInputs']
       inlineCommand?: InlineCommandOperation
       handoffContinuation?: { operationId: string }
       freshHandoffAdmission?: import('../../app/shared/workspaceHandoff.js').WorkspaceHandoffIdentity
@@ -645,6 +654,7 @@ export class AppSessionController {
               isMeta: options?.isMeta,
               origin: options?.origin,
               priorAssistantContext: options?.priorAssistantContext ?? null,
+              additionalQueuedInputs: options?.additionalQueuedInputs,
               inlineCommand: options?.inlineCommand,
               ...(continuationOperationId ? { freshHandoffAdmission: options?.freshHandoffAdmission } : {}),
               ...(continuationOperationId ? { handoffContinuation: { operationId: continuationOperationId } } : {}),

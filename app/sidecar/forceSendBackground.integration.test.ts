@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from '../../node_modules/zod/v4'
-import type { AssistantMessage } from '../../src/types/message.js'
+import type { AssistantMessage, Message } from '../../src/types/message.js'
 import type { AppState } from '../../src/state/AppStateStore.js'
 import type { Tool } from '../../src/Tool.js'
 import type { LocalAgentTaskState } from '../../src/tasks/LocalAgentTask/LocalAgentTask.js'
@@ -220,6 +220,41 @@ function harness(tools: Tool[] = [AgentTool, BashTool], askBash = false) {
   }
   return { controller, send, force, frames, getAppState, getTasks, setAppState, sessionId }
 }
+
+test('a desktop turn that ends without tools sends every waiting message in its next provider request', async () => {
+  const finishFirst = deferred()
+  const requests: (readonly Message[])[] = []
+  const h = harness([])
+  providerSpy = spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* ({ messages }) {
+    requests.push(messages)
+    if (requests.length === 1) await finishFirst.promise
+    yield assistant([{ type: 'text', text: 'Response' }])
+  })
+
+  h.send({ type: 'app.submit', requestId: 'first', prompt: 'first turn' })
+  await waitFor(() => requests.length === 1, 'The first request did not start')
+  const prompts = ['check the queue', 'keep the existing controls', 'report the checks']
+  for (const [index, prompt] of prompts.entries()) {
+    h.send({ type: 'app.submit', requestId: String(index), prompt })
+  }
+  const ids = getCommandQueueSnapshot().map(command => command.uuid)
+  expect(ids).toHaveLength(prompts.length)
+
+  finishFirst.resolve()
+  await waitFor(() => requests.length >= 2, 'Queued messages did not start a follow-up request')
+  const inputTexts = requests[1]!.filter(row => row.type === 'user').map(row => row.message.content)
+  expect(inputTexts.slice(-prompts.length)).toEqual(prompts)
+  await h.controller.waitUntilIdle()
+  expect(requests).toHaveLength(2)
+  expect(getCommandQueueSnapshot()).toHaveLength(0)
+
+  const delivered = h.frames.flatMap(frame => frame.kind === 'event' && frame.event.type === 'message' &&
+    frame.event.message.type === 'user' && ids.includes(frame.event.message.uuid) ? [frame.event.message] : [])
+  expect(delivered.map(row => [row.uuid, row.message?.content])).toEqual(ids.map((id, i) => [id, prompts[i]]))
+  const saved = readFileSync(getTranscriptPath(), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect(saved.filter(row => row.type === 'user' && ids.includes(row.uuid))
+    .map(row => [row.uuid, row.message.content])).toEqual(ids.map((id, i) => [id, prompts[i]]))
+})
 
 test.each([false, true])('a busy desktop turn displays the same worker finish live and on reopen (resumed=%s)', async resumed => {
   const finishWorker = deferred()
