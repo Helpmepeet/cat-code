@@ -7,14 +7,15 @@ import { redactSecrets } from '../teamMemorySync/secretScanner.js'
 export function directComputerUseDescription(toolName: string): string | undefined {
   switch (toolName) {
     case 'js':
-      return `Inspect and operate macOS apps and browser tabs in a persistent JavaScript session using cua.
+      return `Inspect and operate macOS apps and browser tabs in a persistent JavaScript session using cua. Prefer a dedicated tool, CLI or API when it can complete the task directly unless the user requests UI interaction.
 
-On the first call or after js_reset, run exactly one of these entry points, optionally assigning its result. Read the returned API reference and state before acting.
+Use only documented APIs. On the first call or after js_reset, run exactly one of these entry points, optionally assigning its result. Read the returned API reference and state before acting.
 - macOS app: let app = await cua.getApp("TextEdit"); Pass the name, bundle ID, or path as a string. On later calls use await app.click(7) with an integer index from the current accessibility tree and await app.getAXState() to refresh it. Refresh stale targets before retrying an action.
 - Existing browser tab: let tab = await cua.getTab({ url }, { browser: browserId }); For a known tab ID use cua.getTab(tabId, { browser: browserId }); for a tab mention use cua.getTab({ mention: tabMentionUrl }).
-- New in-app tab: let tab = await cua.createBrowserTab("iab", url, { visible: false }); Use visible: true if the user asks to see it. For a named browser pass its name directly to createBrowserTab.
+- New in-app tab: let tab = await cua.createBrowserTab("iab", url, { visible: false }); Use visible: true if the user asks to see it. For Chrome or Edge pass "chrome" or "edge" and a short session name such as { sessionName: "🔎 Task" }.
 - Inspect availability: await cua.getState(); Selecting a browser with cua.getBrowser({ id: "iab" }) does not open a tab. Use a browser supported by the current connection.
 
+For a required manual step, use the documented takeover API when available and pause until the user returns control.
 Bindings persist across calls. After context compaction use await cua.rewriteDocumentation() in an initialized session to fetch the current API reference again. js_reset clears JavaScript bindings and requires selecting the target again.
 Use nodeRepl.write(value) for extra text or await nodeRepl.emitImage(image) for extra images. Entry points already report their own state. If js_complete is available, call it separately after observing the final outcome.`
     case 'js_reset':
@@ -32,32 +33,48 @@ function sanitizeErrorText(text: string): string {
   return redactSecrets(partiallySanitizeUnicode(text)).trim()
 }
 
+// The runtime's generic retry advice assumes a single, repeatable operation.
+function recoveryForModel(error: string): string {
+  if (error === 'js execution timed out; kernel reset, rerun your request') {
+    return 'JavaScript timed out and the kernel reset. Earlier actions may already have taken effect. Reconnect to the target and verify its state before repeating any action.'
+  }
+  if (error === 'Sky Computer Use native pipe startup failed') {
+    return error + '. Reconnect the computer-use MCP session and check the target before retrying. Avoid restarting the shared service.'
+  }
+  if (error.startsWith('Computer Use is not active for ')) {
+    const hint = error.indexOf(' You first must call `get_app_state`')
+    if (hint !== -1) {
+      return error.slice(0, hint) + ' Reconnect with `await cua.getApp(path)` using the app path above and inspect the returned state before acting.'
+    }
+  }
+  return error.replace(
+    'Re-query the latest state with `get_app_state` before sending more actions.',
+    'Call `await target.getAXState()` on the affected app or tab and use fresh element indices before acting again.',
+  )
+}
+
 export function getDirectComputerUseError(
   blocks: CallToolResult['content'],
   defaultSummary: string,
 ): { summary: string; modelOutput?: string } {
-  let summary: string | undefined
-  let modelOutput = ''
-  for (const block of blocks) {
-    // Embedded resources, structured data, and media can contain unrelated UI
-    // content. Only text returned as part of the failure belongs in the result.
-    if (block.type !== 'text') continue
-    const sanitized = sanitizeErrorText(block.text)
-    if (!sanitized) continue
-    summary ??= sanitized.length > MAX_FAILURE_SUMMARY_CHARS
-      ? sanitized.slice(0, MAX_FAILURE_SUMMARY_CHARS) + '…'
-      : sanitized
-    const separator = modelOutput ? '\n\n' : ''
-    const remaining = MAX_ERROR_OUTPUT_CHARS - TRUNCATED.length - modelOutput.length - separator.length
-    if (sanitized.length > remaining) {
-      if (remaining > 0) modelOutput += separator + sanitized.slice(0, remaining)
-      modelOutput += TRUNCATED
-      break
-    }
-    modelOutput += separator + sanitized
+  const first = blocks[0]
+  const error = (first?.type === 'text' && sanitizeErrorText(first.text)) || defaultSummary
+  const summary = error.length > MAX_FAILURE_SUMMARY_CHARS
+    ? error.slice(0, MAX_FAILURE_SUMMARY_CHARS) + '…'
+    : error
+  let modelOutput = recoveryForModel(error)
+  for (const block of blocks.slice(1)) {
+    // After the error, keep the first-use API guide. Other blocks can include
+    // private window contents or suggestions to terminate a shared service.
+    if (block.type !== 'text' || !block.text.trimStart().startsWith('## Computer Use\n')) continue
+    modelOutput += '\n\n' + sanitizeErrorText(block.text)
+    break
+  }
+  if (modelOutput.length > MAX_ERROR_OUTPUT_CHARS) {
+    modelOutput = modelOutput.slice(0, MAX_ERROR_OUTPUT_CHARS - TRUNCATED.length) + TRUNCATED
   }
   return {
-    summary: summary ?? defaultSummary,
-    modelOutput: modelOutput === summary ? undefined : modelOutput || undefined,
+    summary,
+    modelOutput: modelOutput === summary ? undefined : modelOutput,
   }
 }

@@ -153,6 +153,10 @@ describe('model-facing MCP contracts', () => {
     expect(description).toContain('app.getAXState()')
     expect(description).toContain('app.click(7)')
     expect(description).toContain('cua.getTab({ url }')
+    expect(description).toContain('sessionName')
+    expect(description).toContain('Prefer a dedicated tool')
+    expect(description).toContain('documented APIs')
+    expect(description).toContain('returns control')
     expect(description).toContain('js_reset')
     expect(description).toContain('API reference')
     expect(description).not.toContain('Host-only')
@@ -162,16 +166,18 @@ describe('model-facing MCP contracts', () => {
   test('delivers a failed computer-use call and its bounded recovery text as a model tool error', async () => {
     const credential = 'ghp_' + 'a'.repeat(36)
     let oversized = false
+    let failure = 'Browser host unavailable'
     const connection = connectionFor('codex-computer-use', () => [{
       name: 'js',
       inputSchema: { type: 'object', properties: { code: { type: 'string' } } },
     }], () => ({
       isError: true,
       content: [
-        { type: 'text', text: 'Browser host unavailable' },
-        { type: 'text', text: 'Consult the current API reference. ' + 'x'.repeat(26_100) + ' End of guide.' },
-        { type: 'text', text: `Recovery example credential: ${credential}` },
-        ...(oversized ? [{ type: 'text' as const, text: 'y'.repeat(30_000) }] : []),
+        { type: 'text', text: failure },
+        { type: 'text', text: 'Window: Example, App: Chrome.\npassword: synthetic-password' },
+        { type: 'text', text: '## Computer Use\n\n## API\n' + 'x'.repeat(26_100) +
+          ` End of guide. Recovery example credential: ${credential}` + (oversized ? ' ' + 'y'.repeat(30_000) : '') },
+        ...(failure.includes('native pipe') ? [{ type: 'text' as const, text: 'The Computer Use service may be stuck. Restart it with `pkill -f MacOS/SkyComputerUseService`' }] : []),
       ],
     }))
     connection.serverInfo = { name: 'codex-computer-use-mcp', version: '1.0' }
@@ -205,7 +211,7 @@ describe('model-facing MCP contracts', () => {
       }
       const result = message.message.content.find(block => block.type === 'tool_result')
       expect(result?.is_error).toBe(true)
-      expect(message.toolUseResult).toBe('Error: Browser host unavailable')
+      expect(message.toolUseResult).toBe(`Error: ${failure || 'Unknown error'}`)
       const { codexBody } = translateToCodexBody({
         model: 'gpt-6.1-sol',
         tools: [schema],
@@ -224,12 +230,43 @@ describe('model-facing MCP contracts', () => {
     expect(recovered).toContain('End of guide.')
     expect(recovered).toEndWith('Recovery example credential: [REDACTED]')
     expect(recovered).not.toContain(credential)
+    expect(recovered).not.toContain('synthetic-password')
 
     oversized = true
     const bounded = await invoke()
     expect(bounded).toContain('End of guide.')
     expect(bounded).toContain('details truncated]')
     expect(bounded.length).toBeLessThan(34_000)
+
+    oversized = false
+    failure = 'js execution timed out; kernel reset, rerun your request'
+    const timedOut = await invoke()
+    expect(timedOut).not.toContain('rerun your request')
+    expect(timedOut).toContain('may already have taken effect')
+    expect(timedOut).toContain('End of guide.')
+
+    failure = "The user changed '/Applications/Example.app'. Re-query the latest state with `get_app_state` before sending more actions."
+    const stale = await invoke()
+    expect(stale).toContain('Example.app')
+    expect(stale).toContain('getAXState()')
+    expect(stale).not.toContain('get_app_state')
+
+    failure = "Computer Use is not active for '/Applications/Example.app'. You first must call `get_app_state` to get the latest state before doing other Computer Use actions. If `get_app_state` is not available in your environment, use `tool_search` to surface it."
+    const inactive = await invoke()
+    expect(inactive).toContain('Example.app')
+    expect(inactive).toContain('cua.getApp(')
+    expect(inactive).not.toContain('get_app_state')
+    expect(inactive).not.toContain('tool_search')
+
+    failure = 'Sky Computer Use native pipe startup failed'
+    const offline = await invoke()
+    expect(offline).toContain('Reconnect')
+    expect(offline).not.toContain('pkill')
+
+    failure = ''
+    const missingError = await invoke()
+    expect(missingError).not.toContain('synthetic-password')
+    expect(missingError).toContain('End of guide.')
   })
 
   test('keeps natural MCP property names through OpenAI decoding and the generated call', async () => {
