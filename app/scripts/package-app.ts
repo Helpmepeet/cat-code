@@ -5,7 +5,7 @@ import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses'
  *
  *   bun run --cwd app package
  *
- * Builds an Apple Silicon macOS `.app`, ad-hoc signed, identified by `com.catcode.desktop`,
+ * Builds an Apple Silicon macOS `.app` identified by `com.catcode.desktop`,
  * versioned by git SHA rather than a release number.
  *
  * The one hard requirement is that the result runs with no checkout. Development
@@ -32,6 +32,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 import { SIDECAR_RUNTIME_ARGS, PACKAGED_SIDECAR_BINARY } from '../main/mainDecisions.js'
@@ -351,8 +352,23 @@ async function sealApplication(): Promise<void> {
   rmSync(APP_PAYLOAD, { recursive: true })
 }
 
-function sign(): void {
-  console.log('[package] ad-hoc signing')
+// Pin the public certificate fingerprint outside the checkout so clean local
+// builds share one privacy identity. Unconfigured machines still sign ad hoc.
+function localSigningIdentity(): string {
+  const path = join(homedir(), 'Library', 'Application Support', 'Cat Code Signing', 'identity.sha1')
+  let pin: string
+  try {
+    pin = readFileSync(path, 'utf8').trim()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '-'
+    throw error
+  }
+  if (!/^[a-f0-9]{40}$/i.test(pin)) throw new Error(`Invalid signing certificate fingerprint in ${path}`)
+  return pin
+}
+
+function sign(identity: string): void {
+  console.log(identity === '-' ? '[package] ad-hoc signing' : '[package] signing with pinned local certificate')
   // LOCAL-USE-CONTRACT §5: nested executables first, then the bundle. Editing
   // Info.plist and renaming the executable both invalidate the signature the
   // stock Electron bundle ships with, and an unsigned nested binary makes the
@@ -363,8 +379,10 @@ function sign(): void {
   // The root helper validates its own narrow bridge; app rebuilds do not
   // require a different account-wide power grant.
   run('codesign', ['--sign', '-', '--force', '--options', 'runtime', join(RESOURCES, 'lid-closed', 'helper')])
-  run('codesign', ['--sign', '-', '--force', APP_BUNDLE])
-  run('codesign', ['--verify', '--deep', '--strict', APP_BUNDLE])
+  // Only the final outer signature identifies the app to macOS privacy services.
+  run('/usr/bin/codesign', ['--sign', identity, '--force', APP_BUNDLE])
+  const requirement = identity === '-' ? [] : ['-R', `=identifier "${BUNDLE_ID}" and certificate leaf = H"${identity}"`]
+  run('/usr/bin/codesign', ['--verify', '--deep', '--strict', ...requirement, APP_BUNDLE])
   run(join(RESOURCES, 'lid-closed', 'helper'), ['--check-native'])
 }
 
@@ -385,6 +403,7 @@ async function main(): Promise<void> {
   if (process.arch !== 'arm64') {
     throw new Error('the local-use contract targets arm64 only')
   }
+  const identity = localSigningIdentity()
   // Wiped, never merged: a prior build's stale resource must not survive into
   // this one and make a missing input look present.
   rmSync(OUT_DIR, { recursive: true, force: true })
@@ -403,7 +422,7 @@ async function main(): Promise<void> {
   console.log(`[package] verified macOS ${MINIMUM_MACOS_VERSION}+ deployment targets for ${verifyMacOSCompatibility(CONTENTS)} native images`)
   scan()
   await sealApplication()
-  sign()
+  sign(identity)
   scan()
 
   console.log(`[package] built ${APP_BUNDLE}`)
