@@ -12,6 +12,7 @@ import { installLidWorkRuntime } from '../../src/services/lidClosedWork.js'
 
 import { afterEach, expect, test } from 'bun:test'
 import { AppSessionController } from '../../src/app-runtime/AppSessionController.js'
+import { createAppRuntimeCanUseTool } from '../../src/app-runtime/appRuntimeCanUseTool.js'
 import { PendingQuestionRegistry, type QuestionJournalEntry } from '../../src/utils/pendingQuestions.js'
 import { MAX_SUBMIT_IMAGE_BYTES } from '../../src/app-runtime/appSubmitLimits.js'
 import type { AppSessionControllerAdapter } from '../../src/app-runtime/AppSessionController.js'
@@ -21,9 +22,14 @@ import type {
 } from '../../src/app-runtime/sessionEvents.js'
 import { getDefaultAppState } from '../../src/state/AppStateStore.js'
 import { createStore } from '../../src/state/store.js'
-import type { Tool, ToolPermissionContext } from '../../src/Tool.js'
+import type { Tool, ToolPermissionContext, ToolUseContext } from '../../src/Tool.js'
+import type { AssistantMessage } from '../../src/types/message.js'
 import type { PermissionUpdate } from '../../src/types/permissions.js'
+import type { PermissionDecision } from '../../src/utils/permissions/PermissionResult.js'
+import { getHumanPermissionRefusal } from '../../src/utils/permissions/permissionDecisionContext.js'
 import { applyPermissionUpdate } from '../../src/utils/permissions/PermissionUpdate.js'
+import { preparePermissionResponse } from '../main/permissionResponse.js'
+import { buildDenyResponse } from '../renderer/src/permissionState.js'
 import {
   createTranscriptState,
   projectServerFrame,
@@ -4678,6 +4684,56 @@ test('Code Mode approval feedback is bounded and cannot appear on a deny respons
   expect(received.filter(frame => frame.kind === 'error' && frame.code === 'bad_request')).toHaveLength(2)
 })
 
+test.each([
+  { comment: undefined, disposition: 'stop' },
+  { comment: 'Denied by user', disposition: 'correction' },
+  { comment: 'Use the test file instead', disposition: 'correction' },
+])('a Script child refusal round-trips from desktop to the engine and back: $disposition ($comment)', async ({ comment, disposition }) => {
+  const decisions: PermissionDecision[] = []
+  const abortController = new AbortController()
+  const controller = new AppSessionController({
+    async *runTurn({ onPermissionRequest }) {
+      const canUseTool = createAppRuntimeCanUseTool({
+        getPermissionRequestHandler: () => onPermissionRequest,
+        createRequestId: () => 'perm-1',
+      })
+      decisions.push(await canUseTool(
+        { name: 'Read' } as Tool,
+        { file_path: '/outside/demo.txt' },
+        { abortController } as ToolUseContext,
+        { isVirtual: true, codeMode: { cellId: 'script', generation: '1' } } as AssistantMessage,
+        'script-child',
+        { behavior: 'ask', message: 'Need approval' },
+      ))
+    },
+  })
+  const { server, conn, received } = connect(controller)
+  const turn = controller.submit('go')
+  await waitFor(() => controller.getPendingPermissionRequests().length === 1)
+
+  const message = preparePermissionResponse(SESSION, 'perm-1', buildDenyResponse(comment))
+  if ('kind' in message) throw new Error(message.message)
+  const response = {
+    behavior: 'deny' as const,
+    message: comment ?? 'Denied by user',
+    ...(comment === 'Denied by user' && { interrupt: false }),
+  }
+  expect(message.response).toEqual(response)
+  server.handleData(conn, clientFrame(message))
+  expect(received.filter(frame => frame.kind === 'error')).toEqual([])
+  await waitFor(() => decisions.length === 1)
+  await turn
+
+  const resolved = received.find(frame => frame.kind === 'event' && frame.event.type === 'permission.resolved')
+  if (resolved?.kind !== 'event' || resolved.event.type !== 'permission.resolved') throw new Error('No permission resolution frame')
+  expect(resolved.event.request.requestId).toBe('perm-1')
+  expect(resolved.event.response).toEqual(response)
+  expect(decisions).toHaveLength(1)
+  expect(decisions[0]?.behavior).toBe('deny')
+  expect(getHumanPermissionRefusal(decisions[0]!)).toEqual({ disposition, feedback: comment })
+  expect(abortController.signal.aborted).toBe(false)
+})
+
 test('T6/F1 — an empty updatedInput forwards the GATED input, not "use original"', async () => {
   // The engine gated a safe input (https); an empty allow must not reverse that
   // gate back to the original (http). The sidecar forwards the gated input.
@@ -5767,23 +5823,27 @@ test('F10 — a prototype-name type (constructor) is rejected, not crashed', () 
   }
 })
 
-test('F10 — deny+interrupt (a host-only escalation) is rejected on permission.response', () => {
-  // The Zod schema accepts `interrupt` (host field), but the renderer contract
-  // does not expose it. Strict checking of `response` keys must reject it rather
-  // than let it reach the engine and change deny behavior.
-  const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
-  server.handleData(
-    conn,
-    clientFrame({
-      type: 'permission.response',
-      requestId: 'x',
-      response: { behavior: 'deny', message: 'no', interrupt: true },
-    } as never),
-  )
-  const err = received.find(
-    f => f.kind === 'error' && f.message.includes('interrupt'),
-  )
-  expect(err).toBeDefined()
+test('F10 — only deny with literal interrupt:false can pass the closed permission boundary', async () => {
+  const controller = new AppSessionController(permissionAdapter({}, () => {}))
+  const { server, received, conn } = connect(controller)
+  const turn = controller.submit('go')
+  await waitFor(() => controller.getPendingPermissionRequests().length === 1)
+  const invalidResponses = [
+    { behavior: 'deny', message: 'no', interrupt: true },
+    { behavior: 'deny', message: 'no', interrupt: 'false' },
+    { behavior: 'deny', message: 'no', interrupt: 0 },
+    { behavior: 'deny', message: 'no', interrupt: null },
+    { behavior: 'allow', updatedInput: {}, interrupt: false },
+  ]
+  for (const response of invalidResponses) {
+    server.handleData(conn, rawFrame({ type: 'permission.response', requestId: 'perm-1', response }))
+    expect(controller.getPendingPermissionRequests()).toHaveLength(1)
+  }
+  expect(received.filter(f => f.kind === 'error' && f.code === 'bad_request' && f.message.includes('interrupt'))).toHaveLength(invalidResponses.length)
+  server.handleData(conn, clientFrame({
+    type: 'permission.response', requestId: 'perm-1', response: { behavior: 'deny', message: 'no' },
+  }))
+  await turn
 })
 
 test('F10 — a legit deny still passes strict checks (reaches permission_not_found)', () => {

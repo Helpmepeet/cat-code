@@ -1,9 +1,9 @@
 import { MAX_SUGGESTION_SELECTIONS } from '../shared/limits.js'
-import { PROTOCOL_VERSION, type ErrorFrame, type SessionId, type SidecarClientMessage } from '../shared/protocol.js'
+import { PROTOCOL_VERSION, type ErrorFrame, type PermissionResponseInput, type SessionId, type SidecarClientMessage } from '../shared/protocol.js'
 
 export type CoercedPermissionResponse =
   | { behavior: 'allow'; updatedInput: Record<string, unknown>; applySuggestions?: number[]; acceptFeedback?: string }
-  | { behavior: 'deny'; message: string }
+  | Extract<PermissionResponseInput, { behavior: 'deny' }>
 
 // Renderer selections are indices only. The sidecar owns rules and input validation.
 function coercePermissionResponse(response: unknown): CoercedPermissionResponse | null {
@@ -11,7 +11,11 @@ function coercePermissionResponse(response: unknown): CoercedPermissionResponse 
   const r = response as Record<string, unknown>
   if (r.acceptFeedback !== undefined &&
       (r.behavior !== 'allow' || typeof r.acceptFeedback !== 'string' || r.acceptFeedback.length > 16_384)) return null
-  if (r.behavior === 'deny' && typeof r.message === 'string') return { behavior: 'deny', message: r.message }
+  const hasInterrupt = Object.hasOwn(r, 'interrupt')
+  if (hasInterrupt && (r.behavior !== 'deny' || r.interrupt !== false)) return null
+  if (r.behavior === 'deny' && typeof r.message === 'string') {
+    return { behavior: 'deny', message: r.message, ...(hasInterrupt ? { interrupt: false } : {}) }
+  }
   if (r.behavior !== 'allow') return null
   const updatedInput = typeof r.updatedInput === 'object' && r.updatedInput !== null && !Array.isArray(r.updatedInput)
     ? r.updatedInput as Record<string, unknown> : {}

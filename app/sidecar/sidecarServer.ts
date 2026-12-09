@@ -5061,7 +5061,7 @@ export class SidecarServer {
     response: AppPermissionResponse,
   ): AppPermissionResponse | null {
     if (response.behavior === 'deny') {
-      // Deny carries only a message; nothing to escalate.
+      // Strict checks allow only the non-interrupting comment marker.
       return response
     }
 
@@ -7282,10 +7282,9 @@ function checkStrictKeys(message: unknown): string | null {
   // `options.uuid`, which is engine identity and stays rejected.
   const allowedOptionKeys = new Set(['isMeta', 'goalSnapshot', 'submitId', 'observedProposal'])
   // The renderer-facing permission contract (protocol.ts PermissionResponseInput)
-  // exposes ONLY these keys. The reused Zod schema additionally accepts host-only
-  // escalations (allow.updatedPermissions, deny.interrupt) that the renderer must
-  // not be able to set; reject any key outside this allowlist rather than let the
-  // Zod parse silently strip it or forward `interrupt` to the engine.
+  // exposes ONLY these keys. The reused Zod schema also accepts host-only
+  // escalations (allow.updatedPermissions, deny.interrupt=true); the key and
+  // variant checks here reject those before parsing.
   // `applySuggestions` (C1) is a renderer-facing key: an index selection among
   // the engine-minted suggestions, validated in validateSuggestionSelection.
   const allowedResponseKeys = new Set([
@@ -7294,6 +7293,7 @@ function checkStrictKeys(message: unknown): string | null {
     'message',
     'applySuggestions',
     'acceptFeedback',
+    'interrupt',
   ])
 
   // `Map.get`, not `key in obj` — an inherited key like "constructor" or
@@ -7336,8 +7336,12 @@ function checkStrictKeys(message: unknown): string | null {
         return `unexpected key "${key}" on permission.response.response`
       }
     }
-    if ((obj.response as Record<string, unknown>).behavior !== 'allow' &&
-        Object.prototype.hasOwnProperty.call(obj.response, 'acceptFeedback')) {
+    const response = obj.response as Record<string, unknown>
+    if (Object.hasOwn(response, 'interrupt') &&
+        (response.behavior !== 'deny' || response.interrupt !== false)) {
+      return 'interrupt is only valid as false on a deny response'
+    }
+    if (response.behavior !== 'allow' && Object.hasOwn(response, 'acceptFeedback')) {
       return 'acceptFeedback is only valid on an allow response'
     }
   }

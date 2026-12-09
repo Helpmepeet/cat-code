@@ -676,9 +676,14 @@ test('C1 — buildAllowResponse carries a suggestion SELECTION, never rule objec
 })
 
 test('deny uses the free-text feedback when provided, with a safe default', () => {
-  expect(buildDenyResponse('Use pnpm, not npm')).toEqual({
+  expect(buildDenyResponse('  Use pnpm, not npm  ')).toEqual({
     behavior: 'deny',
     message: 'Use pnpm, not npm',
+  })
+  expect(buildDenyResponse('Denied by user')).toEqual({
+    behavior: 'deny',
+    message: 'Denied by user',
+    interrupt: false,
   })
   expect(buildDenyResponse('   ')).toEqual({
     behavior: 'deny',

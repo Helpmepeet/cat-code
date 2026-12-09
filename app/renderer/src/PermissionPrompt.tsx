@@ -1,8 +1,8 @@
 import {
-  useEffect, useMemo, useRef, useState,
+  useEffect, useId, useMemo, useRef, useState,
   type AnimationEventHandler, type ReactNode, type RefCallback,
 } from 'react'
-import { MAX_SUGGESTION_SELECTIONS } from '../../shared/limits.js'
+import { MAX_SUGGESTION_SELECTIONS, MAX_TEXT_FIELD_CHARS } from '../../shared/limits.js'
 import type { LiveWorkerItem } from '../../shared/protocol.js'
 import { agentTypeMeta, resolveAgentIdentity } from './agentIdentity.js'
 import { AgentFace } from './AgentChrome.js'
@@ -545,7 +545,79 @@ export function PermissionPrompt({
         ) : null}
       </div>
       </>}
+      {scriptSource && !relayed ? (
+        <ScriptRefusalComment
+          disabled={submitted === true}
+          onDeny={onDeny}
+          onEscape={keyboardTarget && !modalOpen ? onDeny : undefined}
+        />
+      ) : null}
     </section>
+  )
+}
+
+function ScriptRefusalComment({
+  disabled,
+  onDeny,
+  onEscape,
+}: {
+  disabled: boolean
+  onDeny: (comment: string) => void
+  onEscape?: () => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const open = draft !== null
+  const id = useId()
+  const comment = draft?.trim()
+
+  return (
+    <div
+      className="mt-2.5 border-t border-shell-seam pt-2"
+      onKeyDown={event => {
+        // The input owns editing keys, but Escape still refuses without feedback.
+        if (!onEscape || disabled || event.defaultPrevented || event.repeat ||
+            event.nativeEvent.isComposing || isModalOverlayOpen() ||
+            event.key !== 'Escape' || permissionKeyIntent(event)?.kind !== 'deny') return
+        event.preventDefault()
+        onEscape()
+      }}
+    >
+      <button
+        aria-controls={id}
+        aria-expanded={open}
+        className="text-xs text-text-muted hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+        disabled={disabled}
+        onClick={() => setDraft(open ? null : '')}
+        type="button"
+      >
+        {open ? 'Cancel comment' : 'Deny with comment'}
+      </button>
+      <div hidden={!open} id={id}>
+        {open ? (
+          <>
+            <label className="mt-2 block text-xs text-text-muted" htmlFor={`${id}-text`}>Comment for the agent</label>
+            <textarea
+              autoFocus
+              className="mt-1 block w-full resize-y rounded-md border border-shell-seam bg-app-bg px-2.5 py-2 text-xs text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
+              disabled={disabled}
+              id={`${id}-text`}
+              maxLength={MAX_TEXT_FIELD_CHARS}
+              onChange={event => setDraft(event.target.value)}
+              rows={2}
+              value={draft}
+            />
+            <button
+              className="mt-2 rounded-md border border-shell-seam px-3 py-1.5 text-xs text-text-primary hover:bg-shell-hover focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+              disabled={disabled || !comment}
+              onClick={() => { if (!disabled && comment) onDeny(comment) }}
+              type="button"
+            >
+              Send refusal
+            </button>
+          </>
+        ) : null}
+      </div>
+    </div>
   )
 }
 

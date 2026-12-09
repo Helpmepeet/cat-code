@@ -23,6 +23,16 @@ test('feedback validation fails closed, including nonallow responses', () => {
   expect(prepare({ behavior: 'allow', acceptFeedback: 'x'.repeat(16_384) })).toMatchObject({ response: { behavior: 'allow' } })
   expect(prepare({ behavior: 'allow', acceptFeedback: '' })).toMatchObject({ response: { behavior: 'allow', updatedInput: {}, acceptFeedback: '' } })
 })
+test('only a deny can carry the literal false comment marker', () => {
+  const deny = { behavior: 'deny', message: 'Denied by user' } as const
+  expect(prepare({ ...deny, interrupt: false })).toEqual({
+    type: 'permission.response', requestId, response: { ...deny, interrupt: false },
+  })
+  for (const interrupt of [true, 'false', 0, null]) {
+    expect(prepare({ ...deny, interrupt })).toMatchObject({ kind: 'error', code: 'bad_request' })
+  }
+  expect(prepare({ behavior: 'allow', updatedInput: {}, interrupt: false })).toMatchObject({ kind: 'error', code: 'bad_request' })
+})
 test('suggestions remain indices only and renderer rules are not forwarded', () => {
   for (const applySuggestions of [[-1], [0.5], ['0'], {}, [NaN], Array(1)]) {
     expect(prepare({ behavior: 'allow', acceptFeedback: 'inspect', applySuggestions })).toMatchObject({ kind: 'error', code: 'bad_request' })

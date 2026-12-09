@@ -4,7 +4,8 @@ import { MAX_SUGGESTION_SELECTIONS } from '../../shared/limits.js'
 import { PermissionPrompt } from './PermissionPrompt.js'
 import { PermissionQueue } from './PermissionQueue.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
-import type { PermissionRequest } from './permissionState.js'
+import { buildDenyResponse, type PermissionRequest } from './permissionState.js'
+import { deriveToolFamily, type NestedTranscriptRow } from './transcriptProjector.js'
 
 let harness: DomTestHarness
 beforeAll(async () => { harness = await createDomTestHarness() })
@@ -150,6 +151,80 @@ test('a mixed pending queue answers only the keyboard target and retains non-com
   expect(tree.container.querySelector('[aria-current="true"]')?.textContent).toContain('No')
   await key(harness.document, '1')
   expect(allowed).toEqual([[request.requestId, []], [read.requestId, []]])
+})
+
+test('a correlated main Script child can deny with a comment while Deny and Esc still send plain No', async () => {
+  const other = { ...request, requestId: 'direct-approval', request: { ...request.request, tool_use_id: 'direct-1' } }
+  const worker = { ...request, requestId: 'worker-approval', request: { ...request.request, tool_use_id: 'worker-1', agent_id: 'worker' } }
+  const transcriptRows: NestedTranscriptRow[] = [request, worker].map(({ request: tool }) => ({
+    kind: 'tool-use',
+    toolUseId: tool.tool_use_id!,
+    toolName: tool.tool_name,
+    toolFamily: deriveToolFamily(tool.tool_name),
+    input: tool.input,
+    id: tool.tool_use_id!,
+    sessionId: 'session',
+    frameId: tool.tool_use_id!,
+    messageId: tool.tool_use_id!,
+    blockIndex: 0,
+    parentToolUseId: null,
+    status: 'pending',
+    result: null,
+    agentCompletion: null,
+    codeMode: { cellId: 'script', generation: '1', line: 4 },
+    children: [],
+  }))
+  const answers: [string, ReturnType<typeof buildDenyResponse>][] = []
+  const view = (submitted = false) => <PermissionQueue
+    items={[request, other, worker].map(item => ({ request: item, submitted: submitted && item === request, dismissed: false }))}
+    transcriptRows={transcriptRows}
+    keyboardTargetRequestId={request.requestId}
+    onAllow={() => { throw new Error('Refusal controls must not approve a request') }}
+    onDeny={(id, message) => answers.push([id, buildDenyResponse(message)])}
+    onRestore={() => {}}
+  />
+  const tree = await harness.mount(view())
+  await settleFocus()
+  const [card, directCard, workerCard] = [...tree.container.querySelectorAll<HTMLElement>('section')]
+  expect(card!.textContent).toContain('from script · line 4')
+  expect(directCard!.textContent).not.toContain('Deny with comment')
+  expect(workerCard!.textContent).toContain('from script · line 4')
+  expect(workerCard!.textContent).not.toContain('Deny with comment')
+
+  await act(async () => { button(card!, 'Deny with comment').click() })
+  const field = card!.querySelector('textarea')!
+  const send = button(card!, 'Send refusal')
+  expect(harness.document.activeElement).toBe(field)
+  expect(send.disabled).toBe(true)
+  const write = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await write('  \n ')
+  expect(send.disabled).toBe(true)
+  await write('Denied by user')
+  await tree.render(view())
+  expect(field.value).toBe('Denied by user')
+  expect((await key(field, 'n')).defaultPrevented).toBe(false)
+  expect((await key(field, 'Enter')).defaultPrevented).toBe(false)
+  expect(answers).toEqual([])
+  expect(send.disabled).toBe(false)
+  await act(async () => { send.click() })
+  await act(async () => { button(card!, 'Deny').click() })
+  expect((await key(field, 'Escape')).defaultPrevented).toBe(true)
+  await act(async () => { card!.focus() })
+  expect((await key(card!, 'Escape')).defaultPrevented).toBe(true)
+  expect(answers).toEqual([
+    [request.requestId, { behavior: 'deny', message: 'Denied by user', interrupt: false }],
+    [request.requestId, { behavior: 'deny', message: 'Denied by user' }],
+    [request.requestId, { behavior: 'deny', message: 'Denied by user' }],
+    [request.requestId, { behavior: 'deny', message: 'Denied by user' }],
+  ])
+  await tree.render(view(true))
+  expect(field.disabled).toBe(true)
+  expect(send.disabled).toBe(true)
+  await act(async () => { send.click() })
+  expect(answers).toHaveLength(4)
 })
 
 test('folding measures wrapped rendered height, survives expansion and resizes without remeasuring on streamed renders', async () => {

@@ -4625,4 +4625,9 @@ export type PermissionResponseInput =
        */
       applySuggestions?: number[]
     }
-  | { behavior: 'deny'; message: string }
+  | {
+      behavior: 'deny'
+      message: string
+      /** Explicit comment, even if its text matches the legacy plain-deny message. */
+      interrupt?: false
+    }

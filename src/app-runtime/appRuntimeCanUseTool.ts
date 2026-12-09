@@ -119,7 +119,8 @@ export function createAppRuntimeCanUseTool({
         markPermissionRequestCancelled(decision)
       } else if (scriptChild && !toolUseContext.agentId && result.behavior === 'deny') {
         const comment = result.message.trim()
-        if (result.interrupt || !comment || comment === 'Denied by user') {
+        if (result.interrupt || !comment ||
+            (result.interrupt !== false && comment === 'Denied by user')) {
           markHumanPermissionRefusal(decision, 'stop')
         } else {
           markHumanPermissionRefusal(decision, 'correction', result.message)

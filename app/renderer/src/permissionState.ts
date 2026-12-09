@@ -391,7 +391,8 @@ export function buildDenyResponse(
   const trimmed = message?.trim()
   return {
     behavior: 'deny',
-    message: trimmed && trimmed.length > 0 ? trimmed : 'Denied by user',
+    message: trimmed || 'Denied by user',
+    ...(trimmed === 'Denied by user' && { interrupt: false }),
   }
 }
 
