@@ -308,16 +308,20 @@ export const ToolSearchTool = buildTool({
   get outputSchema(): OutputSchema {
     return outputSchema()
   },
-  async call(input, { options: { tools }, getAppState }) {
+  async call(input, { options, getAppState }) {
     const { query, max_results = 5 } = input
 
+    // A server may have connected while the model was generating this call.
+    // Use the caller's filtered pool and its matching connection state.
+    const runtime = options.refreshMcpRuntime?.()
+    const tools = runtime?.tools ?? options.refreshTools?.() ?? options.tools
+    const clients = runtime?.mcpClients ?? getAppState().mcp.clients
     const deferredTools = tools.filter(isDeferredTool)
     maybeInvalidateCache(deferredTools)
 
     // Check for MCP servers still connecting
     function getPendingServerNames(): string[] | undefined {
-      const appState = getAppState()
-      const pending = appState.mcp.clients.filter(c => c.type === 'pending')
+      const pending = clients.filter(c => c.type === 'pending')
       return pending.length > 0 ? pending.map(s => s.name) : undefined
     }
 

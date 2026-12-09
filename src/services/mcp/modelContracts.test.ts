@@ -407,6 +407,24 @@ describe('model-facing MCP contracts', () => {
     ])
   })
 
+  test('ToolSearch sees a server that finished connecting during the model request', async () => {
+    const connection = connectionFor('late-server', () => [{
+      name: 'lookup', description: 'Look up a record', inputSchema: { type: 'object' },
+    }])
+    const [lookup] = await fetchToolsForClient(connection)
+    const context = {
+      options: {
+        tools: [GrepTool],
+        refreshMcpRuntime: () => ({ tools: [GrepTool, lookup!], mcpClients: [connection] }),
+      },
+      getAppState: () => ({ mcp: { clients: [connection] } }),
+    }
+    const search = async (query: string) =>
+      (await ToolSearchTool.call({ query, max_results: 5 }, context as never)).data.matches
+    expect(await search(`select:Grep,${lookup!.name}`)).toEqual(['Grep', lookup!.name])
+    expect(await search('mcp__late-server')).toEqual([lookup!.name])
+  })
+
   test('authoritative rediscovery refreshes schemas and search without changing stable schema flags', async () => {
     process.env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = '1'
     let description = 'Find the record using a numeric identifier'
