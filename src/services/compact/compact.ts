@@ -391,6 +391,7 @@ export async function appendPostCompactRuntimeAttachments(
     try {
       const runtime = await provider({
         preservedMessages: result.messagesToKeep ?? [],
+        sourceMessages: messages,
         agentId: context.agentId,
       })
       if (Array.isArray(runtime)) attachments = [...runtime]

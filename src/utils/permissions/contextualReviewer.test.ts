@@ -60,6 +60,23 @@ test('Claude caches the workspace prefix while Codex keeps its original request 
   expect(JSON.stringify(buildSideQueryRequest(codexOptions, profile.provider))).toBe(JSON.stringify(originalRequest))
 })
 
+test('the Claude reviewer honors the global prompt caching opt-out', () => {
+  const globals = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
+  globals.MACRO ??= { VERSION: 'review-fixture' }
+  const previous = process.env.DISABLE_PROMPT_CACHING
+  process.env.DISABLE_PROMPT_CACHING = '1'
+  try {
+    const claude = { model: 'claude-sonnet-5-5', provider: 'firstParty' } as const
+    const built = buildContextualReview({ workspaceInstructions: 'Check café.txt.', conversation: [latest], action }, claude)!
+    const request = buildSideQueryRequest(built.options, claude.provider)
+    expect(typeof request.messages[0]?.content).toBe('string')
+    expect(JSON.stringify(request)).not.toContain('cache_control')
+  } finally {
+    if (previous === undefined) delete process.env.DISABLE_PROMPT_CACHING
+    else process.env.DISABLE_PROMPT_CACHING = previous
+  }
+})
+
 test('keeps the first operator message and fills the rest with the newest whole entries', () => {
   const first = operator('first', 'Inspect the fixture.')
   const old = operator('old', 'o'.repeat(1_100_000), 'An older proposal.')

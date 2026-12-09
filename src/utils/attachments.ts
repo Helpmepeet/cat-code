@@ -742,6 +742,7 @@ export type Attachment =
 export type PeerCoordinationStateAttachment = {
   type: 'peer_coordination_state'
   asOf: string
+  inbound?: { name: string; creationPrompt?: true }
   peers: Array<{
     name: string
     status: 'live' | 'parked' | 'closed'

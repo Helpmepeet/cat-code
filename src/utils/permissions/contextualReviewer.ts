@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { getCacheControl } from '../../services/api/claude.js'
+import { getCacheControl, getPromptCachingEnabled } from '../../services/api/claude.js'
 import { withCodexReviewDiagnostics, type CodexReviewDiagnostics } from '../../services/api/codex-fetch-adapter.js'
 import { getConfiguredAnthropicProvider, resolveRequestProvider, type APIProvider } from '../model/providers.js'
 import { normalizeModelStringForAPI, parseUserSpecifiedModel } from '../model/model.js'
@@ -172,15 +172,16 @@ export function buildContextualReview(
   const content = fitReviewEvidence(evidence, budget)
   if (content === undefined) return undefined
   const workspacePrefix = `{"workspaceInstructions":${JSON.stringify(evidence.workspaceInstructions ?? '')},`
+  const useCache = profile.provider !== 'openai' && getPromptCachingEnabled(profile.model)
   const options: SideQueryOptions = {
     ...profile,
     system,
     messages: [{
       role: 'user',
-      content: profile.provider === 'openai' ? content : [
+      content: useCache ? [
         { type: 'text', text: workspacePrefix, cache_control: getCacheControl({ querySource: 'auto_mode' }) },
         { type: 'text', text: content.slice(workspacePrefix.length) },
-      ],
+      ] : content,
     }],
     querySource: 'auto_mode',
     skipSystemPromptPrefix: true,

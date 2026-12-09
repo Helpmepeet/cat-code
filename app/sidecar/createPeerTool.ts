@@ -187,7 +187,7 @@ export function createCreatePeerTool(
     },
     async prompt() {
       return [
-        'Create a peer in this workspace and give it a first instruction. It is a peer, not a worker of yours: it has its own name, its own tab, its own transcript and its own permissions, and the user can see it and talk to it. Use this tool only when the user asks for a session.',
+        'Create a peer in this workspace and give it a first instruction. It is a peer, not a worker of yours: it has its own name, its own tab, its own transcript and its own permissions, and the user can see it and talk to it.',
         '',
         // What to SHARE, not a checklist of fields to fill: the peer has the
         // workspace and its own instruction files, so the only thing it cannot
@@ -200,7 +200,7 @@ export function createCreatePeerTool(
         '',
         'Each call waits for the new peer to start and take your instruction, which can hold up your own turn for the better part of a minute. Creating several in a row costs that each time.',
         '',
-        'Create a peer only when the user or your instructions ask for one, never on your own judgment. When the user asks for a prompt instead, write the prompt and create nothing.',
+        'Create a peer only when the user explicitly authorizes creating a separate session. When the user asks for a prompt instead, write the prompt and create nothing.',
       ].join('\n')
     },
     async call(

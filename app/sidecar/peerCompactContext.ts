@@ -3,6 +3,7 @@ import type {
   PeerCoordinationStateAttachment,
 } from '../../src/utils/attachments.js'
 import type { PostCompactRuntimeAttachmentsInput } from '../../src/Tool.js'
+import { readDesktopPeerActivity } from './desktopSystemPrompt.js'
 import type { PeerDescriptor } from '../shared/protocol.js'
 import {
   requestPeerHost,
@@ -37,11 +38,13 @@ function snapshotFits(
   asOf: string,
   peers: PeerCoordinationStateAttachment['peers'],
   omittedCount: number,
+  inbound?: PeerCoordinationStateAttachment['inbound'],
 ): boolean {
   const candidate: PeerCoordinationStateAttachment = {
     type: 'peer_coordination_state',
     asOf,
     peers,
+    ...(inbound && { inbound }),
     ...(omittedCount > 0 ? { omittedCount } : {}),
   }
   return (
@@ -53,11 +56,12 @@ function snapshotFits(
 function buildSnapshot(
   peers: PeerDescriptor[],
   asOf: string,
+  inbound?: PeerCoordinationStateAttachment['inbound'],
 ): PeerCoordinationStateAttachment | null {
   const ownedPeers = peers.filter(
     peer => peer.createdBy?.appSessionId !== undefined,
   )
-  if (ownedPeers.length === 0) return null
+  if (ownedPeers.length === 0 && !inbound) return null
 
   const selected: PeerCoordinationStateAttachment['peers'] = []
   for (const peer of ownedPeers) {
@@ -65,18 +69,19 @@ function buildSnapshot(
     if (selected.length >= MAX_PEER_COMPACT_CONTEXT_PEERS) continue
 
     const candidate = [...selected, toSnapshotPeer(peer)]
-    if (snapshotFits(asOf, candidate, omittedCount)) {
+    if (snapshotFits(asOf, candidate, omittedCount, inbound)) {
       selected.push(toSnapshotPeer(peer))
     }
   }
 
-  if (selected.length === 0) return null
+  if (selected.length === 0 && !inbound) return null
 
   const omittedCount = ownedPeers.length - selected.length
   return {
     type: 'peer_coordination_state',
     asOf,
     peers: selected,
+    ...(inbound && { inbound }),
     ...(omittedCount > 0 ? { omittedCount } : {}),
   }
 }
@@ -90,27 +95,35 @@ export function createPeerCompactContext({
   appSessionId,
   requestHost = requestPeerHost,
 }: PeerCompactContextOptions): PeerCompactContextProvider {
-  return async ({ agentId }) => {
+  return async ({ agentId, preservedMessages, sourceMessages }) => {
     // A subagent can inherit the parent runtime options. It must not inherit
     // the parent's peer relationships or spend a host request to discover them.
     if (agentId !== undefined) return []
 
+    const retained = readDesktopPeerActivity(preservedMessages).inbound
+    const active = sourceMessages ? readDesktopPeerActivity(sourceMessages).inbound : undefined
+    const inbound = active && (active.name !== retained?.name || active.creationPrompt !== retained?.creationPrompt)
+      ? { ...active, name: active.name.slice(0, 256) }
+      : undefined
+    const asOf = new Date().toISOString()
+    let snapshot: PeerCoordinationStateAttachment | null = null
     try {
       const outcome = await requestPeerRoster(
         requestHost,
         { timeoutMs: PEER_COMPACT_CONTEXT_TIMEOUT_MS },
       )
-      if (!outcome.ok) return []
-
-      const ownedPeers = outcome.value.peers.filter(
-        peer => peer.createdBy?.appSessionId === appSessionId,
-      )
-      const snapshot = buildSnapshot(ownedPeers, new Date().toISOString())
-      return snapshot ? [snapshot] : []
+      if (outcome.ok) {
+        snapshot = buildSnapshot(
+          outcome.value.peers.filter(peer => peer.createdBy?.appSessionId === appSessionId),
+          asOf,
+          inbound,
+        )
+      }
     } catch {
-      // Peer restoration is advisory. Compaction must continue if the host
-      // plane is unavailable or a requester fails unexpectedly.
-      return []
+      // Keep inbound attribution even if the workspace roster is unavailable.
     }
+
+    if (snapshot) return [snapshot]
+    return inbound ? [{ type: 'peer_coordination_state', asOf, peers: [], inbound }] : []
   }
 }

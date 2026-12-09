@@ -947,7 +947,7 @@ test('PEER-SESSIONS §5 — the doctrine names this session and its creator, or 
   expect(unnamed).toContain(
     'summarize it faithfully as an outcome, not as evidence, and credit the peer: its commands and their results stay in its own tab',
   )
-  expect(unnamed).toContain('Create a peer only when the user asks for a session')
+  expect(unnamed).toContain('Create a peer only when the user explicitly authorizes creating a separate session')
 
   // Paragraph breaks only. The decision document's hard wraps are its own
   // 80-column layout, not part of the text, and a sentence broken mid-clause is

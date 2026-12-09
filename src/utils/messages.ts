@@ -3517,34 +3517,9 @@ function getPlanModeV2Instructions(attachment: {
 2. Read known files directly for focused changes. The ${EXPLORE_AGENT.agentType} subagent type is optional. Use it when a broad search would crowd out the context needed for planning or when independent unknowns can be investigated in parallel. Give each agent a distinct question and launch up to ${exploreAgentCount} in parallel.` : ''
 
   const agentCount = canPlan ? getPlanModeV2AgentCount() : 0
-  const designGuidance = canPlan ? `Launch ${PLAN_AGENT.agentType} agent(s) to design the implementation based on the user's intent and your exploration results from Phase 1.
+  const designGuidance = canPlan ? `Design the implementation directly when the scope is focused and the relevant files are known.
 
-You can launch up to ${agentCount} agent(s) in parallel.
-
-**Guidelines:**
-- **Default**: Launch at least 1 Plan agent for most tasks - it helps validate your understanding and consider alternatives
-- **Skip agents**: Only for truly trivial tasks (typo fixes, single-line changes, simple renames)
-${
-  agentCount > 1
-    ? `- **Multiple agents**: Use up to ${agentCount} agents for complex tasks that benefit from different perspectives
-
-Examples of when to use multiple agents:
-- The task touches multiple parts of the codebase
-- It's a large refactor or architectural change
-- There are many edge cases to consider
-- You'd benefit from exploring different approaches
-
-Example perspectives by task type:
-- New feature: simplicity vs performance vs maintainability
-- Bug fix: root cause vs workaround vs prevention
-- Refactoring: minimal change vs clean architecture
-`
-    : ''
-}
-In the agent prompt:
-- Provide comprehensive background context from Phase 1 exploration including filenames and code path traces
-- Describe requirements and constraints
-- Request a detailed implementation plan` : 'Design the implementation yourself using the user’s intent and your exploration results from Phase 1.'
+Launch ${PLAN_AGENT.agentType} agents only when independent designs would resolve a concrete uncertainty, such as a cross-system tradeoff or a difficult migration. Use up to ${agentCount} in parallel. Give each agent a distinct design question, the existing constraints, and the relevant files.` : 'Design the implementation yourself using the user’s intent and your exploration results from Phase 1.'
 
   const clarification = canAsk
     ? `Use ${ASK_USER_QUESTION_TOOL_NAME} to clarify any remaining questions with the user`
@@ -4421,10 +4396,16 @@ You have exited auto mode. The user may now want to interact more directly. You 
         attachment.omittedCount && attachment.omittedCount > 0
           ? `\n\n${attachment.omittedCount} additional created peer${attachment.omittedCount === 1 ? '' : 's'} are not shown here. Use ListPeers for the current roster.`
           : ''
+      const inbound = attachment.inbound
+        ? `The current assignment came from peer ${JSON.stringify(attachment.inbound.name)}. Apply the sender and reply rules to that assignment.\n\n`
+        : ''
+      const roster = peerLines.length
+        ? `This session created these currently addressable peer sessions:\n${peerLines.join('\n')}${omitted}\n\nThese peer sessions already exist. Do not create replacements only because their earlier CreatePeer calls are no longer visible.\n\nThis is a snapshot, not a completion record. Idle, parked, or closed does not mean the peer's work succeeded or finished. Use ListPeers when current status matters.`
+        : ''
       return [
         createUserMessage({
           content: wrapInSystemReminder(
-            `Peer coordination snapshot, captured at ${attachment.asOf}.\n\nThis session created these currently addressable peer sessions:\n${peerLines.join('\n')}${omitted}\n\nThese peer sessions already exist. Do not create replacements only because their earlier CreatePeer calls are no longer visible.\n\nThis is a snapshot, not a completion record. Idle, parked, or closed does not mean the peer's work succeeded or finished. Use ListPeers when current status matters.`,
+            `Peer coordination snapshot, captured at ${attachment.asOf}.\n\n${inbound}${roster}`,
           ),
           isMeta: true,
         }),

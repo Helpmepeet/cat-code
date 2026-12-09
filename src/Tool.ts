@@ -166,6 +166,7 @@ export type CompactProgressEvent =
 
 export type PostCompactRuntimeAttachmentsInput = {
   preservedMessages: readonly Message[]
+  sourceMessages?: readonly Message[]
   agentId?: AgentId
 }
 

@@ -525,7 +525,7 @@ describe('compactConversation', () => {
 
     const next = await appendPostCompactRuntimeAttachments(result, context)
 
-    expect(calls).toEqual([{ preservedMessages: preserved, agentId: undefined }])
+    expect(calls).toEqual([{ preservedMessages: preserved, sourceMessages: [], agentId: undefined }])
     expect(next.attachments).toHaveLength(1)
     expect(next.attachments[0]?.attachment).toEqual({
       type: 'peer_coordination_state',

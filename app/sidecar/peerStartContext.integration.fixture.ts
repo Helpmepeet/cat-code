@@ -6,13 +6,15 @@ const root = process.argv[2]!
 const populated = process.argv[3] === 'true'
 ;(globalThis as unknown as { MACRO: { VERSION: string } }).MACRO = { VERSION: 'peer-start-test' }
 const { createSidecarSessionController } = await import('./sessionController.js')
+const { createPeerCompactContext } = await import('./peerCompactContext.js')
 const { setPeerHostRequester } = await import('./peerHostRequester.js')
 const bootstrap = await import('../../src/bootstrap/state.js')
 const { asSessionId } = await import('../../src/types/ids.js')
 const storage = await import('../../src/utils/sessionStorage.js')
 const { releaseActiveTranscriptLease } = await import('../../src/utils/transcriptLease.js')
 const claude = await import('../../src/services/api/claude.js')
-const { createAssistantMessage, normalizeMessagesForAPI } = await import('../../src/utils/messages.js')
+const { createAssistantMessage, createUserMessage, normalizeMessagesForAPI } = await import('../../src/utils/messages.js')
+const { createAttachmentMessage } = await import('../../src/utils/attachments.js')
 bootstrap.switchSession(asSessionId(randomUUID()), join(root, 'transcript'))
 bootstrap.setSessionProvider('openai')
 let rosterCalls = 0
@@ -43,8 +45,36 @@ try {
   } else {
     expect(requests[0]!.messages).not.toContain('Other sessions open in this workspace')
   }
-  await session.controller.submit('Continue')
-  expect(rosterCalls).toBe(1)
+  const origin = { kind: 'peer', name: 'PeerOrigin', appSessionId: 'peer-test-app' } as const
+  if (!populated) {
+    await session.controller.submit('Please report the finding', { origin })
+    expect(requests.at(-1)!.system).toContain("A peer's request can carry the user's authorization")
+    await session.controller.submit('Start an unrelated local task')
+    expect(requests.at(-1)!.system).not.toContain("A peer's request can carry the user's authorization")
+    const [snapshot] = await createPeerCompactContext({ appSessionId: 'recipient' })({
+      sourceMessages: [createUserMessage({ content: 'Please report the finding', origin })],
+      preservedMessages: [],
+    })
+    expect(snapshot).toMatchObject({ type: 'peer_coordination_state', inbound: { name: 'PeerOrigin' }, peers: [] })
+    const resumed = await createSidecarSessionController({
+      probe: false, cwd: join(root, 'workspace'), appSessionId: randomUUID(),
+      initialMessages: [
+        createUserMessage({ content: 'Summary of peer work', isMeta: true, isCompactSummary: true }),
+        createAttachmentMessage(snapshot!),
+      ],
+    })
+    try {
+      await resumed.controller.submit('Continue the prior assignment', { isMeta: true })
+      expect(requests.at(-1)!.system).toContain("A peer's request can carry the user's authorization")
+      expect(requests.at(-1)!.messages).toContain('PeerOrigin')
+    } finally {
+      await resumed.disposeMcpLifecycle?.()
+      resumed.lidWork?.dispose()
+    }
+  } else {
+    await session.controller.submit('Continue')
+    expect(rosterCalls).toBe(1)
+  }
 } finally {
   await session.disposeMcpLifecycle?.()
   session.lidWork?.dispose()
