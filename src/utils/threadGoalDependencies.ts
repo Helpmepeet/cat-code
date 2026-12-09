@@ -1,11 +1,11 @@
 import { getSessionId } from '../bootstrap/state.js'
-import { readSessionState } from './workerState.js'
+import { readSessionState, type WorkerSession } from './workerState.js'
 import type { ThreadGoalDependency } from './threadGoalWait.js'
 
-type KnownWorker = {
-  agentId: string
-  status: string
-  handle?: string
+type KnownWorker = Pick<WorkerSession, 'agentId' | 'status' | 'handle' | 'goalId'>
+
+export function threadGoalWorkerIds(goalId: string, workers: readonly KnownWorker[]): string[] {
+  return workers.filter(worker => worker.goalId === goalId).map(worker => worker.agentId)
 }
 
 /**
@@ -51,30 +51,30 @@ function toUnresolvedDependencies(
  * the last refreshed value.
  */
 export function createThreadGoalDependencyCache(): {
-  read(): readonly ThreadGoalDependency[]
-  /** Every child agent seen so far, for the goal's expansion budget. */
-  readChildAgentIds(): readonly string[]
+  read(goalId?: string): readonly ThreadGoalDependency[]
+  /** Every child agent launched by the admitted goal, including completed workers. */
+  readChildAgentIds(goalId?: string): readonly string[]
   refresh(): Promise<void>
 } {
-  let current: readonly ThreadGoalDependency[] = []
-  let childAgentIds: readonly string[] = []
+  let workerRecords: readonly KnownWorker[] = []
+  let available = false
   return {
-    read: () => current,
-    readChildAgentIds: () => childAgentIds,
+    read: goalId => available
+      ? toUnresolvedDependencies(goalId ? workerRecords.filter(worker => worker.goalId === goalId) : workerRecords)
+      : [],
+    readChildAgentIds: goalId => goalId
+      ? threadGoalWorkerIds(goalId, workerRecords)
+      : workerRecords.map(worker => worker.agentId),
     async refresh() {
       try {
         const sessionState = await readSessionState(getSessionId())
-        const workers = Object.values(sessionState?.knownWorkers ?? {})
-        // Expansion counts EVERY worker the goal produced, not just the ones
-        // still running: a goal that spawns and resolves one worker per turn
-        // is still fanning out without bound.
-        childAgentIds = workers.map(worker => worker.agentId)
-        current = toUnresolvedDependencies(workers)
+        workerRecords = Object.values(sessionState?.knownWorkers ?? {})
+        available = true
       } catch {
         // A read failure must not park the goal on imagined work, and must not
         // fail the turn that triggered the refresh. Previously-seen children
         // are kept so a transient failure cannot reset the expansion budget.
-        current = []
+        available = false
       }
     },
   }

@@ -136,6 +136,8 @@ export type ThreadGoal = {
    * would invalidate itself.
    */
   pendingAttempt: ThreadGoalAttempt | null
+  /** Durable obligation until a budget wrap-up turn is admitted or settled. */
+  budgetWrapUpPending?: boolean
   /** Recently seen wake keys, so a redelivered wake creates no second attempt. */
   recentWakeKeys: string[]
   /**
@@ -735,6 +737,7 @@ export function updateThreadGoalStatus(
     // Leaving `waiting` always drops the park. A goal that is no longer parked
     // must not keep a stale deadline that could later time it out.
     ...(status !== 'waiting' ? { wait: null } : {}),
+    ...(statusChanged && { budgetWrapUpPending: status === 'budget_limited' ? true : undefined }),
     updatedAtMs: nowMs,
   }
 }
@@ -863,6 +866,7 @@ export function accountThreadGoalTurn(
     goal: {
       ...accounted,
       status: nextStatus,
+      budgetWrapUpPending: nextStatus === 'budget_limited' ? true : undefined,
       statusReason: stoppedBy,
       statusChangedAtMs: nowMs,
       // A goal that stopped is no longer parked. Leaving the wait behind left
@@ -1505,6 +1509,7 @@ export function parseThreadGoal(input: unknown): ThreadGoal | null {
       candidate.pendingAttempt,
       candidate.recentWakeKeys,
     ),
+    ...(typeof candidate.budgetWrapUpPending === 'boolean' && { budgetWrapUpPending: candidate.budgetWrapUpPending }),
     contract: parseThreadGoalContract(candidate.contract),
     evidence: parseThreadGoalEvidence(candidate.evidence),
     wait: parseThreadGoalWait(candidate.wait),

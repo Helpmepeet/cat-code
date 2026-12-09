@@ -305,7 +305,7 @@ export function createThreadGoalScheduler(
     const kind: ThreadGoalContinuationKind | null =
       isSchedulableThreadGoalStatus(goal.status)
         ? 'active'
-        : goal.status === 'budget_limited' && trigger === 'budget-wrap-up'
+        : goal.status === 'budget_limited' && goal.budgetWrapUpPending !== false && trigger === 'budget-wrap-up'
           ? 'budget-wrap-up'
           : null
     if (!kind) return report({ type: 'skipped', reason: 'not-schedulable' })
@@ -515,7 +515,12 @@ export function createThreadGoalScheduler(
       }
 
       const { goal: accounted } = accountThreadGoalTurn(
-        withAttemptRecord(goal, settledRecord),
+        withAttemptRecord(
+          attempt.kind === 'budget-wrap-up' && goal.status === 'budget_limited'
+            ? { ...goal, budgetWrapUpPending: false }
+            : goal,
+          settledRecord,
+        ),
         { ...accounting, wasAutomaticContinuation: true },
         nowMs,
       )

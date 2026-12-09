@@ -1025,7 +1025,7 @@ export function REPL({
         );
       },
       canStartAutomaticTurn: () => goalGateRef.current.canStartAutomaticTurn,
-      getUnresolvedDependencies: () => goalDependenciesRef.current.read(),
+      getUnresolvedDependencies: () => goalDependenciesRef.current.read(store.getState().threadGoal?.goalId),
       startTurn: ({ prompt }) =>
         handleIncomingPromptRef.current?.(prompt, { isMeta: true }) ?? false
     });
@@ -1774,7 +1774,7 @@ export function REPL({
     clearSpeculativeChecks();
   }, [pickNewSpinnerTip]);
 
-  const accountCompletedTurnThreadGoal = useCallback(() => {
+  const accountCompletedTurnThreadGoal = useCallback(async () => {
     const turnGoalAtStart = turnGoalAtStartRef.current;
     const attempt = turnAttemptRef.current;
     turnAttemptRef.current = null;
@@ -1812,6 +1812,7 @@ export function REPL({
     // The scheduler owns charging, fencing, and the budget stop it derives, so
     // the terminal has no accounting policy of its own left to drift from the
     // other runtimes'.
+    await goalDependenciesRef.current.refresh();
     const nextGoal = goalSchedulerRef.current!.settle({
       attempt,
       goalId: turnGoalAtStart.goalId,
@@ -1824,7 +1825,7 @@ export function REPL({
         madeNoProgress:
           !turnMadeProgressRef.current || repetition.repeatedEverything,
         callHistory: repetition.nextHistory,
-        childAgentIds: goalDependenciesRef.current.readChildAgentIds(),
+        childAgentIds: goalDependenciesRef.current.readChildAgentIds(turnGoalAtStart.goalId),
         failed: turnOutcomeRef.current.failed,
         providerUsageLimited: turnOutcomeRef.current.usageLimited
       }
@@ -3332,10 +3333,7 @@ export function REPL({
     logQueryProfileReport();
 
     // Signal that a query turn has completed successfully
-    accountCompletedTurnThreadGoal();
-    // The turn that just ended is the most likely thing to have spawned or
-    // resolved a worker, so re-read before the next scheduling decision.
-    void goalDependenciesRef.current.refresh();
+    await accountCompletedTurnThreadGoal();
     await onTurnComplete?.(messagesRef.current);
 
     // Surface any pending cache warnings accumulated during this turn

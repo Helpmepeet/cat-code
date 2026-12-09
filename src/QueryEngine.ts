@@ -178,6 +178,7 @@ const snipProjection = feature('HISTORY_SNIP')
 export type QueryEngineConfig = {
   getPeerSystemPrompt?: (messages: readonly Message[]) => string | undefined
   getAdmittedGoalTurn?: () => { goalId: string; automatic: boolean } | undefined
+  onGoalTurnMessage?: (message: Message) => void
   peerCreatorAppSessionId?: ToolUseContext['peerCreatorAppSessionId']
   pendingQuestionRuntime?: PendingQuestionRuntime
   /** A structured-input session owns its interpreter and restores history once. */
@@ -1443,6 +1444,11 @@ export class QueryEngine {
         continue
       }
 
+      // Observe the current turn before compaction can prune its responses.
+      if (message.type === 'assistant' || message.type === 'user') {
+        this.config.onGoalTurnMessage?.(message as Message)
+      }
+
       // Record assistant, user, and compact boundary messages
       if (
         message.type === 'assistant' ||
@@ -2336,8 +2342,12 @@ export async function* ask({
   pendingQuestionRuntime,
   codeModeHost,
   publishLateToolMessage,
+  getAdmittedGoalTurn,
+  onGoalTurnMessage,
   origin,
 }: {
+  getAdmittedGoalTurn?: QueryEngineConfig['getAdmittedGoalTurn']
+  onGoalTurnMessage?: QueryEngineConfig['onGoalTurnMessage']
   publishLateToolMessage?: QueryEngineConfig['publishLateToolMessage']
   pendingQuestionRuntime?: PendingQuestionRuntime
   codeModeHost?: CodeModeHost
@@ -2380,6 +2390,8 @@ export async function* ask({
   onResumeHooksApplied?: () => void
 }): AsyncGenerator<SDKMessage, void, unknown> {
   const engine = new QueryEngine({
+    getAdmittedGoalTurn,
+    onGoalTurnMessage,
     pendingQuestionRuntime,
     codeModeHost,
     publishLateToolMessage: async frame => {

@@ -11,6 +11,7 @@ import { createThreadGoalDependencyCache } from '../utils/threadGoalDependencies
 import {
   createThreadGoalScheduler,
   type ThreadGoalRunningAttempt,
+  type ThreadGoalScheduler,
 } from '../utils/threadGoalScheduler.js'
 import { sumRealThreadGoalUsage } from '../utils/threadGoalUsage.js'
 import { isRateLimitErrorMessage } from '../services/rateLimitMessages.js'
@@ -35,14 +36,18 @@ import { collectThreadGoalToolCalls } from '../utils/threadGoalToolCalls.js'
 export const DISABLE_HEADLESS_GOAL_LOOP_ENV = 'CLAUDE_CODE_DISABLE_GOAL_LOOP'
 
 export type HeadlessGoalLoop = {
+  /** Bind the dequeued turn before its model or tools run. */
+  beginTurn(continuation: boolean): boolean
+  getAdmittedTurn(): { goalId: string; automatic: boolean } | undefined
+  observeTurnMessage(message: Message): void
+  /** Account each turn even when another input is already queued. */
+  settleTurn(): Promise<void>
   /**
    * The next continuation prompt, or null to finish the run.
    *
-   * Call at the idle boundary. Settles the turn that just ended before
-   * deciding, so the ceilings, stall detection, and budget stops that decision
-   * depends on are already applied.
+   * Call at the idle boundary after the last turn has been settled.
    */
-  nextContinuation(messages: readonly Message[]): Promise<string | null>
+  nextContinuation(): Promise<string | null>
   /**
    * Pause an active goal because the run was interrupted.
    *
@@ -70,12 +75,12 @@ export function createHeadlessGoalLoop({
   const dependencies = createThreadGoalDependencyCache()
   const chargedResponseIds = new Set<string>()
   let pendingPrompt: string | null = null
+  let queuedAttempt: ThreadGoalRunningAttempt | null = null
   let runningAttempt: ThreadGoalRunningAttempt | null = null
-  let turnStartMs = Date.now()
+  let manualTurn: ReturnType<ThreadGoalScheduler['admitManualTurn']> = null
+  let turnStartMs = 0
   let idleSequence = 0
-  // Where this turn's messages begin. Bounds the usage walk to the turn, so a
-  // long run cannot re-charge responses that aged out of the charged ledger.
-  let turnMessageStartIndex = 0
+  let observedMessages: Message[] = []
 
   const saveGoal = (nextGoal: NonNullable<AppState['threadGoal']>): void => {
     saveThreadGoal(nextGoal)
@@ -94,7 +99,7 @@ export function createHeadlessGoalLoop({
     // Headless has no user typing alongside it: reaching the idle boundary IS
     // the whole gate. The caller only asks when the queue has drained.
     canStartAutomaticTurn: () => !hasPendingQuestions(),
-    getUnresolvedDependencies: () => dependencies.read(),
+    getUnresolvedDependencies: () => dependencies.read(getAppState().threadGoal?.goalId),
     // Unlike the other runtimes, the scheduler cannot submit here: headless
     // owns its own queue. It captures the prompt instead and the caller
     // enqueues it, which keeps one scheduler deciding for every runtime.
@@ -105,19 +110,52 @@ export function createHeadlessGoalLoop({
   })
 
   return {
+    beginTurn(continuation) {
+      if (continuation) {
+        const attempt = queuedAttempt
+        queuedAttempt = null
+        const goal = getAppState().threadGoal
+        if (!attempt) return false
+        if (goal?.goalId !== attempt.goalId || goal.revision !== attempt.goalRevision ||
+            goal.pendingAttempt?.attemptId !== attempt.attemptId) {
+          scheduler.release(attempt.attemptId)
+          return false
+        }
+        runningAttempt = attempt
+      }
+      manualTurn = runningAttempt ? null : scheduler.admitManualTurn()
+      turnStartMs = Date.now()
+      observedMessages = []
+      return true
+    },
+
+    getAdmittedTurn() {
+      const goalId = runningAttempt?.goalId ?? manualTurn?.goalId
+      return goalId ? { goalId, automatic: runningAttempt !== null } : undefined
+    },
+
+    observeTurnMessage(message) {
+      if (runningAttempt || manualTurn) observedMessages.push(message)
+    },
+
     pauseOnAbort() {
       const goal = getAppState().threadGoal
       const paused = pauseActiveThreadGoalOnAbort(goal ?? null)
       if (paused && paused !== goal) saveGoal(paused)
     },
 
-    async nextContinuation(messages) {
+    async settleTurn() {
+      const attempt = runningAttempt
+      const admission = manualTurn
+      const turnMessages = observedMessages
+      runningAttempt = null
+      manualTurn = null
+      observedMessages = []
+      const goalId = attempt?.goalId ?? admission?.goalId
+      if (!goalId) return
+      const timeDeltaSeconds = Math.max(0, Math.floor((Date.now() - turnStartMs) / 1000))
       const goal = getAppState().threadGoal
-      if (!goal) return null
-
-      // Charge the turn that just ended before deciding anything, so a budget
-      // or stall stop it triggers is already durable when the scheduler looks.
-      const turnMessages = messages.slice(turnMessageStartIndex)
+      if (goal?.goalId === goalId) await dependencies.refresh()
       const usage = sumRealThreadGoalUsage(turnMessages, chargedResponseIds)
       const toolUseCount = turnMessages.filter(
         message =>
@@ -157,28 +195,26 @@ export function createHeadlessGoalLoop({
       }
 
       const repetition = detectThreadGoalRepetition({
-        history: goal.callHistory ?? [],
+        history: goal?.goalId === goalId ? goal.callHistory : [],
         calls: collectThreadGoalToolCalls(turnMessages),
       })
 
-      scheduler.settle({
-        attempt: runningAttempt,
-        goalId: goal.goalId,
+      const settled = scheduler.settle({
+        attempt,
+        manualTurn: admission ?? undefined,
+        goalId,
         accounting: {
           usage,
           chargedResponseIds: usage.chargedResponseIds,
           contextGrowthTokens: 0,
-          timeDeltaSeconds: Math.max(
-            0,
-            Math.floor((Date.now() - turnStartMs) / 1000),
-          ),
+          timeDeltaSeconds,
           madeNoProgress:
             !didThreadGoalTurnMakeProgress({
-              continuationKind: runningAttempt?.kind ?? null,
+              continuationKind: attempt?.kind ?? null,
               toolUseCount,
             }) || repetition.repeatedEverything,
           callHistory: repetition.nextHistory,
-          childAgentIds: dependencies.readChildAgentIds(),
+          childAgentIds: dependencies.readChildAgentIds(goalId),
           // Derived, not assumed. Hardcoding false made `failed` and
           // `usage_limited` unreachable on -p: a goal whose every turn errored
           // burned its whole ceiling, and a provider 429 was retried instead
@@ -187,16 +223,14 @@ export function createHeadlessGoalLoop({
           providerUsageLimited: turnUsageLimited,
         },
       })
-      for (const id of usage.chargedResponseIds) chargedResponseIds.add(id)
-      runningAttempt = null
-      // Advance on EVERY path, not just when a continuation is issued.
-      // Otherwise turn 2 of a streaming -p run charged elapsed-since-start
-      // again, and turn 3 again.
-      turnStartMs = Date.now()
-      turnMessageStartIndex = messages.length
+      if (settled) {
+        for (const id of usage.chargedResponseIds) chargedResponseIds.add(id)
+      }
+    },
 
+    async nextContinuation() {
+      if (queuedAttempt || !getAppState().threadGoal) return null
       await dependencies.refresh()
-
       pendingPrompt = null
       idleSequence += 1
       await scheduler.wake({
@@ -205,7 +239,7 @@ export function createHeadlessGoalLoop({
       })
 
       if (!pendingPrompt) return null
-      runningAttempt = scheduler.getRunningAttempt()
+      queuedAttempt = scheduler.getRunningAttempt()
       return pendingPrompt
     },
   }

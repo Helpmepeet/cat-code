@@ -10,6 +10,7 @@ import {
   diffCumulativeTurnUsage,
 } from './attachThreadGoalScheduler.js'
 import { AppSessionController } from './AppSessionController.js'
+import { claimThreadGoalAttempt, recordThreadGoalWake } from '../utils/threadGoalAttempt.js'
 import type { AppSessionEvent } from './sessionEvents.js'
 
 const NOW = 9_000_000
@@ -464,3 +465,86 @@ test('settled failed handoff remains blocked by user reconciliation after reserv
     expect(goal!.continuationTurns).toBe(0)
   } finally { attachment.detach() }
 })
+
+test.each([undefined, 1])('desktop retries an idle goal wake when tool receipts clear (budget=%s)', async budget => {
+  let goal = createThreadGoal('session-1', 'Retry when tool receipts clear', budget, NOW)
+  let awaitingReceipts = false
+  let turns = 0
+  const retried = Promise.withResolvers<void>()
+  const controller = new AppSessionController({
+    hasUnresolvedToolEffects: () => awaitingReceipts,
+    async *runTurn() {
+      turns++
+      awaitingReceipts = true
+      if (turns === 2) retried.resolve()
+      yield { type: 'result', subtype: 'success', usage: { input_tokens: turns, output_tokens: 0 } } as never
+    },
+  })
+  const attachment = attachThreadGoalScheduler({
+    controller, ownerId: 'receipt-test', getGoal: () => goal, saveGoal: next => { goal = next }, now: () => NOW,
+  })
+  try {
+    await controller.submit('Start')
+    expect(turns).toBe(1)
+    awaitingReceipts = false
+    controller.notifyToolReceiptSettlement()
+    await retried.promise
+    expect(turns).toBe(2)
+  } finally {
+    attachment.detach()
+    controller.dispose()
+  }
+}, 2000)
+
+test.each([false, true])('a pending desktop wrap-up survives reopening and runs once (claimed=%s)', async claimed => {
+  let goal = updateThreadGoalStatus(
+    createThreadGoal('session-1', 'Resume pending wrap-up', 1, NOW),
+    'budget_limited', 'token_budget_exhausted', NOW + 1,
+  )
+  let leaseExpiresAtMs = 0
+  if (claimed) {
+    const nowMs = Date.now()
+    const { record } = recordThreadGoalWake({
+      record: goal, goalId: goal.goalId, goalRevision: goal.revision,
+      trigger: 'budget-wrap-up', sourceId: 'before-reopen', nowMs,
+    })
+    const claim = claimThreadGoalAttempt({
+      record, attemptId: record.pendingAttempt!.attemptId, ownerId: 'previous-instance',
+      currentGoalRevision: goal.revision, nowMs, leaseMs: 40,
+    })
+    if (claim.outcome !== 'claimed') throw new Error(`Test could not claim wrap-up: ${claim.outcome}`)
+    leaseExpiresAtMs = claim.record.pendingAttempt!.leaseExpiresAtMs
+    goal = { ...goal, ...claim.record }
+  }
+  let turns = 0
+  const submitted = Promise.withResolvers<void>()
+  const controller = new AppSessionController({
+    async *runTurn() {
+      turns++
+      expect(Date.now()).toBeGreaterThanOrEqual(leaseExpiresAtMs)
+      expect(goal.budgetWrapUpPending).toBe(false)
+      yield { type: 'result', subtype: 'success', usage: { input_tokens: 1, output_tokens: 0 } } as never
+      submitted.resolve()
+    },
+  })
+  const reopen = () => attachThreadGoalScheduler({
+    controller, ownerId: 'wrap-restart', getGoal: () => goal, saveGoal: next => { goal = next },
+  })
+  const first = reopen()
+  try {
+    await submitted.promise
+    first.detach()
+    const second = reopen()
+    try {
+      controller.notifyToolReceiptSettlement()
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(turns).toBe(1)
+      expect(goal.budgetWrapUpPending).toBe(false)
+    } finally {
+      second.detach()
+    }
+  } finally {
+    first.detach()
+    controller.dispose()
+  }
+}, 2000)

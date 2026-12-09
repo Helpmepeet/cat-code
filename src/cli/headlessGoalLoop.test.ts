@@ -52,25 +52,17 @@ function harness(goal: ThreadGoal | null) {
   return { loop, getGoal: () => (state as { threadGoal: ThreadGoal | null }).threadGoal }
 }
 
-/**
- * A growing conversation, like the real caller's `mutableMessages`.
- *
- * print.ts passes ONE array that accumulates across turns, so the loop slices
- * it from the turn's start index. A fresh array per turn would make every
- * slice empty and every turn look unproductive.
- */
-function conversation() {
-  const messages: Message[] = []
-  return {
-    all: () => messages,
-    addProductiveTurn: () => {
-      messages.push(...productiveTurn())
-      return messages
-    },
-  }
+/** One assistant message with a tool call, so the turn counts as progress. */
+async function finishTurn(
+  loop: NonNullable<ReturnType<typeof createHeadlessGoalLoop>>,
+  continuation = false,
+) {
+  loop.beginTurn(continuation)
+  for (const message of productiveTurn()) loop.observeTurnMessage(message)
+  await loop.settleTurn()
+  return loop.nextContinuation()
 }
 
-/** One assistant message with a tool call, so the turn counts as progress. */
 function productiveTurn(): Message[] {
   return [
     {
@@ -96,7 +88,7 @@ describe('the headless goal loop', () => {
     const sessionId = withSession()
     let state = { threadGoal: createThreadGoal(sessionId, 'finish after an answer', undefined, 100) } as unknown as AppState
     const loop = createHeadlessGoalLoop({ getAppState: () => state, setAppState: update => { state = update(state) }, hasPendingQuestions: () => true })
-    expect(await loop!.nextContinuation(productiveTurn())).toBeNull()
+    expect(await finishTurn(loop!)).toBeNull()
     expect(state.threadGoal?.status).toBe('active')
   })
   test('an active goal produces a continuation prompt', async () => {
@@ -105,7 +97,7 @@ describe('the headless goal loop', () => {
       createThreadGoal(sessionId, 'finish the migration', undefined, 100),
     )
 
-    const prompt = await loop!.nextContinuation(productiveTurn())
+    const prompt = await finishTurn(loop!)
 
     expect(prompt).not.toBeNull()
     expect(prompt).toContain('finish the migration')
@@ -114,7 +106,7 @@ describe('the headless goal loop', () => {
   test('no goal means no loop, so an ordinary -p run is one-shot', async () => {
     withSession()
     const { loop } = harness(null)
-    expect(await loop!.nextContinuation(productiveTurn())).toBeNull()
+    expect(await finishTurn(loop!)).toBeNull()
   })
 
   test('a stopped goal does not continue', async () => {
@@ -127,7 +119,7 @@ describe('the headless goal loop', () => {
         200,
       ),
     )
-    expect(await loop!.nextContinuation(productiveTurn())).toBeNull()
+    expect(await finishTurn(loop!)).toBeNull()
   })
 
   test('a long run does not re-charge responses from earlier turns', async () => {
@@ -139,10 +131,8 @@ describe('the headless goal loop', () => {
     const { loop, getGoal } = harness(
       createThreadGoal(sessionId, 'long run', undefined, 100),
     )
-    const convo = conversation()
-
     for (let i = 0; i < 5; i++) {
-      await loop!.nextContinuation(convo.addProductiveTurn())
+      await finishTurn(loop!, i > 0)
     }
 
     // 5 turns x 15 billable tokens each, charged exactly once.
@@ -154,10 +144,9 @@ describe('the headless goal loop', () => {
     const base = createThreadGoal(sessionId, 'never ending', undefined, 100)
     const { loop, getGoal } = harness({ ...base, maxContinuationTurns: 3 })
 
-    const convo = conversation()
     let continuations = 0
     for (let i = 0; i < 20; i++) {
-      const prompt = await loop!.nextContinuation(convo.addProductiveTurn())
+      const prompt = await finishTurn(loop!, i > 0)
       if (!prompt) break
       continuations++
     }
@@ -180,7 +169,7 @@ describe('the headless goal loop', () => {
 
     expect(getGoal()!.status).toBe('paused')
     expect(getGoal()!.statusReason).toBe('turn_aborted')
-    expect(await loop!.nextContinuation(productiveTurn())).toBeNull()
+    expect(await finishTurn(loop!)).toBeNull()
   })
 
   test('aborting a goal that is already stopped changes nothing', async () => {
@@ -214,10 +203,41 @@ describe('the headless goal loop', () => {
       createThreadGoal(sessionId, 'charge me', undefined, 100),
     )
 
-    const convo = conversation()
-    await loop!.nextContinuation(convo.addProductiveTurn())
+    await finishTurn(loop!)
 
     // 10 input + 5 output from the single response above.
     expect(getGoal()!.tokensUsed).toBe(15)
+  })
+  test('charges a completing manual turn against the admission that reached the engine', async () => {
+    const sessionId = withSession()
+    const goal = createThreadGoal(sessionId, 'complete in one turn', undefined, 100)
+    let state = { threadGoal: goal } as unknown as AppState
+    const loop = createHeadlessGoalLoop({
+      getAppState: () => state,
+      setAppState: update => { state = update(state) },
+    })!
+    loop.beginTurn(false)
+    expect(loop.getAdmittedTurn()).toEqual({ goalId: goal.goalId, automatic: false })
+    state = { ...state, threadGoal: updateThreadGoalStatus(goal, 'complete', 'agent_reported_complete', 200) }
+    loop.observeTurnMessage(productiveTurn()[0]!)
+    await loop.settleTurn()
+    await loop.settleTurn()
+    expect(state.threadGoal).toMatchObject({ status: 'complete', tokensUsed: 15 })
+    expect(await loop.nextContinuation()).toBeNull()
+  })
+
+  test('a queued continuation cannot run after its goal is replaced', async () => {
+    const sessionId = withSession()
+    let state = { threadGoal: createThreadGoal(sessionId, 'original work') } as unknown as AppState
+    const loop = createHeadlessGoalLoop({
+      getAppState: () => state,
+      setAppState: update => { state = update(state) },
+    })!
+    expect(await finishTurn(loop)).toContain('original work')
+    state = { ...state, threadGoal: createThreadGoal(sessionId, 'new work') }
+
+    expect(loop.beginTurn(true)).toBe(false)
+    expect(loop.getAdmittedTurn()).toBeUndefined()
+    expect(await loop.nextContinuation()).toContain('new work')
   })
 })

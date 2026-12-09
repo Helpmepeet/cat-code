@@ -1473,6 +1473,7 @@ export function runHeadlessStreaming(
   // the terminal, desktop, and web paths do, at headless's own idle boundary.
   // Null when the escape hatch env var is set.
   const headlessGoalLoop = createHeadlessGoalLoop({ getAppState, setAppState, hasPendingQuestions: () => (questionRuntime?.registry.getSnapshot().pending.length ?? 0) > 0 })
+  let goalContinuationUuid: QueuedCommand['uuid']
   pauseGoalOnAbort = headlessGoalLoop
     ? () => headlessGoalLoop.pauseOnAbort()
     : null
@@ -2318,8 +2319,11 @@ export function runHeadlessStreaming(
           // side effects or orphanedPermission state, so they process singly.
           // Prompt commands greedily collect followers with matching workload.
           const batch: QueuedCommand[] = [command]
-          if (command.mode === 'prompt') {
-            while (!restoreReview.required && batch.length < MAX_INPUT_BATCH_SIZE && canBatchWith(command, peek(isMainThread))) {
+          const isGoalContinuation = goalContinuationUuid !== undefined && command.uuid === goalContinuationUuid
+          if (command.mode === 'prompt' && !isGoalContinuation) {
+            while (!restoreReview.required && batch.length < MAX_INPUT_BATCH_SIZE) {
+              const next = peek(isMainThread)
+              if ((goalContinuationUuid !== undefined && next?.uuid === goalContinuationUuid) || !canBatchWith(command, next)) break
               batch.push(dequeue(isMainThread)!)
             }
             if (batch.length > 1) {
@@ -2482,8 +2486,12 @@ export function runHeadlessStreaming(
             codeModeHost = new CodeModeHost()
             codeModeSessionId = getSessionId()
           }
+          if (isGoalContinuation) goalContinuationUuid = undefined
+          if (headlessGoalLoop?.beginTurn(isGoalContinuation) === false) continue
           await runWithWorkload(cmd.workload ?? options.workload, async () => {
             for await (const message of ask({
+              getAdmittedGoalTurn: () => headlessGoalLoop?.getAdmittedTurn(),
+              onGoalTurnMessage: headlessGoalLoop?.observeTurnMessage,
               pendingQuestionRuntime: questionRuntime,
               codeModeHost,
               publishLateToolMessage: async message => {
@@ -2599,6 +2607,7 @@ export function runHeadlessStreaming(
               }
             }
           }) // end runWithWorkload
+          await headlessGoalLoop?.settleTurn()
 
           // Keep the session writer alive and queued inputs untouched while an
           // escaped effect is unknown. Never close output or replay the input
@@ -2735,12 +2744,13 @@ export function runHeadlessStreaming(
           ? async () => {
               if (restoreReview.required) return false
               const continuation =
-                await headlessGoalLoop.nextContinuation(mutableMessages)
+                await headlessGoalLoop.nextContinuation()
               if (!continuation) return false
+              goalContinuationUuid = randomUUID()
               enqueue({
                 mode: 'prompt',
                 value: continuation,
-                uuid: randomUUID(),
+                uuid: goalContinuationUuid,
                 isMeta: true,
               })
               return true

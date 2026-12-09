@@ -22,6 +22,7 @@ export type WorkerSession = {
   status: WorkerSessionStatus
   worktreePath: string | null
   spawnedAt?: string
+  goalId?: string
 }
 
 export type WorkerSessionState = {
@@ -96,6 +97,7 @@ function normalizeWorkerSession(
     worktreePath:
       typeof raw.worktreePath === 'string' ? raw.worktreePath : null,
     ...(typeof raw.spawnedAt === 'string' ? { spawnedAt: raw.spawnedAt } : {}),
+    ...(typeof raw.goalId === 'string' ? { goalId: raw.goalId } : {}),
   }
 }
 
@@ -211,6 +213,7 @@ export async function recordWorkerSessionSpawn({
   description,
   worktreePath,
   spawnedAt,
+  goalId,
   statePath,
 }: {
   sessionId: string
@@ -222,6 +225,7 @@ export async function recordWorkerSessionSpawn({
   description: string
   worktreePath: string | null
   spawnedAt?: string
+  goalId?: string
 }): Promise<void> {
   await mutatePersistedSessionState(
     sessionId,
@@ -241,6 +245,7 @@ export async function recordWorkerSessionSpawn({
         status: terminalStatus ?? 'running',
         worktreePath,
         ...(effectiveSpawnedAt ? { spawnedAt: effectiveSpawnedAt } : {}),
+        ...(!existing?.goalId && goalId ? { goalId } : {}),
       }
     },
     statePath,

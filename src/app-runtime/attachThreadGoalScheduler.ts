@@ -92,7 +92,7 @@ export function diffCumulativeTurnUsage(
 }
 
 export type AttachThreadGoalSchedulerOptions = {
-  controller: Pick<AppSessionController, 'subscribe' | 'submit'> & Partial<Pick<AppSessionController, 'canStartAutomaticTurn' | 'subscribeHandoffStatus'>>
+  controller: Pick<AppSessionController, 'subscribe' | 'submit'> & Partial<Pick<AppSessionController, 'canStartAutomaticTurn' | 'subscribeHandoffStatus' | 'waitForInitialization'>>
   /** Stable per-session id written into the attempt lease. */
   ownerId: string
   getGoal(): ThreadGoal | null
@@ -117,10 +117,13 @@ export function attachThreadGoalScheduler({
 }: AttachThreadGoalSchedulerOptions): ThreadGoalSchedulerAttachment {
   let activeTurn = false
   let idleSequence = 0
-  let pendingBudgetWrapUp: string | null = null
-  const budgetEvent = (goal: ThreadGoal | null) => goal?.status === 'budget_limited'
-    ? `${goal.goalId}:${goal.statusChangedAtMs}`
-    : null
+  let wakePending = false
+  let detached = false
+  let wrapRetryTimer: ReturnType<typeof setTimeout> | undefined
+  const wrapUpPending = () => {
+    const goal = getGoal()
+    return goal?.status === 'budget_limited' && goal.budgetWrapUpPending === true
+  }
   // Refreshed at turn boundaries, which is exactly when the set of
   // outstanding work can have changed.
   const dependencies = createThreadGoalDependencyCache()
@@ -152,7 +155,7 @@ export function attachThreadGoalScheduler({
     // concept on this path: a client submit simply wins the race by starting
     // the turn first, which this then observes.
     canStartAutomaticTurn: () => !activeTurn && (controller.canStartAutomaticTurn?.() ?? true),
-    getUnresolvedDependencies: () => dependencies.read(),
+    getUnresolvedDependencies: () => dependencies.read(getGoal()?.goalId),
     scheduleWake: (delayMs, run) => {
       const handle = setTimeout(run, delayMs)
       // Never hold the process open for a goal deadline.
@@ -160,9 +163,7 @@ export function attachThreadGoalScheduler({
       return () => clearTimeout(handle)
     },
     ...(hasExternalScheduler ? { hasExternalScheduler } : {}),
-    startTurn: ({ prompt, attemptId, kind }) => {
-      const wrapUp = kind === 'budget-wrap-up' ? pendingBudgetWrapUp : null
-      if (wrapUp) pendingBudgetWrapUp = null
+    startTurn: ({ prompt, attemptId }) => {
       // Not awaited: submit resolves when the TURN ends, and awaiting it would
       // hold the wake open for the whole turn. But a submit can reject
       // SYNCHRONOUSLY ("Session turn already running") before any turn.status
@@ -172,7 +173,6 @@ export function attachThreadGoalScheduler({
       void Promise.resolve(controller.submit(prompt, { isMeta: true })).catch(
         () => {
           scheduler.release(attemptId)
-          if (wrapUp && budgetEvent(getGoal()) === wrapUp) pendingBudgetWrapUp = wrapUp
         },
       )
       return true
@@ -186,6 +186,13 @@ export function attachThreadGoalScheduler({
     turnAttempt = scheduler.getRunningAttempt()
     manualTurn = turnAttempt ? null : scheduler.admitManualTurn()
     turnGoalId = turnAttempt?.goalId ?? manualTurn?.goalId ?? null
+    const goal = getGoal()
+    // The controller has admitted the wrap-up. Record it before provider work
+    // so reopening a partially delivered wrap-up never submits another one.
+    if (turnAttempt?.kind === 'budget-wrap-up' && goal && goal.goalId === turnGoalId &&
+        goal.budgetWrapUpPending === true) {
+      saveGoal({ ...goal, budgetWrapUpPending: false })
+    }
     turnStartMs = now()
     turnToolUseCount = 0
     turnToolUses.clear()
@@ -199,6 +206,8 @@ export function attachThreadGoalScheduler({
   function endTurn(): void {
     const attempt = turnAttempt
     const goalId = turnGoalId
+    const admission = manualTurn
+    manualTurn = null
     turnAttempt = null
     turnGoalId = null
 
@@ -220,50 +229,59 @@ export function attachThreadGoalScheduler({
     })
 
     if (goalId) {
-      const settled = scheduler.settle({
+      const accounting = {
+        usage: turnUsage,
+        // The response ledger is only needed where overlapping walks of one
+        // message array can double-charge. This path derives usage from a
+        // monotonic total, so there is nothing to dedupe.
+        chargedResponseIds: [],
+        contextGrowthTokens: 0,
+        timeDeltaSeconds: Math.max(
+          0,
+          Math.floor((now() - turnStartMs) / 1000),
+        ),
+        // A turn that only reproduced calls it had already made, with the
+        // same results, advanced nothing even though it used tools.
+        madeNoProgress:
+          !turnSuspended &&
+          attempt !== null &&
+          (turnToolUseCount === 0 || repetition.repeatedEverything),
+        callHistory: repetition.nextHistory,
+        failed: turnFailed,
+        providerUsageLimited: turnUsageLimited,
+      }
+      scheduler.settle({
         attempt,
         goalId,
-        manualTurn: manualTurn ?? undefined,
-        accounting: {
-          usage: turnUsage,
-          // The response ledger is only needed where overlapping walks of one
-          // message array can double-charge. This path derives usage from a
-          // monotonic total, so there is nothing to dedupe.
-          chargedResponseIds: [],
-          contextGrowthTokens: 0,
-          timeDeltaSeconds: Math.max(
-            0,
-            Math.floor((now() - turnStartMs) / 1000),
-          ),
-          // A turn that only reproduced calls it had already made, with the
-          // same results, advanced nothing even though it used tools.
-          madeNoProgress:
-            !turnSuspended &&
-            attempt !== null &&
-            (turnToolUseCount === 0 || repetition.repeatedEverything),
-          callHistory: repetition.nextHistory,
-          childAgentIds: dependencies.readChildAgentIds(),
-          failed: turnFailed,
-          providerUsageLimited: turnUsageLimited,
-        },
+        manualTurn: admission ?? undefined,
+        accounting: { ...accounting, childAgentIds: dependencies.readChildAgentIds(goalId) },
       })
-      const exhaustion = budgetEvent(settled)
-      if (exhaustion && exhaustion !== budgetEvent(goalNow)) pendingBudgetWrapUp = exhaustion
     }
-    manualTurn = null
-
-    const sequence = ++idleSequence
-    // Refresh BEFORE waking: the turn that just ended is the most likely thing
-    // to have spawned or resolved a dependency.
-    void dependencies.refresh().then(() =>
-      wakeAfterIdle(`idle:${sequence}`),
-    )
   }
 
-  function wakeAfterIdle(sourceId: string) {
-    const event = budgetEvent(getGoal())
-    if (pendingBudgetWrapUp !== event) pendingBudgetWrapUp = null
-    return scheduler.wake({ trigger: pendingBudgetWrapUp ? 'budget-wrap-up' : 'idle', sourceId })
+  async function wakeAfterIdle() {
+    if (detached || activeTurn || (!wakePending && !wrapUpPending())) return
+    if (!(controller.canStartAutomaticTurn?.() ?? true)) return
+    wakePending = false
+    const decision = await scheduler.wake({
+      trigger: wrapUpPending() ? 'budget-wrap-up' : 'idle',
+      sourceId: `idle:${++idleSequence}`,
+    })
+    if (decision.type === 'skipped' &&
+        (decision.reason === 'host-busy' || decision.reason === 'attempt-in-flight')) {
+      wakePending = true
+      const lease = getGoal()?.pendingAttempt
+      // Reopening after a crash between claim and admission leaves no local
+      // turn to signal idle. Retry once the persisted claim can be reclaimed.
+      if (!detached && !wrapRetryTimer && wrapUpPending() && !scheduler.getRunningAttempt() &&
+          decision.reason === 'attempt-in-flight' && lease && lease.leaseExpiresAtMs > 0) {
+        wrapRetryTimer = setTimeout(() => {
+          wrapRetryTimer = undefined
+          void wakeAfterIdle()
+        }, Math.max(1, lease.leaseExpiresAtMs - now()))
+        wrapRetryTimer.unref?.()
+      }
+    }
   }
 
   function observeMessage(message: unknown): void {
@@ -331,20 +349,27 @@ export function attachThreadGoalScheduler({
       return
     }
 
-    if (!activeTurn) return
+    if (!activeTurn) {
+      void wakeAfterIdle()
+      return
+    }
     activeTurn = false
     endTurn()
+    wakePending = true
+    void dependencies.refresh().then(wakeAfterIdle)
   })
 
   const unsubscribeHandoff = controller.subscribeHandoffStatus?.(() => {
     if (activeTurn || !(controller.canStartAutomaticTurn?.() ?? true)) return
     // Destination turn completion occurs before the host durably releases its
     // reservation. Retry the idle wake when that ownership barrier clears.
-    const sequence = ++idleSequence
-    void dependencies.refresh().then(() =>
-      wakeAfterIdle(`handoff:${sequence}`),
-    )
+    void dependencies.refresh().then(wakeAfterIdle)
   })
+
+  if (wrapUpPending()) {
+    void Promise.resolve().then(() => controller.waitForInitialization?.())
+      .then(() => dependencies.refresh()).then(wakeAfterIdle, () => {})
+  }
 
   return {
     scheduler,
@@ -352,6 +377,8 @@ export function attachThreadGoalScheduler({
       ? { goalId: turnGoalId, automatic: turnAttempt !== null }
       : undefined,
     detach() {
+      detached = true
+      if (wrapRetryTimer) clearTimeout(wrapRetryTimer)
       unsubscribe()
       unsubscribeHandoff?.()
     },

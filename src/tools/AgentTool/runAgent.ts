@@ -1230,8 +1230,17 @@ async function* runAgentInCleanupScope({
     }))
     .catch(_err => logForDebugging(`Failed to write agent metadata: ${_err}`))
 
+  const goalId = toolUseContext.goalTurn?.goalId ??
+    (toolUseContext.skillScope?.kind === 'goal' ? toolUseContext.skillScope.goalId : undefined)
+  if (goalId) {
+    rootSetAppState(state => {
+      const goal = state.threadGoal
+      if (goal?.goalId !== goalId || goal.childAgentIds.includes(agentId)) return state
+      return { ...state, threadGoal: { ...goal, childAgentIds: [...goal.childAgentIds, agentId] } }
+    })
+  }
   if (sessionStateTracking && sessionStateTracking.recordSpawn !== false) {
-    void recordWorkerSessionSpawn({
+    const recorded = recordWorkerSessionSpawn({
       sessionId: sessionStateTracking.sessionId,
       mode: sessionStateTracking.mode,
       ...(sessionStateTracking.statePath
@@ -1243,9 +1252,11 @@ async function* runAgentInCleanupScope({
       description: description ?? 'Continue current objective',
       worktreePath: worktreePath ?? null,
       spawnedAt: new Date().toISOString(),
+      goalId,
     }).catch(_err =>
       logForDebugging(`Failed to record worker spawn: ${_err}`),
     )
+    if (goalId) await recorded
   }
 
   // Track the last recorded message UUID for parent chain continuity

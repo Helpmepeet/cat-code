@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 
-type Worker = { agentId: string; status: string; handle?: string }
+type Worker = { agentId: string; status: string; handle?: string; goalId?: string }
 
 // `mock.module` is global to the whole `bun test` process, so this stays a
 // PASSTHROUGH unless a test in this file opts in. An unconditional stub here
@@ -74,6 +74,19 @@ describe('the goal dependency cache', () => {
 
     expect(cache.readChildAgentIds()).toEqual(['a-1', 'a-2'])
     expect(cache.read()).toHaveLength(1)
+  })
+
+  test('a replacement goal cannot count or wait for workers from the previous goal', async () => {
+    override = { workers: [
+      { agentId: 'older', status: 'running', goalId: 'goal-a' },
+      { agentId: 'ours', status: 'completed', goalId: 'goal-b' },
+      { agentId: 'legacy', status: 'running' },
+    ] }
+    const cache = createThreadGoalDependencyCache()
+    await cache.refresh()
+    expect(cache.readChildAgentIds('goal-b')).toEqual(['ours'])
+    expect(cache.read('goal-b')).toEqual([])
+    expect(cache.readChildAgentIds('new-goal')).toEqual([])
   })
 
   test('an unreadable session parks on nothing but keeps the children seen', async () => {
