@@ -12,7 +12,9 @@ for (const [kind, directory] of [['managed', '/workspace/chat'], ['project', und
 
   test(`${kind} desktop prompt routes external browser and native control to the supported MCP`, () => {
     const prompt = buildDesktopSystemPrompt({ name: null, createdByName: null, createdById: null }, directory)
-    expect(prompt).toContain('For public websites, signed-in browser sessions, and native macOS app control, use the codex-computer-use MCP tools.')
+    expect(prompt).toContain('Prefer a dedicated tool, CLI or API')
+    expect(prompt).toContain('When the user requests UI interaction or the task needs it')
+    expect(prompt).toContain('use the codex-computer-use MCP tools for public websites, signed-in browser sessions and native macOS apps')
     for (const tool of ['mcp__codex-computer-use__computer_use_status', 'mcp__codex-computer-use__js']) expect(prompt).toContain(tool)
     expect(prompt).toContain('directly when available')
     expect(prompt).toContain('ToolSearch when deferred')

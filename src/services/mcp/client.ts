@@ -3,8 +3,13 @@ import {
   bindBrowserSelection,
   checkBrowserDispatch,
   isDirectBrowserAdapterLaunch,
+  isRegisteredDirectBrowserAdapter,
   registerDirectBrowserAdapter,
 } from './browserSelection.js'
+import {
+  directComputerUseDescription,
+  getDirectComputerUseError,
+} from './directComputerUse.js'
 import { createCombinedAbortSignal } from '../../utils/combinedAbortSignal.js'
 import { feature } from 'bun:bundle'
 import { isCuaDriverMcpServer } from '../../utils/cuaDriver/guard.js'
@@ -197,13 +202,21 @@ class McpSessionExpiredError extends Error {
  * base Result type and is valid on error results.
  */
 export class McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS extends TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS {
+  #modelOutput?: string
+
   constructor(
     message: string,
     telemetryMessage: string,
     readonly mcpMeta?: { _meta?: Record<string, unknown> },
+    modelOutput?: string,
   ) {
     super(message, telemetryMessage)
     this.name = 'McpToolCallError'
+    this.#modelOutput = modelOutput
+  }
+
+  get modelOutput(): string | undefined {
+    return this.#modelOutput
   }
 }
 
@@ -1447,19 +1460,6 @@ export const connectToServer = memoize(
 
       const capabilities = client.getServerCapabilities()
       const serverVersion = client.getServerVersion()
-      const rawInstructions = client.getInstructions()
-      let instructions = rawInstructions
-      if (
-        rawInstructions &&
-        rawInstructions.length > MAX_MCP_DESCRIPTION_LENGTH
-      ) {
-        instructions =
-          rawInstructions.slice(0, MAX_MCP_DESCRIPTION_LENGTH) + '… [truncated]'
-        logMCPDebug(
-          name,
-          `Server instructions truncated from ${rawInstructions.length} to ${MAX_MCP_DESCRIPTION_LENGTH} chars`,
-        )
-      }
 
       // Log successful connection details
       logMCPDebug(
@@ -1748,17 +1748,30 @@ export const connectToServer = memoize(
         wsIdeCount: serverStats?.wsIdeCount,
         ...mcpBaseUrlAnalytics(serverRef),
       })
-      const connected = {
+      const connected: ConnectedMCPServer = {
         name,
         client,
         type: 'connected' as const,
         capabilities: capabilities ?? {},
         serverInfo: serverVersion,
-        instructions,
         config: serverRef,
         cleanup: wrappedCleanup,
       }
       if (directBrowserAdapter) registerDirectBrowserAdapter(connected)
+      // The adapter relays its original host's instructions. Cat Code exposes
+      // its own REPL guidance with the tool declaration instead.
+      if (!isRegisteredDirectBrowserAdapter(connected)) {
+        const instructions = client.getInstructions()
+        connected.instructions = instructions
+        if (instructions && instructions.length > MAX_MCP_DESCRIPTION_LENGTH) {
+          connected.instructions =
+            instructions.slice(0, MAX_MCP_DESCRIPTION_LENGTH) + '… [truncated]'
+          logMCPDebug(
+            name,
+            `Server instructions truncated from ${instructions.length} to ${MAX_MCP_DESCRIPTION_LENGTH} chars`,
+          )
+        }
+      }
       await publishMcpConnectionAcquisition(acquisition, connected)
       return connected
     } catch (error) {
@@ -1952,6 +1965,9 @@ export const fetchToolsForClient = memoizeWithLRU(
       return toolsToProcess
         .map((tool): Tool => {
           const fullyQualifiedName = buildMcpToolName(client.name, tool.name)
+          const description = (isRegisteredDirectBrowserAdapter(client)
+            ? directComputerUseDescription(tool.name)
+            : undefined) ?? tool.description ?? ''
           return {
             ...MCPTool,
             // In skip-prefix mode, use the original name for model invocation so MCP tools
@@ -1973,13 +1989,12 @@ export const fetchToolsForClient = memoizeWithLRU(
                 : undefined,
             alwaysLoad: tool._meta?.['anthropic/alwaysLoad'] === true,
             async description() {
-              return tool.description ?? ''
+              return description
             },
             async prompt() {
-              const desc = tool.description ?? ''
-              return desc.length > MAX_MCP_DESCRIPTION_LENGTH
-                ? desc.slice(0, MAX_MCP_DESCRIPTION_LENGTH) + '… [truncated]'
-                : desc
+              return description.length > MAX_MCP_DESCRIPTION_LENGTH
+                ? description.slice(0, MAX_MCP_DESCRIPTION_LENGTH) + '… [truncated]'
+                : description
             },
             isConcurrencySafe() {
               return tool.annotations?.readOnlyHint ?? false
@@ -3385,18 +3400,25 @@ async function callMCPTool({
 
     if ('isError' in result && result.isError) {
       let errorDetails = 'Unknown error'
+      let modelOutput: string | undefined
       if (
         'content' in result &&
         Array.isArray(result.content) &&
         result.content.length > 0
       ) {
-        const firstContent = result.content[0]
-        if (
-          firstContent &&
-          typeof firstContent === 'object' &&
-          'text' in firstContent
-        ) {
-          errorDetails = firstContent.text
+        if (isRegisteredDirectBrowserAdapter(connection) && directComputerUseDescription(tool)) {
+          const failure = getDirectComputerUseError(result.content, errorDetails)
+          errorDetails = failure.summary
+          modelOutput = failure.modelOutput
+        } else {
+          const firstContent = result.content[0]
+          if (
+            firstContent &&
+            typeof firstContent === 'object' &&
+            'text' in firstContent
+          ) {
+            errorDetails = firstContent.text
+          }
         }
       } else if ('error' in result) {
         // Fallback for legacy error format
@@ -3407,6 +3429,7 @@ async function callMCPTool({
         errorDetails,
         'MCP tool returned error',
         '_meta' in result && result._meta ? { _meta: result._meta } : undefined,
+        modelOutput,
       )
     }
     const elapsed = Date.now() - toolStartTime

@@ -27,6 +27,10 @@ export function registerDirectBrowserAdapter(connection: ConnectedMCPServer): vo
   if (connection.serverInfo?.name === 'codex-computer-use-mcp') browserAdapters.add(connection.client)
 }
 
+export function isRegisteredDirectBrowserAdapter(connection: ConnectedMCPServer): boolean {
+  return browserAdapters.has(connection.client)
+}
+
 function isBrowserSelection(args: Record<string, unknown>): boolean {
   if (Object.keys(args).some(key => !['code', 'title', 'timeout_ms'].includes(key)) ||
       typeof args.code !== 'string' || (args.title !== undefined && typeof args.title !== 'string')) return false

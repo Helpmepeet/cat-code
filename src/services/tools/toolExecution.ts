@@ -245,7 +245,9 @@ function buildToolErrorResult(
     }
   }
   return {
-    modelContent: content,
+    modelContent: error instanceof McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+      ? error.modelOutput ?? content
+      : content,
     persistedResult: `Error: ${content}`,
   }
 }

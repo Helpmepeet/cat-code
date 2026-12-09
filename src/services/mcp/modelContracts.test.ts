@@ -37,7 +37,11 @@ const { getEmptyToolPermissionContext } = await import('../../Tool.js')
 const { setSessionProvider, getSessionProvider } = await import(
   '../../bootstrap/state.js'
 )
-const { normalizeContentFromAPI } = await import('../../utils/messages.js')
+const { createAssistantMessage, normalizeContentFromAPI } = await import('../../utils/messages.js')
+const { getDefaultAppState } = await import('../../state/AppStateStore.js')
+const { translateToCodexBody } = await import('../api/codex-fetch-adapter.js')
+const { runToolUse } = await import('../tools/toolExecution.js')
+const { registerDirectBrowserAdapter } = await import('./browserSelection.js')
 const { toolToAPISchema } = await import('../../utils/api.js')
 const { clearToolSchemaCache } = await import(
   '../../utils/toolSchemaCache.js'
@@ -125,6 +129,109 @@ function decode(tool: Tool, input: Record<string, unknown>, provider?: APIProvid
 }
 
 describe('model-facing MCP contracts', () => {
+  test('gives the registered computer-use adapter a bounded native and browser quick start', async () => {
+    const advertisedDescription = 'Host-only example. '.repeat(260)
+    const fixture = () => connectionFor('codex-computer-use', () => [{
+      name: 'js',
+      description: advertisedDescription,
+      inputSchema: { type: 'object', properties: { code: { type: 'string' } } },
+    }])
+    const other = fixture()
+    other.serverInfo = { name: 'codex-computer-use-mcp', version: '1.0' }
+    const [otherTool] = await fetchToolsForClient(other)
+    const otherSchema = await renderSchema(otherTool!)
+    expect(otherSchema.description).toContain('[truncated]')
+    expect(otherSchema.description).not.toContain('cua.getApp')
+
+    fetchToolsForClient.cache.delete(other.name)
+    const registered = fixture()
+    registered.serverInfo = other.serverInfo
+    registerDirectBrowserAdapter(registered)
+    const [tool] = await fetchToolsForClient(registered)
+    const { description } = await renderSchema(tool!)
+    expect(description).toContain('cua.getApp("TextEdit")')
+    expect(description).toContain('app.getAXState()')
+    expect(description).toContain('app.click(7)')
+    expect(description).toContain('cua.getTab({ url }')
+    expect(description).toContain('js_reset')
+    expect(description).toContain('API reference')
+    expect(description).not.toContain('Host-only')
+    expect(description!.length).toBeLessThanOrEqual(2048)
+  })
+
+  test('delivers a failed computer-use call and its bounded recovery text as a model tool error', async () => {
+    const credential = 'ghp_' + 'a'.repeat(36)
+    let oversized = false
+    const connection = connectionFor('codex-computer-use', () => [{
+      name: 'js',
+      inputSchema: { type: 'object', properties: { code: { type: 'string' } } },
+    }], () => ({
+      isError: true,
+      content: [
+        { type: 'text', text: 'Browser host unavailable' },
+        { type: 'text', text: 'Consult the current API reference. ' + 'x'.repeat(26_100) + ' End of guide.' },
+        { type: 'text', text: `Recovery example credential: ${credential}` },
+        ...(oversized ? [{ type: 'text' as const, text: 'y'.repeat(30_000) }] : []),
+      ],
+    }))
+    connection.serverInfo = { name: 'codex-computer-use-mcp', version: '1.0' }
+    registerDirectBrowserAdapter(connection)
+    const [tool] = await fetchToolsForClient(connection)
+    const state = getDefaultAppState()
+    const call = {
+      type: 'tool_use' as const,
+      id: 'adapter-error',
+      name: tool!.name,
+      input: { code: 'await cua.getBrowser({ id: "iab" })' },
+      caller: { type: 'direct' as const },
+    }
+    const assistant = createAssistantMessage({ content: [call] })
+    const schema = await renderSchema(tool!)
+    const invoke = async () => {
+      const updates = await Array.fromAsync(runToolUse(
+        call, assistant,
+        async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
+        {
+          options: { ...schemaOptions(tool!), mainLoopModel: 'gpt-6.1-sol', mcpClients: [connection] },
+          abortController: new AbortController(),
+          getAppState: () => state,
+          setAppState: () => {},
+          messages: [],
+        } as never,
+      ))
+      const message = updates.find(update => update.message.type === 'user')?.message
+      if (message?.type !== 'user' || !Array.isArray(message.message.content)) {
+        throw new Error('Expected a model tool result')
+      }
+      const result = message.message.content.find(block => block.type === 'tool_result')
+      expect(result?.is_error).toBe(true)
+      expect(message.toolUseResult).toBe('Error: Browser host unavailable')
+      const { codexBody } = translateToCodexBody({
+        model: 'gpt-6.1-sol',
+        tools: [schema],
+        _openaiInstructionAssembly: {
+          instructions: '',
+          inputMessages: [assistant.message, message.message],
+        },
+      })
+      const wireResult = (codexBody.input as Array<Record<string, unknown>>)
+        .find(item => item.type === 'function_call_output')
+      expect(wireResult?.output).toBe(result?.content)
+      return wireResult?.output as string
+    }
+    const recovered = await invoke()
+    expect(recovered).toStartWith('Browser host unavailable')
+    expect(recovered).toContain('End of guide.')
+    expect(recovered).toEndWith('Recovery example credential: [REDACTED]')
+    expect(recovered).not.toContain(credential)
+
+    oversized = true
+    const bounded = await invoke()
+    expect(bounded).toContain('End of guide.')
+    expect(bounded).toContain('details truncated]')
+    expect(bounded.length).toBeLessThan(34_000)
+  })
+
   test('keeps natural MCP property names through OpenAI decoding and the generated call', async () => {
     const modelInput = {
       context_lines: 4,
