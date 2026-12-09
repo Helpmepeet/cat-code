@@ -3513,11 +3513,7 @@ function getPlanModeV2Instructions(attachment: {
 
   const exploreAgentCount = canExplore ? getPlanModeV2ExploreAgentCount() : 0
   const exploreGuidance = canExplore ? `
-2. **Launch up to ${exploreAgentCount} ${EXPLORE_AGENT.agentType} agents IN PARALLEL** (single message, multiple tool calls) to efficiently explore the codebase.
-   - Use 1 agent when the task is isolated to known files, the user provided specific file paths, or you're making a small targeted change.
-   - Use multiple agents when: the scope is uncertain, multiple areas of the codebase are involved, or you need to understand existing patterns before planning.
-   - Quality over quantity - ${exploreAgentCount} agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
-   - If using multiple agents: Provide each agent with a specific search focus or area to explore. Example: One agent searches for existing implementations, another explores related components, a third investigating testing patterns` : ''
+2. Read known files directly for focused changes. The ${EXPLORE_AGENT.agentType} subagent type is optional. Use it when a broad search would crowd out the context needed for planning or when independent unknowns can be investigated in parallel. Give each agent a distinct question and launch up to ${exploreAgentCount} in parallel.` : ''
 
   const agentCount = canPlan ? getPlanModeV2AgentCount() : 0
   const designGuidance = canPlan ? `Launch ${PLAN_AGENT.agentType} agent(s) to design the implementation based on the user's intent and your exploration results from Phase 1.
@@ -3571,7 +3567,7 @@ You should build your plan incrementally by writing to or editing this file. NOT
 ## Plan Workflow
 
 ### Phase 1: Initial Understanding
-Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions.${canExplore ? ` Critical: In this phase you should only use the ${EXPLORE_AGENT.agentType} subagent type.` : ''}
+Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions.
 
 1. Focus on understanding the user's request and the code associated with their request. Actively search for existing functions, utilities, and patterns that can be reused — avoid proposing new code when suitable implementations already exist.
 ${exploreGuidance}

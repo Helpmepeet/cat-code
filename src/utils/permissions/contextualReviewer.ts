@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { getCacheControl } from '../../services/api/claude.js'
 import { withCodexReviewDiagnostics, type CodexReviewDiagnostics } from '../../services/api/codex-fetch-adapter.js'
 import { getConfiguredAnthropicProvider, resolveRequestProvider, type APIProvider } from '../model/providers.js'
 import { normalizeModelStringForAPI, parseUserSpecifiedModel } from '../model/model.js'
@@ -170,10 +171,17 @@ export function buildContextualReview(
   const budget = CONTEXTUAL_REVIEW_MAX_BYTES - Buffer.byteLength(system)
   const content = fitReviewEvidence(evidence, budget)
   if (content === undefined) return undefined
+  const workspacePrefix = `{"workspaceInstructions":${JSON.stringify(evidence.workspaceInstructions ?? '')},`
   const options: SideQueryOptions = {
     ...profile,
     system,
-    messages: [{ role: 'user', content }],
+    messages: [{
+      role: 'user',
+      content: profile.provider === 'openai' ? content : [
+        { type: 'text', text: workspacePrefix, cache_control: getCacheControl({ querySource: 'auto_mode' }) },
+        { type: 'text', text: content.slice(workspacePrefix.length) },
+      ],
+    }],
     querySource: 'auto_mode',
     skipSystemPromptPrefix: true,
     max_tokens: CONTEXTUAL_REVIEW_MAX_OUTPUT,

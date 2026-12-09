@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from 'bun:test'
+import { getPromptCache1hEligible, setPromptCache1hEligible } from '../../bootstrap/state.js'
 import * as debug from '../debug.js'
 import { buildSideQueryRequest } from '../sideQuery.js'
-import { CONTEXTUAL_REVIEW_MAX_BYTES, type ContextualEvidence } from './contextualReviewPrompt.js'
+import { CONTEXTUAL_REVIEW_MAX_BYTES, contextualReviewSystem, type ContextualEvidence } from './contextualReviewPrompt.js'
 import { buildContextualReview, sendContextualReview } from './contextualReviewer.js'
 
 type Entry = ContextualEvidence['conversation'][number]
@@ -25,6 +26,39 @@ function packet(conversation: Entry[], assignment?: ContextualEvidence['assignme
     .toBeLessThanOrEqual(CONTEXTUAL_REVIEW_MAX_BYTES)
   return JSON.parse(content) as ContextualEvidence & { omittedHistoryEntries: number }
 }
+
+test('Claude caches the workspace prefix while Codex keeps its original request bytes', () => {
+  const workspaceInstructions = 'Keep "quoted" data local.\nCheck café.txt.'
+  const evidence = { workspaceInstructions, conversation: [latest], action }
+  const claude = { model: 'claude-sonnet-5-5', provider: 'firstParty' } as const
+  const globals = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
+  globals.MACRO ??= { VERSION: 'review-fixture' }
+  const eligibility = getPromptCache1hEligible()
+  setPromptCache1hEligible(false)
+  const claudeOptions = (() => {
+    try { return buildContextualReview(evidence, claude)!.options }
+    finally { setPromptCache1hEligible(eligibility) }
+  })()
+  const blocks = claudeOptions.messages[0]!.content
+  if (!Array.isArray(blocks) || blocks.length !== 2 ||
+      blocks[0]?.type !== 'text' || blocks[1]?.type !== 'text') {
+    throw new Error('Expected two Claude review text blocks')
+  }
+  const original = JSON.stringify({
+    workspaceInstructions, conversation: [latest], omittedHistoryEntries: 0, action,
+  })
+  expect(blocks[0].cache_control?.type).toBe('ephemeral')
+  expect(blocks[0].text).toBe(`{"workspaceInstructions":${JSON.stringify(workspaceInstructions)},`)
+  expect(blocks[1].cache_control).toBeUndefined()
+  expect(blocks.map(block => block.type === 'text' ? block.text : '').join('')).toBe(original)
+  const codexOptions = buildContextualReview(evidence, profile)!.options
+  const originalRequest = buildSideQueryRequest({
+    ...profile, system: contextualReviewSystem(action.tool), messages: [{ role: 'user', content: original }],
+    querySource: 'auto_mode', skipSystemPromptPrefix: true, contextualAutoReview: true,
+    max_tokens: codexOptions.max_tokens,
+  }, profile.provider)
+  expect(JSON.stringify(buildSideQueryRequest(codexOptions, profile.provider))).toBe(JSON.stringify(originalRequest))
+})
 
 test('keeps the first operator message and fills the rest with the newest whole entries', () => {
   const first = operator('first', 'Inspect the fixture.')

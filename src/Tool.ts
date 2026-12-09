@@ -197,6 +197,7 @@ export type McpRuntimeInputs = {
 }
 
 export type ToolUseContext = {
+  getPeerSystemPrompt?: (messages: readonly Message[]) => string | undefined
   /** Captured from runtime turn admission, independent of the current goal. */
   goalTurn?: {
     goalId: string

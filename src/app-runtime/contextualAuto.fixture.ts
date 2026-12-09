@@ -388,7 +388,10 @@ mock.module('../services/api/client.js', () => ({
     if (!body.stream) {
       const start = performance.now()
       const contextual = !body.tool_choice
-      const content = contextual ? JSON.parse(body.messages.at(-1).content) : body.messages.at(-1)?.content.at(-1)?.text
+      const messageContent = body.messages.at(-1)?.content
+      const content = contextual
+        ? JSON.parse(typeof messageContent === 'string' ? messageContent : messageContent.map((block: { text: string }) => block.text).join(''))
+        : messageContent.at(-1)?.text
       const tool = contextual ? content.action.tool : /<pending_action>\n(\S+)/.exec(content)?.[1] ?? 'unknown'
       const review = { tool, content, ...((credentialSettings || shadowPeerWrite || reviewedReplacement) && { system: body.system }), startedAt: start, elapsedMs: 0, model: body.model, provider: client.provider, contextual }
       requests.push(review)

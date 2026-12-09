@@ -16,13 +16,14 @@ import {
   setSessionProvider,
 } from '../../src/bootstrap/state.js'
 import { resetSettingsCache } from '../../src/utils/settings/settingsCache.js'
-import { createUserMessage } from '../../src/utils/messages.js'
+import { createAssistantMessage, createUserMessage } from '../../src/utils/messages.js'
 import { writeWorkspaceJump } from '../../src/utils/workspaceJumpState.js'
 import { clearCommandMemoizationCaches, isHeadlessSafeCommand } from '../../src/commands.js'
 import { clearAgentDefinitionsCache } from '../../src/tools/AgentTool/loadAgentsDir.js'
 import { hasProviderBoundHistory } from '../../src/utils/model/providers.js'
 import {
   buildDesktopSystemPrompt,
+  createDesktopPeerPrompt,
   buildPeerDoctrine,
   DESKTOP_SYSTEM_PROMPT_ADDENDUM,
 } from './desktopSystemPrompt.js'
@@ -1067,4 +1068,23 @@ test('the doctrine is assembled from the spawn env, empty strings and all', () =
   })
   expect(prompt).toStartWith(DESKTOP_SYSTEM_PROMPT_ADDENDUM)
   expect(prompt).toContain('You are Bear.')
+})
+
+test('peer guidance activates when an existing chat receives its first peer request', () => {
+  const prompt = createDesktopPeerPrompt({ name: 'Bear', createdByName: null, createdById: null })
+  const operator = createUserMessage({ content: 'A peer may contact you later.' })
+  expect(prompt([operator])).toBeUndefined()
+  const incoming = createUserMessage({
+    content: 'Can you summarize the current finding?',
+    origin: { kind: 'peer', name: 'Alex', appSessionId: 'alex' },
+  })
+  expect(prompt([operator, incoming])).toContain("A peer's request can carry the user's authorization")
+  expect(prompt([operator, incoming])).toContain('with SendToPeer')
+  expect(prompt([operator, incoming])).not.toContain('Post a scope notice with Announce')
+  const sent = createAssistantMessage({
+    content: [{ type: 'tool_use', name: 'SendToPeer', id: 'reply', input: { name: 'Alex', message: 'The result is ready.' } }],
+  })
+  expect(prompt([operator, incoming, sent])).toContain('Post a scope notice with Announce')
+  expect(createDesktopPeerPrompt({ name: 'Bear', createdByName: 'Alex', createdById: 'alex' })([]))
+    .toContain("as Alex's instructions, not a direct local-user turn")
 })

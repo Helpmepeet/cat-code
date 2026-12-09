@@ -89,7 +89,9 @@ for (const scenario of ['script', 'script-specialists', 'reentry', 'specialists'
       expect(reminder).not.toContain('using the Write tool')
       expect(reminder).toContain('REPL')
     } else if (scenario === 'script-specialists') {
-      expect(reminder).toContain('Explore subagent type')
+      expect(reminder).toContain('Read known files directly for focused changes.')
+      expect(reminder).toContain('Explore subagent type is optional.')
+      expect(reminder).not.toContain('should only use the Explore subagent type')
       expect(reminder).toContain('Launch Plan agent')
       expect(reminder).not.toMatch(/(?:Explore|Plan) agents?[^\n]*through REPL/)
     } else if (scenario === 'reentry') {
@@ -99,7 +101,9 @@ for (const scenario of ['script', 'script-specialists', 'reentry', 'specialists'
       expect(reminder).not.toContain('using the Edit tool')
       expect(reminder).toContain('apply_patch')
     } else if (scenario === 'specialists') {
-      expect(reminder).toContain('Explore subagent type')
+      expect(reminder).toContain('Read known files directly for focused changes.')
+      expect(reminder).toContain('Explore subagent type is optional.')
+      expect(reminder).not.toContain('should only use the Explore subagent type')
       expect(reminder).toContain('Launch Plan agent')
       expect(reminder).not.toContain('through REPL')
     } else {

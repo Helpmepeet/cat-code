@@ -72,7 +72,7 @@ import { SYNTHETIC_MODEL } from '../../src/utils/messages.js'
 import { getTranscriptPath, verifyHandoffTranscriptDurably } from '../../src/utils/sessionStorage.js'
 import { readWorkspaceHandoffExecution } from '../../src/utils/workspaceHandoffExecutionState.js'
 import { readTranscriptRunFacts } from '../shared/transcriptRunFacts.js'
-import { buildDesktopSystemPrompt } from './desktopSystemPrompt.js'
+import { buildDesktopSystemPrompt, createDesktopPeerPrompt } from './desktopSystemPrompt.js'
 import { createListPeersTool } from './listPeersTool.js'
 import { createAnnounceTool } from './announceTool.js'
 import { readPeerIdentity, requestPeerHost } from './peerHostRequester.js'
@@ -553,6 +553,7 @@ export async function createNormalSidecarQueryEngineConfig(
     commands,
     queryEngineConfig: {
       getWorkspaceCwd: getOriginalCwd,
+      getPeerSystemPrompt: createDesktopPeerPrompt(),
       ...createQueryEngineAppSessionConfigFromSetup({
         cwd,
         tools,

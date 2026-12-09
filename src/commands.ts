@@ -167,6 +167,7 @@ import {
   clearSkillCaches,
   getDynamicSkills,
 } from './skills/loadSkillsDir.js'
+import { transcriptInspectionSkill } from './skills/bundled/transcriptInspection.js'
 import { getBundledSkills } from './skills/bundledSkills.js'
 import { getBuiltinPluginSkillCommands } from './plugins/builtinPlugins.js'
 import {
@@ -483,6 +484,7 @@ const loadAllCommands = memoize(async (cwd: string): Promise<Command[]> => {
   ])
 
   return [
+    transcriptInspectionSkill,
     ...bundledSkills,
     ...builtinPluginSkills,
     ...skillDirCommands,

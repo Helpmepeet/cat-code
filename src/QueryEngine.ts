@@ -176,6 +176,7 @@ const snipProjection = feature('HISTORY_SNIP')
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 export type QueryEngineConfig = {
+  getPeerSystemPrompt?: (messages: readonly Message[]) => string | undefined
   getAdmittedGoalTurn?: () => { goalId: string; automatic: boolean } | undefined
   peerCreatorAppSessionId?: ToolUseContext['peerCreatorAppSessionId']
   pendingQuestionRuntime?: PendingQuestionRuntime
@@ -814,6 +815,7 @@ export class QueryEngine {
       codeModeHost: this.codeModeHost,
       turnHandoff,
       goalTurn,
+      getPeerSystemPrompt: this.config.getPeerSystemPrompt,
       pendingQuestions: this.questionRuntime?.registry,
       messages: this.mutableMessages,
       getCurrentAutoModeMessages: () => this.mutableMessages,
@@ -1159,6 +1161,7 @@ export class QueryEngine {
       interruptedToolRun: this.interruptedTools,
       turnHandoff,
       goalTurn,
+      getPeerSystemPrompt: this.config.getPeerSystemPrompt,
       pendingQuestions: this.questionRuntime?.registry,
       messages,
       getCurrentAutoModeMessages: () => this.mutableMessages,

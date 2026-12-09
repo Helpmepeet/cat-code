@@ -187,7 +187,7 @@ export function createCreatePeerTool(
     },
     async prompt() {
       return [
-        'Create a peer in this workspace and give it a first instruction. It is a peer, not a worker of yours: it has its own name, its own tab, its own transcript and its own permissions, and the user can see it and talk to it. When the user asks for a session, this is what they mean.',
+        'Create a peer in this workspace and give it a first instruction. It is a peer, not a worker of yours: it has its own name, its own tab, its own transcript and its own permissions, and the user can see it and talk to it. Use this tool only when the user asks for a session.',
         '',
         // What to SHARE, not a checklist of fields to fill: the peer has the
         // workspace and its own instruction files, so the only thing it cannot

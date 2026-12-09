@@ -554,8 +554,10 @@ async function* queryLoop(
       }
       for (const message of pendingCodeModeMessages) yield message
       const temporaryWorkContext = lidWorkContext()
-      const systemPrompt = temporaryWorkContext
-        ? asSystemPrompt([...baseSystemPrompt, temporaryWorkContext]) : baseSystemPrompt
+      const peerGuidance = isMainThread ? state.toolUseContext.getPeerSystemPrompt?.(state.messages) : undefined
+      const systemPrompt = temporaryWorkContext || peerGuidance
+        ? asSystemPrompt([...baseSystemPrompt, ...(peerGuidance ? [peerGuidance] : []), ...(temporaryWorkContext ? [temporaryWorkContext] : [])])
+        : baseSystemPrompt
       // Destructure state at the top of each iteration. toolUseContext alone
     // is reassigned within an iteration (queryTracking, messages updates);
     // the rest are read-only between continue sites.
