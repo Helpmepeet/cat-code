@@ -17,6 +17,21 @@ On the verified route, if the matching CI or delivery run is pending or failed, 
 
 Building, installing, pushing, and launching are distinct actions. An explicit request to build and install authorizes that run's build and replacement steps; a build-only request does not authorize installation. Push only when separately requested. For a requested push, fetch the current remote, inspect divergence, verify the destination and signed-in account, and use a normal non-force push. Do not publish another session's uncommitted work.
 
+## Preserve the local signing identity
+
+Check the signing identity before accepting an installed no-op, reusing a prepared bundle, or replacing the app. Repeat the check on the installed app. A valid signature and matching commit alone do not establish that macOS will recognize an existing Screen Recording grant.
+
+Local packaging reads `~/Library/Application Support/Cat Code Signing/identity.sha1` and defaults to ad-hoc signing when the file is absent. When configured, verify each local bundle against that pin. Set `bundle` to the app being checked and run in Bash.
+
+```bash
+pin=$(cat "$HOME/Library/Application Support/Cat Code Signing/identity.sha1") &&
+  [[ $pin =~ ^[[:xdigit:]]{40}$ ]] &&
+  /usr/bin/codesign --verify --deep --strict -R "=identifier \"com.catcode.desktop\" and certificate leaf = H\"$pin\"" "$bundle"
+```
+
+- If a prepared local bundle fails the pin check, warn and use a fresh local build. If the pin is unreadable or invalid, a fresh build fails verification, or the installer would skip a same-commit signing mismatch, report the problem and leave the installed app in place.
+- For every replacement, including GitHub downloads regardless of the local pin, compare the installed and proposed signing requirements with `codesign -d -r- -vvv "$bundle"`. If the certificate changes or the app would lose certificate signing, warn before replacement that macOS may ask for permissions again. Keep the requested delivery route and never re-sign a downloaded artifact.
+
 ## Reuse before rebuilding
 
 For a local installation request, first use the maintained installer's read-only `skip_current_install` helper in a separate Bash process, with `repo_root` set to the repository root and the selected full SHA. A verified no-op means stop without tests, packaging, replacement, or launch. A nonzero result is not proof of a healthy installed build: inspect the reason and preserve lock/duplicate-app blockers. For an explicitly GitHub-verified request, establish the requested provenance through the GitHub route first; an intact locally installed build is not automatically CI-verified. A build-only request still produces an artifact rather than stopping at an installed-app no-op.
@@ -55,7 +70,7 @@ If the installer reports a prepared build but refuses replacement because Cat Co
 - Omit `--no-launch` only when the user authorized reopening the app.
 - For the downloaded verified bundle, or a bundle already packaged and headless-smoke-tested from the selected clean source, run `bun run --cwd app install:local --bundle "/absolute/path/Cat Code.app" --commit FULL_SHA --no-launch` from the prepared checkout. This avoids rebuilding a different checkout. Omit `--no-launch` only with launch authorization.
 
-An ad-hoc signing warning explains why macOS may ask for file access again after an update; it is not an installation failure. These installer improvements do not preserve privacy approvals across changed builds. Do not re-sign the app, create certificates, reset privacy permissions, or bypass Gatekeeper as part of a routine installation.
+Report whether the signing identity was preserved or changed. An ad-hoc warning alone does not mean installation failed. Do not manually re-sign the app, create certificates, reset privacy permissions, or bypass Gatekeeper during a routine installation.
 
 The install is complete only when `/Applications/Cat Code.app` is the sole visible production Cat Code app in `/Applications`, its signature and embedded SHA match the selected build, and the final app is registered with Launch Services. Development bundles have a separate identity and are outside this cleanup. The installer stages under `/Applications/.cat-code-install.noindex/` and retains one previous build in `~/Library/Application Support/Cat Code Install Backups.noindex/`; it retires older identified inactive installer backups only after the replacement verifies and registers. Never create visible `.staging-*.app` or `.rollback-*.app` siblings in `/Applications`.
 
