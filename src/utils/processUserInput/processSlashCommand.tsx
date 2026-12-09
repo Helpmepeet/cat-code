@@ -1,3 +1,4 @@
+import { skillInvocationScope } from '../skillMetadata.js';
 import { feature } from 'bun:bundle';
 import type { ContentBlockParam, TextBlockParam } from '@anthropic-ai/sdk/resources';
 import { randomUUID } from 'crypto';
@@ -922,7 +923,10 @@ async function getMessagesForPromptSlashCommand(command: CommandBase & PromptCom
   // agent are restored during compaction (preventing cross-agent leaks).
   const skillPath = command.source ? `${command.source}:${command.name}` : command.name;
   const skillContent = result.filter((b): b is TextBlockParam => b.type === 'text').map(b => b.text).join('\n\n');
-  addInvokedSkill(command.name, skillPath, skillContent, getAgentContext()?.agentId ?? null);
+  addInvokedSkill(command.name, skillPath, skillContent, getAgentContext()?.agentId ?? null, {
+    scope: skillInvocationScope(context),
+    sourceFile: command.sourceFile,
+  });
   const metadata = formatCommandLoadingMetadata(command, args);
   const additionalAllowedTools = parseToolListFromCLI(command.allowedTools ?? []);
 

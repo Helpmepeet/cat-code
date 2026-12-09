@@ -1,3 +1,4 @@
+import type { SkillRestoreMetadata } from './skillMetadata.js'
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import {
   logEvent,
@@ -666,7 +667,7 @@ export type Attachment =
   | HookAttachment
   | {
       type: 'invoked_skills'
-      skills: Array<{
+      skills: Array<SkillRestoreMetadata & {
         name: string
         path: string
         content: string

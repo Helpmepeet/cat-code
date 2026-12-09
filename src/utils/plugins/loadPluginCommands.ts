@@ -1,3 +1,4 @@
+import { skillSourceFile, type SkillSourceFile } from '../skillMetadata.js'
 import memoize from 'lodash-es/memoize.js'
 import { basename, dirname, join } from 'path'
 import { getInlinePlugins, getSessionId } from '../../bootstrap/state.js'
@@ -37,6 +38,7 @@ import { walkPluginMarkdown } from './walkPluginMarkdown.js'
 
 // Similar to MarkdownFile but for plugin sources
 type PluginMarkdownFile = {
+  sourceFile?: SkillSourceFile
   filePath: string
   baseDir: string
   frontmatter: FrontmatterData
@@ -112,13 +114,14 @@ async function collectMarkdownFiles(
     dirPath,
     async fullPath => {
       if (isDuplicatePath(fs, fullPath, loadedPaths)) return
-      const content = await fs.readFile(fullPath, { encoding: 'utf-8' })
+      const bytes = await fs.readFileBytes(fullPath)
       const { frontmatter, content: markdownContent } = parseFrontmatter(
-        content,
+        bytes.toString('utf8'),
         fullPath,
       )
       files.push({
         filePath: fullPath,
+        sourceFile: skillSourceFile(fullPath, bytes),
         baseDir,
         frontmatter,
         content: markdownContent,
@@ -316,6 +319,7 @@ function createPluginCommand(
       agent,
       hooks,
       paths,
+      ...(file.sourceFile && { sourceFile: file.sourceFile }),
       skillRoot: isSkill || config.isSkillMode ? dirname(file.filePath) : undefined,
       disableModelInvocation,
       userInvocable,
@@ -515,11 +519,9 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
                 }
 
                 // Load single command file
-                const content = await fs.readFile(commandPath, {
-                  encoding: 'utf-8',
-                })
+                const bytes = await fs.readFileBytes(commandPath)
                 const { frontmatter, content: markdownContent } =
-                  parseFrontmatter(content, commandPath)
+                  parseFrontmatter(bytes.toString('utf8'), commandPath)
 
                 // Check if there's metadata for this command (object-mapping format)
                 let commandName: string | undefined
@@ -572,6 +574,7 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
 
                 const file: PluginMarkdownFile = {
                   filePath: commandPath,
+                  sourceFile: skillSourceFile(commandPath, bytes),
                   baseDir: dirname(commandPath),
                   frontmatter: finalFrontmatter,
                   content: markdownContent,
@@ -705,11 +708,9 @@ async function loadSkillsFromDirectory(
 
   // First, check if skillsPath itself contains SKILL.md (direct skill directory)
   const directSkillPath = join(skillsPath, 'SKILL.md')
-  let directSkillContent: string | null = null
+  let directSkillBytes: Buffer | null = null
   try {
-    directSkillContent = await fs.readFile(directSkillPath, {
-      encoding: 'utf-8',
-    })
+    directSkillBytes = await fs.readFileBytes(directSkillPath)
   } catch (e: unknown) {
     if (!isENOENT(e)) {
       logForDebugging(`Failed to load skill from ${directSkillPath}: ${e}`, {
@@ -720,14 +721,14 @@ async function loadSkillsFromDirectory(
     // ENOENT: no direct SKILL.md, fall through to scan subdirectories
   }
 
-  if (directSkillContent !== null) {
+  if (directSkillBytes !== null) {
     // This is a direct skill directory, load the skill from here
     if (isDuplicatePath(fs, directSkillPath, loadedPaths)) {
       return skills
     }
     try {
       const { frontmatter, content: markdownContent } = parseFrontmatter(
-        directSkillContent,
+        directSkillBytes.toString('utf8'),
         directSkillPath,
       )
 
@@ -735,6 +736,7 @@ async function loadSkillsFromDirectory(
 
       const file: PluginMarkdownFile = {
         filePath: directSkillPath,
+        sourceFile: skillSourceFile(directSkillPath, directSkillBytes),
         baseDir: dirname(directSkillPath),
         frontmatter,
         content: markdownContent,
@@ -789,9 +791,9 @@ async function loadSkillsFromDirectory(
       const skillFilePath = join(skillDirPath, 'SKILL.md')
 
       // Try to read SKILL.md directly; skip if it doesn't exist
-      let content: string
+      let bytes: Buffer
       try {
-        content = await fs.readFile(skillFilePath, { encoding: 'utf-8' })
+        bytes = await fs.readFileBytes(skillFilePath)
       } catch (e: unknown) {
         if (!isENOENT(e)) {
           logForDebugging(`Failed to load skill from ${skillFilePath}: ${e}`, {
@@ -807,7 +809,7 @@ async function loadSkillsFromDirectory(
 
       try {
         const { frontmatter, content: markdownContent } = parseFrontmatter(
-          content,
+          bytes.toString('utf8'),
           skillFilePath,
         )
 
@@ -815,6 +817,7 @@ async function loadSkillsFromDirectory(
 
         const file: PluginMarkdownFile = {
           filePath: skillFilePath,
+          sourceFile: skillSourceFile(skillFilePath, bytes),
           baseDir: dirname(skillFilePath),
           frontmatter,
           content: markdownContent,

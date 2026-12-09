@@ -472,7 +472,7 @@ export async function reactiveCompactOnPromptTooLong(
   if (planModeAttachment) {
     attachments.push(planModeAttachment)
   }
-  const skillAttachment = createSkillAttachmentIfNeeded(context.agentId)
+  const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.getAppState().threadGoal)
   if (skillAttachment) {
     attachments.push(skillAttachment)
   }

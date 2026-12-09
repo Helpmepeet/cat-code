@@ -1,3 +1,4 @@
+import { skillSourceFile, type SkillSourceFile } from '../utils/skillMetadata.js'
 import { realpath } from 'fs/promises'
 import ignore from 'ignore'
 import memoize from 'lodash-es/memoize.js'
@@ -214,6 +215,7 @@ export function parseSkillFrontmatterFields(
   agent: string | undefined
   effort: EffortValue | undefined
   shell: FrontmatterShell | undefined
+  sourceFile?: SkillSourceFile
 } {
   const validatedDescription = coerceDescriptionToString(
     frontmatter.description,
@@ -301,6 +303,7 @@ export function createSkillCommand({
   paths,
   effort,
   shell,
+  sourceFile,
 }: {
   skillName: string
   displayName: string | undefined
@@ -324,6 +327,7 @@ export function createSkillCommand({
   paths: string[] | undefined
   effort: EffortValue | undefined
   shell: FrontmatterShell | undefined
+  sourceFile?: SkillSourceFile
 }): Command {
   return {
     type: 'prompt',
@@ -352,6 +356,7 @@ export function createSkillCommand({
     loadedFrom,
     hooks,
     skillRoot: baseDir,
+    ...(sourceFile && { sourceFile }),
     async getPromptForCommand(args, toolUseContext) {
       let finalContent = baseDir
         ? `Base directory for this skill: ${baseDir}\n\n${markdownContent}`
@@ -441,9 +446,9 @@ async function loadSkillsFromSkillsDir(
         const skillDirPath = join(basePath, entry.name)
         const skillFilePath = join(skillDirPath, 'SKILL.md')
 
-        let content: string
+        let bytes: Buffer
         try {
-          content = await fs.readFile(skillFilePath, { encoding: 'utf-8' })
+          bytes = await fs.readFileBytes(skillFilePath)
         } catch (e: unknown) {
           // SKILL.md doesn't exist, skip this entry. Log non-ENOENT errors
           // (EACCES/EPERM/EIO) so permission/IO problems are diagnosable.
@@ -456,7 +461,7 @@ async function loadSkillsFromSkillsDir(
         }
 
         const { frontmatter, content: markdownContent } = parseFrontmatter(
-          content,
+          bytes.toString('utf8'),
           skillFilePath,
         )
 
@@ -476,6 +481,7 @@ async function loadSkillsFromSkillsDir(
             source,
             baseDir: skillDirPath,
             loadedFrom: 'skills',
+            sourceFile: skillSourceFile(skillFilePath, bytes),
             paths,
           }),
           filePath: skillFilePath,
@@ -589,6 +595,7 @@ async function loadSkillsFromCommandsDir(
       frontmatter,
       content,
       source,
+      sourceFile,
     } of processedFiles) {
       try {
         const isSkillFormat = isSkillFile(filePath)
@@ -617,6 +624,7 @@ async function loadSkillsFromCommandsDir(
             source,
             baseDir: skillDirectory,
             loadedFrom: 'commands_DEPRECATED',
+            sourceFile,
             paths: undefined,
           }),
           filePath,

@@ -1,3 +1,5 @@
+import { shouldRestoreSkill } from '../../utils/skillRestoration.js'
+import type { ThreadGoal } from '../../utils/threadGoal.js'
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
@@ -700,7 +702,7 @@ export async function compactConversation(
     }
 
     // Add skill attachment if skills were invoked in this session
-    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId)
+    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.getAppState().threadGoal)
     if (skillAttachment) {
       postCompactFileAttachments.push(skillAttachment)
     }
@@ -1113,7 +1115,7 @@ export async function partialCompactConversation(
       postCompactFileAttachments.push(planModeAttachment)
     }
 
-    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId)
+    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId, context.getAppState().threadGoal)
     if (skillAttachment) {
       postCompactFileAttachments.push(skillAttachment)
     }
@@ -1827,6 +1829,7 @@ export function createPlanAttachmentIfNeeded(
  */
 export function createSkillAttachmentIfNeeded(
   agentId?: string,
+  currentGoal?: ThreadGoal | null,
 ): AttachmentMessage | null {
   const invokedSkills = getInvokedSkillsForAgent(agentId)
 
@@ -1839,10 +1842,14 @@ export function createSkillAttachmentIfNeeded(
   // instructions typically live) rather than dropping whole skills.
   let usedTokens = 0
   const skills = Array.from(invokedSkills.values())
+    .filter(skill => shouldRestoreSkill(skill, { currentGoal }))
     .sort((a, b) => b.invokedAt - a.invokedAt)
     .map(skill => ({
       name: skill.skillName,
       path: skill.skillPath,
+      invokedAt: skill.invokedAt,
+      ...(skill.scope && { scope: skill.scope }),
+      ...(skill.sourceFile && { sourceFile: skill.sourceFile }),
       content: truncateToTokens(
         skill.content,
         POST_COMPACT_MAX_TOKENS_PER_SKILL,

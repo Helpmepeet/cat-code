@@ -4,6 +4,7 @@ import type { Message } from '../types/message.js'
 import { isAbsolute, join, relative } from 'path'
 import { assertSessionNotMoving, readSessionRelocation } from './sessionRelocationState.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
+import { shouldRestoreSkill } from './skillRestoration.js'
 
 // Resume filtering is a prompt/state view over archived attachment data. Keep
 // the view attached to the original object so transcript logging and V1 resume
@@ -69,7 +70,7 @@ export function markWorkspaceResumeAttachments(
     } else if (attachment.type === 'invoked_skills' && Array.isArray(attachment.skills)) {
       markWorkspaceResumeAttachment(attachment, {
         ...attachment,
-        skills: attachment.skills.filter(skill => !belongsToFormerProject(skill.path)),
+        skills: attachment.skills.filter(skill => !belongsToFormerProject(skill.sourceFile?.path ?? skill.path)),
       })
     }
   }
@@ -94,11 +95,16 @@ export function materializeWorkspaceResumeAttachments<T extends Message>(
     }
     const archivedAttachment = message.attachment as Attachment
     const view = getWorkspaceResumeAttachmentView(archivedAttachment)
-    if (view === undefined) {
-      materialized.push(message)
-    } else if (view !== null) {
-      materialized.push({ ...message, attachment: view } as T)
+    if (view === null) continue
+    let attachment = view ?? archivedAttachment
+    // Forks do not copy the source's goal history. Persist only the skill
+    // context this branch may inherit while that history is still available.
+    if (attachment.type === 'invoked_skills') {
+      const skills = attachment.skills.filter(skill => shouldRestoreSkill(skill, { attachment: archivedAttachment }))
+      if (skills.length === 0) continue
+      if (skills.length < attachment.skills.length) attachment = { ...attachment, skills }
     }
+    materialized.push(attachment === archivedAttachment ? message : { ...message, attachment } as T)
   }
   return materialized
 }

@@ -1,3 +1,9 @@
+import type { Attachment } from './attachments.js'
+import {
+  bindArchivedSkillAttachment,
+  rememberCompletedSkillGoals,
+  shouldRestoreSkill,
+} from './skillRestoration.js'
 import { assertSessionNotMoving } from './sessionRelocationState.js'
 import { PROJECT_JUMP_ACCEPTED_MESSAGE } from '../app-runtime/handoff.js'
 import { feature } from 'bun:bundle'
@@ -560,15 +566,16 @@ export function restoreSkillStateFromMessages(messages: Message[]): void {
     if (message.type !== 'attachment') {
       continue
     }
-    const archivedAttachment = message.attachment as import('./attachments.js').Attachment
+    const archivedAttachment = message.attachment as Attachment
     const projectedAttachment = getWorkspaceResumeAttachmentView(archivedAttachment)
     if (projectedAttachment === null) continue
     const attachment = projectedAttachment ?? archivedAttachment
     if (attachment.type === 'invoked_skills') {
       for (const skill of attachment.skills) {
-        if (skill.name && skill.path && skill.content) {
+        if (skill.name && skill.path && skill.content &&
+            shouldRestoreSkill(skill, { attachment: archivedAttachment })) {
           // Resume only happens for the main session, so agentId is null
-          addInvokedSkill(skill.name, skill.path, skill.content, null)
+          addInvokedSkill(skill.name, skill.path, skill.content, null, skill)
         }
       }
     }
@@ -775,7 +782,16 @@ export async function loadConversationForResume(
     // Keep the archived transcript and fixed V1 proof intact. The attachment
     // view is applied only when restoring prompt skill state or rendering an
     // attachment for the provider.
-    if (sessionId) markWorkspaceResumeAttachments(messages!, sessionId)
+    if (sessionId) {
+      markWorkspaceResumeAttachments(messages!, sessionId)
+      rememberCompletedSkillGoals(sessionId, log?.completedGoalIds ?? [])
+      if (threadGoal?.status === 'complete') rememberCompletedSkillGoals(sessionId, [threadGoal.goalId])
+      for (const message of messages!) {
+        if (message.type !== 'attachment') continue
+        const attachment = message.attachment as Attachment
+        if (attachment?.type === 'invoked_skills') bindArchivedSkillAttachment(attachment, sessionId)
+      }
+    }
     restoreSkillStateFromMessages(messages!)
 
     const borrowed = log?.worktreeSession?.borrowed

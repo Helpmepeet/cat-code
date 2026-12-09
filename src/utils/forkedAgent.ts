@@ -1,3 +1,4 @@
+import { skillInvocationScope } from './skillMetadata.js'
 import { createAgentInterruptedTools } from '../services/tools/agentInterruptedTools.js'
 /**
  * Helper for running forked agent query loops with usage tracking.
@@ -389,6 +390,8 @@ export function createSubagentContext(
         }
 
   return {
+    // Carry admitted ownership without giving the worker a live main-turn usage reader.
+    skillScope: skillInvocationScope(parentContext),
     // A child transcript and generation must never inherit its parent's receipt sink.
     interruptedToolRun: undefined,
     // Mutable state - cloned by default to maintain isolation

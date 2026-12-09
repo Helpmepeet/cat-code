@@ -1,3 +1,4 @@
+import type { SkillRestoreMetadata } from '../utils/skillMetadata.js'
 import type { BetaMessageStreamParams } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { Attributes, Meter, MetricOptions } from '@opentelemetry/api'
 import type { logs } from '@opentelemetry/api-logs'
@@ -1571,7 +1572,7 @@ export function markFirstTeleportMessageLogged(): void {
 }
 
 // Invoked skills tracking for preservation across compaction
-export type InvokedSkillInfo = {
+export type InvokedSkillInfo = SkillRestoreMetadata & {
   skillName: string
   skillPath: string
   content: string
@@ -1584,13 +1585,22 @@ export function addInvokedSkill(
   skillPath: string,
   content: string,
   agentId: string | null = null,
+  metadata: SkillRestoreMetadata = {},
 ): void {
-  const key = `${agentId ?? ''}:${skillName}`
+  const { scope, sourceFile, invokedAt } = metadata
+  const scopeKey = scope?.kind === 'goal' ? ['goal', scope.goalId]
+    : scope?.kind === 'task' ? ['task', scope.listId, scope.taskId]
+      : null
+  const key = JSON.stringify([agentId, skillName, scopeKey])
+  const previous = STATE.invokedSkills.get(key)
+  if (previous && invokedAt !== undefined && previous.invokedAt > invokedAt) return
   STATE.invokedSkills.set(key, {
     skillName,
     skillPath,
     content,
-    invokedAt: Date.now(),
+    ...(scope && { scope }),
+    ...(sourceFile && { sourceFile }),
+    invokedAt: invokedAt ?? Date.now(),
     agentId,
   })
 }

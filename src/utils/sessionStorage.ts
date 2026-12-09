@@ -1,3 +1,4 @@
+import { rememberCompletedSkillGoals } from './skillRestoration.js'
 import { isLoggableMessage } from './isLoggableMessage.js'
 import { assertSessionNotMoving, readSessionRelocation } from './sessionRelocationState.js'
 import { parsePriorAssistantContext } from './permissions/priorAssistantContext.js'
@@ -189,6 +190,7 @@ function setLatestMapValue<K, V>(map: Map<K, V>, key: K, value: V): void {
 function applyThreadGoalEntry(
   threadGoals: Map<UUID, ThreadGoal | null>,
   entry: Entry,
+  completedGoalIds?: Set<string>,
 ): void {
   if (entry.type === 'thread-goal-updated') {
     const goal = parseThreadGoal(entry.goal)
@@ -196,6 +198,7 @@ function applyThreadGoalEntry(
       return
     }
     setLatestMapValue(threadGoals, entry.sessionId, goal)
+    if (goal.status === 'complete') completedGoalIds?.add(goal.goalId)
     return
   }
 
@@ -4206,6 +4209,7 @@ export async function loadTranscriptFromFile(
       leafUuids,
       contentReplacements,
       threadGoals,
+      completedGoalIds,
       worktreeStates,
       activeConversationTip,
     } = await loadTranscriptFile(filePath)
@@ -4252,6 +4256,7 @@ export async function loadTranscriptFromFile(
         contextCollapseSnapshot?.sessionId === sessionId
           ? contextCollapseSnapshot
           : undefined,
+      completedGoalIds: [...completedGoalIds],
       threadGoal: threadGoals.has(sessionId)
         ? (threadGoals.get(sessionId) ?? null)
         : undefined,
@@ -4602,6 +4607,7 @@ export function saveTaskSummary(sessionId: UUID, summary: string): void {
 }
 
 export function saveThreadGoal(goal: ThreadGoal): void {
+  if (goal.status === 'complete') rememberCompletedSkillGoals(goal.threadId, [goal.goalId])
   if (goal.threadId === getSessionId()) {
     getProject().currentSessionThreadGoal = goal
   }
@@ -4955,6 +4961,7 @@ export async function loadFullLog(log: LogOption): Promise<LogOption> {
       prRepositories,
       modes,
       threadGoals,
+      completedGoalIds,
       worktreeStates,
       fileHistorySnapshots,
       attributionSnapshots,
@@ -4998,6 +5005,7 @@ export async function loadFullLog(log: LogOption): Promise<LogOption> {
       agentColor: sessionId ? agentColors.get(sessionId) : log.agentColor,
       agentSetting: sessionId ? agentSettings.get(sessionId) : log.agentSetting,
       mode: sessionId ? modes.get(sessionId) : normalizeSessionMode(log.mode),
+      completedGoalIds: [...completedGoalIds],
       threadGoal: threadGoals.has(sessionId)
         ? (threadGoals.get(sessionId) ?? null)
         : undefined,
@@ -5244,6 +5252,7 @@ export async function loadTranscriptFile(
   prRepositories: Map<UUID, string>
   modes: Map<UUID, SessionMode>
   threadGoals: Map<UUID, ThreadGoal | null>
+  completedGoalIds: ReadonlySet<string>
   worktreeStates: Map<UUID, PersistedWorktreeSession | null>
   fileHistorySnapshots: Map<UUID, FileHistorySnapshotMessage>
   attributionSnapshots: Map<UUID, AttributionSnapshotMessage>
@@ -5275,6 +5284,7 @@ export async function loadTranscriptFile(
   const prRepositories = new Map<UUID, string>()
   const modes = new Map<UUID, SessionMode>()
   const threadGoals = new Map<UUID, ThreadGoal | null>()
+  const completedGoalIds = new Set<string>()
   const worktreeStates = new Map<UUID, PersistedWorktreeSession | null>()
   const fileHistorySnapshots = new Map<UUID, FileHistorySnapshotMessage>()
   const attributionSnapshots = new Map<UUID, AttributionSnapshotMessage>()
@@ -5324,7 +5334,7 @@ export async function loadTranscriptFile(
       entry.type === 'thread-goal-updated' ||
       entry.type === 'thread-goal-cleared'
     ) {
-      applyThreadGoalEntry(threadGoals, entry)
+      applyThreadGoalEntry(threadGoals, entry, completedGoalIds)
     } else if (entry.type === 'worktree-state' && entry.sessionId) {
       setLatestMapValue(worktreeStates, entry.sessionId, entry.worktreeSession)
     } else if (entry.type === 'pr-link' && entry.sessionId) {
@@ -5707,6 +5717,7 @@ export async function loadTranscriptFile(
     prRepositories,
     modes,
     threadGoals,
+    completedGoalIds,
     worktreeStates,
     fileHistorySnapshots,
     attributionSnapshots,
@@ -5778,6 +5789,7 @@ async function loadSessionFile(
   prUrls: Map<UUID, string>
   prRepositories: Map<UUID, string>
   threadGoals: Map<UUID, ThreadGoal | null>
+  completedGoalIds: ReadonlySet<string>
   worktreeStates: Map<UUID, PersistedWorktreeSession | null>
   modes: Map<UUID, SessionMode>
   fileHistorySnapshots: Map<UUID, FileHistorySnapshotMessage>
@@ -5915,6 +5927,7 @@ export async function getLastSessionLog(
     prUrls,
     prRepositories,
     threadGoals,
+    completedGoalIds,
     worktreeStates,
     modes,
     fileHistorySnapshots,
@@ -5990,6 +6003,7 @@ export async function getLastSessionLog(
     ),
     messages: removeExtraFields(transcript),
     messageCount: countVisibleMessages(transcript),
+    completedGoalIds: [...completedGoalIds],
     leafUuid: lastMessage?.uuid,
     agentName: getLatestSessionScopedValue(agentNames) ?? baseTranscript[0]?.agentName,
     agentColor: getLatestSessionScopedValue(agentColors),

@@ -1,3 +1,4 @@
+import type { SkillScope } from '../skillMetadata.js'
 /**
  * In-process teammate runner
  *
@@ -782,7 +783,7 @@ function formatTaskAsPrompt(task: Task): string {
 async function tryClaimNextTask(
   taskListId: string,
   agentName: string,
-): Promise<string | undefined> {
+): Promise<{ prompt: string; scope: SkillScope } | undefined> {
   try {
     const tasks = await listTasks(taskListId)
     const availableTask = findAvailableTask(tasks)
@@ -807,7 +808,7 @@ async function tryClaimNextTask(
       `[inProcessRunner] Claimed task #${availableTask.id}: ${availableTask.subject}`,
     )
 
-    return formatTaskAsPrompt(availableTask)
+    return { prompt: formatTaskAsPrompt(availableTask), scope: { kind: 'task', listId: taskListId, taskId: availableTask.id } }
   } catch (err) {
     logForDebugging(`[inProcessRunner] Error checking task list: ${err}`)
     return undefined
@@ -840,6 +841,7 @@ type WaitResult =
       from: string
       color?: string
       summary?: string
+      skillScope?: SkillScope
     }
   | {
       type: 'aborted'
@@ -1129,7 +1131,8 @@ async function waitForNextPromptOrShutdown(
     if (taskPrompt) {
       return {
         type: 'new_message',
-        message: taskPrompt,
+        message: taskPrompt.prompt,
+        skillScope: taskPrompt.scope,
         from: 'task-list',
       }
     }
@@ -1420,6 +1423,7 @@ export async function runInProcessTeammate(
   // Use parentSessionId as the task list ID since the leader creates tasks
   // under its session ID, not the team name.
   await tryClaimNextTask(identity.parentSessionId, identity.agentName)
+  let skillScope: SkillScope | undefined
 
   try {
     // Add initial prompt to task.messages for display (wrapped with XML)
@@ -1594,7 +1598,7 @@ export async function runInProcessTeammate(
           for await (const message of runAgent({
             agentDefinition: iterationAgentDefinition,
             promptMessages,
-            toolUseContext,
+            toolUseContext: skillScope ? { ...toolUseContext, skillScope } : toolUseContext,
             contextualParentBinding,
             canUseTool: createInProcessCanUseTool(
               identity,
@@ -1784,6 +1788,7 @@ export async function runInProcessTeammate(
         identity.parentSessionId,
       )
 
+      skillScope = waitResult.type === 'new_message' ? waitResult.skillScope : undefined
       switch (waitResult.type) {
         case 'shutdown_request':
           // Pass shutdown request to model for decision

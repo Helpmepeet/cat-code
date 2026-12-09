@@ -1,3 +1,5 @@
+import { getFsImplementation } from '../../utils/fsOperations.js'
+import { skillInvocationScope, skillSourceFile } from '../../utils/skillMetadata.js'
 import { feature } from 'bun:bundle'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import uniqBy from 'lodash-es/uniqBy.js'
@@ -947,6 +949,7 @@ const SAFE_SKILL_PROPERTIES = new Set([
   'pluginInfo',
   'disableNonInteractive',
   'skillRoot',
+  'sourceFile',
   'context',
   'agent',
   'getPromptForCommand',
@@ -1068,11 +1071,13 @@ async function executeRemoteSkill(
     cacheHit,
     latencyMs,
     skillPath,
-    content,
     fileCount,
     totalBytes,
     fetchMethod,
   } = loadResult
+  const bytes = await getFsImplementation().readFileBytes(skillPath)
+  const sourceFile = skillSourceFile(skillPath, bytes)
+  const content = bytes.toString('utf8')
 
   logRemoteSkillLoaded({
     slug,
@@ -1153,6 +1158,7 @@ async function executeRemoteSkill(
     skillPath,
     finalContent,
     getAgentContext()?.agentId ?? null,
+    { scope: skillInvocationScope(context), sourceFile },
   )
 
   // Direct injection — wrap SKILL.md content in a meta user message. Matches

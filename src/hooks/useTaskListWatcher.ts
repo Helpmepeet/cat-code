@@ -21,7 +21,7 @@ type Props = {
    * Called when a task is ready to be worked on.
    * Returns true if submission succeeded, false if rejected.
    */
-  onSubmitTask: (prompt: string) => boolean
+  onSubmitTask: (prompt: string, listId: string, taskId: string) => boolean
 }
 
 /**
@@ -113,7 +113,7 @@ export function useTaskListWatcher({
       `[TaskListWatcher] Submitting task #${availableTask.id} as prompt`,
     )
 
-    const submitted = onSubmitTaskRef.current(prompt)
+    const submitted = onSubmitTaskRef.current(prompt, taskListId, availableTask.id)
     if (!submitted) {
       logForDebugging(
         `[TaskListWatcher] Failed to submit task #${availableTask.id}, releasing claim`,

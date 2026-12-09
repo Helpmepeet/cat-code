@@ -79,6 +79,7 @@ export type LogOption = {
   prRepository?: string // Repository in "owner/repo" format
   mode?: LegacySessionMode // Session mode for restore-mode detection
   worktreeSession?: PersistedWorktreeSession | null // Worktree state at session end (null = exited, undefined = never entered)
+  completedGoalIds?: string[]
   threadGoal?: ThreadGoal | null // Last-wins thread goal state for resume/hydration
   contentReplacements?: ContentReplacementRecord[] // Replacement decisions for resume reconstruction
   /** True when the active transcript chain carries engine-authored fork provenance. */

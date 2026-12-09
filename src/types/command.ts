@@ -1,3 +1,4 @@
+import type { SkillSourceFile } from '../utils/skillMetadata.js'
 import type * as React from 'react'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { UUID } from 'crypto'
@@ -24,6 +25,7 @@ export type LocalCommandResult =
   | { type: 'skip' } // Skip messages
 
 export type PromptCommand = {
+  sourceFile?: SkillSourceFile
   type: 'prompt'
   progressMessage: string
   contentLength: number // Length of command content in characters (used for token estimation)

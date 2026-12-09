@@ -1,3 +1,4 @@
+import { skillSourceFile, type SkillSourceFile } from './skillMetadata.js'
 import { feature } from 'bun:bundle'
 import { statSync } from 'fs'
 import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
@@ -43,6 +44,7 @@ export type MarkdownFile = {
   frontmatter: FrontmatterData
   content: string
   source: SettingSource
+  sourceFile?: SkillSourceFile
 }
 
 /**
@@ -558,6 +560,7 @@ async function loadMarkdownFiles(dir: string): Promise<
     filePath: string
     frontmatter: FrontmatterData
     content: string
+    sourceFile: SkillSourceFile
   }[]
 > {
   // File search strategy:
@@ -598,13 +601,14 @@ async function loadMarkdownFiles(dir: string): Promise<
   const results = await Promise.all(
     files.map(async filePath => {
       try {
-        const rawContent = await readFile(filePath, { encoding: 'utf-8' })
-        const { frontmatter, content } = parseFrontmatter(rawContent, filePath)
+        const rawContent = await readFile(filePath)
+        const { frontmatter, content } = parseFrontmatter(rawContent.toString('utf8'), filePath)
 
         return {
           filePath,
           frontmatter,
           content,
+          sourceFile: skillSourceFile(filePath, rawContent),
         }
       } catch (error) {
         const errorMessage =

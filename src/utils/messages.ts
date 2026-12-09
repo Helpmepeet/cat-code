@@ -1,3 +1,4 @@
+import { shouldRestoreSkill } from './skillRestoration.js'
 import { feature } from 'bun:bundle'
 import { AUTO_MODE_REJECTION_PREFIX } from '../app-runtime/autoModeReviewContract.js'
 import { wrapCommandText } from './messageOrigin.js'
@@ -3790,6 +3791,7 @@ function normalizeAttachmentForRequest(
   planModeCapabilities?: PlanModeCapabilities,
   declaredTools?: ReadonlySet<string>,
 ): UserMessage[] {
+  const archivedAttachment = attachment
   const resumeView = getWorkspaceResumeAttachmentView(attachment)
   if (resumeView === null) return []
   if (resumeView !== undefined) attachment = resumeView
@@ -3984,11 +3986,10 @@ Read the team config to discover your teammates' names. Check the task list peri
       ])
     }
     case 'invoked_skills': {
-      if (attachment.skills.length === 0) {
-        return []
-      }
+      const skills = attachment.skills.filter(skill => shouldRestoreSkill(skill, { attachment: archivedAttachment }))
+      if (skills.length === 0) return []
 
-      const skillsContent = attachment.skills
+      const skillsContent = skills
         .map(
           skill =>
             `### Skill: ${skill.name}\nPath: ${skill.path}\n\n${skill.content}`,

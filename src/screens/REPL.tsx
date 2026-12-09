@@ -1,3 +1,4 @@
+import type { SkillScope } from '../utils/skillMetadata.js';
 import { c as _c } from "react/compiler-runtime";
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle';
@@ -3064,7 +3065,7 @@ export function REPL({
       });
     }, onStreamingText);
   }, [setMessages, setResponseLength, setStreamMode, setStreamingToolUses, setStreamingThinking, onStreamingText]);
-  const onQueryImpl = useCallback(async (messagesIncludingNewMessages: MessageType[], newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, effort?: EffortValue) => {
+  const onQueryImpl = useCallback(async (messagesIncludingNewMessages: MessageType[], newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, effort?: EffortValue, skillScope?: SkillScope) => {
     await questionRuntime?.initialize();
     if (shouldQuery) questionRuntime?.registry.beginTurn();
     logForDebugging(`[REPL:onQueryImpl] entry shouldQuery=${shouldQuery} newMessages=${newMessages.length} additionalAllowedTools=${additionalAllowedTools.length} model=${mainLoopModelParam}`);
@@ -3182,6 +3183,7 @@ export function REPL({
     }
     logForDebugging(`[REPL:query-setup] getToolUseContext start totalMessages=${messagesIncludingNewMessages.length} newMessages=${newMessages.length} model=${mainLoopModelParam}`);
     const toolUseContext = getToolUseContext(messagesIncludingNewMessages, newMessages, abortController, mainLoopModelParam);
+    if (skillScope) toolUseContext.skillScope = skillScope;
     const deferredOrigin = newMessages.find(m => m.type === 'user' && m.origin?.kind === 'deferred-continuation')?.origin;
     const queryCanUseTool = deferredOrigin?.kind === 'deferred-continuation' ? async (...args: Parameters<typeof canUseTool>) => {
       const decision = await canUseTool(...args);
@@ -3345,7 +3347,7 @@ export function REPL({
       ]);
     }
   }, [questionRuntime, initialMcpClients, resetLoadingState, getToolUseContext, toolPermissionContext, setAppState, customSystemPrompt, onTurnComplete, appendSystemPrompt, canUseTool, mainThreadAgentDefinition, onQueryEvent, sessionTitle, titleDisabled, activeRemote.isRemoteMode, accountCompletedTurnThreadGoal, store]);
-  const onQuery = useCallback(async (newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, onBeforeQueryCallback?: (input: string, newMessages: MessageType[]) => Promise<boolean>, input?: string, effort?: EffortValue): Promise<void> => {
+  const onQuery = useCallback(async (newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, onBeforeQueryCallback?: (input: string, newMessages: MessageType[]) => Promise<boolean>, input?: string, effort?: EffortValue, skillScope?: SkillScope): Promise<void> => {
     try { interruptedTools.assertAdmission(); }
     catch { setMessages((previous: MessageType[]) => [...previous, createSystemMessage(UNRESOLVED_TOOL_MESSAGE, 'warning')]); return; }
     logForDebugging(`[REPL:onQuery] start messages=${newMessages.length} shouldQuery=${shouldQuery} additionalAllowedTools=${additionalAllowedTools.length} hasInput=${Boolean(input)}`);
@@ -3470,7 +3472,7 @@ export function REPL({
       logForDebugging(`[REPL:onQuery] onQueryImpl start`);
       try {
         deferredProviderEntered = true;
-        await onQueryImpl(latestMessages, newMessages, abortController, shouldQuery, additionalAllowedTools, mainLoopModelParam, effort);
+        await onQueryImpl(latestMessages, newMessages, abortController, shouldQuery, additionalAllowedTools, mainLoopModelParam, effort, skillScope);
       } catch (error) {
         deferredThrew = true;
         logForDebugging(`[REPL:onQuery] onQueryImpl error: ${errorMessage(error)}`);
@@ -4688,6 +4690,7 @@ export function REPL({
   // Returns true if submission succeeded, false if a query is already running
   const handleIncomingPrompt = useCallback((content: string, options?: {
     isMeta?: boolean;
+    skillScope?: SkillScope;
     teammateMessages?: import('../utils/teammateMessage.js').TeammateMessageContract[];
   }): boolean => {
     if (restoreReviewRef.current!.required) return false;
@@ -4715,7 +4718,7 @@ export function REPL({
           }
         : undefined
     });
-    void onQuery([userMessage], newAbortController, true, [], mainLoopModel);
+    void onQuery([userMessage], newAbortController, true, [], mainLoopModel, undefined, undefined, undefined, options?.skillScope);
     return true;
   }, [onQuery, mainLoopModel, store]);
 
@@ -4829,7 +4832,7 @@ export function REPL({
     useTaskListWatcher({
       taskListId,
       isLoading,
-      onSubmitTask: handleIncomingPrompt
+      onSubmitTask: (prompt, listId, taskId) => handleIncomingPrompt(prompt, { skillScope: { kind: 'task', listId, taskId } })
     });
 
     // Loop mode: auto-tick when enabled (via /job command)
