@@ -879,7 +879,7 @@ describe('thread goal formatting and parsing', () => {
       'The system has marked the goal as budget_limited, so do not start new substantive work for this goal. Wrap up this turn soon: summarize useful progress, identify remaining work or blockers, and leave the user with a clear next step.',
     )
     expect(prompt).toContain(
-      'Do not call update_goal unless the goal is actually complete.',
+      'Use update_goal with status "complete" only if the objective is achieved.',
     )
   })
 
@@ -933,6 +933,7 @@ describe('thread goal formatting and parsing', () => {
     expect(prompt).toContain(goal.objective)
     expect(prompt).toContain('Budget:')
     expect(prompt).not.toContain('Time spent pursuing goal:')
+    expect(prompt).toContain('Use get_goal to inspect current usage and exact budget limits.')
     expect(prompt).toContain('Tokens used: 12000')
     expect(prompt).toContain('Token budget: 50000')
     expect(prompt).toContain('Tokens remaining: 38000')
