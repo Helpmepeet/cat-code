@@ -29,7 +29,8 @@ test('targets carry forward until a hidden browser result, and can be restored b
     call('c', '', 'Browser tab: 12, Title: "Drive"'),
     call('d'),
     call('e', '', 'Window: "", App: Finder.\n42 button'),
-  ]).map(step => step.app)).toEqual(['System Settings', 'System Settings', null, null, 'Finder'])
+    { ...call('f'), status: 'error', result: { isError: true, content: 'Failed\nWindow: Example, App: Mail.', diff: null } },
+  ]).map(step => step.app)).toEqual(['System Settings', 'System Settings', null, null, 'Finder', null])
 })
 
 test('same-screen captures share a thumbnail, but changed screens start a new group', () => {

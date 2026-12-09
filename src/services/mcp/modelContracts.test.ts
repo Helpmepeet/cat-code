@@ -131,9 +131,9 @@ function decode(tool: Tool, input: Record<string, unknown>, provider?: APIProvid
 describe('model-facing MCP contracts', () => {
   test('gives the registered computer-use adapter a bounded native and browser quick start', async () => {
     const advertisedDescription = 'Host-only example. '.repeat(260)
-    const fixture = () => connectionFor('codex-computer-use', () => [{
+    const fixture = (description = advertisedDescription) => connectionFor('codex-computer-use', () => [{
       name: 'js',
-      description: advertisedDescription,
+      description,
       inputSchema: { type: 'object', properties: { code: { type: 'string' } } },
     }])
     const other = fixture()
@@ -161,6 +161,13 @@ describe('model-facing MCP contracts', () => {
     expect(description).toContain('API reference')
     expect(description).not.toContain('Host-only')
     expect(description!.length).toBeLessThanOrEqual(2048)
+
+    fetchToolsForClient.cache.delete(registered.name)
+    const unavailable = fixture('Control native apps. Computer Use is not ready: invalid config')
+    unavailable.serverInfo = other.serverInfo
+    registerDirectBrowserAdapter(unavailable)
+    const [placeholder] = await fetchToolsForClient(unavailable)
+    expect((await renderSchema(placeholder!)).description).toContain('Computer Use is not ready: invalid config')
   })
 
   test('delivers a failed computer-use call and its bounded recovery text as a model tool error', async () => {
@@ -175,7 +182,8 @@ describe('model-facing MCP contracts', () => {
       content: [
         { type: 'text', text: failure },
         { type: 'text', text: 'Window: Example, App: Chrome.\npassword: synthetic-password' },
-        { type: 'text', text: '## Computer Use\n\n## API\n' + 'x'.repeat(26_100) +
+        { type: 'text', text: '## Computer Use\n\nWindow: Example, App: Mail.\npassword: synthetic-password' },
+        { type: 'text', text: '## Computer Use\n\nControl native apps and browsers on the user’s computer by reading or operating UI.\n\n## API\n' + 'x'.repeat(26_100) +
           ` End of guide. Recovery example credential: ${credential}` + (oversized ? ' ' + 'y'.repeat(30_000) : '') },
         ...(failure.includes('native pipe') ? [{ type: 'text' as const, text: 'The Computer Use service may be stuck. Restart it with `pkill -f MacOS/SkyComputerUseService`' }] : []),
       ],
@@ -211,7 +219,11 @@ describe('model-facing MCP contracts', () => {
       }
       const result = message.message.content.find(block => block.type === 'tool_result')
       expect(result?.is_error).toBe(true)
-      expect(message.toolUseResult).toBe(`Error: ${failure || 'Unknown error'}`)
+      if (failure.startsWith('Official app-server request timed out:')) {
+        expect(message.toolUseResult).not.toContain('pkill')
+      } else {
+        expect(message.toolUseResult).toBe(`Error: ${failure || 'Unknown error'}`)
+      }
       const { codexBody } = translateToCodexBody({
         model: 'gpt-6.1-sol',
         tools: [schema],
@@ -262,6 +274,11 @@ describe('model-facing MCP contracts', () => {
     const offline = await invoke()
     expect(offline).toContain('Reconnect')
     expect(offline).not.toContain('pkill')
+
+    failure = 'Official app-server request timed out: mcpServer/tool/call. The target app may be unresponsive. The Computer Use service may be stuck. Restart it with `pkill -f MacOS/SkyComputerUseService`, then retry once.'
+    const stalled = await invoke()
+    expect(stalled).toContain('verify')
+    expect(stalled).not.toContain('pkill')
 
     failure = ''
     const missingError = await invoke()

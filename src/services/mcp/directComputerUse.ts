@@ -58,17 +58,21 @@ export function getDirectComputerUseError(
   defaultSummary: string,
 ): { summary: string; modelOutput?: string } {
   const first = blocks[0]
-  const error = (first?.type === 'text' && sanitizeErrorText(first.text)) || defaultSummary
+  let error = (first?.type === 'text' && sanitizeErrorText(first.text)) || defaultSummary
+  // The broker embeds shared-service restart advice in this primary error.
+  if (error.startsWith('Official app-server request timed out: mcpServer/tool/call.')) {
+    error = 'The computer-use broker timed out. Earlier actions may already have taken effect. Reconnect and verify the target state before repeating any action.'
+  }
   const summary = error.length > MAX_FAILURE_SUMMARY_CHARS
     ? error.slice(0, MAX_FAILURE_SUMMARY_CHARS) + '…'
     : error
   let modelOutput = recoveryForModel(error)
-  for (const block of blocks.slice(1)) {
-    // After the error, keep the first-use API guide. Other blocks can include
-    // private window contents or suggestions to terminate a shared service.
-    if (block.type !== 'text' || !block.text.trimStart().startsWith('## Computer Use\n')) continue
-    modelOutput += '\n\n' + sanitizeErrorText(block.text)
-    break
+  // A heading alone can also occur in a window readback. Keep only an
+  // unambiguous match for the installed runtime's guide, as untrusted text.
+  const guides = blocks.slice(1).filter(block => block.type === 'text' &&
+    block.text.trimStart().startsWith('## Computer Use\n\nControl native apps and browsers on '))
+  if (guides.length === 1 && guides[0]?.type === 'text') {
+    modelOutput += '\n\n' + sanitizeErrorText(guides[0].text)
   }
   if (modelOutput.length > MAX_ERROR_OUTPUT_CHARS) {
     modelOutput = modelOutput.slice(0, MAX_ERROR_OUTPUT_CHARS - TRUNCATED.length) + TRUNCATED

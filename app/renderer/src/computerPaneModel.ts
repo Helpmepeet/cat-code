@@ -40,7 +40,7 @@ export function selectComputerSteps(rows: readonly NestedTranscriptRow[]): Compu
         const code = typeof input?.code === 'string' ? input.code : ''
         const explicit = [...code.matchAll(/\bcua\.getApp\(\s*(["'])([^"'\n]+)\1\s*\)/g)]
         const observed = /^Window:[^\n]*?, App: ([^\n]+?)\.\s*(?:\n|$)/m.exec(observation)?.[1]
-        if (/^Browser tab:/m.test(observation) || /\bcua\.(?:getBrowser|browser)\b/.test(code)) app = null
+        if (row.result?.isError || /^Browser tab:/m.test(observation) || /\bcua\.(?:getBrowser|browser)\b/.test(code)) app = null
         else if (observed) app = appName(observed)
         else if (explicit.length || /\bcua\.getApp\(/.test(code)) app = appName(explicit.at(-1)?.[2])
         steps.push({ id: row.id, title: deriveTarget(row), status: row.status, observation, image: row.result?.images?.at(-1) ?? null, app, nested })

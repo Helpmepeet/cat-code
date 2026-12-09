@@ -1965,7 +1965,8 @@ export const fetchToolsForClient = memoizeWithLRU(
       return toolsToProcess
         .map((tool): Tool => {
           const fullyQualifiedName = buildMcpToolName(client.name, tool.name)
-          const description = (isRegisteredDirectBrowserAdapter(client)
+          const description = (isRegisteredDirectBrowserAdapter(client) &&
+            !tool.description?.includes('Computer Use is not ready:')
             ? directComputerUseDescription(tool.name)
             : undefined) ?? tool.description ?? ''
           return {
