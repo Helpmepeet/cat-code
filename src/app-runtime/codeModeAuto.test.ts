@@ -154,7 +154,11 @@ for (const scenario of ['admit', 'deny', 'ask', 'wrapper', 'budget', 'budget-wra
       } else {
         expect(actions.some(action => action.startsWith('<pending_action>\nBash '))).toBe(false)
         for (const path of ['original.txt', 'forbidden.txt', 'later.txt']) expect(await readFile(join(root, 'workspace', path), 'utf8').catch(() => null)).toBeNull()
-        expect(results[0].status).not.toBe('completed')
+        expect(results[0].status).toBe('completed')
+        expect(results[0].output).toContain('caught')
+        expect(results[0].output).toContain('independent-read-after-refusal')
+        expect(results[0].calls.map((call: any) => call.name)).toEqual(['Bash', 'Read'])
+        expect(results[0].calls[1].status).toBe('completed')
         expect(results[0].calls.some((call: any) => ['denied', 'failed', 'blocked'].includes(call.status))).toBe(true)
         const audit = evidence.transcript.filter((message: any) => message.codeMode && message.type === 'user')
         const refusedCall = results[0].calls.find((call: any) => ['denied', 'failed', 'blocked'].includes(call.status))

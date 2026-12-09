@@ -5,7 +5,7 @@ import type { AssistantMessage, Message } from '../../types/message.js'
 import { all } from '../../utils/generators.js'
 import { createPtcloveToolStatusTracker } from './ptcloveToolStatus.js'
 import { CompletedToolContext } from './completedToolContext.js'
-import { type MessageUpdateLazy, runToolUse } from './toolExecution.js'
+import { createHookStoppedToolResult, isHookStopResult, type MessageUpdateLazy, runToolUse } from './toolExecution.js'
 
 function getMaxToolUseConcurrency(): number {
   return (
@@ -26,10 +26,19 @@ export async function* runTools(
 ): AsyncGenerator<MessageUpdate, void> {
   let currentContext = toolUseContext
   const completed = new CompletedToolContext(canUseTool)
+  let hookStopped = false
   for (const { isConcurrencySafe, blocks } of partitionToolCalls(
     toolUseMessages,
     currentContext,
   )) {
+    if (hookStopped) {
+      for (const block of blocks) {
+        const assistant = assistantMessages.find(message => message.message.content.some(item =>
+          item.type === 'tool_use' && item.id === block.id))!
+        yield { message: createHookStoppedToolResult(block.id, assistant), newContext: currentContext }
+      }
+      continue
+    }
     if (isConcurrencySafe) {
       const queuedContextModifiers: Record<
         string,
@@ -41,7 +50,9 @@ export async function* runTools(
         assistantMessages,
         completed,
         currentContext,
+        () => hookStopped,
       )) {
+        if (isHookStopResult(update.message)) hookStopped = true
         if (update.contextModifier) {
           const { toolUseID, modifyContext } = update.contextModifier
           if (!queuedContextModifiers[toolUseID]) {
@@ -72,6 +83,7 @@ export async function* runTools(
         completed,
         currentContext,
       )) {
+        if (update.message && isHookStopResult(update.message)) hookStopped = true
         if (update.newContext) {
           currentContext = update.newContext
         }
@@ -165,6 +177,7 @@ async function* runToolsConcurrently(
   assistantMessages: AssistantMessage[],
   completed: CompletedToolContext,
   toolUseContext: ToolUseContext,
+  hookStopped: () => boolean,
 ): AsyncGenerator<MessageUpdateLazy, void> {
   const ptcloveToolStatus = createPtcloveToolStatusTracker(toolUseContext)
   yield* all(
@@ -172,6 +185,10 @@ async function* runToolsConcurrently(
       const assistant = assistantMessages.find(message => message.message.content.some(
         block => block.type === 'tool_use' && block.id === toolUse.id,
       ))!
+      if (hookStopped()) {
+        yield { message: createHookStoppedToolResult(toolUse.id, assistant) }
+        return
+      }
       const results: Message[] = []
       ptcloveToolStatus.start(toolUse)
       toolUseContext.setInProgressToolUseIDs(prev =>

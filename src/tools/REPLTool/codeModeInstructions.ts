@@ -1,4 +1,4 @@
-import { basename, resolve } from 'node:path'
+import { basename, isAbsolute, resolve } from 'node:path'
 import { stat } from 'node:fs/promises'
 import { parse } from 'shell-quote'
 import type { ToolUseContext } from '../../Tool.js'
@@ -37,25 +37,29 @@ function withoutLiteralStdin(command: string): string {
   return rest ? `${header};${rest}` : header
 }
 
-function literalShellPaths(command: string, base: string, paths: Set<string>, depth = 0, checkDirectoryChanges = true): void {
+function literalShellPaths(command: string, base: string | undefined, paths: Set<string>, depth = 0, checkDirectoryChanges = true): void {
   if (depth > 3) return
   const legacyCommand = withoutLiteralStdin(command)
   const root = getParserModule()?.parse(command)
   if (!root) return
-  if (checkDirectoryChanges) {
+  if (base !== undefined && checkDirectoryChanges) {
     const commands = splitCommand_DEPRECATED(legacyCommand)
     const newlineCommands = legacyCommand.includes('\n') ? outerShellCommands(root) : []
     if ((commands.length > 1 && commands.some(isNormalizedCdCommand)) ||
         (newlineCommands.length > 1 && newlineCommands.some(part => splitCommand_DEPRECATED(part).some(isNormalizedCdCommand)))) {
-      // Bash's permission checks still govern execution. Instruction discovery
-      // cannot reliably infer relative targets after a compound directory change.
-      return
+      // Don't guess the cwd of later commands. A leading literal cd operand
+      // is relative to the starting cwd; absolute targets need no cwd at all.
+      const directory = leadingLiteralCd(root)
+      if (directory !== undefined) addTarget(paths, resolve(base, directory))
+      base = undefined
     }
   }
-  const { commands, literalStdin, backtickBodies } = parsedShellPaths(root)
-  const legacyInput = legacyCommand === command && literalStdin.length
-    ? replaceLiteralStdin(command, literalStdin) : legacyCommand
-  scanLiteralShellPaths(legacyInput, base, paths, depth, checkDirectoryChanges)
+  const { commands, literalStdin, backtickBodies } = parsedShellPaths(root, base === undefined)
+  let legacyInput: string | undefined
+  if (base !== undefined) {
+    legacyInput = legacyCommand === command ? replaceShellSpans(command, literalStdin) : legacyCommand
+    scanLiteralShellPaths(legacyInput, base, paths, depth, checkDirectoryChanges)
+  }
   // Scan executable nodes at any depth, including substitutions in words and
   // assignments. This pass only discovers paths. Directory changes inside a
   // substitution must not be counted as outer compound directory changes.
@@ -83,24 +87,68 @@ function outerShellCommands(root: TsNode): string[] {
   return commands
 }
 
-type LiteralStdin = { node: TsNode; replacement: string }
+function isLiteralShellWord(node: TsNode): boolean {
+  switch (node.type) {
+    case 'command_name':
+    case 'concatenation':
+      return node.children.length > 0 && node.children.every(isLiteralShellWord)
+    case 'word':
+    case 'number':
+      return !node.text.startsWith('~') && /^(?:[^\\$`*?[\]{}!\r\n\0]|\\[^\r\n\0])+$/.test(node.text)
+    case 'raw_string':
+      return /^'[^'\0]*'$/.test(node.text)
+    case 'string':
+      return /^"(?:[^"\\$`!\0]|\\["\\$`])*"$/.test(node.text)
+    default:
+      return false
+  }
+}
 
-function parsedShellPaths(root: TsNode) {
+function leadingLiteralCd(root: TsNode): string | undefined {
+  let command = root.children.find(node => node.type !== 'comment')
+  while (command?.type === 'list' || command?.type === 'redirected_statement') {
+    command = command.children[0]
+  }
+  if (command?.type !== 'command' || !command.children.every(isLiteralShellWord)) return
+  const [name, first, second, ...rest] = parse(command.text)
+  if (name !== 'cd' || rest.length || (first !== '--' && second !== undefined)) return
+  const operand = first === '--' ? second : first
+  if (typeof operand === 'string' && operand && operand !== '-' &&
+      (first === '--' || !operand.startsWith('-'))) return operand
+}
+
+type ShellReplacement = { node: TsNode; replacement: string }
+
+// Mask expansions so their fragments aren't mistaken for argv. Executable
+// children of expansions are still visited by the AST walk.
+function maskDynamicWords(node: TsNode, words: TsNode[]): string {
+  const replacements = words.filter(child => !isLiteralShellWord(child)).map(child => ({
+    node: child,
+    replacement: child.type === 'variable_assignment' ? 'UNKNOWN=$' : '$',
+  }))
+  return replaceShellSpans(node.text, replacements, node.startIndex)
+}
+
+function parsedShellPaths(root: TsNode, absoluteOnly: boolean) {
   const commands = new Set<string>()
-  const literalStdin: LiteralStdin[] = []
+  const literalStdin: ShellReplacement[] = []
   const backtickBodies = new Set<string>()
+  const word = (node: TsNode) => !absoluteOnly || isLiteralShellWord(node) ? node.text : '$'
   const nodes = [root]
   for (let node = nodes.pop(); node; node = nodes.pop()) {
     if (node.type === 'comment' || node.type === 'raw_string') continue
-    if (node.type === 'command') commands.add(node.text)
-    // Supply a command name so the existing scanner checks standalone redirects.
-    if (node.type === 'file_redirect') commands.add(`true ${node.text}`)
+    if (node.type === 'command') commands.add(absoluteOnly ? maskDynamicWords(node, node.children) : node.text)
     const [first, second, third] = node.children
+    // Supply a command name so the existing scanner checks standalone redirects.
+    if (node.type === 'file_redirect') {
+      const operands = node.children.slice(first?.type === 'file_descriptor' ? 2 : 1)
+      commands.add(`true ${absoluteOnly ? maskDynamicWords(node, operands) : node.text}`)
+    }
     // Shell file tests have path operands. String and arithmetic tests do not.
     if (node.type === 'unary_expression' && first?.type === 'test_operator' && second &&
-        /^-[abcdefghkLNOprSsuwxG]$/.test(first.text)) commands.add(`stat -- ${second.text}`)
+        /^-[abcdefghkLNOprSsuwxG]$/.test(first.text)) commands.add(`stat -- ${word(second)}`)
     if (node.type === 'binary_expression' && first && second?.type === 'test_operator' && third &&
-        ['-ef', '-nt', '-ot'].includes(second.text)) commands.add(`stat -- ${first.text} ${third.text}`)
+        ['-ef', '-nt', '-ot'].includes(second.text)) commands.add(`stat -- ${word(first)} ${word(third)}`)
     if (node.type === 'command_substitution' && first?.text === '`' && node.children.at(-1)?.text === '`') {
       // Old-style substitutions remove these escapes before parsing their
       // body, so escaped inner backticks are executable in that body.
@@ -108,7 +156,7 @@ function parsedShellPaths(root: TsNode) {
       const decoded = raw.replace(/\\([`$\\])/g, '$1')
       if (decoded !== raw) backtickBodies.add(decoded)
     }
-    if (node.type === 'redirected_statement' && node.children.some(child => child.type === 'heredoc_redirect')) {
+    if (!absoluteOnly && node.type === 'redirected_statement' && node.children.some(child => child.type === 'heredoc_redirect')) {
       const replacement = withoutLiteralStdin(node.text)
       if (replacement !== node.text) literalStdin.push({ node, replacement })
     }
@@ -119,20 +167,27 @@ function parsedShellPaths(root: TsNode) {
   return { commands, literalStdin, backtickBodies }
 }
 
-function replaceLiteralStdin(command: string, replacements: LiteralStdin[]): string {
+function replaceShellSpans(command: string, replacements: ShellReplacement[], start = 0): string {
+  if (!replacements.length) return command
   const input = Buffer.from(command)
   const parts: string[] = []
   let cursor = 0
   for (const { node, replacement } of replacements) {
-    if (node.startIndex < cursor || input.toString('utf8', node.startIndex, node.endIndex) !== node.text) continue
-    parts.push(input.toString('utf8', cursor, node.startIndex), replacement)
-    cursor = node.endIndex
+    const from = node.startIndex - start
+    const to = node.endIndex - start
+    if (from < cursor || input.toString('utf8', from, to) !== node.text) continue
+    parts.push(input.toString('utf8', cursor, from), replacement)
+    cursor = to
   }
   parts.push(input.toString('utf8', cursor))
   return parts.join('')
 }
 
-function scanLiteralShellPaths(command: string, base: string, paths: Set<string>, depth: number, checkDirectoryChanges: boolean): void {
+function addShellTarget(paths: Set<string>, base: string | undefined, path: string): void {
+  if (base !== undefined || isAbsolute(path)) addTarget(paths, resolve(base ?? '', path))
+}
+
+function scanLiteralShellPaths(command: string, base: string | undefined, paths: Set<string>, depth: number, checkDirectoryChanges: boolean): void {
   let executable = ''
   let argument = 0
   let redirected = false
@@ -146,19 +201,20 @@ function scanLiteralShellPaths(command: string, base: string, paths: Set<string>
     }
     if (!executable) {
       if (/^[A-Za-z_]\w*=/.test(token)) continue
-      if (token.includes('/') || token.startsWith('.')) addTarget(paths, resolve(base, token))
+      if (token.includes('/') || token.startsWith('.')) addShellTarget(paths, base, token)
       executable = basename(token)
       continue
     }
     if (shellSource) { literalShellPaths(token, base, paths, depth + 1, checkDirectoryChanges); shellSource = false; continue }
     if (['sh', 'bash', 'zsh'].includes(executable) && token === '-c') { shellSource = true; continue }
     if (!redirected && token === '--') { optionsEnded = true; continue }
-    if (!token || (!redirected && !optionsEnded && token.startsWith('-')) || /[\n$*?{}]/.test(token)) continue
+    if (!token || (!redirected && !optionsEnded && token.startsWith('-')) ||
+        (base !== undefined && /[\n$*?{}]/.test(token))) continue
     argument++
     const filesystemArgument = ['cd', 'cat', 'head', 'tail', 'ls', 'stat', 'find', 'touch', 'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'chmod', 'chown'].includes(executable)
     const patternArgument = ['grep', 'rg', 'sed', 'awk'].includes(executable) && argument === 1
     const pathArgument = !['printf', 'echo'].includes(executable) && !patternArgument && (token.includes('/') || token.startsWith('.'))
-    if (redirected || filesystemArgument || pathArgument) addTarget(paths, resolve(base, token))
+    if (redirected || filesystemArgument || pathArgument) addShellTarget(paths, base, token)
     redirected = false
   }
 }

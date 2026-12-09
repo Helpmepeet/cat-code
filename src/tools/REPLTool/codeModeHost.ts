@@ -149,7 +149,8 @@ export class CodeModeHost {
     return this.pendingMemoryMessages.get(attachment.path) ?? message
   }
 
-  commitModelContext(messages: readonly Message[]): void {
+  commitModelContext(messages: readonly Message[], modify?: (context: ToolUseContext) => ToolUseContext): void {
+    if (modify) this.pendingContextModifiers.push(modify)
     for (const message of messages) {
       const normalized = this.normalizeContextMessage(message)
       if (!normalized) continue
@@ -513,6 +514,7 @@ export class CodeModeHost {
     let auditBytes = 0
     const changedFiles = new Map<string, { path: string }>()
     const following: Message[] = []
+    const cellGeneration = this.generation
     if (this.notebookReads?.generation !== this.generation) {
       this.notebookReads = {
         generation: this.generation,
@@ -575,11 +577,11 @@ export class CodeModeHost {
           if (normalized) this.pendingModelMessages.set(normalized.uuid, normalized)
         }
         context.onCodeModeAudit?.(receipt)
-      }, async message => {
-        const normalized = this.normalizeContextMessage(message)
-        if (!normalized) return
-        this.commitModelContext([normalized])
-        following.push(normalized)
+      }, async (messages, modify) => {
+        if (modify && (this.disposed || controller.signal.aborted || cellGeneration !== this.generation)) return
+        const normalized = messages.flatMap(message => this.normalizeContextMessage(message) ?? [])
+        this.commitModelContext(normalized, modify)
+        following.push(...normalized)
       }, principals, this.notebookReads.cache)
     const stop = () => {
       dispatch.stop('Code Mode execution cancelled')
@@ -703,10 +705,6 @@ export class CodeModeHost {
       context.abortController.signal.removeEventListener('abort', stop)
       this.stopActive = undefined
       this.fenceActive = undefined
-    }
-    const modify = dispatch.contextModifier
-    if (modify && !this.disposed && !controller.signal.aborted && result.generation === this.generation) {
-      this.pendingContextModifiers.push(modify)
     }
     return {
       result,

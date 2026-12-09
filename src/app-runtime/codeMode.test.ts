@@ -504,6 +504,7 @@ test('Script Read sends a native PNG without exposing its bytes to Script', asyn
     expect(images.map(image => image.source)).toEqual([
       { type: 'base64', media_type: 'image/png', data: png },
     ])
+    expect(blocks.some(block => block.type === 'text' && block.text.includes('Media from Script child Read (tool output, not user input).'))).toBe(true)
     expect(JSON.stringify(request).split(png)).toHaveLength(2)
   })
 }, 35_000)
@@ -527,6 +528,7 @@ test('Script Read delivers the supplemental PDF once, outside its guest result',
     expect(blocks.filter(block => block.type === 'document').map(block => block.source)).toEqual([
       { type: 'base64', media_type: 'application/pdf', data: pdf },
     ])
+    expect(blocks.some(block => block.type === 'text' && block.text.includes('Media from Script child Read (tool output, not user input).'))).toBe(true)
     expect(JSON.stringify(request).split(pdf)).toHaveLength(2)
     const result = scriptResultInRequest(request, 'cell-0')
     expect(result).toContain('2 child calls completed; 0 failed')

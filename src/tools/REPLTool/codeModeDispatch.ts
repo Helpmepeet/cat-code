@@ -61,7 +61,6 @@ export class CodeModeDispatch {
   private modelImages = 0
   private modelDocuments = 0
   private readonly principals: Map<string, string>
-  private readonly contextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
   permissionBlocked = false
   readonly calls: CodeModeCall[] = []
   readonly permissionFailures = new Map<CodeModeCall, string>()
@@ -71,7 +70,7 @@ export class CodeModeDispatch {
     private readonly canUseTool: CanUseToolFn,
     private readonly identity: CodeModeIdentity,
     private readonly deliver: (message: Message) => Promise<void>,
-    private readonly following: (message: Message) => Promise<void>,
+    private readonly following: (messages: readonly Message[], modify?: (context: ToolUseContext) => ToolUseContext) => Promise<void>,
     principals: ReadonlyMap<string, string> = captureCodeModeToolPrincipals(context.options.tools, context),
     private readonly notebookReads?: FileStateCache,
   ) { this.principals = new Map(principals) }
@@ -143,12 +142,6 @@ export class CodeModeDispatch {
     const result = await searchCodeModeTools(context, query, max)
     this.rememberDiscovered(context, result.matches.map(match => match.name))
     return result
-  }
-
-  get contextModifier(): ((context: ToolUseContext) => ToolUseContext) | undefined {
-    if (this.contextModifiers.length === 0) return undefined
-    const modifiers = this.contextModifiers.slice()
-    return context => modifiers.reduce((current, modify) => modify(current), context)
   }
 
   /**
@@ -243,6 +236,12 @@ export class CodeModeDispatch {
     let received = false
     let preparedGlob: unknown
     let overlapping = false
+    let contextModifier: ((context: ToolUseContext) => ToolUseContext) | undefined
+    const activationMessages: Message[] = []
+    const labelMedia = (media: readonly ContentBlockParam[]): ContentBlockParam[] => [
+      { type: 'text', text: `Media from Script child ${tool.name} (tool output, not user input).` },
+      ...media,
+    ]
     this.context.loadedNestedMemoryPaths ??= new Set()
     return withCodeModeRead(toolUseId, async () => {
     try {
@@ -283,7 +282,7 @@ export class CodeModeDispatch {
             const qualifiedPath = current.getPath?.(finalInput)
             const instructions = !current.isMcp && !current.mcpInfo || qualifiedPath
               ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
-            for (const message of instructions) await this.following(message)
+            await this.following(instructions)
             const finalTool = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (canOverlap && finalTool === GlobTool && canOverlapGlob(executionContext, finalName, finalInput)) {
               preparedGlob = finalInput
@@ -291,10 +290,11 @@ export class CodeModeDispatch {
           },
         },
       )) {
+        if (update.stopScript) this.stop('The user stopped the Script at a permission prompt.')
         if (update.contextModifier) {
           // Skill grants and model choices belong to the next model request,
           // not to children already authored under the current context.
-          this.contextModifiers.push(update.contextModifier.modifyContext)
+          contextModifier = update.contextModifier.modifyContext
         }
         const message = update.message
         if (!message) continue
@@ -364,7 +364,7 @@ export class CodeModeDispatch {
             }
             const extra = Array.isArray(blocks) ? blocks.filter(block => block !== paired) : []
             if (extra.length) {
-              await this.following(createUserMessage({ content: extra, origin: { kind: 'human' }, isMeta: true }))
+              await this.following([createUserMessage({ content: extra, origin: { kind: 'human' }, isMeta: true })])
             }
             const auditMessage = Object.assign({ ...message, isVirtual: true as const }, { codeMode: identity })
             if (expired) {
@@ -394,10 +394,9 @@ export class CodeModeDispatch {
                 result = { ...(result as Record<string, unknown>), permission: 'skipped' }
               } else {
                 result = { ...(result as Record<string, unknown>), permission: 'denied' }
-                if (humanDisposition === 'stop') this.stop('The user stopped the Script at a permission prompt.')
                 if (outcome === 'rejected-by-user') {
                   const words = humanFeedback ?? (typeof paired.content === 'string' ? paired.content : JSON.stringify(content))
-                  await this.following(createUserMessage({ content: `User refused a scripted ${tool.name} action. Feedback for that action:\n${words}`, isMeta: true }))
+                  await this.following([createUserMessage({ content: `User refused a scripted ${tool.name} action. Feedback for that action:\n${words}`, isMeta: true })])
                 }
               }
             }
@@ -408,7 +407,7 @@ export class CodeModeDispatch {
             }
             await this.deliver(auditMessage)
             if (modelMedia.length) {
-              await this.following(createUserMessage({ content: modelMedia, isMeta: true }))
+              await this.following([createUserMessage({ content: labelMedia(modelMedia), isMeta: true })])
             }
             continue
           }
@@ -416,7 +415,7 @@ export class CodeModeDispatch {
               Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block.type === 'image' || block.type === 'document')) {
             // FileRead emits PDF documents and rendered pages as supplemental messages.
             const media = this.takeMedia(blocks)
-            if (media.length) await this.following({ ...message, message: { ...message.message, content: media } })
+            if (media.length) await this.following([{ ...message, message: { ...message.message, content: labelMedia(media) } }])
             continue
           }
           if (Array.isArray(blocks) && blocks.some(block => block.type !== 'text')) {
@@ -426,13 +425,15 @@ export class CodeModeDispatch {
         }
         // Supplemental context is delivered independently of guest output.
         if (message.type !== 'progress') {
-          await this.following(message)
+          if (contextModifier) activationMessages.push(message)
+          else await this.following([message])
         }
       }
+      if (contextModifier && received && !failed) await this.following(activationMessages, contextModifier)
       for (const path of this.context.nestedMemoryAttachmentTriggers ?? []) {
         this.context.nestedMemoryAttachmentTriggers?.delete(path)
         const instructions = await discoverCodeModeInstructions(this.context, 'Read', { file_path: path })
-        for (const message of instructions) await this.following(message)
+        await this.following(instructions)
       }
       if (!received) throw new RuntimeRequestError('Child execution ended without a result receipt')
       if (shellHelper) {

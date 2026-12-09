@@ -101,6 +101,7 @@ import {
 } from '../../utils/errors.js'
 import { getPreparedFileMutation } from '../../utils/fileAuthorization.js'
 import { executePermissionDeniedHooks } from '../../utils/hooks.js'
+import { deferSkillCommandHooks } from '../../utils/hooks/registerSkillHooks.js'
 import { logError } from '../../utils/log.js'
 import { checkRuleBasedPermissions, getEffectiveAutoMode, hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
 import {
@@ -436,10 +437,22 @@ function getNextImagePasteId(messages: Message[]): number {
 
 export type MessageUpdateLazy<M extends Message = Message> = {
   message: M
+  stopScript?: true
   contextModifier?: {
     toolUseID: string
     modifyContext: (context: ToolUseContext) => ToolUseContext
   }
+}
+
+export function isHookStopResult(message: Message): boolean {
+  return message.type === 'attachment' && message.attachment.type === 'hook_stopped_continuation'
+}
+
+export function createHookStoppedToolResult(toolUseId: string, assistant: AssistantMessage): UserMessage {
+  return createUserMessage({
+    content: [{ type: 'tool_result', tool_use_id: toolUseId, is_error: true, content: 'Not run: a tool hook stopped execution.' }],
+    sourceToolAssistantUUID: assistant.uuid,
+  })
 }
 
 export type McpServerType =
@@ -1506,7 +1519,7 @@ async function checkPermissionsAndCallTool(
       input: structuredClone(processedInput),
       outcome,
       ...(contextualAttempt?.mode === 'experimental' && { contextual: true as const }),
-      ...(human?.disposition && { humanDisposition: human.disposition }),
+      ...(human?.disposition && human.disposition !== 'stop' && { humanDisposition: human.disposition }),
       ...(human?.feedback && { humanFeedback: human.feedback }),
 
     }
@@ -1586,6 +1599,8 @@ async function checkPermissionsAndCallTool(
         permissionDecision: permissionDecisionContext,
         sourceToolAssistantUUID: assistantMessage.uuid,
       }),
+      // The stop controls the live dispatch, not the replayed refusal record.
+      ...(human?.disposition === 'stop' && { stopScript: true }),
     })
 
     // Run PermissionDenied hooks for auto mode classifier denials.
@@ -1856,6 +1871,8 @@ async function checkPermissionsAndCallTool(
       userModified: permissionDecision.userModified ?? false,
       finalInputApprovedByUser,
     }
+    const skillHost = !tool.isMcp && !tool.mcpInfo && tool.name === 'Skill' ? toolUseContext.codeModeHost : undefined
+    const skillHooks = skillHost ? deferSkillCommandHooks(executionContext) : undefined
     executionContextForCleanup = executionContext
     if (trustedSedEdit) {
       attachTrustedSedEditToExecution(
@@ -2155,7 +2172,11 @@ async function checkPermissionsAndCallTool(
     // Run PostToolUse hooks
     let toolOutput = result.data
     const hookResults = []
-    const toolContextModifier = result.contextModifier
+    const toolContextModifier = skillHooks?.length ? (context: ToolUseContext) => {
+      for (const register of skillHooks) register(context)
+      return result.contextModifier?.(context) ?? context
+    } : result.contextModifier
+    const deferNativeSkill = skillHost && !assistantMessage.codeMode
     let mcpMeta = result.mcpMeta
 
     async function addToolResult(
@@ -2190,7 +2211,7 @@ async function checkPermissionsAndCallTool(
       })
       resultingMessages.push({
         message: pairedMessage,
-        contextModifier: toolContextModifier
+        contextModifier: toolContextModifier && !deferNativeSkill
           ? {
               toolUseID: toolUseID,
               modifyContext: toolContextModifier,
@@ -2317,7 +2338,7 @@ async function checkPermissionsAndCallTool(
         const attachment = message.attachment as Attachment
         return ['hook_stopped_continuation', 'hook_additional_context', 'nested_memory'].includes(attachment.type) ? [message] : []
       })
-      toolUseContext.codeModeHost.commitModelContext(contextMessages)
+      toolUseContext.codeModeHost.commitModelContext(contextMessages, deferNativeSkill ? toolContextModifier : undefined)
     }
     return resultingMessages
   } catch (error) {

@@ -321,13 +321,6 @@ function getEligibleCodexPartialStreamFailure(
     : null
 }
 
-// Retained history owns raw identity. Provider projection can omit attachments or
-// mint user rows, so it must only run when preparing a provider request.
-function retainToolOutput(rows: Message[], message: Message): void {
-  if (message.type === 'attachment' || isSystemLocalCommandMessage(message) ||
-      message.type === 'user' && !message.isVirtual && !message.codeMode) rows.push(message)
-}
-
 export type QueryParams = {
   messages: Message[]
   systemPrompt: SystemPrompt
@@ -554,12 +547,12 @@ async function* queryLoop(
       const pendingCodeModeMessages = codeModeHost?.takePendingModelMessages(state.messages) ?? []
       if (pendingCodeModeMessages.length) {
         state = { ...state, messages: [...state.messages, ...pendingCodeModeMessages] }
-        for (const message of pendingCodeModeMessages) yield message
       }
       if (codeModeHost) {
         const context = codeModeHost.consumeContextModifiers(state.toolUseContext)
         if (context !== state.toolUseContext) state = { ...state, toolUseContext: context }
       }
+      for (const message of pendingCodeModeMessages) yield message
       const temporaryWorkContext = lidWorkContext()
       const systemPrompt = temporaryWorkContext
         ? asSystemPrompt([...baseSystemPrompt, temporaryWorkContext]) : baseSystemPrompt
@@ -882,7 +875,31 @@ async function* queryLoop(
         appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled,
     )
     let attemptOutputEscaped = false
-    const toolResults: (UserMessage | AttachmentMessage | import('./types/message.js').SystemLocalCommandMessage)[] = []
+    const toolResults: Message[] = []
+    const virtualCalls = new Map<string, AssistantMessage>()
+    let shouldPreventContinuation = false
+    // Keep authenticated permission evidence for the next review without
+    // putting the rest of the Script audit in the working conversation.
+    function retainToolOutput(message: Message): void {
+      if (message.type === 'attachment') {
+        shouldPreventContinuation ||= message.attachment.type === 'hook_stopped_continuation'
+        toolResults.push(message)
+      } else if (isSystemLocalCommandMessage(message)) {
+        toolResults.push(message)
+      } else if (message.type === 'assistant' && message.isVirtual && message.codeMode) {
+        virtualCalls.set(message.uuid, message)
+      } else if (message.type === 'user') {
+        if (!message.isVirtual && !message.codeMode) {
+          toolResults.push(message)
+        } else if (message.sourceToolAssistantUUID) {
+          const call = virtualCalls.get(message.sourceToolAssistantUUID)
+          if (call) {
+            virtualCalls.delete(call.uuid)
+            if (message.permissionDecision) toolResults.push(call, message)
+          }
+        }
+      }
+    }
     // @see https://docs.claude.com/en/docs/build-with-claude/tool-use
     // Note: stop_reason === 'tool_use' is unreliable -- it's not always set correctly.
     // Set during streaming whenever a tool_use block arrives — the sole
@@ -1166,6 +1183,8 @@ async function* queryLoop(
 
               assistantMessages.length = 0
               toolResults.length = 0
+              virtualCalls.clear()
+              shouldPreventContinuation = false
               toolUseBlocks.length = 0
               needsFollowUp = false
 
@@ -1310,8 +1329,8 @@ async function* queryLoop(
             ) {
               for (const result of streamingToolExecutor.getCompletedResults()) {
                 if (result.message) {
+                  retainToolOutput(result.message)
                   yield result.message
-                  retainToolOutput(toolResults, result.message)
                 }
               }
             }
@@ -1393,6 +1412,8 @@ async function* queryLoop(
             )
             assistantMessages.length = 0
             toolResults.length = 0
+            virtualCalls.clear()
+            shouldPreventContinuation = false
             toolUseBlocks.length = 0
             needsFollowUp = false
 
@@ -1525,8 +1546,8 @@ async function* queryLoop(
         streamingToolExecutor.stopUnstartedTools()
         for await (const update of streamingToolExecutor.getRemainingResults()) {
           if (update.message) {
+            retainToolOutput(update.message)
             yield update.message
-            retainToolOutput(toolResults, update.message)
           }
           if (update.newContext) continuedContext = update.newContext
         }
@@ -1570,8 +1591,8 @@ async function* queryLoop(
       if (streamingToolExecutor) {
         for await (const update of streamingToolExecutor.getRemainingResults()) {
           if (update.message) {
+            retainToolOutput(update.message)
             yield update.message
-            retainToolOutput(toolResults, update.message)
           }
         }
       }
@@ -2294,7 +2315,6 @@ async function* queryLoop(
       return { reason: 'completed' }
     }
 
-    let shouldPreventContinuation = false
     let updatedToolUseContext = toolUseContext
 
     queryCheckpoint('query_tool_execution_start')
@@ -2338,16 +2358,8 @@ async function* queryLoop(
 
     for await (const update of toolUpdates) {
       if (update.message) {
+        retainToolOutput(update.message)
         yield update.message
-
-        if (
-          update.message.type === 'attachment' &&
-          update.message.attachment.type === 'hook_stopped_continuation'
-        ) {
-          shouldPreventContinuation = true
-        }
-
-        retainToolOutput(toolResults, update.message)
       }
       if (update.newContext) {
         updatedToolUseContext = {

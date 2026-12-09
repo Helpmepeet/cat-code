@@ -2134,12 +2134,10 @@ export function normalizeMessagesForAPI(
   // Build set of available tool names for filtering unavailable tool references
   const availableToolNames = new Set(tools.map(t => t.name))
 
-  // First, reorder attachments to bubble up until they hit a tool result or assistant message
-  // Then strip virtual messages — they're display-only (e.g. REPL inner tool
-  // calls) and must never reach the API.
-  const reorderedMessages = reorderAttachmentsForAPI(messages).filter(
+  // Virtual audit must not reach the API or anchor the placement of context.
+  const reorderedMessages = reorderAttachmentsForAPI(messages.filter(
     m => !((m.type === 'user' || m.type === 'assistant') && (m.isVirtual || m.codeMode)),
-  )
+  ))
 
   // Build a map from error text → which block types to strip from the preceding user message.
   const errorToBlockTypes: Record<string, Set<string>> = {

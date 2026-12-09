@@ -267,6 +267,17 @@ export async function* runPostToolUseFailureHooks<Input extends AnyObject>(
           }
         }
 
+        if (result.preventContinuation) {
+          yield { message: createAttachmentMessage({
+            type: 'hook_stopped_continuation',
+            message: result.stopReason || 'Execution stopped by PostToolUseFailure hook',
+            hookName: `PostToolUseFailure:${tool.name}`,
+            toolUseID,
+            hookEvent: 'PostToolUseFailure',
+          }) }
+          return
+        }
+
         // If hooks provided additional context, add it as a message
         if (result.additionalContexts && result.additionalContexts.length > 0) {
           yield {

@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
+import { feature } from 'bun:bundle'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import z from 'zod/v4'
 import { buildTool, type ToolUseContext } from '../../Tool.js'
+import { getAllowedChannels, setAllowedChannels } from '../../bootstrap/state.js'
+import type { BridgePermissionResponse } from '../../bridge/bridgePermissionCallbacks.js'
+import { createChannelPermissionCallbacks } from '../../services/mcp/channelPermissions.js'
 import type { AssistantMessage, Message, UserMessage } from '../../types/message.js'
 import { runToolUse } from '../../services/tools/toolExecution.js'
 import { createPermissionContext } from '../../hooks/toolPermission/PermissionContext.js'
@@ -138,10 +142,64 @@ test.each([
   expect(abortController.signal.aborted).toBe(Boolean(explicitAbort || ordinary))
 })
 
-test.each(['skip', 'stop'])('persisted permission history reads disposition %s', humanDisposition => {
+function testRelayedRefusal(route: 'bridge' | 'channel', feedback?: string) {
+  test(`${route} refusal only stops a Script when it is a plain No`, async () => {
+    const server = 'isolated-permission-relay'
+    const channels = getAllowedChannels()
+    const channelCallbacks = createChannelPermissionCallbacks()
+    let channelRequest: string | undefined
+    let bridgeReply: ((response: BridgePermissionResponse) => void) | undefined
+    const abortController = new AbortController()
+    const context = {
+      abortController,
+      getAppState: () => ({ toolPermissionContext: { mode: 'default' }, mcp: { clients: [{
+        type: 'connected', name: server, capabilities: { experimental: { 'claude/channel': {}, 'claude/channel/permission': {} } },
+        client: { async notification({ params }: { params: { request_id: string } }) { channelRequest = params.request_id } },
+      }] } }),
+    } as unknown as ToolUseContext
+    const assistant: AssistantMessage = {
+      type: 'assistant', uuid: randomUUID(), message: { model: 'fixture', content: [] },
+      codeMode: { cellId: 'cell-1', generation: 'generation-1' }, isVirtual: true,
+    }
+    const ctx = {
+      ...createPermissionContext({ name: 'Read' } as never, {}, context, assistant, 'script-child', () => {}, { push() {}, remove() {}, update() {} }),
+      async runHooks() { return null }, logDecision() {}, logCancelled() {},
+    }
+    setAllowedChannels([{ kind: 'server', name: server }])
+    try {
+      const decision = await new Promise<PermissionDecision>(resolve => {
+        handleInteractivePermission({
+          ctx, description: 'Read a file', result: { behavior: 'ask', message: 'Need approval' },
+          awaitAutomatedChecksBeforeDialog: true,
+          ...(route === 'channel' ? { channelCallbacks } : { bridgeCallbacks: {
+            sendRequest() {}, sendResponse() {}, cancelRequest() {},
+            onResponse(_id, cb) { bridgeReply = cb; return () => {} },
+          } }),
+        }, resolve)
+        if (route === 'channel') {
+          expect(channelRequest).toBeDefined()
+          expect(channelCallbacks.resolve(channelRequest!, 'deny', server)).toBe(true)
+        } else {
+          expect(bridgeReply).toBeDefined()
+          bridgeReply!({ behavior: 'deny', message: feedback ?? 'User denied permission' })
+        }
+      })
+      expect(getHumanPermissionRefusal(decision)).toEqual({ disposition: feedback ? 'correction' : 'stop', feedback })
+      expect(abortController.signal.aborted).toBe(false)
+    } finally {
+      setAllowedChannels(channels)
+    }
+  })
+}
+
+testRelayedRefusal('bridge')
+testRelayedRefusal('bridge', 'Use a different file')
+if (feature('KAIROS_CHANNELS') || feature('KAIROS')) testRelayedRefusal('channel')
+
+test.each([undefined, 'skip', 'correction'])('persisted v1 permission history reads disposition %s', humanDisposition => {
   const record = {
     version: 1, toolUseId: 'tool-use', assistantUuid: 'assistant-uuid', toolName: 'Read',
-    input: {}, outcome: 'rejected-by-user', humanDisposition,
+    input: {}, outcome: 'rejected-by-user', ...(humanDisposition && { humanDisposition }),
   }
   expect(readPermissionDecisionContext(record)).toEqual(record)
 })

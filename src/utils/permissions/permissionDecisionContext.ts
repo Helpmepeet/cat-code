@@ -67,7 +67,7 @@ const permissionDecisionContextSchema = z.strictObject({
   assistantUuid: z.string().min(1),
   toolName: z.string().min(1),
   input: z.record(z.string(), z.unknown()),
-  humanDisposition: z.enum(['skip', 'correction', 'stop']).optional(),
+  humanDisposition: z.enum(['skip', 'correction']).optional(),
   humanFeedback: z.string().max(16_384).optional(),
   contextual: z.literal(true).optional(),
   outcome: z.enum(['rejected-by-user', 'unanswered', 'blocked-by-permissions', 'automode-blocked', 'automode-unavailable', 'automode-parsing-error', 'automode-expired', 'interrupted']),

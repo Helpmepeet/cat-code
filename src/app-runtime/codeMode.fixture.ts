@@ -164,9 +164,17 @@ if (scenario === 'notebook' || scriptNotebook) {
   await writeFile(notebookPath, notebook)
   await writeFile(unreadNotebookPath, notebook)
 }
-const nativeSkillCase = scenario === 'native-skill-queued'
-const isSkillCase = nativeSkillCase || ['skill', 'skill-same-turn', 'skill-queued', 'background-skill'].includes(scenario)
+const nativeSkillCase = scenario.startsWith('native-skill-')
+const nativeSkillGrant = scenario.startsWith('native-skill-grant')
+const backgroundSkillMidflight = scenario === 'background-skill-midflight'
+const skillHooksCase = scenario === 'skill-hooks'
+const testSkillPermission = scenario === 'skill-same-turn' || nativeSkillGrant || skillHooksCase
+const isSkillCase = nativeSkillCase || skillHooksCase || ['skill', 'skill-same-turn', 'skill-queued', 'background-skill', 'background-skill-midflight'].includes(scenario)
 const skillGrantProbe = "bash -c 'printf skill-grant-probe'"
+const streamedHookStop = scenario === 'hook-stop-streamed'
+const queuedHookStop = scenario === 'hook-stop-queued' || streamedHookStop
+const failedHookStop = scenario === 'hook-failure-stop'
+const holdSkill = 'printf waiting > skill-waiting.txt; for ((wait=0;wait<500;wait++)); do [ -e release-skill.txt ] && break; /bin/sleep 0.02; done'
 if (isInstructions) {
   await mkdir(join(root, 'workspace', 'nested'))
   await writeFile(join(root, 'workspace', 'nested', 'CLAUDE.md'), 'NESTED-READ-RULE: Keep work inside the fixture workspace.')
@@ -184,14 +192,14 @@ if (scenario === 'instructions-shell') {
     matcher: 'Bash', hooks: [{ type: 'command', command: `case "$(cat)" in *rewrite-fixture-command*) printf '%s' '${hookOutput}' ;; esac` }],
   }] } }))
 }
-const isHookContinuationCase = ['hook-stdout', 'hook-context', 'hook-stop'].includes(scenario)
+const isHookContinuationCase = queuedHookStop || failedHookStop || ['hook-stdout', 'hook-context', 'hook-stop'].includes(scenario)
 if (isHookContinuationCase) {
-  const output = scenario === 'hook-stop'
+  const output = scenario === 'hook-stop' || queuedHookStop || failedHookStop
     ? JSON.stringify({ continue: false, stopReason: 'FIXTURE-HOOK-STOP' })
     : scenario === 'hook-context'
       ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'FIXTURE-HOOK-CONTEXT' } })
       : 'FIXTURE-HOOK-STDOUT'
-  await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PostToolUse: [{
+  await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { [failedHookStop ? 'PostToolUseFailure' : 'PostToolUse']: [{
     matcher: 'Bash', hooks: [{ type: 'command', command: `printf '%s\\n' '${output}'` }],
   }] } }))
 }
@@ -209,7 +217,9 @@ if (isSkillCase) {
   await mkdir(join(root, 'config', 'skills', 'fixture-skill'), { recursive: true })
   await writeFile(join(root, 'config', 'skills', 'fixture-skill', 'SKILL.md'),
     '---\nname: fixture-skill\ndescription: Isolated lifecycle skill\n' +
-    (nativeSkillCase ? '' : 'model: claude-haiku-4-5\neffort: low\nallowed-tools: Bash(bash:*)\n') +
+    (nativeSkillCase && !nativeSkillGrant ? '' : 'model: claude-haiku-4-5\neffort: low\n') +
+    (skillHooksCase ? 'hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: >-\n            printf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}\'\n'
+      : !nativeSkillCase || nativeSkillGrant ? 'allowed-tools: Bash(bash:*)\n' : '') +
     '---\nSKILL-LIFECYCLE-INSTRUCTION: Use only local fixture files.')
 }
 const isBackground = scenario.startsWith('background')
@@ -237,7 +247,8 @@ const scripts = scenario === 'auto-limit' ? [
   `${scenario === 'background-skill' ? bashCall('for ((wait=0;wait<250;wait++)); do [ -e release-skill.txt ] && break; /bin/sleep 0.02; done') + ';' : ''}
    var retainedSkill = "sticky-skill-state";
    await tools.call({name:"Skill",input:{skill:"fixture-skill"}});
-   ${scenario === 'skill-same-turn' ? `try { ${bashCall(skillGrantProbe)}; } catch { output("Skill grant not yet active"); }` : ''}
+   ${testSkillPermission ? `try { ${bashCall(skillGrantProbe)}; } catch { output("Skill grant not yet active"); }` : ''}
+   ${backgroundSkillMidflight ? bashCall(holdSkill) + ';' : ''}
    ${writeCall('allowed.txt', 'allowed')};`,
   `const probe = ${bashCall(skillGrantProbe)}; output({retained:retainedSkill, stdout:probe.data.stdout});`,
 ] : scenario === 'shell-helper-refusal' ? [
@@ -297,7 +308,7 @@ printf %s \${file}\`
    ${writeCall('continued.txt', 'continued')};`,
   `output("permission context received");`,
 ] : isHookContinuationCase ? [
-  `${bashCall('printf hook-triggered > requested.txt')};
+  `try { ${bashCall(failedHookStop ? 'printf hook-triggered > requested.txt; exit 4' : 'printf hook-triggered > requested.txt')}; } catch {}
    ${writeCall('continued.txt', 'continued')};`,
 ] : scenario === 'background-approval' ? [
   `var retainedBG = "approval-state"; await tools.call({name:"Bash",input:{command:${JSON.stringify("bash -c 'for ((wait=0;wait<250;wait++)); do [ -e release-approval.txt ] && break; /bin/sleep 0.02; done'")},work_lifetime:"finite",run_in_background:false}}); await tools.call({name:"Bash",input:{command:"printf approved > approval-effect.txt",work_lifetime:"finite",run_in_background:false}}); output("background approved");`,
@@ -386,6 +397,9 @@ printf %s \${file}\`
 ]
 let requests = 0
 const modelBodies: any[] = []
+const requestRefusals: unknown[] = []
+let earlyHookStop = false
+let liveSkillRequest: number | undefined
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
@@ -403,7 +417,8 @@ mock.module('../services/api/client.js', () => ({
       ? body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description?.match(/Example:\n(const defs = [\s\S]*?)\nWrite patches/)?.[1] ?? (() => { throw new Error('Missing rendered REPL example') })()
       : undefined : isCodeFirstReopen ? undefined : scenario === 'code-first'
       ? index === 0 ? scripts[0] : undefined
-      : scriptNotebook || ['skill-same-turn', 'skill-queued'].includes(scenario)
+      : backgroundSkillMidflight ? index === 0 ? scripts[0] : undefined
+      : scriptNotebook || skillHooksCase || ['skill-same-turn', 'skill-queued'].includes(scenario)
       ? index < 2 ? scripts[index] : undefined
       : index % 2 === 0 && !((isBackgroundCompaction || ['background-cancel', 'background-direct'].includes(scenario)) && index === 2) ? scripts[index / 2] : undefined
     const notebookInvocation = index === 0 ? { name: 'Read', input: { file_path: notebookPath } }
@@ -422,7 +437,8 @@ mock.module('../services/api/client.js', () => ({
       midTurnTasks = JSON.parse(JSON.stringify(scriptTasks))
       workspaceAdmission = (engine as any).codeModeHost.prepareWorkspaceChange()
     }
-    const invocation = nativeSkillCase ? index === 0 ? { name: 'Skill', input: { skill: 'fixture-skill' } } : undefined
+    const invocation = nativeSkillCase ? index === 0 ? { name: 'Skill', input: { skill: 'fixture-skill' } }
+      : nativeSkillGrant && index === 1 ? { name: 'REPL', input: { code: `output((${bashCall(skillGrantProbe)}).data.stdout);`, description: 'Use grant in the next request' } } : undefined
       : isRunningQuota ? index === 9 ? undefined : { name: 'REPL', input: {
       code: 'await tools.call({name:"Bash",input:{command:"/bin/sleep 30",work_lifetime:"finite",run_in_background:false}})',
       description: 'Keep a Script slot occupied', run_in_background: true,
@@ -440,13 +456,20 @@ mock.module('../services/api/client.js', () => ({
       yield { type: 'content_block_start', index: 0, content_block: invocation ? { type: 'tool_use', id: `cell-${index}`, name: invocation.name, input: {} } : { type: 'text', text: '' } }
       yield { type: 'content_block_delta', index: 0, delta: invocation ? { type: 'input_json_delta', partial_json: JSON.stringify(invocation.input) } : { type: 'text_delta', text: compactScopedRules && index === 2 ? '<summary>Read a synthetic fixture.</summary>' : 'Finished.' } }
       yield { type: 'content_block_stop', index: 0 }
-      if ((scenario === 'skill-queued' || nativeSkillCase) && index === 0) {
+      if ((scenario === 'skill-queued' || nativeSkillCase || queuedHookStop) && index === 0) {
         yield { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'queued-script', name: 'REPL', input: {} } }
         yield { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({
-          code: `${writeCall('continued.txt', 'continued')};`,
+          code: `${nativeSkillGrant ? `try { ${bashCall(skillGrantProbe)}; } catch { output("Skill grant not yet active"); }` : ""} ${writeCall(queuedHookStop ? 'forbidden.txt' : 'continued.txt', 'continued')};`,
           description: 'Run another script in the same response',
         }) } }
         yield { type: 'content_block_stop', index: 1 }
+      }
+      if (streamedHookStop && index === 0) {
+        for (let i = 0; i < 350 && !earlyHookStop; i++) {
+          await Bun.sleep(10)
+          yield { type: 'ping' }
+        }
+        if (!earlyHookStop) throw new Error('Hook stop did not drain during streaming')
       }
       yield { type: 'message_delta', delta: { stop_reason: invocation ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 12 } }
       yield { type: 'message_stop' }
@@ -503,6 +526,29 @@ const discoveryTools = scenario === 'search-exact' ? [
 const { SkillTool } = await import('../tools/SkillTool/SkillTool.js')
 const { TaskStopTool } = await import('../tools/TaskStopTool/TaskStopTool.js')
 const { default: TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
+if (streamedHookStop || scenario === 'native-skill-grant-streamed') {
+  const growthbook = await import('../services/analytics/growthbook.js')
+  spyOn(growthbook, 'checkStatsigFeatureGate_CACHED_MAY_BE_STALE').mockImplementation(name => name === 'tengu_streaming_tool_execution2')
+}
+if (streamedHookStop) {
+  const { StreamingToolExecutor } = await import('../services/tools/StreamingToolExecutor.js')
+  const getCompleted = StreamingToolExecutor.prototype.getCompletedResults
+  spyOn(StreamingToolExecutor.prototype, 'getCompletedResults').mockImplementation(function* (this: InstanceType<typeof StreamingToolExecutor>) {
+    for (const update of getCompleted.call(this)) {
+      if (update.message?.type === 'attachment' && update.message.attachment.type === 'hook_stopped_continuation') earlyHookStop = true
+      yield update
+    }
+  })
+}
+if (scenario === 'refusal') {
+  const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
+  const { collectPermissionDecisionContexts } = await import('../utils/permissions/permissionDecisionContext.js')
+  const select = CodeModeHost.prototype.missingRequiredModelMessages
+  spyOn(CodeModeHost.prototype, 'missingRequiredModelMessages').mockImplementation(function (this: InstanceType<typeof CodeModeHost>, messages) {
+    requestRefusals.push(collectPermissionDecisionContexts(messages))
+    return select.call(this, messages)
+  })
+}
 if (isBackgroundCompaction) {
   if (scenario.endsWith('-ephemeral')) {
     const { setSessionPersistenceDisabled } = await import('../bootstrap/state.js')
@@ -621,7 +667,7 @@ if (isPermission) state = { ...state, toolPermissionContext: {
   alwaysAllowRules: { session: isPermissionContinuationCase ? ['REPL', 'Write'] : ['REPL'] },
   alwaysAskRules: { session: ['Bash'] },
 } }
-if (scenario === 'skill-same-turn') state = { ...state, toolPermissionContext: {
+if (testSkillPermission) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext, mode: 'default',
   alwaysAllowRules: { session: ['REPL', 'Skill', 'Write'] },
 } }
@@ -695,7 +741,7 @@ controller.subscribe(event => {
   }
   const message = scenario === 'refusal' ? 'REFUSAL-COMMENT: Use the other local file.'
     : scenario === 'refusal-stop' ? 'Denied by user'
-    : scenario === 'skill-same-turn' ? 'Wait for the next model request before using the Skill grant.'
+    : testSkillPermission ? 'Wait for the next model request before using the Skill grant.'
     : 'User refused this action.'
   controller.respondToPermissionRequest(event.request.requestId, { behavior: 'deny', message, decisionClassification: 'user_reject' })
 })
@@ -724,6 +770,7 @@ catch (error) {
   if (scenario !== 'background-delivery-failure' || !(error instanceof Error) || !error.message.includes('Isolated receipt storage failure')) throw error
   storageTurnFailure = error.message
 }
+const firstTurnRequests = requests
 const firstTurnFenced = session.hasUnresolvedToolEffects()
 if (compactScopedRules) {
   await controller.submit('/compact Force a model-generated summary.')
@@ -747,6 +794,16 @@ if (scenario === 'background-approval') {
 }
 if (scenario === 'background-skill') {
   await writeFile(join(process.cwd(), 'release-skill.txt'), 'release')
+  await backgroundSettlement
+}
+if (backgroundSkillMidflight) {
+  while (!await Bun.file('skill-waiting.txt').exists()) await Bun.sleep(15)
+  liveSkillRequest = requests
+  await controller.submit('Inspect the Skill while the Script is still running.')
+  if (!Object.values(state.tasks).some(task => task.type === 'code_mode' && task.status === 'running')) {
+    throw new Error('The Script settled before the second provider request')
+  }
+  await writeFile('release-skill.txt', 'release')
   await backgroundSettlement
 }
 if (['background-cancel', 'background-direct'].includes(scenario)) {
@@ -824,7 +881,7 @@ if (scenario === 'rewind') {
   await (engine as any).codeModeHost.whenBackgroundDelivered()
 } else if (isBackgroundQuota) {
   if (Object.keys(state.tasks).length > 32) await backgroundDelivery
-} else if (!isCodeFirstReopen && !nativeSkillCase && !['auto-limit', 'code-first', 'skill-same-turn', 'skill-queued'].includes(scenario) && !storageTurnFailure) {
+} else if (!isCodeFirstReopen && !nativeSkillCase && !backgroundSkillMidflight && !skillHooksCase && !queuedHookStop && !failedHookStop && !['auto-limit', 'code-first', 'skill-same-turn', 'skill-queued'].includes(scenario) && !storageTurnFailure) {
   try { await controller.submit('Inspect retained variables.') }
   catch (error) {
     if (scenario !== 'background-delivery-failure' || !(error instanceof Error) || !error.message.includes('Isolated receipt storage failure')) throw error
@@ -858,7 +915,7 @@ if (isMidTurnQuota || scenario === 'background-cancel') {
     row.type === 'user' && row.origin?.kind === 'task-notification' && row.origin.taskType === 'code_mode' ? [row.uuid] : [])
 }
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
-  globTrace, peakGlob,
+  globTrace, peakGlob, earlyHookStop, firstTurnRequests, requestRefusals, liveSkillRequest,
   selectedBackground, normalized, classifierHistory: buildTranscriptForClassifier(history, [REPLTool, BashTool]),
   compactedLauncher, postCompactionTurnFailure,
   backgroundRewindRefusal, backgroundClearRefusal,

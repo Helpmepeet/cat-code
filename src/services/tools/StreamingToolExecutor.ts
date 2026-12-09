@@ -16,7 +16,7 @@ import {
   createPtcloveToolStatusTracker,
   type PtcloveToolStatusTracker,
 } from './ptcloveToolStatus.js'
-import { runToolUse } from './toolExecution.js'
+import { createHookStoppedToolResult, isHookStopResult, runToolUse } from './toolExecution.js'
 import { CompletedToolContext } from './completedToolContext.js'
 
 type MessageUpdate = {
@@ -25,6 +25,7 @@ type MessageUpdate = {
 }
 
 type ToolStatus = 'queued' | 'executing' | 'completed' | 'yielded'
+type QueueStopReason = 'urgent_message' | 'stream_interrupted' | 'hook_stopped'
 
 type TrackedTool = {
   id: string
@@ -58,7 +59,7 @@ export class StreamingToolExecutor {
   // Aborting this does NOT abort the parent — query.ts won't end the turn.
   private siblingAbortController: AbortController
   private discarded = false
-  private stoppedForUrgentMessage = false
+  private queueStopReason?: QueueStopReason
   private terminalHandoffSettled = false
   private terminalHandoffSettlement?: Promise<void>
   // Signal to wake up getRemainingResults when progress is available
@@ -94,14 +95,16 @@ export class StreamingToolExecutor {
     this.ptcloveToolStatus.clear()
   }
 
-  stopUnstartedTools(reason: 'urgent_message' | 'stream_interrupted' = 'urgent_message'): void {
-    this.stoppedForUrgentMessage = true
+  stopUnstartedTools(reason: QueueStopReason = 'urgent_message'): void {
+    const queuedReason = this.queueStopReason ??= reason
     for (const tool of this.tools) {
       if (reason === 'stream_interrupted' && tool.status === 'executing' && !tool.effectStarted) {
         tool.abortController?.abort('stream_interrupted')
       }
       if (tool.status !== 'queued') continue
-      tool.results = [this.createSyntheticErrorMessage(tool.id, reason, tool.assistantMessage)]
+      tool.results = [queuedReason === 'hook_stopped'
+        ? createHookStoppedToolResult(tool.id, tool.assistantMessage)
+        : this.createSyntheticErrorMessage(tool.id, queuedReason, tool.assistantMessage)]
       tool.status = 'completed'
     }
   }
@@ -174,8 +177,8 @@ export class StreamingToolExecutor {
    * Process the queue, starting tools when concurrency conditions allow
    */
   private async processQueue(): Promise<void> {
-    if (this.stoppedForUrgentMessage) {
-      this.stopUnstartedTools()
+    if (this.queueStopReason) {
+      this.stopUnstartedTools(this.queueStopReason)
       return
     }
     for (const tool of this.tools) {
@@ -430,6 +433,7 @@ export class StreamingToolExecutor {
           }
 
           if (update.message) {
+            if (isHookStopResult(update.message)) this.stopUnstartedTools('hook_stopped')
             // Progress messages go to pendingProgress for immediate yielding
             if (update.message.type === 'progress') {
               tool.pendingProgress.push(update.message)

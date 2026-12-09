@@ -315,7 +315,15 @@ function handleInteractivePermission(
             },
             { permissionPromptStartTimeMs },
           )
-          resolveOnce(markHumanPermissionRefusal(ctx.cancelAndAbort(response.message)))
+          if (mainScriptChild) {
+            const comment = typeof response.message === 'string' && response.message.trim() && response.message !== 'User denied permission'
+              ? response.message : undefined
+            resolveOnce(comment
+              ? markHumanPermissionRefusal(ctx.cancelAndAbort(comment), 'correction', comment)
+              : markHumanPermissionRefusal({ behavior: 'ask', message: REJECT_MESSAGE }, 'stop'))
+          } else {
+            resolveOnce(markHumanPermissionRefusal(ctx.cancelAndAbort(response.message)))
+          }
         }
       },
     )
@@ -417,7 +425,9 @@ function handleInteractivePermission(
               { permissionPromptStartTimeMs },
             )
             resolveOnce(
-              markHumanPermissionRefusal(ctx.cancelAndAbort(`Denied via channel ${response.fromServer}`)),
+              mainScriptChild
+                ? markHumanPermissionRefusal({ behavior: 'ask', message: `Denied via channel ${response.fromServer}` }, 'stop')
+                : markHumanPermissionRefusal(ctx.cancelAndAbort(`Denied via channel ${response.fromServer}`)),
             )
           }
         },

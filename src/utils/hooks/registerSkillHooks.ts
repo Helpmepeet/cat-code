@@ -11,6 +11,14 @@ import {
 import type { HooksSettings } from '../settings/types.js'
 import { addSessionHook, removeSessionHook } from './sessionHooks.js'
 
+const deferredSkillHooks = new WeakMap<ToolUseContext, ((context: ToolUseContext) => void)[]>()
+
+export function deferSkillCommandHooks(context: ToolUseContext): readonly ((context: ToolUseContext) => void)[] {
+  const registrations: ((context: ToolUseContext) => void)[] = []
+  deferredSkillHooks.set(context, registrations)
+  return registrations
+}
+
 /** Use the invoking worker's identity while retaining the root hook store. */
 export function registerSkillCommandHooks(
   command: PromptCommand & { name: string },
@@ -20,6 +28,11 @@ export function registerSkillCommandHooks(
     !command.hooks ||
     (isRestrictedToPluginOnly('hooks') && !isSourceAdminTrusted(command.source))
   ) {
+    return
+  }
+  const deferred = deferredSkillHooks.get(context)
+  if (deferred) {
+    deferred.push(next => registerSkillCommandHooks(command, next))
     return
   }
   registerSkillHooks(

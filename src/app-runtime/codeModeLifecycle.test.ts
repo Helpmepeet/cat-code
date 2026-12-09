@@ -66,7 +66,7 @@ test('instruction discovery does not reject a hook-rewritten compound cd and sti
     status: 'completed', output: expect.stringContaining('nested-file-content'),
     calls: [{ name: 'Bash', status: 'completed' }],
   })
-  expectSingleModelContext(evidence, 3, 'SHELL-FOLDER-RULE')
+  expectSingleModelContext(evidence, 1, 'SHELL-FOLDER-RULE')
 }, 30_000)
 
 test('direct Agent has ordinary Auto review and model-visible worker Read delivery', async () => {
@@ -157,6 +157,29 @@ test('an advisory Skill and its Script sibling can run in the same response', as
     status: 'completed', calls: [{ name: 'Write', status: 'completed' }],
   })
   expectSingleModelContext(evidence, 1, 'SKILL-LIFECYCLE-INSTRUCTION')
+}, 30_000)
+
+for (const scenarioName of ['native-skill-grant', 'native-skill-grant-streamed', 'skill-hooks']) {
+  test(`${scenarioName} authorizes the probe only after the next request`, async () => {
+    const evidence = await scenario(scenarioName)
+    const [sameResponse, afterSkill] = scriptResults(evidence)
+    expect(evidence.permissionRequests.map((request: any) => request.request.tool_name)).toEqual(['Bash'])
+    expect(sameResponse.output).toContain('Skill grant not yet active')
+    expect(sameResponse.calls.some((call: any) => call.name === 'Write' && call.status === 'completed')).toBe(true)
+    expect(afterSkill.calls).toMatchObject([{ name: 'Bash', status: 'completed' }])
+    expect(afterSkill.output).toContain('skill-grant-probe')
+    expectSingleModelContext(evidence, 1, 'SKILL-LIFECYCLE-INSTRUCTION')
+  }, 30_000)
+}
+
+test('a live detached Script publishes Skill text and model choice together', async () => {
+  const evidence = await scenario('background-skill-midflight')
+  expect(evidence.liveSkillRequest).toBeDefined()
+  expect(evidence.modelBodies[evidence.liveSkillRequest].model).toContain('haiku')
+  expect(JSON.stringify(evidence.modelBodies[evidence.liveSkillRequest].messages).split('SKILL-LIFECYCLE-INSTRUCTION')).toHaveLength(2)
+  for (const body of evidence.modelBodies) {
+    expect(body.model.includes('haiku')).toBe(JSON.stringify(body.messages).includes('SKILL-LIFECYCLE-INSTRUCTION'))
+  }
 }, 30_000)
 
 test('worker finalization cancels and durably drains its actual background tool before releasing resources', async () => {
@@ -422,6 +445,10 @@ test('a commented human refusal remains authenticated and blocks only its own Sc
   })
   expect(evidence.transcript.some((message: any) => message.uuid === refusal.permissionDecision.assistantUuid && message.codeMode)).toBe(true)
   expect(modelBlocks(evidence, 1).filter((block: any) => block.type === 'text' && block.text.includes('REFUSAL-COMMENT'))).toHaveLength(1)
+  expect(evidence.requestRefusals[0]).toEqual([])
+  expect(evidence.requestRefusals[1]).toEqual([refusal.permissionDecision])
+  expect(modelBlocks(evidence, 1).some((block: any) =>
+    block.id === refusal.permissionDecision.toolUseId || block.tool_use_id === refusal.permissionDecision.toolUseId)).toBe(false)
 }, 30_000)
 
 test('Stop at the permission prompt still prevents later children despite a guest catch', async () => {
@@ -432,8 +459,9 @@ test('Stop at the permission prompt still prevents later children despite a gues
   expect(scriptResults(evidence)[0]).toMatchObject({
     status: 'blocked', calls: [{ name: 'Bash', status: 'blocked' }, { name: 'Write', status: 'blocked' }],
   })
-  expect(evidence.transcript.find((message: any) => message.permissionDecision?.outcome === 'rejected-by-user'))
-    .toMatchObject({ isVirtual: true, permissionDecision: { humanDisposition: 'stop' } })
+  const refusal = evidence.transcript.find((message: any) => message.permissionDecision?.outcome === 'rejected-by-user')
+  expect(refusal).toMatchObject({ isVirtual: true, permissionDecision: { version: 1, outcome: 'rejected-by-user' } })
+  expect(refusal.permissionDecision).not.toHaveProperty('humanDisposition')
 }, 30_000)
 
 test('stdout-only tool hook output remains audit data without stopping later Script children', async () => {
@@ -467,6 +495,23 @@ test('a tool hook with continue:false stops later Script children', async () => 
   expect(evidence.transcript.filter((message: any) => message.type === 'attachment' &&
     message.attachment.type === 'hook_stopped_continuation' && message.attachment.message === 'FIXTURE-HOOK-STOP')).toHaveLength(1)
 }, 30_000)
+
+for (const scenarioName of ['hook-stop-queued', 'hook-stop-streamed', 'hook-failure-stop']) {
+  test(`${scenarioName} settles the current batch without another model request`, async () => {
+    const evidence = await scenario(scenarioName)
+    expect(evidence.firstTurnRequests).toBe(1)
+    expect(evidence.requestedFile).toBe('hook-triggered')
+    expect(evidence.continuedFile).toBeNull()
+    expect(evidence.forbidden).toBeNull()
+    expect(evidence.transcript.filter((message: any) => message.type === 'attachment' &&
+      message.attachment.type === 'hook_stopped_continuation')).toHaveLength(1)
+    if (scenarioName !== 'hook-failure-stop') {
+      expect(evidence.transcript.some((message: any) => message.type === 'user' &&
+        message.message.content.some?.((block: any) => block.tool_use_id === 'queued-script' && block.is_error))).toBe(true)
+    }
+    if (scenarioName === 'hook-stop-streamed') expect(evidence.earlyHookStop).toBe(true)
+  }, 30_000)
+}
 
 test('oversized Auto source is rejected before review or effects rather than reviewed as a truncated prefix', async () => {
   const evidence = await scenario('auto-limit')

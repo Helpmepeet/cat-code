@@ -10,7 +10,8 @@ const scenario = process.env.CODE_MODE_AUTO_SCENARIO!
 globalThis.fetch = (() => { throw new Error('Unexpected network transport') }) as unknown as typeof fetch
 const bash = (command: string) => `await tools.call({name:"Bash",input:${JSON.stringify({ command, work_lifetime: 'finite', run_in_background: false })}})`
 const success = `${bash("bash -c 'printf one > first.txt'")}; ${bash("bash -c 'cat first.txt > second.txt; printf two >> second.txt'")}; ${bash("bash -c 'cat second.txt > third.txt; printf three >> third.txt'")}; await tools.call({name:"Write",input:{file_path:${JSON.stringify(join(root, 'workspace', 'written.txt'))},content:"actual-write"}}); var selected = await tools.call({name:"Read",input:{file_path:${JSON.stringify(join(root, 'workspace', 'third.txt'))}}}); output(selected);`
-const refused = `try { ${bash("bash -c 'printf original > original.txt'")}; } catch(e) { output("caught"); } try { ${bash("bash -c 'printf later > later.txt'")}; } catch(e) { output("fenced"); }`
+const refused = `try { ${bash("bash -c 'printf original > original.txt'")}; } catch(e) { output("caught"); } const local = await tools.call({name:"Read",input:{file_path:"continue.txt"}}); output(local.content);`
+if (scenario === 'deny' || scenario === 'ask') await writeFile('continue.txt', 'independent-read-after-refusal')
 const budget = scenario.startsWith('budget')
 const wrapper = scenario === 'wrapper' || scenario === 'budget-wrapper'
 const queued = scenario === 'queued-policy' || scenario === 'queued-unchanged'
