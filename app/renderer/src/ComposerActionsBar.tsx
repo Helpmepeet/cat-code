@@ -1,7 +1,9 @@
 import { LidClosedCup } from './LidClosedCup.js'
 import type { WorkspaceBranchReadout } from './useWorkspaceBranch.js'
 import './workspaceBranch.css'
+import './codeMode.css'
 import {
+  memo,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -1555,6 +1557,20 @@ function ContextChip({
   )
 }
 
+const CodeModeReadout = memo(function CodeModeReadout({
+  mode,
+}: { mode: RunControlsSnapshot['codeMode'] }) {
+  if (mode === undefined) return null
+  const label = {
+    unknown: 'Not yet determined',
+    unavailable: 'Unavailable',
+    on: 'On',
+    off: 'Off',
+    'save-failed': 'Off (could not save)',
+  }[mode]
+  return <span className="composer-code-mode">Code Mode: {label}</span>
+})
+
 export function ComposerActionsBar({
   attachDisabled,
   onAttach,
@@ -1833,6 +1849,7 @@ export function ComposerActionsBar({
           onFocusComposer={onFocusComposer}
           openRequest={openRequest}
         />
+        <CodeModeReadout mode={runControls?.codeMode} />
 
         <div className="composer-account-controls ml-auto flex min-w-0 items-center gap-[7px]">
           <div className="composer-account-identity flex min-w-0 items-center gap-[7px]">
