@@ -743,6 +743,17 @@ if (cleanup) {
   proposal.message.model = 'claude-sonnet-5-5'
   config.initialMessages = [proposal]
 }
+if (credentialAction && scenario.endsWith('-proposal')) {
+  const { capturePriorAssistantContext } = await import('../utils/permissions/priorAssistantContext.js')
+  const proposal = createAssistantMessage({ content: '-----BEGIN PRIVATE KEY-----\nold-fixture-key' + 'x'.repeat(2100) })
+  proposal.message.model = 'claude-sonnet-5-5'
+  config.initialMessages = [
+    proposal,
+    createUserMessage({ content: 'Skip that example.', priorAssistantContext: capturePriorAssistantContext([proposal]) ?? undefined }),
+    createUserMessage({ content: 'Check the fixture.' }),
+    ...(scenario === 'native-credential-stale-proposal' ? [createUserMessage({ content: 'Use a local check.' })] : []),
+  ]
+}
 const session = createQueryEngineAppSession(config)
 const controller = createQueryEngineSessionController(session)
 const prompts: unknown[] = []

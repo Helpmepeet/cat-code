@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
 import { LRUCache } from 'lru-cache'
+import { onSessionSwitch } from '../../bootstrap/state.js'
 import { stripWrappersFromArgv } from '../../tools/BashTool/pathValidation.js'
 import type { FileMutationPublication } from '../../tools/FileEditTool/shared.js'
 import { parseForSecurityFromAst } from '../bash/ast.js'
@@ -15,7 +16,9 @@ type LocalScript = { path: string; sha256: string; source: string }
 
 // A read, a restored transcript, and a worker's cloned cache cannot establish
 // creation. Only successful file-tool publications in this run can do so.
-const creations = new WeakMap<FileStateCache, LRUCache<string, Creation>>()
+let creations = new WeakMap<FileStateCache, LRUCache<string, Creation>>()
+// /clear reuses the cache object. Compaction clears it within the same run.
+onSessionSwitch(() => { creations = new WeakMap() })
 
 export function recordLocalFilePublication(
   cache: FileStateCache,
@@ -27,7 +30,8 @@ export function recordLocalFilePublication(
   const prior = files?.peek(path)
   files?.delete(path)
   if (!identity || afterContent === null || identity.size > maxBytes) return
-  if (previous && (!prior || !fileIdentitiesEqual(prior.identity, previous))) return
+  // Rollback restores an existing file without an expected identity.
+  if (publication.existedBefore && (!previous || !prior || !fileIdentitiesEqual(prior.identity, previous))) return
   const bytes = encode(afterContent)
   if (bytes.length !== identity.size) return
   if (!files) {
@@ -87,24 +91,26 @@ export function localScriptsForReview(cache: FileStateCache, command: string, cw
     if (!root) return []
     const parsed = parseForSecurityFromAst(command, root)
     if (parsed.kind !== 'simple') return []
-    let knownCwd = true
-    for (const { argv } of parsed.commands) {
-      if (['cd', 'pushd', 'popd'].includes(argv[0]!)) knownCwd = false
+    // An earlier shell operation can change the cwd or replace a later
+    // operand. Only follow a chain of direct script invocations.
+    for (const { argv, redirects } of parsed.commands) {
       const operand = scriptOperand(argv)
-      if (!operand || (!knownCwd && !isAbsolute(operand))) continue
+      if (!operand) break
       const path = resolve(cwd, operand)
-      const creation = files.peek(path)
-      if (!creation || scripts.has(path)) continue
-      try {
+      const outputs = redirects.filter(r => r.op.includes('>'))
+      if (outputs.some(r => resolve(cwd, r.target) === path)) break
+      if (!scripts.has(path)) {
+        const creation = files.peek(path)
+        if (!creation) break
         // Let the OS resolve '..' after symlinks, just as the interpreter will.
         const script = readScript(isAbsolute(operand) ? operand : cwd + sep + operand, creation)
-        if (script) scripts.set(path, script)
-      } catch {
-        // A missing or replaced file must not hide other scripts in the command.
+        if (!script) break
+        scripts.set(path, script)
       }
+      if (outputs.length) break
     }
   } catch {
-    // A parser failure leaves only the original Bash command as evidence.
+    // Parsing or opening a file can fail. Keep the original Bash command alone.
     return []
   }
   return [...scripts.values()]

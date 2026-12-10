@@ -240,6 +240,21 @@ test('the request keeps action and operator intent while redacting credentials i
   expect(proof.effect).toBe('effect')
 }, 30_000)
 
+test('a discarded proposal cannot block review of a later action with a stale key marker', async () => {
+  const proof = await run('native-credential-stale-proposal')
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.requests[0].content.conversation).toContainEqual(expect.objectContaining({ text: 'Skip that example.' }))
+  expect(JSON.stringify(proof.requests)).not.toContain('old-fixture-key')
+  expect(proof.effect).toBe('effect')
+}, 30_000)
+
+test('a retained proposal is screened before shortening could hide its opening key marker', async () => {
+  const proof = await run('native-credential-recent-proposal')
+  expect(proof.requests).toHaveLength(0)
+  expect(proof.effect).toBeNull()
+  expect(proof.reviewEvents).toContainEqual(expect.objectContaining({ outcome: 'blocked', reason: expect.stringContaining('could not safely redact') }))
+}, 30_000)
+
 test('an incomplete private key prevents the action without a review or human prompt', async () => {
   const proof = await run('native-credential-incomplete')
   expect(proof.requests).toHaveLength(0)

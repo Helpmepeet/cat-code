@@ -13,6 +13,7 @@ import { join } from 'path'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { diagnosticTracker } from '../../services/diagnosticTracking.js'
 import { createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js'
+import { localScriptsForReview } from '../../utils/permissions/localScriptEvidence.js'
 import { getFileIdentity } from '../../utils/file.js'
 import {
   getFsImplementation,
@@ -683,6 +684,7 @@ describe('FilePatchTool concurrent write safety', () => {
       'complete-rollback',
     )
     expect(readFileSync(filePath, 'utf8')).toBe(FIRST_ORIGINAL)
+    expect(localScriptsForReview(readFileState, 'bash observer.txt', dir)).toEqual([])
   })
 
   test('preserves a replacement at a newly created path during recovery', async () => {

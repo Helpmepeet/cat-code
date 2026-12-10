@@ -27,7 +27,7 @@ import { getCwd } from '../cwd.js'
 import { getPreparedFileMutationSet } from '../fileAuthorization.js'
 import { expandPath } from '../path.js'
 import { getSourcedAutoModeInstructions } from '../settings/settings.js'
-import { buildContextualReview, contextualReviewerProfile, sendContextualReview } from './contextualReviewer.js'
+import { buildContextualReview, contextualReviewerProfile, prepareReviewHistory, sendContextualReview } from './contextualReviewer.js'
 import { CONTEXTUAL_REVIEW_VERSION } from './contextualReviewPrompt.js'
 import { readContextualAuthority, recentShellRuns } from './contextualAuthority.js'
 import { createDenialTrackingState, DENIAL_LIMITS, persistDenialState, recordDenial, recordSuccess } from './denialTracking.js'
@@ -500,12 +500,15 @@ export async function createContextualAttempt(
     }
     const evidence = redactReviewFields(rawEvidence)
     const reviewerInstructions = redactReviewFields(withoutDefaultRules(instructions))
-    if (containsCredentialMaterial(JSON.stringify(evidence)) ||
+    const history = prepareReviewHistory(evidence)
+    const screened = { ...evidence, conversation: history.conversation,
+      assignment: evidence.assignment && { ...evidence.assignment, parent: history.parent } }
+    if (containsCredentialMaterial(JSON.stringify(screened)) ||
         containsCredentialMaterial(JSON.stringify(reviewerInstructions))) {
       return denyReview('Auto Mode could not safely redact credentials from this action. Revise the action or report the blocker in chat.')
     }
     const profile = contextualReviewerProfile(getConfiguredAutoModeModel())
-    const built = buildContextualReview(evidence, profile, reviewerInstructions, scriptChild)
+    const built = buildContextualReview(evidence, profile, reviewerInstructions, scriptChild, history)
     if (!built) return askOnceForOversizeReview(evidence.action)
     reviewer = { kind: 'contextual', version: CONTEXTUAL_REVIEW_VERSION, profile: { provider: profile.provider, model: profile.model,
       effort: profile.effort, promptDigest: built.promptDigest } }

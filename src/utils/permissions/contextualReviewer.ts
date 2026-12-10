@@ -47,21 +47,30 @@ function reviewHistory(entries: ContextualEvidence['conversation'], submissionId
 
 // Count after queue deduplication. Replace rows only in the reviewer projection
 // so the release check can still compare the full authority snapshot.
-function trimProposals(parent: Entry[], conversation: Entry[]) {
+export function prepareReviewHistory(evidence: ContextualEvidence) {
+  const submissionIds = new Map<string, string>()
+  const parent = reviewHistory(evidence.assignment?.parent ?? [], submissionIds)
+  const conversation = reviewHistory(evidence.conversation, submissionIds)
   let turns = 0
   for (const rows of [conversation, parent]) {
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i]!
       if (row.origin !== 'operator') continue
       turns++
-      if (!row.proposal) continue
-      const { proposal, ...rest } = row
-      if (turns > 3) rows[i] = rest
-      else if (proposal.text.length > 2_000) {
-        rows[i] = { ...rest, proposal: { ...proposal, text: proposal.text.slice(-2_000), truncated: true } }
-      }
+      if (turns <= 3 || !row.proposal) continue
+      const { proposal: _discarded, ...rest } = row
+      rows[i] = rest
     }
   }
+  return { parent, conversation, submissionIds }
+}
+
+// Scan retained proposals for credentials before shortening them. Cutting off
+// an opening key marker could otherwise expose the tail of a private key.
+function shortenProposal(row: Entry): Entry {
+  const { proposal } = row
+  if (!proposal || proposal.text.length <= 2_000) return row
+  return { ...row, proposal: { ...proposal, text: proposal.text.slice(-2_000), truncated: true } }
 }
 
 function fitEarlierScriptCells(script: ScriptEvidence, budget: number): ScriptEvidence {
@@ -93,13 +102,14 @@ function fitEarlierScriptCells(script: ScriptEvidence, budget: number): ScriptEv
   return trim(min)
 }
 
-function fitReviewEvidence(evidence: ContextualEvidence, budget: number): string | undefined {
+function fitReviewEvidence(
+  evidence: ContextualEvidence, budget: number, history: ReturnType<typeof prepareReviewHistory>,
+): string | undefined {
   const { workspaceInstructions, assignment, toolDescription, agentStatedPurpose,
     recentShellRuns, priorDecisions } = evidence
-  const submissionIds = new Map<string, string>()
-  const parent = reviewHistory(assignment?.parent ?? [], submissionIds)
-  const conversation = reviewHistory(evidence.conversation, submissionIds)
-  trimProposals(parent, conversation)
+  const { submissionIds } = history
+  const parent = history.parent.map(shortenProposal)
+  const conversation = history.conversation.map(shortenProposal)
   const entries = [...parent, ...conversation]
   const reviewId = (id: string | undefined) => id === undefined ? undefined : submissionIds.get(id) ?? id
   const parentAnchor = reviewId(assignment?.parentAnchor)
@@ -185,10 +195,11 @@ export function buildContextualReview(
   profile: { model: string; provider: APIProvider },
   instructions?: unknown,
   scriptCell = false,
+  history = prepareReviewHistory(evidence),
 ): { options: SideQueryOptions; requestDigest: string; promptDigest: string } | undefined {
   const system = contextualReviewSystem(evidence.action.tool, instructions, scriptCell)
   const budget = CONTEXTUAL_REVIEW_MAX_BYTES - Buffer.byteLength(system)
-  const content = fitReviewEvidence(evidence, budget)
+  const content = fitReviewEvidence(evidence, budget, history)
   if (content === undefined) return undefined
   const workspacePrefix = `{"workspaceInstructions":${JSON.stringify(evidence.workspaceInstructions ?? '')},`
   const useCache = profile.provider !== 'openai' && getPromptCachingEnabled(profile.model)
