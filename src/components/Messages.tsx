@@ -22,11 +22,11 @@ import type { Message as MessageType, NormalizedMessage, ProgressMessage as Prog
 import { type AdvisorBlock, isAdvisorBlock } from '../utils/advisor.js';
 import { collapseBackgroundBashNotifications } from '../utils/collapseBackgroundBashNotifications.js';
 import { collapseHookSummaries } from '../utils/collapseHookSummaries.js';
-import { collapseReadSearchGroups } from '../utils/collapseReadSearch.js';
+import { collapseReadSearchGroups, getScriptToolUse } from '../utils/collapseReadSearch.js';
 import { collapseTeammateShutdowns } from '../utils/collapseTeammateShutdowns.js';
 import { getGlobalConfig } from '../utils/config.js';
 import { isEnvTruthy } from '../utils/envUtils.js';
-import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
+import { isFullscreenEnvEnabled, isMouseTrackingEnabled } from '../utils/fullscreen.js';
 import { applyGrouping } from '../utils/groupToolUses.js';
 import { buildMessageLookups, createAssistantMessage, deriveUUID, dropPreservedMessageDuplicates, getMessagesAfterCompactBoundary, getToolUseID, getToolUseIDs, hasUnresolvedHooksFromLookup, isNotEmptyMessage, normalizeMessages, reorderMessagesInUI, type StreamingThinking, type StreamingToolUse, shouldShowUserMessage } from '../utils/messages.js';
 import { useAppState } from '../state/AppState.js';
@@ -41,6 +41,7 @@ import { hasContentAfterIndex, MessageRow } from './MessageRow.js';
 import { InVirtualListContext, type MessageActionsNav, MessageActionsSelectedContext, type MessageActionsState } from './messageActions.js';
 import { AssistantThinkingMessage } from './messages/AssistantThinkingMessage.js';
 import { isNullRenderingAttachment } from './messages/nullRenderingAttachments.js';
+import { SCRIPT_SOURCE_LABEL, ScriptSourceRow } from './messages/ScriptSourceRow.js';
 import { OffscreenFreeze } from './OffscreenFreeze.js';
 import type { ToolUseConfirm } from './permissions/PermissionRequest.js';
 import { StatusNotices } from './StatusNotices.js';
@@ -455,6 +456,7 @@ const MessagesImpl = ({
   // only passed when isFullscreenEnvEnabled() is true (REPL.tsx gates it),
   // so scrollRef's presence is the signal.
   const virtualScrollRuntimeGate = scrollRef != null && !disableVirtualScroll;
+  const canDiscloseScriptSource = isTranscriptMode && virtualScrollRuntimeGate && isMouseTrackingEnabled();
   const shouldTruncate = isTranscriptMode && !showAllInTranscript && !virtualScrollRuntimeGate;
 
   // Anchor for the first rendered message in the non-virtualized cap slice.
@@ -508,7 +510,7 @@ const MessagesImpl = ({
     const {
       messages: groupedMessages
     } = applyGrouping(messagesToShow, tools, verbose);
-    const collapsed = collapseBackgroundBashNotifications(collapseHookSummaries(collapseTeammateShutdowns(collapseReadSearchGroups(groupedMessages, tools))), verbose);
+    const collapsed = collapseBackgroundBashNotifications(collapseHookSummaries(collapseTeammateShutdowns(collapseReadSearchGroups(groupedMessages, tools, isTranscriptMode))), verbose);
     const lookups = buildMessageLookups(normalizedMessages, messagesToShow);
     const hiddenMessageCount = messagesToShowNotTruncated.length - MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
     return {
@@ -571,6 +573,7 @@ const MessagesImpl = ({
   const lookupsRef = useRef(lookups_0);
   lookupsRef.current = lookups_0;
   const isItemClickable = useCallback((msg_6: RenderableMessage): boolean => {
+    if (isTranscriptMode && getScriptToolUse(msg_6)) return canDiscloseScriptSource;
     if (msg_6.type === 'collapsed_read_search') return true;
     if (msg_6.type === 'assistant') {
       const b = msg_6.message.content[0] as unknown as AdvisorBlock | undefined;
@@ -582,7 +585,7 @@ const MessagesImpl = ({
     const name = lookupsRef.current.toolUseByToolUseID.get(b_0.tool_use_id)?.name;
     const tool = name ? findToolByName(tools, name) : undefined;
     return tool?.isResultTruncated?.(msg_6.toolUseResult as never) ?? false;
-  }, [tools]);
+  }, [tools, isTranscriptMode, canDiscloseScriptSource]);
   const canAnimate = (!toolJSX || !!toolJSX.shouldContinueAnimation) && !toolUseConfirmQueue.length && !isMessageSelectorVisible;
   const hasToolsInProgress = inProgressToolUseIDs.size > 0;
 
@@ -612,7 +615,10 @@ const MessagesImpl = ({
     // streaming instead of waiting for the block to finalize.
     const hasContentAfter = msg_8.type === 'collapsed_read_search' && (!!streamingText || hasContentAfterIndex(renderableMessages, index, tools, streamingToolUseIDs));
     const k_0 = messageKey(msg_8);
-    const row = <MessageRow key={k_0} message={msg_8} isUserContinuation={isUserContinuation} hasContentAfter={hasContentAfter} tools={tools} commands={commands} verbose={verbose || isItemExpanded(msg_8) || cursor?.expanded === true && index === selectedIdx} inProgressToolUseIDs={inProgressToolUseIDs} streamingToolUseIDs={streamingToolUseIDs} screen={screen} canAnimate={canAnimate} onOpenRateLimitOptions={onOpenRateLimitOptions} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} columns={columns} isLoading={isLoading} lookups={lookups_0} />;
+    const script = isTranscriptMode ? getScriptToolUse(msg_8) : undefined;
+    const row = script
+      ? <ScriptSourceRow input={script.input} expanded={!canDiscloseScriptSource || isItemExpanded(msg_8)} clickable={canDiscloseScriptSource} full={disableRenderCap} canDump={virtualScrollRuntimeGate} />
+      : <MessageRow key={k_0} message={msg_8} isUserContinuation={isUserContinuation} hasContentAfter={hasContentAfter} tools={tools} commands={commands} verbose={verbose || isItemExpanded(msg_8) || cursor?.expanded === true && index === selectedIdx} inProgressToolUseIDs={inProgressToolUseIDs} streamingToolUseIDs={streamingToolUseIDs} screen={screen} canAnimate={canAnimate} onOpenRateLimitOptions={onOpenRateLimitOptions} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} columns={columns} isLoading={isLoading} lookups={lookups_0} />;
 
     // Per-row Provider — only 2 rows re-render on selection change.
     // Wrapped BEFORE divider branch so both return paths get it.
@@ -641,7 +647,8 @@ const MessagesImpl = ({
   const extractSearchText = useCallback((msg_9: RenderableMessage): string => {
     const cached = searchTextCache.current.get(msg_9);
     if (cached !== undefined) return cached;
-    let text_0 = renderableSearchText(msg_9);
+    // Index only the label: source may be closed when the search jumps here.
+    let text_0 = isTranscriptMode && getScriptToolUse(msg_9) ? SCRIPT_SOURCE_LABEL : renderableSearchText(msg_9);
     // If this is a tool_result message and the tool implements
     // extractSearchText, prefer that — it's precise (tool-owned)
     // vs renderableSearchText's field-name heuristic.
@@ -664,7 +671,7 @@ const MessagesImpl = ({
     const lowered = text_0.toLowerCase();
     searchTextCache.current.set(msg_9, lowered);
     return lowered;
-  }, [tools, lookups_0]);
+  }, [tools, lookups_0, isTranscriptMode]);
   return <>
       {/* Logo */}
       {!hideLogo && !(renderRange && renderRange[0] > 0) && <LogoHeader key={`${conversationId}:${authVersion}`} agentDefinitions={agentDefinitions} />}

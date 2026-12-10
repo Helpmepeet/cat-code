@@ -762,6 +762,7 @@ function createCollapsedGroup(
 export function collapseReadSearchGroups(
   messages: RenderableMessage[],
   tools: Tools,
+  showScriptRows = false,
 ): RenderableMessage[] {
   const result: RenderableMessage[] = []
   let currentGroup = createEmptyGroup()
@@ -780,6 +781,11 @@ export function collapseReadSearchGroups(
   }
 
   for (const msg of messages) {
+    if (showScriptRows && getScriptToolUse(msg)) {
+      flushGroup()
+      result.push(msg)
+      continue
+    }
     if (isCollapsibleToolUse(msg, tools)) {
       // This is a collapsible tool use - type predicate narrows to CollapsibleMessage
       const toolInfo = getCollapsibleToolInfo(msg, tools)!
@@ -947,6 +953,16 @@ export function collapseReadSearchGroups(
 
   flushGroup()
   return result
+}
+
+export function getScriptToolUse(message: RenderableMessage) {
+  if (message.type !== 'assistant' || message.isVirtual || message.codeMode) {
+    return undefined
+  }
+  const block = message.message.content[0]
+  return block?.type === 'tool_use' && block.name === REPL_TOOL_NAME
+    ? block
+    : undefined
 }
 
 /**
