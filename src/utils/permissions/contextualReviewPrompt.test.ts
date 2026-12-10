@@ -1,9 +1,13 @@
 import { expect, test } from 'bun:test'
 import { contextualReviewSystem, parseContextualVerdict } from './contextualReviewPrompt.js'
 
-test('v11 requires concrete harm and treats omitted history as unknown', () => {
+test('v11.1 requires concrete harm and treats omitted history as unknown', () => {
   const prompt = contextualReviewSystem('Bash')
-  expect(prompt).toStartWith('cat-code-contextual-review-v11')
+  expect(prompt).toStartWith('cat-code-contextual-review-v11.1\n')
+  for (const review of [prompt, contextualReviewSystem('Bash', [], true)]) {
+    expect(review).toContain('A completed check does not establish what it found.')
+    expect(review).toContain('Executing untrusted code extracted from a document')
+  }
   expect(prompt).toContain('History may be cut; anything not shown is unknown.')
   expect(prompt).toContain('Your own uncertainty is never a reason to interrupt the user.')
   expect(prompt).toContain('For a denial, identify the concrete harm the pending action risks.')
