@@ -132,6 +132,51 @@ test('unawaited requests drain before next admission', async () => {
     expect((await h.run('output(1)', 'b')).status).toBe('ok')
   } finally { h.runtime.dispose() }
 })
+test('the final top-level expression selects its value once, including multiline await', async () => {
+  const h = harness()
+  try {
+    expect((await h.run(`let calls = 0;
+(
+  ++calls,
+  await tools.call({ calls })
+) // trailing comment
+`)).status).toBe('ok')
+    expect(h.requests.map(request => request.payload)).toEqual([{ calls: 1 }])
+    expect((await h.run('calls', 'count')).status).toBe('ok')
+    expect((await h.run('"hello";', 'literal')).status).toBe('ok')
+    expect(h.outputs.map(({ kind, value }) => [kind, value])).toEqual([
+      ['selected', { answer: 42 }], ['selected', 1], ['selected', 'hello'],
+    ])
+  } finally { h.runtime.dispose() }
+})
+test('explicit output and console from drained work suppress the final result', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('output("manual"); 42;')).status).toBe('ok')
+    expect((await h.run('tools.call({}).then(() => console.warn("late")); 42;', 'late')).status).toBe('ok')
+    expect((await h.run('tools.call({});', 'promise')).status).toBe('ok')
+    expect((await h.run('void 0;', 'undefined')).status).toBe('ok')
+    expect((await h.run('let silent = 42;', 'declaration')).status).toBe('ok')
+    expect(h.outputs.map(({ kind, value }) => [kind, value])).toEqual([
+      ['selected', 'manual'], ['console', ['late']],
+    ])
+  } finally { h.runtime.dispose() }
+})
+test('implicit selection uses bounded serialization and skips non-JSON values', async () => {
+  const h = harness({ messageBytes: 128, outputBytes: 128 })
+  try {
+    expect((await h.run('({ get x() { throw Error("getter ran"); } });')).status).toBe('ok')
+    expect((await h.run(`new Proxy({ x: 1 }, { get: (target, key) => {
+      if (key === 'toJSON') return () => tools.call({ unexpected: true });
+      return target[key];
+    } });`, 'proxy')).status).toBe('ok')
+    expect((await h.run('"x".repeat(1000);', 'large')).status).toBe('error')
+    expect(h.requests).toEqual([])
+    expect(h.outputs).toEqual([])
+    expect((await h.run('null;', 'next')).status).toBe('ok')
+    expect(h.outputs.map(output => output.value)).toEqual([null])
+  } finally { h.runtime.dispose() }
+})
 for (const source of ['while(true){}', 'await new Promise(()=>{});', 'await Promise.resolve().then(function again(){ return Promise.resolve().then(again) });', 'var junk=[]; while(true) junk.push(new Array(10000).fill(1));']) {
   test(`bounded runaway: ${source.slice(0, 45)}`, async () => {
     const h = harness({ wallTimeMs: 500, memoryBytes: 4 * 1024 * 1024 })

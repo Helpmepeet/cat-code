@@ -7,6 +7,7 @@ const scope = globalThis as unknown as { postMessage(v: unknown): void; onmessag
 const modulePromise = newQuickJSWASMModule(variant)
 let runtime: ReturnType<Awaited<typeof modulePromise>['newRuntime']>
 let ctx: ReturnType<typeof runtime.newContext>
+let flushSelected: QuickJSHandle
 let limits: RuntimeLimits
 let current: string | undefined
 let hasBash = false
@@ -19,6 +20,7 @@ let outputBytes = 0
 const pending = new Map<number, QuickJSDeferredPromise>()
 let running = false
 let settled = false
+let selectedFlushed = false
 let failure: string | undefined
 let pumpScheduled = false
 let heapExceeded = false
@@ -61,6 +63,22 @@ function pump() {
         return
       }
       if (settled && pending.size === 0) {
+        if (!selectedFlushed) {
+          if (unresolvedContinuations()) throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
+          selectedFlushed = true
+          const result = ctx.callFunction(flushSelected, ctx.undefined,
+            failure === undefined && outputBytes === 0 ? ctx.true : ctx.false)
+          if (result.error) {
+            failure = String(ctx.dump(result.error)?.message ?? 'Guest exception').slice(0, 2048)
+            result.error.dispose()
+          } else ctx.unwrapResult(result).dispose()
+          // Serialization can run guest code. Recheck jobs, limits and the
+          // continuation fence before releasing the current owner.
+          if (heapOverLimit()) throw new Error('Retained heap limit')
+          if (performance.now() >= deadline) throw new Error('Cell computation limit')
+          if (runtime.hasPendingJob()) { pump(); return }
+          if (pending.size > 0) return
+        }
         if (unresolvedContinuations()) throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
         running = false
         send({ type: 'done', cellId: current, error: failure })
@@ -119,6 +137,7 @@ async function initialize(l: RuntimeLimits) {
       }
       if (kind === 'shell' && !hasBash) throw new Error('sh requires a granted Bash tool')
       if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell') throw new Error('Unknown bridge request')
+      if (selectedFlushed) throw new Error('No tool calls after cell completion')
       if (++requests > limits.totalRequests || pending.size >= limits.pendingRequests) throw new Error('Request limit')
       const id = ++nextRequest
       const promise = ctx.newPromise()
@@ -177,9 +196,15 @@ async function initialize(l: RuntimeLimits) {
       }
     };
     delete globalThis.__bridge;
+    let selected, selectedStack, serializingImplicit = false;
+    const sendValue = (kind, value, stack) => {
+      const text = stringify(value);
+      return bridge(kind, text, stack ?? new ErrorType().stack);
+    };
     const call = (kind, value) => {
+      if (serializingImplicit) throw new ErrorType('Tool and output calls are not available while selecting an implicit result');
       validate(value, kind === 'selected' || kind === 'console');
-      return bridge(kind, stringify(value), new ErrorType().stack);
+      return sendValue(kind, value);
     };
     const shellTag = async (strings, ...values) => {
       let request;
@@ -198,11 +223,29 @@ async function initialize(l: RuntimeLimits) {
         sh: hasBash ? shellTag : undefined,
         tools: Object.freeze({ call: value => call('tool', value), discover: value => call('discover', value) }),
         output: value => call('selected', value),
-        console: Object.freeze({ log: (...args) => call('console', args), warn: (...args) => call('console', args), error: (...args) => call('console', args) })
+        console: Object.freeze({ log: (...args) => call('console', args), warn: (...args) => call('console', args), error: (...args) => call('console', args) }),
+        __cmSelect: value => { selected = value; selectedStack = value === undefined ? undefined : new ErrorType().stack; }
       };
     } });
+    return emit => {
+      const value = selected, stack = selectedStack;
+      selected = selectedStack = undefined;
+      if (!emit || value === undefined) return;
+      // A completion is optional: promises and other non-JSON values
+      // were previously ignored and must not turn into cell failures.
+      // Proxy traps and toJSON can run during serialization. Selecting a
+      // result must not cause a new bridge call from that guest code.
+      serializingImplicit = true;
+      try {
+        let text;
+        try { validate(value); text = stringify(value); } catch { return; }
+        if (text !== undefined) return bridge('selected', text, stack);
+      } finally {
+        serializingImplicit = false;
+      }
+    };
   })()`)
-  ctx.unwrapResult(bootstrap).dispose()
+  flushSelected = ctx.unwrapResult(bootstrap)
 }
 scope.onmessage = async ({ data }) => {
   try {
@@ -221,7 +264,7 @@ scope.onmessage = async ({ data }) => {
       deadline = performance.now() + limits.wallTimeMs
       waitRevision = undefined
       waitStarted = undefined
-      running = true; settled = false; failure = undefined; requests = 0; outputBytes = 0
+      running = true; settled = false; selectedFlushed = false; failure = undefined; requests = 0; outputBytes = 0
       const result = ctx.evalCode(source, `cell-${current}.js`, { type: 'global' })
       if (result.error) {
         if (performance.now() >= deadline || heapExceeded) {

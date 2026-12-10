@@ -1,6 +1,6 @@
 import { parse, type Pattern } from 'acorn'
 
-const cellBindings = ['tools', 'output', 'console', 'sh']
+const cellBindings = ['tools', 'output', 'console', 'sh', '__cmSelect']
 
 // Every native async assimilation point must adopt through a tracked promise.
 // Dynamic compilation and implicit async iteration are disabled in this profile.
@@ -45,6 +45,7 @@ export function transform(source: string, hasBash = false): string {
   const varBindings = new Set<string>()
   let strict = false
   let directiveEnd = 0
+  const last = ast.body.at(-1)
   for (const node of ast.body) {
     if (node.type === 'ExpressionStatement' && node.directive !== undefined) {
       directiveEnd = node.end
@@ -74,6 +75,14 @@ export function transform(source: string, hasBash = false): string {
     } else if (node.type === 'ClassDeclaration' && node.id) {
       edits.push({ start: node.start, end: node.end, text: `${notebookBinding(node.id.name)} = ${source.slice(node.start, node.end)};` })
     }
+  }
+  if (last?.type === 'ExpressionStatement') {
+    const end = source[last.end - 1] === ';' ? last.end - 1 : last.end
+    const text = `;__cmSelect((${source.slice(last.start, end)}));`
+    // Leave directive prologues intact, including a standalone string cell.
+    edits.push(last.directive === undefined
+      ? { start: last.start, end: last.end, text }
+      : { start: last.end, end: last.end, text })
   }
   for (const edit of edits.sort((a, b) => b.start - a.start)) source = source.slice(0, edit.start) + edit.text + source.slice(edit.end)
   // A simple parameter permits a strict directive; initialize the bridge locals
