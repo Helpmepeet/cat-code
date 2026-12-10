@@ -10,11 +10,12 @@ import type { CodeModeCall } from './codeMode.js'
  * card's step for that line. Lines that ran calls take the Script ink, and the
  * line a failure was attributed to turns red.
  */
-export const CodeModeSource = memo(function CodeModeSource({ sessionId, cellId, lines, calls, errorLine }: {
+export const CodeModeSource = memo(function CodeModeSource({ sessionId, cellId, lines, calls, notRunIds, errorLine }: {
   sessionId: string
   cellId: string
   lines: readonly string[]
   calls: readonly CodeModeCall[]
+  notRunIds?: ReadonlySet<string>
   errorLine: number | null
 }) {
   const selection = useCodeModeSelection(sessionId, cellId)
@@ -27,17 +28,21 @@ export const CodeModeSource = memo(function CodeModeSource({ sessionId, cellId, 
   const displayLines = useMemo(() => folds.length ? rows.map(row => row.text) : lines, [folds, rows, lines])
   const coloured = useMemo(() => selectHighlightedSourceRows(displayLines, 'javascript'), [displayLines])
   const callsByRow = useMemo(() => {
-    const result = new Map<number, { count: number; failed: boolean; running: boolean; line: number }>()
+    const result = new Map<number, { count: number; notRun: number; failed: boolean; running: boolean; line: number }>()
     for (const call of calls) if (call.line) {
       const index = indexForLine(rows, call.line)
       if (index === null) continue
-      const previous = result.get(index)
+      const previous = result.get(index) ?? { count: 0, notRun: 0, failed: false, running: false, line: call.line }
+      if (notRunIds?.has(call.toolUseId)) {
+        result.set(index, { ...previous, notRun: previous.notRun + 1 })
+        continue
+      }
       const failed = !!call.error || ['failed', 'blocked', 'cancelled'].includes(call.status)
-      result.set(index, { count: (previous?.count ?? 0) + 1, failed: !!previous?.failed || failed,
-        running: !!previous?.running || call.status === 'running', line: failed ? call.line : previous?.line ?? call.line })
+      result.set(index, { count: previous.count + 1, notRun: previous.notRun, failed: previous.failed || failed,
+        running: previous.running || call.status === 'running', line: failed || previous.count === 0 ? call.line : previous.line })
     }
     return result
-  }, [calls, rows])
+  }, [calls, notRunIds, rows])
   const selectedRow = selection ? indexForLine(rows, selection.line) : null
   const openingFold = reveal && reveal.selectionToken === selection?.token ? reveal : null
   const scrollTo = openingFold ? indexForLine(rows, openingFold.line) : selectedRow
@@ -52,10 +57,12 @@ export const CodeModeSource = memo(function CodeModeSource({ sessionId, cellId, 
     const failed = !!state?.failed || hasError
     const active = selectedRow === index
     const position = active ? selection!.line : hasError ? errorLine : state?.line ?? from
+    const execution = state?.count ? `${state.count} ${state.count === 1 ? 'call' : 'calls'}${state.failed ? ', failed' : state.running ? ', running' : ''}` : ''
+    const notRun = state?.notRun ? `${state.notRun} not run` : ''
     return <div className={`code-mode-script-row${active ? ' is-active' : ''}`}>
-      <button type="button" className={`code-mode-script-gutter${failed ? ' is-failed' : state ? ' is-executed' : ''}`}
-        title={state ? `${state.count} ${state.count === 1 ? 'call' : 'calls'}${state.failed ? ', failed' : state.running ? ', running' : ''}` : undefined}
-        aria-label={`Select line ${position}${state ? ', executed' : ''}`} aria-pressed={active}
+      <button type="button" className={`code-mode-script-gutter${failed ? ' is-failed' : execution ? ' is-executed' : ''}`}
+        title={execution && notRun ? `${execution}; ${notRun}` : execution || notRun || undefined}
+        aria-label={`Select line ${position}${execution ? ', executed' : ''}${notRun ? execution ? `, ${notRun}` : ', not run' : ''}`} aria-pressed={active}
         onClick={() => selectCodeModeLine(sessionId, cellId, position)}>{from === to ? from : `${from}–${to}`}</button>
       <span className={coloured ? 'code-mode-script-code hljs' : 'code-mode-script-code'}>{coloured?.[index] ?? line}
         {row.folds.map(fold => <button key={fold.from} type="button" className="code-mode-script-fold"

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { NestedToolUseRow, NestedTranscriptRow, ToolDiffProjection, ToolFamily } from './transcriptProjector.js'
 import type { CodeModeCall, CodeModeEnvelope } from './codeMode.js'
+import { codeModeSteps } from './codeModeSteps.js'
 import { deriveFocusedSegments, deriveFocusedTranscript, focusedNamedCall, isFocusedDeliverable, summarizeFocusedWork } from './focusedTranscriptLayout.js'
 
 const base = (id: string) => ({ id, frameId: id, sessionId: 's', messageId: id, blockIndex: 0, parentToolUseId: null, children: [] })
@@ -296,6 +297,45 @@ describe('focused transcript layout', () => {
     expect(summarizeFocusedWork([blocked, { ...blocked, id: 'b2', toolUseId: 'b2' } as NestedTranscriptRow]).summary).toBe('blocked 2 calls')
     const mixed = summarizeFocusedWork([blocked, failed, tool('ok', 'bash')])
     expect(mixed).toMatchObject({ blockedCount: 1, errorCount: 1, commands: 1, toolCalls: 3, summary: 'searched 1 pattern, ran 1 command' })
+  })
+  test('a Script denial and a queued covering-refusal receipt have separate counts', () => {
+    const fence = 'This Script did not receive a covering approval. Author a new Script after resolving the refusal.'
+    const reason = 'The action exceeds the approved scope.'
+    const denied: CodeModeCall = { toolUseId: 'denied', name: 'Bash', input: { command: 'echo first' }, line: 2,
+      status: 'failed', error: `Denied by Auto Mode. ${reason}`, result: { content: reason, isError: true, permission: 'denied' } }
+    const held: CodeModeCall = { toolUseId: 'held', name: 'Bash', input: { command: 'echo queued' }, line: 2, status: 'blocked', error: fence }
+    const child: NestedToolUseRow = {
+      ...base('denied'), kind: 'tool-use', toolUseId: denied.toolUseId, toolName: 'Bash', toolFamily: 'bash',
+      input: {}, status: 'error', result: { isError: true, content: reason, diff: null }, agentCompletion: null,
+      parentToolUseId: 'script', codeMode: { cellId: 'script', generation: 'g' },
+      autoModeReview: { type: 'tool.review', toolUseId: denied.toolUseId, attemptId: 'attempt', outcome: 'blocked',
+        startedAt: 1000, completedAt: 3000, reason },
+    }
+    const script = (calls: CodeModeCall[], children = [child]): NestedToolUseRow => {
+      const codeMode: CodeModeEnvelope = { kind: 'code-mode', cellId: 'script', generation: 'g', description: 'Check files',
+        code: '// Commands\nawait Bash()', status: 'blocked', output: '', changedFiles: [], calls, error: fence }
+      return { ...base('script'), kind: 'tool-use', toolName: 'REPL', toolFamily: 'other', toolUseId: 'script',
+        input: {}, status: 'error', agentCompletion: null, children, result: { content: '', isError: true, diff: null, codeMode } }
+    }
+    const actual = script([denied, held])
+    const denial = { blockedCount: 1, errorCount: 0, hasErrors: false, scriptAutoDenied: true, commands: 0, toolCalls: 0 }
+    expect(summarizeFocusedWork([actual])).toMatchObject({ ...denial, notRunCount: 1 })
+    expect(summarizeFocusedWork([script([denied])])).toMatchObject({ ...denial, notRunCount: 0 })
+    expect(summarizeFocusedWork([script([denied, held], [])])).toMatchObject({ ...denial, notRunCount: 1 })
+    expect(summarizeFocusedWork([script([held], [])])).toMatchObject({ blockedCount: 1, errorCount: 0, notRunCount: 1, scriptAutoDenied: false })
+    expect(codeModeSteps({ parent: actual, calls: [denied, held], lineCount: 2, cwd: null, generation: 'g' }).steps
+      .map(step => step.members.map(member => [member.status, member.line]))).toEqual([[['blocked', 2]], [['not-run', 2]]])
+
+    for (const other of [
+      { ...held, status: 'failed' },
+      { ...held, status: 'skipped' },
+      { ...held, error: `${fence} Additional guidance.` },
+      { ...held, result: { content: fence, isError: true } },
+    ]) {
+      expect(summarizeFocusedWork([script([denied, other])]).notRunCount).toBe(0)
+    }
+    expect(summarizeFocusedWork([script([denied, { ...held, status: 'failed', error: 'Command exited 1' }])]))
+      .toMatchObject({ blockedCount: 1, errorCount: 1, hasErrors: true, notRunCount: 0 })
   })
   test('a failed background agent launch is an error even though the launch succeeded', () => {
     const agent = (completion: string | null) => ({ ...tool('agent', 'agent'), toolName: 'Agent', input: { description: 'd', run_in_background: true },

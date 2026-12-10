@@ -18,6 +18,7 @@ import { findToolOutputRow } from './toolOutputRow.js'
 import { SubagentWorkspace } from './SubagentWorkspace.js'
 import { ToolCardStyleContext } from './toolCardStyle.js'
 import { FilePaneContext } from './filePaneContext.js'
+import { AUTO_MODE_REJECTION_PREFIX, type AutoModeReview } from '../../../src/app-runtime/autoModeReviewContract.js'
 let harness: DomTestHarness
 beforeAll(async () => { harness = await createDomTestHarness() })
 afterEach(async () => { await act(async () => { await harness.nextFrame() }); await harness.unmountAll() })
@@ -229,6 +230,204 @@ test('a Script failure appears on its failed call only when that call carries th
   expect(same!.querySelector('.code-mode-member-body')?.textContent).toContain('Host request failed')
   expect(missing!.querySelector('.code-mode-body > .code-mode-error')?.textContent).toBe('Host request failed')
 })
+
+function scriptDenial() {
+  const reason = 'The user did not authorize this action.'
+  const fence = 'This Script did not receive a covering approval. Author a new Script after resolving the refusal.'
+  const raw = AUTO_MODE_REJECTION_PREFIX + reason
+  const review: AutoModeReview = {
+    type: 'tool.review', toolUseId: 'denied', attemptId: 'attempt', startedAt: 1000,
+    completedAt: 3000, outcome: 'blocked', reason,
+  }
+  const code = '// First command\nawait Bash();\n// Queued command\nawait Bash();\n// Unsubmitted command\nawait Bash();'
+  const denied = { toolUseId: 'denied', name: 'Bash', status: 'failed', line: 2, input: { command: 'echo first' },
+    error: `Denied by Auto Mode. ${reason}`, result: { content: raw, isError: true, permission: 'denied' } }
+  const held = { toolUseId: 'held', name: 'Bash', status: 'blocked', line: 4, input: { command: 'echo queued' }, error: fence }
+  const output = 'A separate output note from the Script.'
+  const parent = row('script-denial', {
+    status: 'blocked', code, error: fence, output, calls: [denied, held], changedFiles: [],
+  })
+  const child: NestedToolUseRow = {
+    ...row('denied'), parentToolUseId: parent.toolUseId, toolName: 'Bash', toolFamily: 'bash',
+    input: denied.input, status: 'error', result: { content: raw, isError: true, diff: null },
+    codeMode: { cellId: parent.toolUseId, generation: 'g', line: 2 }, autoModeReview: review,
+  }
+  return { parent: { ...parent, children: [child] }, child, denied, reason, fence, raw, output }
+}
+
+test('Script reviewing becomes a visible denial; only the queued receipt becomes Not run', async () => {
+  const { parent, child, reason, fence, output } = scriptDenial()
+  const reviewing = { ...parent, status: 'pending' as const, result: null, children: [{
+    ...child, status: 'pending' as const, result: null,
+    autoModeReview: { ...child.autoModeReview!, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined },
+  }] }
+  const view = (value: NestedToolUseRow) => <ToolsExpandedContext.Provider value={{ expanded: false, setExpanded() {} }}>
+    <TranscriptRowsView rows={[value]} />
+  </ToolsExpandedContext.Provider>
+  const tree = await harness.mount(view(reviewing))
+  expect(tree.container.querySelectorAll('.code-mode-linked-call')).toHaveLength(1)
+  expect(tree.container.querySelector('.code-mode-linked-call .auto-mode-review')?.getAttribute('aria-label')).toBe('Auto mode is reviewing this')
+  expect(tree.container.querySelector('.code-mode-review-field')).toBeNull()
+  await tree.render(view({ ...reviewing, children: [child] }))
+  expect(tree.container.querySelectorAll('.code-mode-linked-call')).toHaveLength(1)
+  expect(tree.container.querySelector('.code-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
+  await tree.render(view(parent))
+
+  const [denied, held] = [...tree.container.querySelectorAll('.code-mode-linked-call')]
+  expect(tree.container.querySelectorAll('.code-mode-linked-call')).toHaveLength(2)
+  expect(denied!.querySelector('button.code-mode-member')?.getAttribute('aria-expanded')).toBe('true')
+  expect(denied!.querySelector('.code-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
+  expect(denied!.querySelector('.code-mode-member-body')?.children).toHaveLength(1)
+  expect(denied!.querySelector('.code-mode-dot')).toBeNull()
+  const shield = denied!.querySelector<HTMLElement>('.auto-mode-review')!
+  expect(shield.getAttribute('aria-label')).toBe('Blocked by Auto Mode')
+  await act(async () => { shield.focus() })
+  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Blocked by Auto Mode')
+  await act(async () => { shield.blur() })
+
+  expect(held!.querySelector('.code-mode-not-run-note')?.textContent).toBe('Not run')
+  expect(held!.querySelector('.code-mode-dot, .auto-mode-review')).toBeNull()
+  expect(held!.querySelector('.code-mode-member-body')).toBeNull()
+  await click(held!.querySelector('button.code-mode-member')!)
+  expect(held!.querySelector('.code-mode-not-run-explanation')?.textContent).toBe('The script stopped before this command could run.')
+  expect(tree.container.textContent).not.toContain(fence)
+
+  await click(held!.querySelector('.code-mode-line')!)
+  const gutter = tree.container.querySelector('.code-mode-script-row.is-active .code-mode-script-gutter')!
+  expect(gutter.textContent).toBe('4')
+  expect(gutter.getAttribute('aria-label')).toBe('Select line 4, not run')
+  expect(gutter.getAttribute('title')).toBe('1 not run')
+  expect(gutter.classList.contains('is-executed')).toBe(false)
+  expect(gutter.classList.contains('is-failed')).toBe(false)
+  await click(tree.container.querySelector('.code-mode-output-toggle')!)
+  expect(tree.container.querySelector('.code-mode-script-body.code-mode-output')?.textContent).toContain(output)
+  expect(tree.container.querySelector('[aria-label="Source"][role="region"]')).toBeNull()
+})
+
+test('restored Script denials keep distinct guidance and substantive output', async () => {
+  const { parent, child, denied, reason, raw } = scriptDenial()
+  const cell = parent.result!.codeMode!
+  const guidance = 'Ask the user before retrying this action.'
+  const content = `${raw}\n${guidance}`
+  const detail = `Denied by Auto Mode. ${reason}\nA different recovery note.`
+  const actual = { ...child, result: { ...child.result!, content } }
+  const value = { ...parent, children: [actual], result: { ...parent.result!, codeMode: {
+    ...cell, calls: [{ ...denied, error: detail, result: { ...denied.result, content } }, cell.calls[1]!],
+  } } }
+  const tree = await harness.mount(transcript([value]))
+  const body = tree.container.querySelectorAll('.code-mode-member-body')
+  expect(body).toHaveLength(1)
+  expect(body[0]!.querySelector('.code-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
+  expect(body[0]!.querySelector('.code-mode-error')?.textContent).toBe(detail)
+  expect(body[0]!.querySelector('.inline-tool-output')?.textContent).toContain(guidance)
+
+  // After a bounded restore, the retained error is still visible without a fabricated review.
+  await tree.unmount()
+  const auditOnly = await harness.mount(transcript([{ ...value, children: [] }]))
+  expect(auditOnly.container.querySelector('.code-mode-linked-call .code-mode-dot-blocked')).not.toBeNull()
+  expect(auditOnly.container.querySelector('.code-mode-review-field')).toBeNull()
+  expect(auditOnly.container.querySelectorAll('.code-mode-not-run-note')).toHaveLength(1)
+  expect(auditOnly.container.querySelector('.code-mode-member-body')?.textContent).toContain(guidance)
+})
+
+test('a restored Script shows the ledger result until the matching child result arrives', async () => {
+  const { parent, child, denied, raw } = scriptDenial()
+  const cell = parent.result!.codeMode!
+  const content = raw + '\nAdvice retained in the ledger.'
+  const saved = { ...parent, result: { ...parent.result!, codeMode: {
+    ...cell, calls: [{ ...denied, result: { ...denied.result, content } }, cell.calls[1]!],
+  } } }
+  const view = (restored: NestedToolUseRow) => transcript([{ ...saved, children: [restored] }])
+  const tree = await harness.mount(view({ ...child, result: null, status: 'pending' }))
+  const denial = () => tree.container.querySelector('.code-mode-linked-call .code-mode-member-body')!
+  expect(denial().querySelector('.code-mode-review-field')).not.toBeNull()
+  expect(denial().querySelector('.inline-tool-output')?.textContent).toContain('Advice retained in the ledger.')
+  await tree.render(view({ ...child, result: { ...child.result!, content: 'Actual child output.' } }))
+  expect(denial().querySelector('.inline-tool-output')?.textContent).toContain('Actual child output.')
+  expect(denial().textContent).not.toContain('Advice retained in the ledger.')
+})
+
+test('Source distinguishes denied and held calls on the same line', async () => {
+  const { parent } = scriptDenial()
+  const cell = parent.result!.codeMode!
+  const tree = await harness.mount(transcript([{ ...parent, result: { ...parent.result!, codeMode: {
+    ...cell, calls: [cell.calls[0]!, { ...cell.calls[1]!, line: 2 }],
+  } } }]))
+  await click(tree.container.querySelector('.code-mode-linked-call:has(.code-mode-not-run-note) .code-mode-line')!)
+  const gutter = tree.container.querySelector('.code-mode-script-row.is-active .code-mode-script-gutter')!
+  expect(gutter.getAttribute('aria-label')).toBe('Select line 2, executed, 1 not run')
+  expect(gutter.getAttribute('title')).toBe('1 call, failed; 1 not run')
+  expect(gutter.classList.contains('is-failed')).toBe(true)
+})
+
+function focusedScriptDenialView(calls: NestedToolUseRow[]) {
+  const user = { id: 'denial-user', sessionId: calls[0]!.sessionId, frameId: 'denial-user', messageId: 'denial-user', blockIndex: 0, parentToolUseId: null, children: [],
+    kind: 'user-text' as const, role: 'user' as const, content: 'Check the files', isReplay: false }
+  return <TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}>
+    <TranscriptRowsView rows={[user, ...calls]} turnLive />
+  </TranscriptModeContext.Provider>
+}
+
+function neighboringBash(id: string, status: 'pending' | 'success'): NestedToolUseRow {
+  return { ...row(id), toolName: 'Bash', toolFamily: 'bash', status, input: { command: 'pwd' },
+    result: status === 'success' ? { content: '/repo', isError: false, diff: null } : null }
+}
+
+test.each([false, true])('Focused announces a child denial before the Script receipt (prior work: %s)', async prior => {
+  const { parent, child } = scriptDenial()
+  const pending = { ...parent, status: 'pending' as const, result: null }
+  const reviewing = { ...child, status: 'pending' as const, result: null,
+    autoModeReview: { ...child.autoModeReview!, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined } }
+  const view = (script: NestedToolUseRow) => focusedScriptDenialView(prior ? [neighboringBash('prior', 'success'), script] : [script])
+  const tree = await harness.mount(view({ ...pending, children: [reviewing] }))
+  const head = () => tree.container.querySelector('.focused-step-head')!
+  expect(head().querySelector('.focused-fail-note')).toBeNull()
+  await tree.render(view({ ...pending, children: [{ ...child, status: 'pending', result: null }] }))
+  expect(head().hasAttribute('data-running')).toBe(false)
+  expect(head().querySelector('.focused-step-text > :not([aria-hidden])')?.textContent).toBe(prior ? 'Ran 1 command' : 'Inspect project')
+  expect([...head().querySelectorAll('.focused-fail-note')].map(note => note.textContent)).toEqual(['1 blocked'])
+  expect(head().querySelector('.code-mode-not-run-note')).toBeNull()
+  expect(tree.container.querySelector('.focused-step-body .code-mode-review-field')).not.toBeNull()
+  await tree.render(view(parent))
+  expect([...head().querySelectorAll('.focused-fail-note')].map(note => note.textContent)).toEqual(['1 blocked'])
+  expect(head().querySelector('.code-mode-not-run-note')?.textContent).toBe('1 not run')
+})
+
+test('collapsing a live Focused step keeps a denied Script out of the error count', async () => {
+  const { parent } = scriptDenial()
+  const tree = await harness.mount(focusedScriptDenialView([{ ...parent, status: 'error' }, neighboringBash('next', 'pending')]))
+  const head = tree.container.querySelector('.focused-step-head')!
+  expect(head.getAttribute('aria-expanded')).toBe('true')
+  await click(head)
+  const rolling = tree.container.querySelector('.focused-call-row:has(.code-mode-identity)')!
+  expect(rolling.textContent).toContain('Inspect project')
+  expect(rolling.textContent).toContain('1 blocked')
+  expect(rolling.textContent).toContain('1 not run')
+  expect(rolling.textContent).not.toMatch(/\berrors?\b|0 calls/)
+})
+
+test('Focused shows the Script title and separate denial notes, with no failed count', async () => {
+  const { parent, reason } = scriptDenial()
+  const user = { id: 'script-user', sessionId: parent.sessionId, frameId: 'script-user', messageId: 'script-user',
+    blockIndex: 0, parentToolUseId: null, children: [], kind: 'user-text' as const, role: 'user' as const,
+    content: 'Check the files', isReplay: true }
+  const tree = await harness.mount(<TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}>
+    <TranscriptRowsView rows={[user, parent]} />
+  </TranscriptModeContext.Provider>)
+  const turn = tree.container.querySelector('.focused-fold-head')!
+  if (turn.getAttribute('aria-expanded') === 'false') await click(turn)
+  const head = tree.container.querySelector('.focused-step-head')!
+  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Inspect project')
+  expect(head.textContent).toContain('1 blocked')
+  expect(head.textContent).toContain('1 not run')
+  expect(head.textContent).not.toMatch(/\b(?:failed|error)\b/)
+  expect(head.getAttribute('aria-expanded')).toBe('true')
+  const body = tree.container.querySelector('.focused-step-body')!
+  expect(body.querySelector('.code-mode-header')).toBeNull()
+  expect(body.querySelector('.code-mode-review-field')?.textContent).toContain(reason)
+  expect(body.querySelector('.code-mode-not-run-explanation')).toBeNull()
+})
+
 test('calls outside the current script have no misleading line link', async () => {
   const value = row('old-helper', { code: 'Read();', calls: [
     { toolUseId: 'old', name: 'Read', input: { file_path: '/old' }, status: 'completed', line: 9 },

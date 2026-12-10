@@ -45,7 +45,7 @@ import { EmailToolResult } from './EmailToolResult.js'
 import { CodeModeCard, CodeModeLineLink, type CodeModeMemberPresentation } from './CodeModeCard.js'
 import { CodeModePath, CodeModeStepHeader } from './CodeModeStep.js'
 import { codeModeChildIsReviewing } from './codeModeLiveView.js'
-import { codeModeMcpName, codeModeStepHasError } from './codeModeSteps.js'
+import { codeModeMcpName, codeModeStepHasError, isDuplicateScriptDenial } from './codeModeSteps.js'
 import { EmailToolDiscovery } from './EmailToolChrome.js'
 import { emailToolDiscovery, requestedEmailToolDiscovery } from './emailToolDiscovery.js'
 import { getEmailToolIdentity } from './emailToolPresentation.js'
@@ -2842,6 +2842,10 @@ const CodeModeMember = memo(function CodeModeMember({ row, ...presentation }: Co
   if (row.toolFamily === 'edit' && !row.children.length && diffs && diffs.length > 1) {
     return <PatchFileMembers row={row} diffs={diffs} presentation={presentation} waiting={waiting} />
   }
+  if (presentation.status === 'blocked' && row.autoModeReview?.outcome === 'blocked' &&
+      !row.children.length && !row.result?.images?.length && !row.result?.taskOutput) {
+    return <CompactCodeModeMember row={row} {...presentation} waiting={waiting} />
+  }
   if (row.children.length || row.toolName === 'REPL' || row.toolName === 'AskUserQuestion' ||
       row.toolName === 'ToolSearch' || row.toolFamily === 'agent' || row.toolFamily === 'imagegen' ||
       row.toolFamily === 'computer' || row.toolFamily === 'agent-control' || peerToolPresentation(row.toolName, row.input) ||
@@ -2898,6 +2902,7 @@ function CompactCodeModeMember({ row, status, error, cwd, file, sourceLine, onRe
   const focused = useContext(FocusedNamedCallContext) !== null
   const motion = useContext(TranscriptMotionContext)
   const trouble = codeModeStepHasError(status)
+  const blockedReview = status === 'blocked' && row.autoModeReview?.outcome === 'blocked'
   const [pickedOpen, setOpen] = useToolCardExpanded(row.toolUseId, trouble || openResult || (focused && defaults))
   const location = row.toolFamily === 'edit' ? editLocationLabel(row) : null
   const openFile = usePaneCardOpen(file && (row.toolFamily === 'edit' || row.toolFamily === 'write')
@@ -2914,7 +2919,7 @@ function CompactCodeModeMember({ row, status, error, cwd, file, sourceLine, onRe
   const launchOnly = isSkillLaunchReceipt(row, name)
   const canOpen = !launchOnly || !!reviewReason
   const open = canOpen && pickedOpen
-  const separateError = error && error !== reviewReason &&
+  const separateError = error && error !== reviewReason && !isDuplicateScriptDenial(row.autoModeReview, error) &&
     (error !== content || selectToolDiffs(row.result).length > 0)
   const phase = waiting ? 'Waiting for approval' : codeModeChildIsReviewing(row) ? 'Reviewing' : undefined
   const resolving = open && trouble && motion.results.active.has(row.id)
@@ -2925,17 +2930,17 @@ function CompactCodeModeMember({ row, status, error, cwd, file, sourceLine, onRe
       label={editGroup ? <span className="code-mode-member-main">{location ? <>line {location.line}{location.more}</> : editSnippet(row)}</span>
         : file ? <CodeModePath path={file} cwd={cwd} sessionId={row.sessionId} prefix={pathPrefix} />
           : <span className="code-mode-member-main">{name}</span>}
-      digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} />}
+      digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} script />} hideStatusDot={blockedReview}
       lineLink={sourceLine ? <CodeModeLineLink line={sourceLine} onReveal={onRevealLine} /> : null}
       fileOpen={openFile ? <button type="button" className="code-mode-open-file" onClick={openFile} aria-label={`Open ${file}`}>Open</button> : null} />
     {open ? (
       <div className={`code-mode-member-body${resolving ? ' animate-arrive' : ''}`}
         ref={resolving ? motion.results.refFor(row.id, 'animate-arrive') : undefined}
         onAnimationEnd={resolving ? event => motion.results.onAnimationEnd(row.id, event) : undefined}>
-        <AutoModeReviewReason review={row.autoModeReview} />
+        <AutoModeReviewReason review={row.autoModeReview} script />
         {separateError ? <pre className="code-mode-error">{error}</pre> : null}
         {!launchOnly ? patchBody ?? (content || !separateError || selectToolDiffs(row.result).length > 0 ? <ToolCardBody
-          row={row} content={content} ack={toolAckForResult(row.result)} omitDuplicateDenial
+          row={row} content={content} ack={toolAckForResult(row.result)} omitDuplicateDenial="script"
           showPath={!patchPathInTitle(row, file, cwd)}
         /> : null) : null}
       </div>
@@ -4702,7 +4707,7 @@ function ToolCardBody({
   row: ToolUseNestedRow
   content: string
   ack: ToolAck | null
-  omitDuplicateDenial?: boolean
+  omitDuplicateDenial?: boolean | 'script'
   showPath?: boolean
 }) {
   // Read before any early return so the hook order is stable across families.
@@ -4724,7 +4729,8 @@ function ToolCardBody({
   }
   if (row.result?.diff) return <DiffView diff={row.result.diff} onOpenFull={openFull} />
 
-  if (omitDuplicateDenial && row.result && !row.result.images?.length && isDuplicateAutoModeDenial(row.autoModeReview, content)) return null
+  if (omitDuplicateDenial && row.result && !row.result.images?.length &&
+      (omitDuplicateDenial === 'script' ? isDuplicateScriptDenial : isDuplicateAutoModeDenial)(row.autoModeReview, content)) return null
 
   const errorTone = row.result?.isError === true
   // Only an EXACT ack replaces the body: a richer object's other fields would

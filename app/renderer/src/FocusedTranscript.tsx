@@ -14,7 +14,9 @@ import { TranscriptMotionContext } from './transcriptMotion.js'
 import { FocusedNamedCallContext } from './transcriptMode.js'
 import { AutoModeReviewMark } from './AutoModeReviewMark.js'
 import { summarizeAutoModeReviews } from './autoModeReview.js'
-import { codeModeReviewingChild } from './codeModeLiveView.js'
+import { classifyCodeModeCommandIcon } from './codeModeCommandIcon.js'
+import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
+import { codeModeLiveView, codeModeReviewingChild } from './codeModeLiveView.js'
 import './focusedTranscript.css'
 
 type RowRenderer = (rows: readonly NestedTranscriptRow[], narration: boolean) => ReactNode
@@ -177,8 +179,8 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   segment: FocusedSegment; live: boolean; rolling: boolean; preparing: FocusedCall[]; liveState: FocusedLiveState | null; callContext: FocusedCallContext; renderRows: RowRenderer
 }) {
   const bodyId = useId()
-  // A settled stretch that failed opens with its rows when the turn is reopened.
-  const [open, setOpen] = useToolCardExpanded(segment.id, !live && segment.errorCount > 0)
+  // A denied Script shows its reason without waiting for the turn to settle.
+  const [open, setOpen] = useToolCardExpanded(segment.id, segment.scriptAutoDenied || (!live && segment.errorCount > 0))
   const reveal = useContext(AgentRevealContext)
   const revealMatch = reveal !== null && containsAgentTool(segment.rows, reveal.toolUseId)
   useEffect(() => {
@@ -193,21 +195,34 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   calls.sort((a, b) => messageOrder.get(a.messageId)! - messageOrder.get(b.messageId)! || a.blockIndex - b.blockIndex)
   const finished = calls.filter(call => call.status !== 'pending')
   const rollingNow = live && rolling && !open
+  const scriptDenials = useMemo(() => {
+    const denials = new Map<string, FocusedSummary>()
+    if (segment.scriptAutoDenied) for (const row of segment.rows) {
+      if (row.kind !== 'tool-use' || row.toolName !== 'REPL') continue
+      const summary = summarizeFocusedWork([row])
+      if (summary.scriptAutoDenied) denials.set(row.toolUseId, summary)
+    }
+    return denials
+  }, [segment])
   const activeCall = calls.find(call => call.status === 'pending' && call.awaitingApproval) ?? calls.find(call => call.status === 'pending' && call.activity) ?? calls.find(call => call.status === 'pending')
   const finishedHead = live && rolling && finished.length > 0
   const headCall = finishedHead ? undefined : activeCall
   const liveHead = live ? headCall : undefined
-  const headLine = liveHead ? focusedCallLine(liveHead, callContext) : null
+  const liveLine = liveHead ? focusedCallLine(liveHead, callContext) : null
+  const liveDenial = liveHead && liveLine && scriptDenialOverrides(liveLine) && scriptDenials.has(liveHead.toolUseId)
+  const headLine = liveDenial ? scriptDenialTitle(liveLine) : liveLine
   const reviewingChild = liveHead && headLine?.phase === 'reviewing' ? codeModeReviewingChild(liveHead) : undefined
   const reviewStartedAt = reviewingChild?.activity?.startedAt ?? reviewingChild?.autoModeReview?.startedAt
-  const summary = finishedHead ? summarizeFocusedWork(finished) : segment
+  const summary = finishedHead ? summarizeFocusedWork(scriptDenials.size === 0 ? finished :
+    calls.filter(call => call.status !== 'pending' || scriptDenials.has(call.toolUseId))) : segment
   const named = !rollingNow && segment.activeCall === null ? focusedNamedCall(segment.rows, callContext) : rollingNow && finished.length === calls.length ? focusedNamedCall(finished, callContext) : null
   // A turn stopped mid-call names the call it was making, from its row so the path is trimmed like any other.
   const stopped = segment.activeCall && !finishedHead && !live ? segment.activeCall : null
   const stoppedRow = stopped ? segment.rows.find(row => row.kind === 'tool-use' && row.toolUseId === stopped.toolUseId) : undefined
   const stoppedLine = stoppedRow?.kind === 'tool-use' ? focusedCallLine(stoppedRow, callContext) : null
   const headNames = !liveHead && !stopped ? named : null
-  const noteOmitted = headNames?.line.phase === 'stopped' ? 'stopped' : headNames?.line.phase === 'blocked' ? 'blocked'
+  const namedScriptDenial = !!headNames && scriptDenials.has(headNames.toolUseId) && headNames.line.phase === 'blocked'
+  const noteOmitted = headNames?.line.phase === 'stopped' ? 'stopped' : headNames?.line.phase === 'blocked' && !namedScriptDenial ? 'blocked'
     : headNames?.line.phase === 'done' && headNames.line.background?.state === 'failed' ? 'failed'
     : headNames?.line.verbTone === 'fail' && summary.errorCount === 1 ? 'failed' : null
   const [key, text] = liveHead && headLine
@@ -216,7 +231,7 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
       ? [`stop:${stopped.toolUseId}:${summary.detachedScriptStatus}`, <>Stopped <span className={(stoppedLine?.targetFace ?? 'mono') === 'mono' ? 'focused-step-target' : 'focused-step-title'}>{stoppedLine?.target ?? stopped.target}</span>{summary.detachedScriptStatus ? ` · ${summary.detachedScriptStatus}` : ''}</>]
       : named
         ? [`named:${named.line.verb}:${named.line.target}`, <CallWords line={namedScriptLine(named.line,
-          calls.find(call => call.toolUseId === named.toolUseId), summary, noteOmitted)} call={null} kind="named" />]
+          calls.find(call => call.toolUseId === named.toolUseId), summary, noteOmitted, namedScriptDenial)} call={null} kind="named" />]
         : [`sum:${summary.summary}`, capitalize(summary.summary)]
   const mainTool = headCall ?? (live ? segment.rows.find(row => row.kind === 'tool-use' && row.status === 'pending') : null)
     ?? segment.rows.find(row => row.kind === 'tool-use')
@@ -229,23 +244,24 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
     .slice(-3).map(row => ({ ...row, activity: liveState?.activities[row.toolUseId], awaitingApproval: liveState?.awaitingApproval[row.toolUseId] })) : []
   const rollingList = rollingNow ? rollingCalls(calls.filter(call => call !== headCall && call.toolUseId !== named?.toolUseId)) : []
   return (
-    <FocusedCallClock live={live && [...(liveHead ? [liveHead] : []), ...childCalls, ...rollingList].some(call => call.status === 'pending' && !!call.activity && !call.preparing && !call.awaitingApproval)}>
+    <FocusedCallClock live={live && [...(liveHead && !liveDenial ? [liveHead] : []), ...childCalls, ...rollingList].some(call => call.status === 'pending' && !!call.activity && !call.preparing && !call.awaitingApproval)}>
     <div className="focused-step">
       <button type="button" className="focused-step-head" data-open={open ? '' : undefined} data-running={headLine?.verbTone === 'live' && headLine.phase !== 'preparing' ? '' : undefined}
         aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
         <span className="focused-step-gutter" aria-hidden>
-          <span className={`focused-step-mark ${mainMark?.markClass ?? ''}`}>{mainMark?.mark ?? '·'}</span>
+          {mainTool?.kind === 'tool-use' && mainTool.toolName === 'REPL' ? <FocusedScriptMark row={mainTool} />
+            : <span className={`focused-step-mark ${mainMark?.markClass ?? ''}`}>{mainMark?.mark ?? '·'}</span>}
           <span className="focused-step-chevron"><FocusedChevron /></span>
         </span>
         <FocusedTicker tickKey={key} className="focused-step-text">{text}</FocusedTicker>
-        <AutoModeReviewMark summary={summarizeAutoModeReviews(calls.map(call => call.autoModeReview))} />
+        <AutoModeReviewMark summary={summarizeAutoModeReviews(calls.map(call => call.autoModeReview))} script={namedScriptDenial} />
         <DiffTotals summary={summary} />
         <FailureMark summary={summary} omit={noteOmitted} failedAs={summary.triedOnly ? null : summary.failedAs} />
-        {liveHead && headLine ? <CallMeta call={liveHead} line={headLine} reviewStartedAt={reviewStartedAt} /> : headNames && headNames.line.phase !== 'failed' ? <BackgroundMeta background={headNames.line.background} /> : null}
+        {liveHead && headLine && !liveDenial ? <CallMeta call={liveHead} line={headLine} reviewStartedAt={reviewStartedAt} /> : headNames && headNames.line.phase !== 'failed' ? <BackgroundMeta background={headNames.line.background} /> : null}
       </button>
       {liveHead ? <LiveOutput call={liveHead} className="focused-head-out" /> : null}
       {agentHead ? <RollingCalls calls={childCalls} callContext={{ ...callContext, signalled: false }} /> : null}
-      <RollingCalls calls={rollingList} callContext={callContext} />
+      <RollingCalls calls={rollingList} callContext={callContext} scriptDenials={scriptDenials} />
       {!open && screenshot ? <button type="button" className="focused-shot" aria-label="Open this step" onClick={() => setOpen(true)}>
         <img alt="Latest screenshot" decoding="async" loading="lazy" src={`data:${screenshot.mediaType};base64,${screenshot.data}`} />
       </button> : null}
@@ -261,10 +277,20 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   )
 }
 
+function scriptDenialOverrides(line: FocusedCallLine): boolean {
+  return line.phase === 'blocked' || line.phase === 'running' || line.phase === 'queued'
+}
+
+function scriptDenialTitle(line: FocusedCallLine): FocusedCallLine {
+  return { ...line, phase: 'blocked', verb: '', verbTone: null, detail: null }
+}
+
 /** Keep the count if the Script line is the only place that shows it. */
 function namedScriptLine(line: FocusedCallLine, call: FocusedCall | undefined, summary: FocusedSummary,
-  omit: 'blocked' | 'stopped' | 'failed' | null): FocusedCallLine {
-  if (call?.toolName !== 'REPL' || !line.detail || line.phase === 'running' || line.phase === 'reviewing') return line
+  omit: 'blocked' | 'stopped' | 'failed' | null, denied: boolean): FocusedCallLine {
+  if (call?.toolName !== 'REPL' || line.phase === 'running' || line.phase === 'reviewing') return line
+  if (denied) return scriptDenialTitle(line)
+  if (!line.detail) return line
   const parts = line.detail.split(' · ')
   const blocked = omit !== 'blocked' && summary.blockedCount > 0 ? `${summary.blockedCount} blocked` : null
   const failed = omit !== 'failed' && summary.errorCount > 0
@@ -324,7 +350,17 @@ function LiveOutput({ call, className = '' }: { call: FocusedCall; className?: s
   return <div className={`focused-live-out ${className}`}><FocusedTicker tickKey={call.toolUseId} className="">{line}</FocusedTicker><span className="focused-live-count">{count} lines</span></div>
 }
 
-function RollingCalls({ calls, callContext }: { calls: FocusedCall[]; callContext: FocusedCallContext }) {
+function FocusedScriptMark({ row, rolling = false }: { row: FocusedCall; rolling?: boolean }) {
+  const calls = codeModeLiveView(row)?.calls
+  const icon = useMemo(() => classifyCodeModeCommandIcon(calls ?? []), [calls])
+  return <span className={`${rolling ? 'focused-call-mark' : 'focused-step-mark'} code-mode-identity`} data-script-icon={icon.key} aria-hidden>
+    <CodeModeCommandIcon icon={icon} size={rolling ? 12 : 13} />
+  </span>
+}
+
+function RollingCalls({ calls, callContext, scriptDenials }: {
+  calls: FocusedCall[]; callContext: FocusedCallContext; scriptDenials?: ReadonlyMap<string, FocusedSummary>
+}) {
   const [retained, setRetained] = useState(calls)
   const ids = calls.map(call => call.toolUseId).join(':')
   useEffect(() => {
@@ -335,13 +371,16 @@ function RollingCalls({ calls, callContext }: { calls: FocusedCall[]; callContex
   const ordered = [...calls, ...retained.filter(call => !calls.some(next => next.toolUseId === call.toolUseId))]
   return <div className="focused-calls">{ordered.map(call => {
     const present = calls.some(next => next.toolUseId === call.toolUseId)
-    const line = focusedCallLine(call, callContext)
+    const base = focusedCallLine(call, callContext)
+    const denial = scriptDenialOverrides(base) ? scriptDenials?.get(call.toolUseId) : undefined
+    const line = denial ? scriptDenialTitle(base) : base
     return <div key={call.toolUseId} className={`focused-call ${present ? 'focused-call-enter' : 'focused-call-leave'}`} aria-hidden={!present}>
       <div><div className="focused-call-row">
-        <span className={`focused-call-mark ${line.markClass}`} aria-hidden>{line.mark}</span>
+        {call.toolName === 'REPL' ? <FocusedScriptMark row={call} rolling />
+          : <span className={`focused-call-mark ${line.markClass}`} aria-hidden>{line.mark}</span>}
         <FocusedTicker tickKey={`${call.toolUseId}:${line.phase}:${line.verb}`} className=""><CallWords line={line} call={call} kind="row" /></FocusedTicker>
-        <AutoModeReviewMark review={call.autoModeReview} />
-        <CallMeta call={call} line={line} />
+        <AutoModeReviewMark review={call.autoModeReview} script={call.toolName === 'REPL'} />
+        {denial ? <FailureMark summary={denial} /> : <CallMeta call={call} line={line} />}
       </div><LiveOutput call={call} /><AgentLatest call={call} callContext={callContext} /></div>
     </div>
   })}</div>
@@ -432,6 +471,7 @@ function FailureMark({ summary, omit = null, failedAs = null }: { summary: Focus
   return <>
     {failed > 0 ? <span className="focused-fail-note">{failedAs ? `${failed} ${failedAs}${failed === 1 ? '' : 's'} failed` : `${failed} failed`}</span> : null}
     {blocked > 0 ? <span className="focused-fail-note">{blocked} blocked</span> : null}
+    {summary.notRunCount > 0 ? <span className="code-mode-not-run-note">{summary.notRunCount} not run</span> : null}
     {stopped > 0 ? <span className="focused-warn-note">{stopped} stopped</span> : null}
     {dot ? <span className="focused-status-dot" data-failed role="img" aria-label="A tool failed" /> : null}
   </>

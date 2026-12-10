@@ -34,20 +34,23 @@ function ReviewShield({ outcome, size = 13 }: { outcome?: ReviewSummary['outcome
   )
 }
 
-export function AutoModeReviewMark({ review, summary = review ? summarizeAutoModeReviews([review]) : null }: { review?: AutoModeReview; summary?: ReviewSummary | null }) {
+export function AutoModeReviewMark({ review, summary = review ? summarizeAutoModeReviews([review]) : null, script = false }: {
+  review?: AutoModeReview; summary?: ReviewSummary | null; script?: boolean
+}) {
+  const text = script && summary?.outcome === 'blocked' ? 'Blocked by Auto Mode' : summary?.text
   const [visible, setVisible] = useState(false)
   const hide = useCallback(() => setVisible(false), [])
-  const { anchor, tooltip, id } = useReviewTooltip<HTMLSpanElement>(visible, summary?.text, hide)
+  const { anchor, tooltip, id } = useReviewTooltip<HTMLSpanElement>(visible, text, hide)
   if (!summary) return null
   return <>
-    <span ref={anchor} className="auto-mode-review" data-outcome={summary.outcome} role="img" aria-label={summary.text}
+    <span ref={anchor} className="auto-mode-review" data-outcome={summary.outcome} role="img" aria-label={text}
       aria-describedby={visible ? id : undefined} tabIndex={0}
       onMouseEnter={() => setVisible(true)} onMouseLeave={() => setVisible(false)}
       onFocus={() => setVisible(true)} onBlur={() => setVisible(false)} onKeyDown={event => { if (event.key === 'Escape') setVisible(false) }}>
       <ReviewShield outcome={summary.outcome} />
       {summary.count > 1 ? summary.count : null}
     </span>
-    {visible && typeof document !== 'undefined' ? createPortal(<span ref={tooltip} id={id} role="tooltip" className="auto-mode-review-tooltip">{summary.text}</span>, document.body) : null}
+    {visible && typeof document !== 'undefined' ? createPortal(<span ref={tooltip} id={id} role="tooltip" className="auto-mode-review-tooltip">{text}</span>, document.body) : null}
   </>
 }
 
@@ -104,10 +107,10 @@ export function PermissionReasonMark({ heading, reason }: { heading: string; rea
   </>
 }
 
-export function AutoModeReviewReason({ review }: { review?: AutoModeReview }) {
+export function AutoModeReviewReason({ review, script = false }: { review?: AutoModeReview; script?: boolean }) {
   if (!review || review.outcome === 'allowed' || review.outcome === 'reviewing' || !review.reason) return null
   const label = autoModeDecisionLabel(review.outcome, review.reviewer, review.reason)
-  return <div className="auto-mode-review-field" data-outcome={review.outcome}>
+  return <div className={script && review.outcome === 'blocked' ? 'auto-mode-review-field code-mode-review-field' : 'auto-mode-review-field'} data-outcome={review.outcome}>
     <span className="auto-mode-review-verdict">
       <ReviewShield outcome={review.outcome} size={12} />
       <span className="auto-mode-review-label">{label}</span>

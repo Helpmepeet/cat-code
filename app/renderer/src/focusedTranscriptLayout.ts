@@ -5,6 +5,7 @@ import { deriveToolFamily } from './transcriptProjector.js'
 import { codeModeCallCompleted, codeModeForRow, codeModeInput, type CodeModeEnvelope } from './codeMode.js'
 import { codeModeChildView } from './codeModeChildView.js'
 import { codeModeLiveView, codeModeReviewingChild } from './codeModeLiveView.js'
+import { codeModeStepAutoDenied, codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
 import { patchFilePaths, toolCardFilePath } from './transcriptToolTarget.js'
 import { countDiff, countWrittenLines, selectToolDiffs } from './toolDiffs.js'
 import { isUserRejectionResult } from './askUserQuestionTranscript.js'
@@ -24,8 +25,12 @@ export type FocusedSummary = {
   errorCount: number
   /** Top-level calls the user or a stop cancelled; not failures. */
   stoppedCount: number
-  /** Top-level calls auto mode refused before they ran; not failures and not in the per-family counts. */
+  /** Calls refused by permissions, including Script children; not failures. */
   blockedCount: number
+  /** Submitted Script children that never reached dispatch after a covering refusal. */
+  notRunCount: number
+  /** At least one Script has an actual Auto Mode denial, not only queued receipts. */
+  scriptAutoDenied: boolean
   detachedScriptStatus: string
   summary: string
   /** The same counts as `summary` in a short `verb n · verb n` form for the turn head. */
@@ -153,8 +158,9 @@ function scriptTotals(row: NestedToolUseRow, cell: CodeModeEnvelope): { adds: nu
 export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): FocusedSummary {
   const reads = new Set<string>(), edits = new Set<string>(), searches = new Set<string>()
   const other: Partial<Record<ToolFamily, number>> = {}
-  let commands = 0, toolCalls = 0, additions = 0, deletions = 0, errorCount = 0, stoppedCount = 0, blockedCount = 0, questions = 0, recalls = 0
+  let commands = 0, toolCalls = 0, additions = 0, deletions = 0, errorCount = 0, stoppedCount = 0, blockedCount = 0, notRunCount = 0, questions = 0, recalls = 0
   let runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
+  let scriptAutoDenied = false
   let activeCall: FocusedSummary['activeCall'] = null
   const failedEdits: NestedToolUseRow[] = [], attempted = new Set<string>()
   for (const row of rows) {
@@ -171,10 +177,18 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
       } else if (cell?.status === 'unknown') unknownScripts++
       else if (row.status === 'pending' && activeCall === null) activeCall = { toolUseId: row.toolUseId, target: cell?.description ?? (typeof row.input.description === 'string' ? row.input.description : 'Script') }
       let innerErrors = 0, innerBlocked = 0, innerStopped = 0
+      const children = calls.length > 0 ? codeModeStepChildren(row, cell?.generation) : undefined
+      scriptAutoDenied ||= isBlocked(row)
       for (const call of calls) {
-        if (call.status === 'blocked') innerBlocked++
-        else if (call.status === 'cancelled') innerStopped++
-        else if (call.error || call.status === 'failed' || call.status === 'error') innerErrors++
+        const child = children?.get(call.toolUseId)
+        const status = codeModeStepStatus(call, child)
+        if (status === 'not-run') notRunCount++
+        else if (status === 'blocked') {
+          innerBlocked++
+          scriptAutoDenied ||= codeModeStepAutoDenied(call, child)
+        }
+        else if (status === 'cancelled') innerStopped++
+        else if (call.error || status === 'failed') innerErrors++
         if (!codeModeCallCompleted(call)) continue
         const input = codeModeInput(call)
         const path = input.file_path ?? input.path
@@ -310,7 +324,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   const summary = parts.join(', ') || (triedOnly ? tried : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
     : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : 'Reasoned')
   return { readPaths: [...reads], editedPaths: [...editedPaths], failedAs, triedOnly, searchedPatterns: [...searches], commands,
-    otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, detachedScriptStatus, summary,
+    otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
     compact: compact.join(' · ') || (refusedAll || triedOnly ? '' : summary), activeCall }
 }
 

@@ -1,3 +1,4 @@
+import { AUTO_MODE_REJECTION_PREFIX, type AutoModeReview } from '../../../src/app-runtime/autoModeReviewContract.js'
 import { visibleAutoModeReason } from './autoModeReview.js'
 import { codeModeInput, type CodeModeCall } from './codeMode.js'
 import { scopedTranscriptFilePath } from './transcriptFileScope.js'
@@ -33,6 +34,49 @@ export function codeModeStepHasError(status?: string): boolean {
   return status === 'failed' || status === 'blocked' || status === 'cancelled'
 }
 
+// The host records this fence before emitting a child tool-use message.
+const COVERING_APPROVAL_REFUSAL = 'This Script did not receive a covering approval. Author a new Script after resolving the refusal.'
+const AUTO_MODE_DENIAL = 'Denied by Auto Mode.'
+
+export function codeModeStepAutoDenied(call: CodeModeCall, child?: NestedToolUseRow): boolean {
+  if (child?.autoModeReview?.outcome === 'blocked') return true
+  // A bounded restore can lose the review frame but retain the host's denial
+  // receipt. The diagnostic alone is not authoritative.
+  const receipt = call.result
+  return (call.status === 'failed' || call.status === 'blocked') &&
+    (call.error === AUTO_MODE_DENIAL || call.error?.startsWith(AUTO_MODE_DENIAL + ' ') === true) &&
+    !!receipt && typeof receipt === 'object' && 'permission' in receipt && receipt.permission === 'denied' &&
+    'isError' in receipt && receipt.isError === true
+}
+
+export function codeModeStepStatus(call: CodeModeCall, child?: NestedToolUseRow): string | undefined {
+  if (call.status === 'blocked' && call.error === COVERING_APPROVAL_REFUSAL &&
+      call.result === undefined && !child) return 'not-run'
+  const settled = call.error || child?.result?.isError ? 'failed' : undefined
+  const status = call.status === 'completed' ? settled
+    : call.status === 'pending' ? 'running' : call.status === 'error' ? 'failed' : call.status
+  return (status === 'failed' || status === 'running') && codeModeStepAutoDenied(call, child) ? 'blocked' : status
+}
+
+/** Compare entire strings, including only the wrappers produced for this decision. */
+export function isDuplicateScriptDenial(review: AutoModeReview | undefined, text: string): boolean {
+  if (review?.outcome !== 'blocked' || !review.reason) return false
+  const reason = review.reason
+  const rejection = AUTO_MODE_REJECTION_PREFIX + reason
+  return text === reason || text === rejection || text === `${AUTO_MODE_DENIAL} ${reason}` || text === `${AUTO_MODE_DENIAL} ${rejection}`
+}
+
+export function codeModeStepChildren(parent: NestedToolUseRow, generation?: string): ReadonlyMap<string, NestedToolUseRow> {
+  const children = new Map<string, NestedToolUseRow>()
+  for (const child of parent.children) {
+    if (child.kind === 'tool-use' && child.sessionId === parent.sessionId &&
+        (!child.codeMode || child.codeMode.cellId === parent.toolUseId && (!generation || child.codeMode.generation === generation))) {
+      children.set(child.toolUseId, child)
+    }
+  }
+  return children
+}
+
 export function codeModeMcpName(name: string): string {
   const [, server, ...rest] = name.split('__')
   const joined = rest.join('_')
@@ -55,13 +99,7 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
   parent: NestedToolUseRow; calls: readonly CodeModeCall[]; lineCount: number; cwd: string | null
   scopes?: ReadonlyMap<string, string>; generation?: string
 }) {
-  const children = new Map<string, NestedToolUseRow>()
-  for (const child of parent.children) {
-    if (child.kind === 'tool-use' && child.sessionId === parent.sessionId &&
-        (!generation || !child.codeMode || child.codeMode.cellId === parent.toolUseId && child.codeMode.generation === generation)) {
-      children.set(child.toolUseId, child)
-    }
-  }
+  const children = codeModeStepChildren(parent, generation)
   const steps: CodeModeStep[] = []
   const reasons = new Set<string>()
   const families = new Map<NestedToolUseRow['toolFamily'], number>()
@@ -72,15 +110,16 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
     const sourceCwd = (child && scopes?.get(child.id)) ?? cwd
     const line = call.line && call.line <= lineCount ? call.line : undefined
     const file = codeModeStepPath({ toolFamily: family, toolName: call.name, input: codeModeInput(call), result: child?.result ?? null })
-    const settled = call.error || child?.result?.isError ? 'failed' : undefined
-    const state = call.status === 'completed' ? settled
-      : call.status === 'pending' ? 'running' : call.status === 'error' ? 'failed' : call.status
-    const status = state === 'failed' && child?.autoModeReview?.outcome === 'blocked' ? 'blocked' : state
-    const member: Member = { call, child, family, line, error: call.error, file, cwd: sourceCwd, status }
+    const status = codeModeStepStatus(call, child)
+    const error = call.error && !isDuplicateScriptDenial(child?.autoModeReview, call.error) ? call.error : undefined
+    const member: Member = { call, child, family, line, error, file, cwd: sourceCwd, status }
     const editPath = family === 'edit' && file ? scopedTranscriptFilePath(file, sourceCwd ?? undefined) : null
     const last = steps.at(-1)
     const first = last?.members[0]
-    const repeat = first && (editPath ? editPath === lastEditedPath
+    // Keep both refusal states visible and individually linked, even in a loop
+    // where the denied call and the queued receipts share one source line.
+    const denial = isDenialStep(member)
+    const repeat = first && !denial && !isDenialStep(first) && (editPath ? editPath === lastEditedPath
       : family !== 'edit' && !!line && first.line === line && first.call.name === call.name)
     const step: CodeModeStep = repeat && last ? last : {
       key: call.toolUseId, members: [], changedPaths: new Set(), adds: 0, dels: 0,
@@ -104,7 +143,7 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
         step.changedPaths.add(scoped)
       }
     }
-    if (codeModeStepHasError(status)) {
+    if (codeModeStepHasError(status) || status === 'not-run') {
       if (call.error) reasons.add(call.error)
       if (child?.result?.isError && child.result.content) reasons.add(child.result.content)
       const review = visibleAutoModeReason(child?.autoModeReview)
@@ -113,4 +152,9 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
     families.set(family, (families.get(family) ?? 0) + 1)
   }
   return { steps, reasons, families }
+}
+
+function isDenialStep(member: Member): boolean {
+  return member.status === 'not-run' ||
+    (member.status === 'blocked' && codeModeStepAutoDenied(member.call, member.child))
 }

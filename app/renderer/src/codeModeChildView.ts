@@ -4,8 +4,7 @@ import { projectCodeModeCall, type NestedToolUseRow } from './transcriptProjecto
 const childViews = new WeakMap<CodeModeCall, WeakMap<NestedToolUseRow, NestedToolUseRow>>()
 const ledgerCalls = new WeakMap<CodeModeEnvelope, ReadonlyMap<string, CodeModeCall>>()
 
-/** History retains submitted input; only the host ledger can replace it with
- * final executable input. Keep real child receipts, identity and Agent history. */
+/** Use host receipts to fill gaps in history without replacing real child results or identity. */
 export function codeModeChildView(parent: NestedToolUseRow, call: CodeModeCall, child?: NestedToolUseRow): NestedToolUseRow {
   const audit = codeModeForRow(parent)
   let indexed = audit ? ledgerCalls.get(audit) : undefined
@@ -19,13 +18,16 @@ export function codeModeChildView(parent: NestedToolUseRow, call: CodeModeCall, 
   if (cached) return cached
   const input = codeModeInput(canonical)
   const omitted = codeModeInputWasOmitted(canonical)
+  const fallback = !child.result && canonical.result !== undefined ? projectCodeModeCall(parent, canonical) : undefined
   const keys = Object.keys(input)
-  if (!omitted && !child.codeModeInputOmitted && (child.input === input || keys.length === Object.keys(child.input).length &&
+  if (!fallback?.result && !omitted && !child.codeModeInputOmitted && (child.input === input || keys.length === Object.keys(child.input).length &&
     keys.every(key => Object.is(input[key], child.input[key])))) return child
   let byChild = childViews.get(canonical)
   if (!byChild) { byChild = new WeakMap(); childViews.set(canonical, byChild) }
   const { codeModeInputOmitted: _previousOmission, ...retained } = child
-  const view: NestedToolUseRow = { ...retained, input, ...(omitted ? { codeModeInputOmitted: true } : {}) }
+  const view: NestedToolUseRow = { ...retained, input,
+    ...(fallback?.result ? { result: fallback.result, status: fallback.status } : {}),
+    ...(omitted ? { codeModeInputOmitted: true as const } : {}) }
   byChild.set(child, view)
   return view
 }
