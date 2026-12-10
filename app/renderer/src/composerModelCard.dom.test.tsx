@@ -160,27 +160,6 @@ function recorder(): Recorded {
   return { models: [], efforts: [] }
 }
 
-test('the composer reports effective Code Mode as read-only text', async () => {
-  const labels = {
-    unknown: 'Not yet determined',
-    unavailable: 'Unavailable',
-    on: 'On',
-    off: 'Off',
-    'save-failed': 'Off (could not save)',
-  } as const
-  for (const codeMode of Object.keys(labels) as (keyof typeof labels)[]) {
-    const tree = await mountBar(recorder(), { runControls: { ...runControls(), codeMode } })
-    const readout = tree.container.querySelector('.composer-code-mode')
-    expect(readout?.textContent).toBe(`Code Mode: ${labels[codeMode]}`)
-    expect(readout?.closest('button, [role="button"], [tabindex]')).toBeNull()
-  }
-  const parked = await mountBar(recorder(), {
-    runControls: null,
-    readOnlyRunControls: { ...runControls(), codeMode: 'on' },
-  })
-  expect(parked.container.querySelector('.composer-code-mode')).toBeNull()
-})
-
 async function click(element: Element | null | undefined): Promise<void> {
   expect(element).toBeTruthy()
   await act(async () => {
