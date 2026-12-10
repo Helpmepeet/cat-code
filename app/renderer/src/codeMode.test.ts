@@ -5,6 +5,17 @@ import { focusedCallLine, focusedCallPhase } from './focusedCallText.js'
 import type { NestedToolUseRow } from './transcriptProjector.js'
 const cell = (patch: Partial<CodeModeEnvelope> = {}): CodeModeEnvelope => ({ kind: 'code-mode', cellId: 'cell', generation: 'g', description: 'Inspect project', code: '// Read files\nRead();\n// Check\nBash();', status: 'completed', output: 'ok', calls: [{ toolUseId: 'read', name: 'Read', input: { file_path: '/a' }, status: 'completed', line: 2 }, { toolUseId: 'check', name: 'Bash', input: {}, status: 'failed', error: 'test failed', line: 4 }], changedFiles: [], ...patch })
 const row = (envelope: CodeModeEnvelope): NestedToolUseRow => ({ kind: 'tool-use', id: 'cell', sessionId: 's', messageId: 'm', frameId: 'f', blockIndex: 0, parentToolUseId: null, children: [], toolUseId: 'cell', toolName: 'REPL', toolFamily: 'other', status: 'success', input: {}, agentCompletion: null, result: { content: 'selected', isError: false, diff: null, codeMode: envelope } })
+
+test('restored Script counts a completed Bash call with a saved file as successful', () => {
+  const path = '/output/session/tool-results/stdout.txt'
+  const error = `sh could not deliver complete stdout. Narrow the command output or use Read if Bash retained it.\nOutput too large (97.2KB). Full output saved to: ${path}`
+  const saved = { toolUseId: 'saved', name: 'Bash', status: 'completed', input: {}, error, result: { isError: true } }
+  const failed = { ...saved, toolUseId: 'failed', status: 'failed', error: 'Exit code 1' }
+  const restored = parseCodeMode(cell({ calls: [saved, failed], changedFiles: [] }))!
+  expect(restored.calls[0]?.savedOutput?.path).toBe(path)
+  expect(restored.calls[0]?.error).toBeUndefined()
+  expect(codeModeDigest(restored)).toBe('1 call · 1 error')
+})
 test('accepts host envelope without parsing output and rejects malformed shapes', () => {
   const value = cell()
   expect(parseCodeMode(value)).toBe(value)

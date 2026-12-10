@@ -2899,7 +2899,7 @@ function PatchFileMembers({ row, diffs, presentation, waiting }: {
         <DiffView diff={diff} onOpenFull={openOutput ? () => openOutput(row, index) : null} />} />} />} />
 }
 
-function CompactCodeModeMember({ row, status, error, cwd, file, sourceLine, onRevealLine,
+function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file, sourceLine, onRevealLine,
   grouped, pathPrefix, openResult, waiting, patchBody }: CodeModeMemberPresentation & { row: ToolUseNestedRow; waiting: boolean; patchBody?: ReactNode }) {
   const { expanded: defaults } = useContext(ToolsExpandedContext)
   const focused = useContext(FocusedNamedCallContext) !== null
@@ -2915,9 +2915,12 @@ function CompactCodeModeMember({ row, status, error, cwd, file, sourceLine, onRe
     ? Object.values(row.input).find((value): value is string => typeof value === 'string' && value.length > 0)
     : undefined
   const name = row.toolFamily === 'mcp' ? mcpArgument ?? codeModeMcpName(row.toolName) : deriveTarget(row, cwd)
-  const digest = row.toolFamily === 'edit' || row.toolFamily === 'write' ? diffCountBadge(row)
+  const digest = savedOutput ? 'Output saved to file'
+    : row.toolFamily === 'edit' || row.toolFamily === 'write' ? diffCountBadge(row)
     : row.toolFamily === 'read' ? toolRunDigest('read', row)?.replace(/^Read /, '') : undefined
-  const content = row.result?.content ?? ''
+  const content = savedOutput
+    ? savedOutput.bytes === undefined ? savedOutput.path : `${savedOutput.path}\n${savedOutput.bytes.toLocaleString()} bytes`
+    : row.result?.content ?? ''
   const reviewReason = visibleAutoModeReason(row.autoModeReview)
   const launchOnly = isSkillLaunchReceipt(row, name)
   const canOpen = !launchOnly || !!reviewReason

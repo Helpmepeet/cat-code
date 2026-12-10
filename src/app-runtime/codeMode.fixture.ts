@@ -217,7 +217,7 @@ if (isHookContinuationCase) {
   }] } }))
 }
 if (scenario === 'shell-result-errors') {
-  await writeFile('large.txt', 'x'.repeat(1_300_000))
+  await writeFile('large.txt', 'x'.repeat(1_299_995) + '\nend\n')
 }
 if (scenario === 'shell-guest-budget') {
   await writeFile('count.txt', 'a'.repeat(48_699) + 'PRIVATE-STDOUT-TAIL')
@@ -368,14 +368,15 @@ printf %s \${file}\`
    const empty = await sh\`find . -name '*.missing'\`;
    output({a: a.data?.stdout, b: b.data?.stdout, empty: empty.data?.stdout, emptyFailed: empty.isError});`,
   `const large = await sh\`printf ran > ran.txt && cat large.txt\`;
-   output({stdout: large.data?.stdout, failed: large.isError, complete: large.dataComplete});
-   output(large.data.stdout.slice(0, 10));`,
+   const saved = large.savedOutput;
+   const tail = saved && await tools.call({name:'Read',input:{file_path:saved.path,offset:2,limit:1}});
+   output({failed: large.isError, complete: large.dataComplete, hasStdout: large.data?.stdout !== undefined, saved, tail: tail?.content});`,
 ] : scenario === 'shell-guest-budget' ? [
   `const result = await sh\`cat count.txt\`;
    if (result.isError || !result.dataComplete || !result.contentComplete) throw Error('Missing complete shell result');
    output(result.data.stdout.length);`,
   `const result = await sh\`cat escaped.txt\`;
-   output({ error: result.isError, complete: result.dataComplete, hasStdout: result.data?.stdout !== undefined });`,
+   output({ error: result.isError, complete: result.dataComplete, hasStdout: result.data?.stdout !== undefined, saved: result.savedOutput });`,
 ] : scenario === 'shell-completeness' ? [
   `const result = ${bashCall("cat ordinary.txt")};
    output({ contentComplete: result.contentComplete, dataComplete: result.dataComplete, bytes: result.data?.stdout?.length });`,

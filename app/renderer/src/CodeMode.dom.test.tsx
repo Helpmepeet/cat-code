@@ -180,6 +180,18 @@ test('a Script with one Bash call shows its result and removes only a repeated O
   expect(transformed!.querySelector('.code-mode-output')?.textContent).toContain('completion confirmed')
 })
 
+test('a saved Bash result shows its file without a failure indicator after restore', async () => {
+  const savedOutput = { path: '/output/session/tool-results/stdout.txt', bytes: 99_552 }
+  const value = row('saved-output', { calls: [{
+    toolUseId: 'saved-bash', name: 'Bash', input: { command: 'cat report.txt' },
+    status: 'completed', savedOutput, result: { omitted: true },
+  }], changedFiles: [] })
+  const tree = await harness.mount(transcript([value]))
+  expect(tree.container.textContent).toContain('Output saved to file')
+  expect(tree.container.textContent).toContain(savedOutput.path)
+  expect(tree.container.querySelector('[aria-label="Failed"], .code-mode-error')).toBeNull()
+})
+
 test('a repeated result prefix opens its matching call, even in a group, but distinct output stays', async () => {
   const content = '14\tconst a = 1\n15\tconst b = 2'
   const calls: CodeModeEnvelope['calls'] = [

@@ -306,6 +306,7 @@ const outputSchema = lazySchema(() => z.object({
   returnCodeInterpretation: z.string().optional().describe('Semantic interpretation for non-error exit codes with special meaning'),
   noOutputExpected: z.boolean().optional().describe('Whether the command is expected to produce no output on success'),
   outputIncomplete: z.literal(true).optional().describe('Whether the command output is partial or unavailable'),
+  persistedOutputComplete: z.literal(true).optional().describe('Whether the retained file contains the complete command output'),
   structuredContent: z.array(z.any()).optional().describe('Structured content blocks'),
   persistedOutputPath: z.string().optional().describe('Path to the persisted full output in tool-results dir (set when output is too large for inline)'),
   persistedOutputSize: z.number().optional().describe('Total size of the output in bytes (set when output is too large for inline)')
@@ -1017,6 +1018,9 @@ export const BashTool = buildTool({
       wasInterrupted || result.backgroundTaskId ||
       (untrimmedOutput && (stdout !== compressedStdout || (!recovered && result.stdoutInvalidUtf8)));
     const needsSavedOutput = !recovered || outputIncomplete;
+    const savedComplete = untrimmedOutput && needsSavedOutput && !wasInterrupted && !result.backgroundTaskId &&
+      persistedOutputPath && persistedOutputSize !== undefined && persistedOutputSize <= MAX_PERSISTED_SIZE &&
+      persistedOutputSize === result.outputFileSize;
     const data: Out = {
       stdout: compressedStdout,
       stderr: stderrForShellReset,
@@ -1025,6 +1029,7 @@ export const BashTool = buildTool({
       returnCodeInterpretation: interpretationResult?.message,
       noOutputExpected: isSilentBashCommand(input.command),
       ...(outputIncomplete ? { outputIncomplete: true as const } : {}),
+      ...(savedComplete ? { persistedOutputComplete: true as const } : {}),
       backgroundTaskId: result.backgroundTaskId,
       backgroundedByUser: result.backgroundedByUser,
       assistantAutoBackgrounded: result.assistantAutoBackgrounded,
@@ -1045,6 +1050,7 @@ export const BashTool = buildTool({
         if ('filepath' in saved) {
           data.persistedOutputPath = saved.filepath;
           data.persistedOutputSize = Buffer.byteLength(stdout);
+          data.persistedOutputComplete = true;
         }
       }
       data.stdout = generatePreview(stdout, PREVIEW_SIZE_BYTES).preview;

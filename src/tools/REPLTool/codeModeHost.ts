@@ -688,6 +688,8 @@ export class CodeModeHost {
       }
       const childDetails = [...childProblems].slice(-4)
       if (childProblems.size > childDetails.length) childDetails.unshift('Earlier child errors omitted. See the call ledger.')
+      childDetails.push(...dispatch.calls.flatMap(call => call.savedOutput
+        ? [`Output saved to file: ${call.savedOutput.path} (${call.savedOutput.bytes} bytes)`] : []).slice(-4))
       // Background tool content goes through the same output hook as guest-selected data.
       const selectedOutput = background ? [...childDetails, guestOutput].filter(Boolean).join('\n') : guestOutput
       const notice = [

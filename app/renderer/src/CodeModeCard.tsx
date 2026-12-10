@@ -34,6 +34,7 @@ export type CodeModeMemberPresentation = {
   file: string | null
   status?: string
   error?: string
+  savedOutput?: CodeModeCall['savedOutput']
   sourceLine?: number
   onRevealLine: (line: number) => void
   grouped: boolean
@@ -244,6 +245,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
         lineLink={<CodeModeLineLink line={member.line} onReveal={showLine} />} />
       : renderCall ? renderCall(child, {
         cwd: member.cwd, file: member.file, status: member.status, error: member.error,
+        savedOutput: member.call.savedOutput,
         sourceLine: !grouped || editGroup ? member.line : undefined,
         onRevealLine: showLine, grouped, pathPrefix: prefix,
         openResult: member.call.toolUseId === echoedCall || (!!loneBash && !!bashResult),

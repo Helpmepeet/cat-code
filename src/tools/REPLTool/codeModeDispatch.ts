@@ -26,6 +26,7 @@ export type CodeModeCall = {
   line?: number
   result?: unknown
   error?: string
+  savedOutput?: { path: string; bytes: number }
 }
 export type CodeModeIdentity = { cellId: string; generation: string; line?: number }
 
@@ -234,6 +235,7 @@ export class CodeModeDispatch {
     let result: unknown
     let failed = false
     let received = false
+    let savedOutput: CodeModeCall['savedOutput']
     let preparedGlob: unknown
     let overlapping = false
     let contextModifier: ((context: ToolUseContext) => ToolUseContext) | undefined
@@ -310,6 +312,12 @@ export class CodeModeDispatch {
           if (paired?.type === 'tool_result') {
             received = true
             failed = Boolean(paired.is_error)
+            if (shellHelper && !failed) {
+              const output = message.toolUseResult as BashOutput | undefined
+              if (output?.persistedOutputComplete && output.persistedOutputPath && output.persistedOutputSize !== undefined) {
+                savedOutput = { path: output.persistedOutputPath, bytes: output.persistedOutputSize }
+              }
+            }
             const releaseExpiry = this.context.contextualScriptGrant?.releaseExpiry
             const expired = failed && releaseExpiry?.toolUseId === toolUseId ? releaseExpiry.reason : undefined
             const modelMedia = (tool === FileReadTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
@@ -447,6 +455,9 @@ export class CodeModeDispatch {
             data: { backgroundTaskId: bashData.backgroundTaskId },
             content: call.error,
           }
+        } else if (!failed && savedOutput) {
+          call.savedOutput = savedOutput
+          result = { ...rest, contentComplete: false, dataComplete: false, isError: false, savedOutput }
         } else if (!failed && (response.dataComplete !== true || typeof bashData?.stdout !== 'string')) {
           const reason = 'sh could not deliver complete stdout. Narrow the command output or use Read if Bash retained it.'
           const preview = typeof response.content === 'string' && response.content.includes(PERSISTED_OUTPUT_TAG)

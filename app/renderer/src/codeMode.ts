@@ -1,5 +1,5 @@
 export type CodeModeStatus = 'completed' | 'failed' | 'cancelled' | 'blocked' | 'yielded' | 'running' | 'unknown'
-export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; line?: number; result?: unknown; error?: string }
+export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; line?: number; result?: unknown; error?: string; savedOutput?: { path: string; bytes?: number } }
 export type CodeModeEnvelope = {
   kind: 'code-mode'; cellId: string; generation: string; description: string; code: string
   taskId?: string
@@ -19,6 +19,16 @@ function validInputOmission(value: unknown): value is { bytes: number } {
   return object(value) && Object.keys(value).length === 1 && Object.hasOwn(value, 'bytes') &&
     Number.isSafeInteger(value.bytes) && Number(value.bytes) >= 0
 }
+
+// Older host receipts report a failed delivery on an otherwise completed Bash call.
+function restoreSavedOutput(call: CodeModeCall): CodeModeCall {
+  if (call.name !== 'Bash' || call.status !== 'completed' || call.savedOutput || !call.error) return call
+  const match = /^sh could not deliver complete stdout\. Narrow the command output or use Read if Bash retained it\.\nOutput too large \([^)]+\)\. Full output saved to: ([^\r\n]+)$/.exec(call.error)
+  const path = match?.[1]
+  if (!path || !/[\\/]tool-results[\\/]/.test(path)) return call
+  const { error: _error, ...rest } = call
+  return { ...rest, savedOutput: { path }, result: { ...(object(call.result) ? call.result : {}), isError: false } }
+}
 /** Only the host audit envelope is accepted, never JSON parsed from selected output. */
 export function parseCodeMode(value: unknown): CodeModeEnvelope | null {
   if (!object(value) || value.kind !== 'code-mode' || typeof value.cellId !== 'string' || !value.cellId ||
@@ -30,10 +40,15 @@ export function parseCodeMode(value: unknown): CodeModeEnvelope | null {
   if (!value.calls.every(call => object(call) && typeof call.toolUseId === 'string' && !!call.toolUseId &&
     typeof call.name === 'string' && 'input' in call && typeof call.status === 'string' && callStatuses.has(call.status) && line(call.line) &&
     (call.error === undefined || typeof call.error === 'string') &&
+    (call.savedOutput === undefined || (call.name === 'Bash' && object(call.savedOutput) &&
+      typeof call.savedOutput.path === 'string' && !!call.savedOutput.path &&
+      count(call.savedOutput.bytes))) &&
     (call.inputOmission === undefined || validInputOmission(call.inputOmission)))) return null
   if (!value.changedFiles.every(file => object(file) && typeof file.path === 'string' && count(file.additions) && count(file.deletions))) return null
   if (new Set(value.calls.map(call => call.toolUseId)).size !== value.calls.length) return null
-  return value as CodeModeEnvelope
+  const cell = value as CodeModeEnvelope
+  const calls = cell.calls.map(restoreSavedOutput)
+  return calls.some((call, index) => call !== cell.calls[index]) ? { ...cell, calls } : cell
 }
 export function codeModeInput(call: CodeModeCall): Record<string, unknown> {
   return object(call.input) ? call.input : {}

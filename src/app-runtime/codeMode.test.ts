@@ -152,7 +152,7 @@ test('ordinary child failure details reach the Script catch and uncaught cell re
   })
 }, 35_000)
 
-test('the next model sees empty searches and an oversized output delivery failure', async () => {
+test('Script reads oversized saved stdout without rerunning the successful command', async () => {
   await withCodingEvidence('shell-result-errors', async (evidence, workspace) => {
     const prompt = evidence.modelBodies[0].tools.find((tool: { name: string }) => tool.name === 'REPL').description
     expect(prompt).toContain('Do not prepend cd when already in the target directory')
@@ -162,13 +162,18 @@ test('the next model sees empty searches and an oversized output delivery failur
     expect(searches).not.toContain('Non-JSON data')
 
     const oversized = scriptResultInRequest(evidence.modelBodies[3].messages, 'cell-2')
-    expect(JSON.parse(oversized.split('\n\n[Code Mode]')[0]!)).toEqual({ failed: true, complete: false })
-    expect(oversized).toContain('1 child calls completed; 0 failed')
-    expect(oversized).toContain("cannot read property 'stdout' of undefined")
-    expect(oversized).toContain('sh could not deliver complete stdout')
-    const saved = oversized.match(/Full output saved to: ([^\n]+)/)?.[1]
-    expect(saved).toStartWith(join(dirname(workspace), 'config') + '/')
-    expect((await stat(saved!)).size).toBe(1_300_000)
+    expect(JSON.parse(oversized.split('\n\n[Code Mode]')[0]!)).toEqual({
+      failed: false, complete: false, hasStdout: false,
+      saved: { path: expect.stringContaining(join(dirname(workspace), 'config') + '/'), bytes: 1_300_000 },
+      tail: expect.stringContaining('end'),
+    })
+    expect(oversized).toContain('2 child calls completed; 0 failed')
+    expect(oversized).toContain('[Code Mode] completed')
+    const script = evidence.transcript.find((message: any) => message.toolUseResult?.cellId === 'cell-2').toolUseResult
+    expect(script.calls.map((call: any) => [call.name, call.status, call.error])).toEqual([
+      ['Bash', 'completed', undefined], ['Read', 'completed', undefined],
+    ])
+    expect(script.calls[0].savedOutput).toMatchObject({ bytes: 1_300_000 })
     expect(oversized.length).toBeLessThan(4096)
     expect(await readFile(join(workspace, 'ran.txt'), 'utf8')).toBe('ran')
   })
@@ -186,12 +191,12 @@ test('Script sh returns a count over complete stdout and saves output that only 
     expect(JSON.stringify(request)).not.toContain('a'.repeat(200))
 
     const overflow = scriptResultInRequest(modelBodies[3].messages, 'cell-2')
-    expect(JSON.parse(overflow.split('\n\n[Code Mode]')[0]!)).toEqual({
-      error: true, complete: false, hasStdout: false,
+    const selected = JSON.parse(overflow.split('\n\n[Code Mode]')[0]!)
+    expect(selected).toEqual({
+      error: false, complete: false, hasStdout: false,
+      saved: { path: expect.any(String), bytes: 17_000 },
     })
-    const saved = overflow.match(/Full output saved to: ([^\n]+)/)?.[1]
-    expect(saved).toBeString()
-    expect(await readFile(saved!, 'utf8')).toBe(await readFile(join(workspace, 'escaped.txt'), 'utf8'))
+    expect(await readFile(selected.saved.path, 'utf8')).toBe(await readFile(join(workspace, 'escaped.txt'), 'utf8'))
   })
 }, 35_000)
 
@@ -245,8 +250,9 @@ for (const variant of ['pass', 'fail', 'none', 'spaces', '70', 'overflow', 'warn
       expect(script.calls[0].input.command).toBe("rg -l 'function loadConfig' src")
       expect(script.calls[1].input.command).toBe("rg -l 'loadConfig\\(' src -g '*.test.ts'")
       if (variant === 'overflow') {
-        expect(result).toContain('sh could not deliver complete stdout')
+        expect(result).toContain('Output saved to file')
         expect(script.calls[1].result.dataComplete).toBe(false)
+        expect(script.calls[1].result.isError).toBe(false)
       } else if (variant === 'none') {
         expect(JSON.parse(result.split('\n\n[Code Mode]')[0]!).files).toBe('none found')
       } else {
