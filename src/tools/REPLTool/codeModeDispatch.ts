@@ -15,6 +15,7 @@ import { discoverCodeModeInstructions } from './codeModeInstructions.js'
 import type { Attachment } from '../../utils/attachments.js'
 import { hasScriptReadHooks } from '../../utils/hooks.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
+import { GrepTool } from '../GrepTool/GrepTool.js'
 import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
 
 export type CodeModeCall = {
@@ -30,13 +31,23 @@ export type CodeModeCall = {
 }
 export type CodeModeIdentity = { cellId: string; generation: string; line?: number }
 
-function canOverlapGlob(context: ToolUseContext, name: string, input: unknown): boolean {
-  if (name !== GlobTool.name || findToolByName(context.options.tools, name) !== GlobTool) return false
-  const pattern = (input as { pattern?: unknown } | null)?.pattern
-  // Keep the search root in getPath's final-input preflight. Patterns that
-  // can choose another root stay on the ordinary serial path.
-  return typeof pattern === 'string' && !/[/\\:]/.test(pattern) &&
-    !context.nestedMemoryAttachmentTriggers?.size && !hasScriptReadHooks(context)
+function canOverlapSearch(context: ToolUseContext, name: string, input: unknown): boolean {
+  if (name !== GlobTool.name && name !== GrepTool.name) return false
+  const tool = name === GlobTool.name ? GlobTool : GrepTool
+  if (findToolByName(context.options.tools, name) !== tool) return false
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  const { pattern, path } = input as { pattern?: unknown; path?: unknown }
+  if (typeof pattern !== 'string') return false
+  if (tool === GlobTool) {
+    // Patterns that can choose another root stay on the ordinary serial path.
+    if (/[/\\:]/.test(pattern)) return false
+  } else {
+    // Grep's regex and --glob filter don't select the search root. Only allow
+    // cwd searches here; other targets can introduce path-specific instructions
+    // or trigger Grep's missing-path suggestion walk.
+    if (path !== undefined && path !== '' && path !== '.') return false
+  }
+  return !context.nestedMemoryAttachmentTriggers?.size && !hasScriptReadHooks(context)
 }
 
 function projectGuestData(value: unknown, limit: number): { complete: boolean; value?: unknown } {
@@ -210,7 +221,7 @@ export class CodeModeDispatch {
     const { name, input, line, toolUseId } = call
     let canOverlap = false
     while (!this.fence && !this.context.abortController.signal.aborted) {
-      canOverlap = canOverlapGlob(this.currentContext, name, input)
+      canOverlap = canOverlapSearch(this.currentContext, name, input)
       if (!this.activeReads.size) break
       if (!canOverlap) await Promise.all(this.activeReads)
       else if (this.activeReads.size >= this.readConcurrency) await Promise.race(this.activeReads)
@@ -236,7 +247,7 @@ export class CodeModeDispatch {
     let failed = false
     let received = false
     let savedOutput: CodeModeCall['savedOutput']
-    let preparedGlob: unknown
+    let preparedSearch: unknown
     let overlapping = false
     let contextModifier: ((context: ToolUseContext) => ToolUseContext) | undefined
     const activationMessages: Message[] = []
@@ -262,7 +273,12 @@ export class CodeModeDispatch {
           messages: [...this.context.messages, assistant],
           onToolExecutionStart: () => {
             this.context.onToolExecutionStart?.()
-            if (preparedGlob && canOverlapGlob(this.context, name, preparedGlob)) {
+            if (tool === GrepTool) this.assertCurrentPrincipal(name, dispatchedPrincipal)
+            const ready = preparedSearch && canOverlapSearch(this.context, name, preparedSearch)
+            if (tool === GrepTool && this.activeReads.size && !ready) {
+              throw new Error('Grep overlap eligibility changed before execution. Retry the search.')
+            }
+            if (ready) {
               overlapping = true
               releaseReadLane()
             }
@@ -272,7 +288,7 @@ export class CodeModeDispatch {
             const current = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (shellHelper && current !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
             if (this.activeReads.size &&
-                (!canOverlap || current !== GlobTool || !canOverlapGlob(executionContext, finalName, finalInput))) {
+                (!canOverlap || current !== tool || !canOverlapSearch(executionContext, finalName, finalInput))) {
               await Promise.all(this.activeReads)
               this.assertCurrentPrincipal(name, dispatchedPrincipal)
             }
@@ -286,8 +302,12 @@ export class CodeModeDispatch {
               ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
             await this.following(instructions)
             const finalTool = this.assertCurrentPrincipal(name, dispatchedPrincipal)
-            if (canOverlap && finalTool === GlobTool && canOverlapGlob(executionContext, finalName, finalInput)) {
-              preparedGlob = finalInput
+            if (canOverlap && finalTool === tool && canOverlapSearch(executionContext, finalName, finalInput)) {
+              preparedSearch = finalInput
+            } else if (tool === GrepTool && this.activeReads.size) {
+              // Preflight awaited; a hook or pending instruction can have appeared.
+              await Promise.all(this.activeReads)
+              this.assertCurrentPrincipal(name, dispatchedPrincipal)
             }
           },
         },
