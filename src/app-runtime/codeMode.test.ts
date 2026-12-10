@@ -8,7 +8,8 @@ async function runCodingFixture(root: string, scenario: string, env: Record<stri
   const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeMode.fixture.ts', import.meta.url).pathname], {
     cwd: join(root, 'workspace'), stdout: 'pipe', stderr: 'pipe',
     env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
-      CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
+      CLAUDE_CONFIG_DIR: join(root, scenario === 'harness-feedback' ? '.cat-code' : 'config'),
+      XDG_CONFIG_HOME: join(root, 'config'),
       ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', CODE_MODE_TEST_ROOT: root,
       CODE_MODE_TEST_SCENARIO: scenario, ...env },
@@ -38,6 +39,35 @@ function scriptResultInRequest(messages: BetaMessageParam[], toolUseId: string):
   }
   return result.content
 }
+
+test('Script can append harness feedback in Bypass while config edits still require approval', async () => {
+  await withCodingEvidence('harness-feedback', async ({ modelBodies, permissionRequests }, workspace) => {
+    expect(permissionRequests.map((request: any) => request.request.input.command)).toEqual([
+      expect.stringContaining('/.cat-code/settings.json'),
+    ])
+    const config = join(dirname(workspace), '.cat-code')
+    expect(await readFile(join(config, 'harness-feedback.md'), 'utf8')).toBe('- Older report\n\n- Fixture bug report\n')
+    expect(await readFile(join(config, 'settings.json'), 'utf8')).toBe('{}\n')
+    expect(scriptResultInRequest(modelBodies[1].messages, 'cell-0')).toContain('Harness feedback recorded.')
+  })
+}, 35_000)
+
+test.each(['symlink', 'hardlink'])('harness feedback cannot append through a %s to settings', async alias => {
+  await withCodingEvidence('harness-feedback', async ({ modelBodies, permissionRequests }, workspace) => {
+    const config = join(dirname(workspace), '.cat-code')
+    expect(permissionRequests).toHaveLength(0)
+    expect(await readFile(join(config, 'settings.json'), 'utf8')).toBe('{}\n')
+    expect(scriptResultInRequest(modelBodies[1].messages, 'cell-0')).not.toContain('Harness feedback recorded.')
+  }, { CODE_MODE_FEEDBACK_ALIAS: alias })
+}, 35_000)
+
+test('harness feedback respects a file deny rule in Bypass', async () => {
+  await withCodingEvidence('harness-feedback', async ({ modelBodies, permissionRequests }, workspace) => {
+    expect(permissionRequests).toHaveLength(0)
+    expect(await readFile(join(dirname(workspace), '.cat-code', 'harness-feedback.md'), 'utf8')).toBe('- Older report\n')
+    expect(scriptResultInRequest(modelBodies[1].messages, 'cell-0')).toContain('Harness feedback is blocked by a file permission rule.')
+  }, { CODE_MODE_FEEDBACK_DENIED: '1' })
+}, 35_000)
 
 test('workspace rules precede the first Script read and stay in the prefix through compaction', async () => {
   await withCodingEvidence('scoped-rules-compact', async ({ modelBodies, transcript }) => {

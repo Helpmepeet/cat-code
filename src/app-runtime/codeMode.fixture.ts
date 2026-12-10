@@ -1,5 +1,5 @@
 import { mock, spyOn } from 'bun:test'
-import { chmod, writeFile, mkdir, readFile, rmdir, symlink } from 'node:fs/promises'
+import { chmod, writeFile, mkdir, readFile, rmdir, symlink, link } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UUID } from 'node:crypto'
 import type { TaskStateBase } from '../Task.js'
@@ -9,6 +9,19 @@ if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspac
 globalThis.fetch = (() => { throw new Error('Network forbidden') }) as unknown as typeof fetch
 ;(globalThis as any).MACRO = { VERSION: 'code-mode-test' }
 const scenario = process.env.CODE_MODE_TEST_SCENARIO ?? 'coding'
+const harnessFeedback = scenario === 'harness-feedback'
+const feedbackDir = join(root, '.cat-code')
+const feedbackFile = join(feedbackDir, 'harness-feedback.md')
+const protectedFile = join(feedbackDir, 'settings.json')
+const feedbackAlias = process.env.CODE_MODE_FEEDBACK_ALIAS
+const feedbackDenied = process.env.CODE_MODE_FEEDBACK_DENIED === '1'
+if (harnessFeedback) {
+  await mkdir(feedbackDir)
+  await writeFile(protectedFile, '{}\n')
+  if (feedbackAlias === 'symlink') await symlink(protectedFile, feedbackFile)
+  else if (feedbackAlias === 'hardlink') await link(protectedFile, feedbackFile)
+  else await writeFile(feedbackFile, '- Older report\n')
+}
 const compactScopedRules = scenario === 'scoped-rules-compact'
 const oversizedScopedRules = scenario === 'scoped-rules-over-cap'
 if (compactScopedRules || oversizedScopedRules) {
@@ -407,7 +420,15 @@ mock.module('../services/api/client.js', () => ({
     modelBodies.push(JSON.parse(JSON.stringify(body)))
     const index = requests++
     const scopedRead = index === 0 ? 'before' : compactScopedRules && index === 3 ? 'after' : undefined
-    const script = compactScopedRules || oversizedScopedRules
+    const script = harnessFeedback
+      ? index === 0
+        ? body.tools.some((tool: { name: string }) => tool.name === 'ReportHarnessFeedback')
+          ? 'output(await tools.call({name:"ReportHarnessFeedback",input:{entry:"- Fixture bug report"},nothrow:true}));'
+          : 'output(await sh`printf "%s\\n" "- Fixture bug report" >> ' + feedbackFile + '`);'
+        : index === 2 && !feedbackAlias && !feedbackDenied
+          ? 'output(await sh`printf "%s\\n" "Unexpected edit" >> ' + protectedFile + '`);'
+          : undefined
+      : compactScopedRules || oversizedScopedRules
       ? scopedRead && [
         'output((await tools.call({name:"Read",input:{file_path:"src/app-runtime/' + scopedRead + '.txt"}})).data);',
         ...(compactScopedRules && index === 0
@@ -522,7 +543,7 @@ const discoveryTools = scenario === 'search-exact' ? [
   (await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool,
   (await import('../tools/BriefTool/BriefTool.js')).BriefTool,
   (await import('../tools/ResumeAgentTool/ResumeAgentTool.js')).ResumeAgentTool,
-] : []
+] : harnessFeedback ? (await import('../tools.js')).getAllBaseTools().filter(tool => tool.name === 'ReportHarnessFeedback') : []
 const { SkillTool } = await import('../tools/SkillTool/SkillTool.js')
 const { TaskStopTool } = await import('../tools/TaskStopTool/TaskStopTool.js')
 const { default: TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
@@ -662,6 +683,10 @@ let failedCloseTracking: unknown
 let engine!: InstanceType<typeof import('../QueryEngine.js').QueryEngine>
 let sawLiveShellTask = false
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true } }
+if (feedbackDenied) state = { ...state, toolPermissionContext: {
+  ...state.toolPermissionContext,
+  alwaysDenyRules: { session: [`Edit(/${feedbackFile})`] },
+} }
 if (isPermission) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext, mode: 'default',
   alwaysAllowRules: { session: isPermissionContinuationCase ? ['REPL', 'Write'] : ['REPL'] },

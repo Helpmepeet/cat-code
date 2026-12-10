@@ -33,6 +33,7 @@ import { ASK_PARENT_SESSION_TOOL_NAME } from '../tools/AskParentSessionTool/prom
 import { CLAUDE_CLI_TOOL_NAME } from '../tools/ClaudeCliTool/constants.js'
 import { isTodoV2Enabled } from '../utils/tasks.js'
 import { getAPIProvider } from '../utils/model/providers.js'
+import { REPORT_HARNESS_FEEDBACK_TOOL_NAME } from './harnessFeedback.js'
 import {
   CRON_CREATE_TOOL_NAME,
   CRON_DELETE_TOOL_NAME,
@@ -54,6 +55,7 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   TASK_STOP_TOOL_NAME,
   ENTER_WORKTREE_TOOL_NAME,
   EXIT_WORKTREE_TOOL_NAME,
+  REPORT_HARNESS_FEEDBACK_TOOL_NAME,
   // Prevent recursive workflow execution inside subagents.
   ...(feature('WORKFLOW_SCRIPTS') ? [WORKFLOW_TOOL_NAME] : []),
   // Desktop session tools, appended by the sidecar's session controller. They
