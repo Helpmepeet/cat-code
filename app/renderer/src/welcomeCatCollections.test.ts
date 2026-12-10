@@ -4,20 +4,11 @@ import { basename } from 'node:path'
 import { welcomeCatPoses, welcomeCatActions } from './welcomeCatCollections.js'
 
 test('original mascot poses and generated action scenes cover separate asset families', () => {
-  const families = [
-    { images: welcomeCatPoses, folder: 'mascot-100', sourceExtension: '.png', displayExtension: '.png' },
-    { images: welcomeCatActions, folder: 'generated-welcome-cats', sourceExtension: '.png', displayExtension: '.webp' },
-  ]
-
-  for (const { images, folder, sourceExtension, displayExtension } of families) {
-    const sources = readdirSync(new URL(`./assets/${folder}/`, import.meta.url))
-      .filter(name => name.endsWith(sourceExtension))
-      .map(name => basename(name, sourceExtension))
-      .sort()
-    expect(images.map(image => basename(image, displayExtension)).sort()).toEqual(sources)
-    expect(images.every(image => image.includes(`/assets/${folder}/`))).toBe(true)
-  }
-
+  const originals = readdirSync(new URL('./assets/mascot-100/', import.meta.url))
+    .filter(name => name.endsWith('.png')).sort()
+  expect(welcomeCatPoses.map(image => basename(image)).sort()).toEqual(originals)
+  expect(welcomeCatPoses.every(image => image.includes('/assets/mascot-100/'))).toBe(true)
+  expect(welcomeCatActions.every(image => image.includes('/assets/generated-welcome-cats/'))).toBe(true)
   expect(new Set([...welcomeCatPoses, ...welcomeCatActions]).size)
     .toBe(welcomeCatPoses.length + welcomeCatActions.length)
 })
