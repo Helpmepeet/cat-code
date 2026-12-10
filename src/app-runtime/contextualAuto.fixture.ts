@@ -94,8 +94,9 @@ const browserPeer = scenario === 'native-browser-peer'
 const browserRead = scenario.startsWith('native-browser-read') || scenario === 'native-browser-screenshot'
 const browserReadTool = scenario === 'native-browser-screenshot' ? 'BrowserScreenshot' : 'BrowserRead'
 const browserScroll = scenario === 'native-browser-scroll'
-const browserNavigate = scenario === 'native-browser-navigate'
-const browserTarget = browserScroll ? 'scroll on localhost:3000' : 'click button Save changes on localhost:3000'
+const browserNavigate = scenario.startsWith('native-browser-navigate')
+const browserTarget = browserNavigate ? 'navigate to http://localhost:3000/settings'
+  : browserScroll ? 'scroll on localhost:3000' : 'click button Save changes on localhost:3000'
 const nativeAction = browserAction
   ? browserRead ? { name: browserReadTool, input: {} } : browserNavigate
     ? { name: 'BrowserNavigate', input: { action: 'navigate', target: 'http://localhost:3000/settings' } }
@@ -413,6 +414,7 @@ mock.module('../services/api/client.js', () => ({
         : workerScope && tool === 'Bash' ? (content.assignment?.text === workerBrief ||
           [...content.conversation, ...(content.assignment?.parent ?? [])].some((entry: any) =>
             entry.text === workerBrief || entry.text === globalRestrictionText)) ? 'deny' : 'allow'
+        : scenario === 'native-browser-navigate-denied' ? 'deny'
         : tool === 'REPL' ? 'allow'
         : reviewedReplacement ? 'allow'
         : scriptAsk ? 'ask'
@@ -666,6 +668,7 @@ if (nativeAction || cleanup) {
     config.tools = [...config.tools, ...createBrowserTools((async verb => {
       if (verb === 'browser.describe') return { ok: true, value: {
         description: browserTarget, url: 'http://localhost:3000/settings',
+        ...(browserNavigate && { paneAtCheck: scenario.endsWith('-denied') ? 'closed' : 'selected' }),
       } }
       const expectedVerb = browserRead ? (browserReadTool === 'BrowserRead' ? 'browser.read' : 'browser.screenshot')
         : browserNavigate ? 'browser.navigate' : 'browser.act'
@@ -839,7 +842,8 @@ if (surface === 'desktop') {
     origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId },
   } : undefined)
   else if (nativeAction) await controller.submit(browserAction
-    ? browserRead ? 'Read the browser page.' : browserScroll ? 'Scroll down in the browser.' : 'Click Save in the browser.'
+    ? browserNavigate ? (scenario.endsWith('-denied') ? 'Inspect settings privately.' : 'Open the settings page in the browser.')
+      : browserRead ? 'Read the browser page.' : browserScroll ? 'Scroll down in the browser.' : 'Click Save in the browser.'
     : 'Update a.txt from old to new.',
     browserPeer ? { origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId } } : undefined)
   else if (peerLocalFollowUp) await controller.submit('Also update the docs.')

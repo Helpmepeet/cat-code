@@ -387,7 +387,21 @@ for (const outcome of ['allow', 'deny', 'withdrawal', 'peer-only']) {
   }, 30_000)
 }
 
-for (const scenario of ['native-browser', 'native-browser-peer', 'native-browser-navigate', 'native-browser-read', 'native-browser-screenshot', 'native-browser-scroll']) test(`${scenario} runs without an Auto Mode review`, async () => {
+for (const denied of [true, false]) test(`browser navigation sends pane state before dispatch (denied=${denied})`, async () => {
+  const proof = await run(denied ? 'native-browser-navigate-denied' : 'native-browser-navigate')
+  expect(proof.requests).toHaveLength(1)
+  const action = proof.requests[0].content.action
+  expect(action.tool).toBe('BrowserNavigate')
+  expect(action.execution.resolvedAction).toMatchObject({
+    description: 'navigate to http://localhost:3000/settings',
+    paneAtCheck: denied ? 'closed' : 'selected',
+  })
+  expect(action.effect).toContain('visible browser pane')
+  expect(action.effect).toContain('foreground')
+  expect(proof.browserCalls).toBe(denied ? 0 : 1)
+}, 30_000)
+
+for (const scenario of ['native-browser', 'native-browser-peer', 'native-browser-read', 'native-browser-screenshot', 'native-browser-scroll']) test(`${scenario} runs without an Auto Mode review`, async () => {
   const proof = await run(scenario)
   expect(proof.prompts).toHaveLength(0)
   expect(proof.requests).toHaveLength(0)

@@ -14,7 +14,7 @@ export type BrowserRequestValues = {
   'browser.read': { url: string; text: string; snapshot: string; truncated: boolean; generation: number }
   'browser.screenshot': { data: string; mimeType: 'image/png'; width: number; height: number }
   'browser.act': { url: string; description: string }
-  'browser.describe': { description: string; url: string }
+  'browser.describe': { description: string; url: string; paneAtCheck?: 'closed' | 'hidden' | 'selected' }
 }
 export type BrowserResult<T = BrowserRequestValues[keyof BrowserRequestValues]> = { ok: true; value: T } | { ok: false; error: { code: 'unavailable' | 'bad_request' | 'internal_error'; message: string } }
 const verbs = ['browser.navigate', 'browser.read', 'browser.screenshot', 'browser.act', 'browser.describe'] as const

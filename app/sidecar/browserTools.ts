@@ -21,7 +21,7 @@ const actSchema = z.strictObject({
 
 export function createBrowserTools(requestHost: PeerHostRequester = requestPeerHost): Tool[] {
   function create(name: string, verb: BrowserToolVerb, schema: typeof navigateSchema | typeof actSchema | z.ZodObject<{}>, description: string): Tool {
-    const descriptions = new Map<string, string>()
+    const descriptions = new Map<string, string | Pick<BrowserRequestValues['browser.describe'], 'description' | 'paneAtCheck'>>()
     const operation = verb.slice('browser.'.length) as 'navigate' | 'read' | 'screenshot' | 'act'
     function inputForDescribe(input: Record<string, unknown>): BrowserRequestArgs['browser.describe'] {
       if (verb === 'browser.navigate') return { operation, navigate: parseBrowserArgs(verb, input) }
@@ -44,11 +44,12 @@ export function createBrowserTools(requestHost: PeerHostRequester = requestPeerH
         catch (error) { return deny(String(error)) }
         if (!result.ok) return deny(result.error.message)
         if (context.toolUseId) {
-          descriptions.set(context.toolUseId, result.value.description)
+          const { description, paneAtCheck } = result.value
+          descriptions.set(context.toolUseId, verb === 'browser.navigate' && paneAtCheck
+            ? { description, paneAtCheck } : description)
           if (descriptions.size > 128) descriptions.delete(descriptions.keys().next().value!)
         }
-        if ((verb === 'browser.act' || verb === 'browser.navigate') &&
-            context.contextualAutoAttempt?.isReviewException) {
+        if (verb === 'browser.act' && context.contextualAutoAttempt?.isReviewException) {
           return { behavior: 'allow' as const, updatedInput: input }
         }
         return { behavior: 'passthrough' as const, message: result.value.description }

@@ -53,6 +53,10 @@ export function mayChangeState(tool: Tool | undefined, input?: Input): boolean {
 
 const toolEffects: Readonly<Record<string, string>> = {
   Bash: 'Execute the complete shell command in the effective working directory.',
+  BrowserNavigate: 'Navigate the user-facing session browser. This changes the page in the selected pane or can open a visible browser pane alongside the chat, even for local HTML. The host does not request foreground app or keyboard focus. This is not a private background check.',
+  BrowserScreenshot: 'Capture the current session browser page without opening a pane or requesting focus.',
+  BrowserRead: 'Read the session browser page. This can reveal the browser pane alongside the chat without requesting foreground app focus.',
+  BrowserAct: 'Interact with the session browser page. This can reveal the browser pane and change focus within the page without requesting foreground app focus.',
   Edit: 'Replace matching text in the resolved file.',
   Write: 'Create or overwrite the resolved file.',
   [FILE_PATCH_TOOL_NAME]: 'Apply the complete patch, including each file addition, edit, move, or deletion.',
@@ -214,7 +218,7 @@ export async function createContextualAttempt(
   function isReviewException(): boolean {
     if (mcp) return tool.contextualClosedWorldRead === true
     return tool.name === 'REPL' || tool.name === 'LSP' ||
-      tool.name === 'BrowserAct' || tool.name === 'BrowserNavigate' ||
+      tool.name === 'BrowserAct' ||
       (tool.name === 'Bash' && allowedOutsideRead)
   }
 

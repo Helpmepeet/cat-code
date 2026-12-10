@@ -42,6 +42,20 @@ function fixture(folders: readonly string[] = []) {
   return { host, presentation, open, layout, native, events, opened, errors, advance: (ms: number) => { now += ms; timer() }, expire: () => { now += 1500; timer() }, capture: (value: () => Promise<string>) => { capture = value } }
 }
 
+test('navigation review follows the session pane without opening it', async () => {
+  const f = fixture()
+  const describe = () => f.host.handleRequest('a', { verb: 'browser.describe',
+    args: { operation: 'navigate', navigate: { action: 'navigate', target: 'http://localhost:3000/' } } })
+  expect(await describe()).toMatchObject({ ok: true, value: { paneAtCheck: 'closed' } })
+  expect(f.host.get('a')).toBeUndefined()
+  await f.open('a')
+  expect(await describe()).toMatchObject({ ok: true, value: { paneAtCheck: 'hidden' } })
+  await f.presentation.layout(f.layout())
+  expect(await describe()).toMatchObject({ ok: true, value: { paneAtCheck: 'selected' } })
+  f.presentation.dispose()
+  await f.host.dispose()
+})
+
 test('handback validates closed input and session ownership before returning control', async () => {
   const f = fixture()
   await f.open('a')

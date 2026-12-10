@@ -166,7 +166,11 @@ export class BrowserPaneHost {
             gate()
             const displayUrl = await this.policy.displayUrl(id, url)
             gate()
-            return { ok: true, value: { description: (navigation.action === 'navigate' ? `navigate to ${displayUrl}` : `${navigation.action} on ${displayUrl}`).slice(0, 8192), url } }
+            const pane = this.records.get(id)
+            return { ok: true, value: {
+              description: (navigation.action === 'navigate' ? `navigate to ${displayUrl}` : `${navigation.action} on ${displayUrl}`).slice(0, 8192),
+              url, paneAtCheck: !pane ? 'closed' : pane.visible ? 'selected' : 'hidden',
+            } }
           }
           gate()
           await (this.started ??= this.deps.adapter.startup())
