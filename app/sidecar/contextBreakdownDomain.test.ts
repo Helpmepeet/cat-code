@@ -183,12 +183,7 @@ mock.module('../../src/utils/analyzeContext.js', () => ({
 }))
 
 describe('createRealContextBreakdownExecutor — desktop system prompt', () => {
-  // The breakdown must measure the WHOLE assembled prompt the controller hands
-  // the QueryEngine, not one clause of it. Both sides are derived from
-  // `buildDesktopSystemPrompt` here, so this cannot pass while they drift; the
-  // addendum comparison below is what proves the assembled prompt is strictly
-  // larger, i.e. that the equality above is not two names for one constant.
-  test('feeds the same assembled desktop prompt the controller does, peer doctrine included', async () => {
+  test('measures the desktop prompt for a direct user turn without peer guidance', async () => {
     const priorName = process.env.CATCODE_SIDECAR_NAME
     const priorCreatedBy = process.env.CATCODE_SIDECAR_CREATED_BY_NAME
     process.env.CATCODE_SIDECAR_NAME = 'Amber'
@@ -215,7 +210,7 @@ describe('createRealContextBreakdownExecutor — desktop system prompt', () => {
         DESKTOP_SYSTEM_PROMPT_ADDENDUM.length,
       )
       expect(measured).toContain('You are Amber.')
-      expect(measured).toContain('Basalt created you.')
+      expect(measured).not.toContain('Basalt created you.')
     } finally {
       if (priorName === undefined) delete process.env.CATCODE_SIDECAR_NAME
       else process.env.CATCODE_SIDECAR_NAME = priorName
