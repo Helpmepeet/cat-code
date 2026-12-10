@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { BashTool } from '../BashTool/BashTool.js'
 import { AskParentSessionTool } from '../AskParentSessionTool/AskParentSessionTool.js'
-import { codeModeExclusion, describeCodeModeTool, resolveCodeModeTool, searchCodeModeTools } from './codeModeTools.js'
+import { codeModeExclusion, describeCodeModeTool, isScriptFirstMcpToolEligible, resolveCodeModeTool, searchCodeModeTools } from './codeModeTools.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 
 test('ToolSearch recovery text names the actual guest discovery API', () => {
@@ -16,7 +16,7 @@ test('Bash discovery gives directory guidance that Script accepts', async () => 
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
   }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
   const discovered = await describeCodeModeTool(context, BashTool.name)
-  expect(discovered).toMatchObject({ description: expect.stringContaining('A directory change must be a standalone Bash call.') })
+  expect(discovered).toMatchObject({ description: expect.stringContaining('change directories with a standalone Bash call') })
   expect(JSON.stringify(discovered)).not.toContain('cd <directory> && <command>')
 })
 
@@ -49,4 +49,57 @@ test('unfamiliar write MCP identities are not excluded and revoked identities ca
   context.options.tools = []
   expect(() => resolveCodeModeTool(context, 'friendly_alias')).toThrow('not available')
   expect(codeModeExclusion(AskParentSessionTool)).toContain('new model decision')
+})
+
+function routingFixture(inputJSONSchema: Tool['inputJSONSchema'] = { type: 'object' }) {
+  const tool = { ...BashTool, name: 'fixture_lookup', isMcp: true, inputJSONSchema,
+    mcpInfo: { serverName: 'fixture', toolName: 'lookup' } } as Tool
+  const connection = { name: 'fixture', type: 'connected', capabilities: {},
+    config: { type: 'stdio', command: '/fixture/connector', args: [] } }
+  const context = { options: {
+    tools: [tool], mcpClients: [connection],
+    agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
+  }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
+  return { tool, connection, context }
+}
+
+test('Script-first MCP requires positive evidence for the exact connected tool', () => {
+  const { tool, connection, context } = routingFixture()
+  const confirm: NonNullable<Parameters<typeof isScriptFirstMcpToolEligible>[2]> =
+    (identity, client) => identity.toolName === 'lookup' && Object.is(client, connection)
+  expect(isScriptFirstMcpToolEligible(tool, context)).toBe(false)
+  expect(isScriptFirstMcpToolEligible(tool, context, confirm)).toBe(true)
+  expect(isScriptFirstMcpToolEligible({ ...tool }, context, confirm)).toBe(false)
+  tool.mcpInfo = { serverName: 'fixture', toolName: 'download' }
+  expect(isScriptFirstMcpToolEligible(tool, context, confirm)).toBe(false)
+  connection.type = 'pending'
+  expect(isScriptFirstMcpToolEligible(tool, context, () => true)).toBe(false)
+})
+
+test('Script-first MCP preserves known direct delivery even with positive evidence', () => {
+  const { tool, connection, context } = routingFixture()
+  connection.capabilities = { extensions: { 'io.modelcontextprotocol/ui': {} } }
+  expect(isScriptFirstMcpToolEligible(tool, context, () => true)).toBe(false)
+  connection.capabilities = {}
+  const alwaysLoaded = { ...tool, alwaysLoad: true }
+  context.options.tools = [alwaysLoaded]
+  expect(isScriptFirstMcpToolEligible(alwaysLoaded, context, () => true)).toBe(false)
+  context.options.tools = [tool]
+  connection.config.command = '/fixture/cua-driver'
+  expect(isScriptFirstMcpToolEligible(tool, context, () => true)).toBe(false)
+})
+
+test('Script-first MCP and guest describe agree on bytes and bridge encode limits', async () => {
+  for (const [schema, error] of [
+    [{ type: 'object' }, undefined],
+    [{ type: 'object', description: 'é'.repeat(70_000) }, 'Full schema exceeds'],
+    [{ type: 'object', properties: { constructor: { type: 'string' } } }, 'cannot be represented'],
+    [{ type: 'object', toJSON: () => undefined }, 'unsupported'],
+  ] as const) {
+    const { tool, context } = routingFixture(schema)
+    const description = await describeCodeModeTool(context, tool.name)
+    expect(description.schemaComplete).toBe(!error)
+    if (error) expect(description).toMatchObject({ error: expect.stringContaining(error) })
+    expect(isScriptFirstMcpToolEligible(tool, context, () => true)).toBe(description.schemaComplete)
+  }
 })

@@ -8,6 +8,7 @@ const workerArchive = process.env.CODE_MODE_TEST_SCENARIO === 'worker-background
 const workerAncestry = process.env.CODE_MODE_TEST_SCENARIO === 'worker-background-ancestry'
 const workerBackground = process.env.CODE_MODE_TEST_SCENARIO?.startsWith('worker-background')
 const workerEquivalentPolicy = process.env.CODE_MODE_TEST_SCENARIO === 'worker-equivalent-policy'
+const legacyWorker = process.env.CODE_MODE_TEST_SCENARIO === 'worker-legacy'
 let workerSettled!: () => void
 const workerSettlement = new Promise<void>(resolve => { workerSettled = resolve })
 let archiveDelivered!: () => void
@@ -42,12 +43,17 @@ mock.module('../services/api/client.js', () => ({
     } }
     const workerCommand = workerArchive || workerAncestry ? 'printf x >> worker-effects.txt; /bin/sleep 0.1' : 'printf worker-start > worker-start.txt; /bin/sleep 30; printf forbidden > worker-forbidden.txt'
     const workerCode = `await tools.call({name:"Bash",input:{command:${JSON.stringify(workerCommand)},work_lifetime:"finite",run_in_background:false}}); output("worker background finished");`
+    const workerRead = { name: 'Read', input: { file_path: join(root, 'workspace', 'worker-source.txt') } }
+    const workerBash = { name: 'Bash', input: { command: 'printf ordinary-worker > worker.txt', work_lifetime: 'finite', run_in_background: false } }
+    const throughScript = (call: typeof workerRead | typeof workerBash) => legacyWorker ? call : {
+      name: 'REPL', input: { code: `(await tools.call(${JSON.stringify(call)})).content;`, description: `Run worker ${call.name}` },
+    }
     const tool = worker && workerEquivalentPolicy ? index < 2
       ? { name: 'REPL', input: { code: `output("worker-policy-cell-${index}");`, description: 'Test stable permission policy' } } : undefined
       : worker ? workerBackground
       ? index === 0 ? { name: 'REPL', input: { code: workerCode, description: 'Owned worker background script', run_in_background: true } } :
-        workerAncestry && index === 1 ? { name: 'Read', input: { file_path: join(root, 'workspace', 'worker-source.txt') } } : undefined
-      : index === 0 ? { name: 'Read', input: { file_path: join(root, 'workspace', 'worker-source.txt') } } : index === 1 ? { name: 'Bash', input: { command: 'printf ordinary-worker > worker.txt', work_lifetime: 'finite', run_in_background: false } } : undefined
+        workerAncestry && index === 1 ? throughScript(workerRead) : undefined
+      : index === 0 ? throughScript(workerRead) : index === 1 ? throughScript(workerBash) : undefined
       : index === 0 ? launch : undefined
     const id = `${worker ? 'worker' : 'parent'}-${index}`
     const stream = Object.assign((async function* () {
@@ -77,6 +83,10 @@ const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { GENERAL_PURPOSE_AGENT } = await import('../tools/AgentTool/built-in/generalPurposeAgent.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 enableConfigs()
+if (legacyWorker) {
+  const { getSessionId, switchSession } = await import('../bootstrap/state.js')
+  switchSession(getSessionId())
+}
 let state = getDefaultAppState()
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext,
   mode: workerEquivalentPolicy ? 'default' : 'auto', isAutoModeAvailable: true,

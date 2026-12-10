@@ -123,22 +123,60 @@ export function captureCodeModeToolPrincipals(tools: Tools, context?: ToolUseCon
 const MAX_SCHEMA_BYTES = 128 * 1024
 const MAX_DESCRIPTION_CHARS = 16_384
 
+function codeModeInputSchema(tool: Tool) {
+  let serialized: string
+  try {
+    serialized = JSON.stringify(tool.inputJSONSchema ?? zodToJsonSchema(tool.inputSchema))
+    if (serialized === undefined) throw new Error('Missing serialized schema')
+  } catch {
+    return { schemaComplete: false as const, error: 'Input schema is unsupported by the isolated bridge; use this tool directly', directOnly: true }
+  }
+  if (Buffer.byteLength(serialized) > MAX_SCHEMA_BYTES) {
+    return { schemaComplete: false as const, error: `Full schema exceeds ${MAX_SCHEMA_BYTES} bytes; use this tool directly` }
+  }
+  try {
+    const inputSchema = JSON.parse(serialized)
+    encode(inputSchema, MAX_SCHEMA_BYTES)
+    return { schemaComplete: true as const, inputSchema }
+  } catch {
+    return { schemaComplete: false as const, error: 'Schema cannot be represented by the isolated JSON bridge; use this tool directly', directOnly: true }
+  }
+}
+
+type ConfirmScriptFirstMcpTool = (
+  identity: NonNullable<Tool['mcpInfo']>,
+  connection: Extract<ToolUseContext['options']['mcpClients'][number], { type: 'connected' }>,
+) => boolean
+
+/** Declaration routing only. Positive evidence must cover the actual connector
+ * and tool, across inputs and error paths: no media/direct UI or MCP elicitation. */
+export function isScriptFirstMcpToolEligible(
+  tool: Tool,
+  context: ToolUseContext,
+  confirm?: ConfirmScriptFirstMcpTool,
+): boolean {
+  const identity = tool.mcpInfo
+  if (!identity || !confirm || tool.alwaysLoad || !tool.name ||
+      codeModeExclusion(tool, context) ||
+      findToolByName(context.options.tools, tool.name) !== tool) return false
+  const connection = context.options.mcpClients?.find(client => client.name === identity.serverName)
+  if (connection?.type !== 'connected') return false
+  // Elicitation is a client capability, not a server-side negative signal.
+  // MCP Apps support is a positive signal to retain direct delivery.
+  const ui = 'io.modelcontextprotocol/ui'
+  if (connection.capabilities.extensions?.[ui] || connection.capabilities.experimental?.[ui]) return false
+  return confirm(identity, connection) === true && codeModeInputSchema(tool).schemaComplete
+}
+
 export async function describeCodeModeTool(context: ToolUseContext, name: string) {
   if (!name || name.length > MAX_CODE_MODE_TOOL_NAME_CHARS) return { name: name.slice(0, MAX_CODE_MODE_TOOL_NAME_CHARS), schemaComplete: false, error: 'Tool name exceeds the bridge limit' }
   const tool = findToolByName(context.options.tools, name)
   if (!tool) return { name, schemaComplete: false, error: 'Tool is not available in the current executable pool' }
   const reason = codeModeExclusion(tool, context)
   if (reason) return { name, schemaComplete: false, error: reason, directOnly: true }
-  let serialized: string
-  try { serialized = JSON.stringify(tool.inputJSONSchema ?? zodToJsonSchema(tool.inputSchema)) }
-  catch { return { name: tool.name, schemaComplete: false, error: 'Input schema is unsupported by the isolated bridge; use this tool directly', directOnly: true } }
-  if (Buffer.byteLength(serialized) > MAX_SCHEMA_BYTES) {
-    return { name: tool.name, schemaComplete: false, error: `Full schema exceeds ${MAX_SCHEMA_BYTES} bytes; use this tool directly` }
-  }
-  const supportedSchema = JSON.parse(serialized)
-  try { encode(supportedSchema, MAX_SCHEMA_BYTES) }
-  catch {
-    return { name: tool.name, schemaComplete: false, error: 'Schema cannot be represented by the isolated JSON bridge; use this tool directly', directOnly: true }
+  const schema = codeModeInputSchema(tool)
+  if (!schema.schemaComplete) {
+    return { name: tool.name, ...schema }
   }
   let description = ''
   let descriptionError: string | undefined
@@ -150,8 +188,7 @@ export async function describeCodeModeTool(context: ToolUseContext, name: string
     description: description.slice(0, MAX_DESCRIPTION_CHARS),
     descriptionComplete: !descriptionError && description.length <= MAX_DESCRIPTION_CHARS,
     ...(descriptionError ? { descriptionError } : {}),
-    inputSchema: supportedSchema,
-    schemaComplete: true as const,
+    ...schema,
   }
 }
 

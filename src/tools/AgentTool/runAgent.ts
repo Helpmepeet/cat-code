@@ -1276,6 +1276,7 @@ async function* runAgentInCleanupScope({
       for (const frame of stampSubagentFrames(toSDKMessages([message]), parentToolUseId, workerName, agentCwd)) publishFrame(frame)
     },
   })
+  agentToolUseContext.inheritCodeMode = true
   const submittedLocalMessages = new Map<string, AttachmentMessage>()
   agentToolUseContext.onLocalAgentMessagesDelivered = async messageIds => {
     for (const messageId of messageIds) {

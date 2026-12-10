@@ -9,6 +9,7 @@ const hooked = process.env.CODE_MODE_MCP_HOOK === '1'
 const generationTest = process.env.CODE_MODE_MCP_GENERATION === '1'
 const principalTest = process.env.CODE_MODE_MCP_PRINCIPAL === '1'
 const latePrincipalTest = process.env.CODE_MODE_MCP_LATE_PRINCIPAL === '1'
+const routingScope: 'user' | 'local' = process.env.CODE_MODE_MCP_ROUTING_SCOPE === 'user' ? 'user' : 'local'
 if (hooked) await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PostToolUse: [{
   matcher: 'mcp__fixture__.*', hooks: [{ type: 'command', command: `printf '%s' '${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedMCPToolOutput: [{ type: 'text', text: 'EFFECTIVE_SELECTED_MARKER' }] } })}'` }],
 }] } }))
@@ -58,7 +59,7 @@ const { normalizeMessagesForAPI } = await import('../utils/messages.js')
 const { assembleToolPool } = await import('../tools.js')
 const { buildMcpPermissionRuleName } = await import('../services/mcp/mcpStringUtils.js')
 enableConfigs()
-const serverConfig = { type: 'stdio' as const, command: process.execPath, args: [new URL('./codeModeMcpLocalServer.fixture.ts', import.meta.url).pathname], scope: 'local' as const, env: { CODE_MODE_TEST_ROOT: root, HOME: root, CODE_MODE_MCP_GENERATION: generationTest ? '1' : '0', CODE_MODE_MCP_NARROW: process.env.CODE_MODE_MCP_NARROW ?? '0' } }
+const serverConfig = { type: 'stdio' as const, command: process.execPath, args: [new URL('./codeModeMcpLocalServer.fixture.ts', import.meta.url).pathname], scope: routingScope, scriptFirstTools: ['records'], env: { CODE_MODE_TEST_ROOT: root, HOME: root, CODE_MODE_MCP_GENERATION: generationTest ? '1' : '0', CODE_MODE_MCP_NARROW: process.env.CODE_MODE_MCP_NARROW ?? '0' } } satisfies import('../services/mcp/types.js').ScopedMcpServerConfig
 const client = await connectToServer(principalTest ? 'fixture.a' : 'fixture', {
   ...serverConfig, env: { ...serverConfig.env, CODE_MODE_MCP_SERVER_PRINCIPAL: principalTest ? 'fixture.a' : 'fixture' },
 })

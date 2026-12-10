@@ -872,8 +872,8 @@ async function* queryLoop(
       ? [...(state.workerAnswerPrefix ?? []), ...assistantMessages.flatMap(workerAnswerText)]
       : undefined
     const modelTools = codeModeModelTools(
-      toolUseContext.options.tools,
-      !!codeModeHost && !toolUseContext.agentId &&
+      toolUseContext,
+      !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
         appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled,
     )
     let attemptOutputEscaped = false

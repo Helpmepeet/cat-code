@@ -15,6 +15,7 @@ for (const hooked of [false, true]) {
           CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
           ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0',
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', CODE_MODE_TEST_ROOT: root,
+          ENABLE_TOOL_SEARCH: 'false', CODE_MODE_MCP_ROUTING_SCOPE: hooked ? 'local' : 'user',
           CODE_MODE_MCP_HOOK: hooked ? '1' : '0' },
       })
       const timer = setTimeout(() => child.kill(), 30_000)
@@ -22,6 +23,9 @@ for (const hooked of [false, true]) {
       clearTimeout(timer)
       if (exit !== 0) throw new Error(`MCP integration fixture failed (${exit}): ${stderr}\n${stdout}`)
       const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
+      const declared = evidence.modelBodies[0].tools.map((tool: { name: string }) => tool.name)
+      expect(declared).toContain('mcp__fixture__save')
+      expect(declared.includes('mcp__fixture__records')).toBe(hooked)
       const results = evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode')
       expect(results).toHaveLength(2)
       expect(JSON.parse(results[1].toolUseResult.output.split('\n\n[Code Mode]')[0])).toEqual({ revoked: [true, true] })

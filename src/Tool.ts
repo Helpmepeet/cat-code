@@ -208,6 +208,8 @@ export type ToolUseContext = {
   }
   /** Runtime owned by this executable session/worker incarnation, never guest input. */
   codeModeHost?: import('./tools/REPLTool/codeModeHost.js').CodeModeHost
+  /** Model-facing session mode for an interactive worker with its own Script host. */
+  inheritCodeMode?: boolean
   /** Outer executor's virtual-child stream; never inherited by worker model loops. */
   onCodeModeAudit?: (message: Message) => void
   /** Rechecked after scheduler admission; queued guest work cannot cross a barrier. */

@@ -1,0 +1,152 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
+
+const root = process.env.HOME
+if (!root || process.cwd() !== join(root, 'workspace') || process.env.CLAUDE_CONFIG_DIR !== join(root, 'config')) {
+  throw new Error('Isolated Script prompt fixture required')
+}
+const gpt = process.env.CLAUDE_CODE_USE_OPENAI === '1'
+const model = process.env.ANTHROPIC_MODEL!
+const endpoint = gpt ? 'https://chatgpt.com/backend-api/codex/responses' : 'https://code-mode.invalid/v1/messages'
+const roles = ['general-purpose', 'Explore', 'fixed-list']
+const file = join(process.cwd(), 'source.txt')
+await writeFile(file, 'read-only-fixture-source')
+const requests: { role: string; phase: number; system: string; tools: unknown[]; messages: unknown[] }[] = []
+const unexpectedRequests: string[] = []
+const counts = new Map<string, number>()
+
+globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : input)
+  if (url.origin + url.pathname !== endpoint) {
+    unexpectedRequests.push(url.href)
+    throw new Error('Unexpected Script prompt fixture request')
+  }
+  const body = JSON.parse(input instanceof Request ? await input.text() : String(init?.body))
+  const messages = body.messages ?? body.input
+  const userText = (messages as { role?: string; content?: unknown }[])
+    .filter(message => message.role === 'user').map(message => JSON.stringify(message.content)).join('\n')
+  const worker = [...userText.matchAll(/Fixture worker request for (general-purpose|Explore|fixed-list)/g)].at(-1)?.[1]
+  const parent = [...userText.matchAll(/Fixture parent request for (general-purpose|Explore|fixed-list)/g)].at(-1)?.[1]
+  const role = worker ?? 'main'
+  const key = worker ?? `main:${parent}`
+  const phase = counts.get(key) ?? 0
+  counts.set(key, phase + 1)
+  requests.push({
+    role, phase, messages, tools: body.tools,
+    system: JSON.stringify(gpt ? [body.instructions, messages.filter((message: { role?: string }) => message.role === 'developer')] : body.system),
+  })
+  const id = `prompt-fixture-${requests.length}`
+  const launch = (type: string) => ({
+    description: 'Check worker tool routing', prompt: `Fixture worker request for ${type}`, subagent_type: type,
+  })
+  const denialCheck = `
+    const read = await tools.call({name:"Read",input:{file_path:${JSON.stringify(file)}}});
+    const requests = [
+      { name:"Write", input:{ file_path:${JSON.stringify(join(process.cwd(), 'forbidden.txt'))}, content:"unexpected" } },
+      { name:"Edit", input:{ file_path:${JSON.stringify(file)}, old_string:"read-only-fixture-source", new_string:"unexpected" } },
+      { name:"apply_patch", input:{ patch:"*** Begin Patch\\n*** Add File: forbidden-patch.txt\\n+unexpected\\n*** End Patch" } }
+    ];
+    const reasons = [];
+    for (const request of requests) {
+      try { await tools.call(request); } catch (error) { reasons.push(error.message); }
+    }
+    output({ read: read.content, reasons, sh: typeof sh });
+  `
+  const invocation = phase !== 0 ? undefined : worker === 'Explore'
+    ? { name: 'REPL', input: { code: denialCheck, description: 'Inspect Explore grant in Script' } }
+    : !worker && parent
+      ? { name: 'Agent', input: launch(parent) }
+      : undefined
+  if (phase > 1 || (!worker && !parent)) throw new Error(`Unexpected request ${key} ${phase}`)
+
+  const events: Record<string, unknown>[] = []
+  if (gpt) {
+    if (invocation) {
+      const item = { id, type: 'function_call', call_id: id, name: invocation.name }
+      const args = JSON.stringify(invocation.input)
+      events.push(
+        { type: 'response.output_item.added', item: { ...item, arguments: '' }, output_index: 0 },
+        { type: 'response.function_call_arguments.delta', item_id: id, delta: args },
+        { type: 'response.function_call_arguments.done', item_id: id, arguments: args },
+        { type: 'response.output_item.done', item: { ...item, arguments: args }, output_index: 0 },
+      )
+    } else events.push({ type: 'response.output_text.delta', delta: 'Fixture finished.' })
+    events.push({ type: 'response.completed', response: { usage: { input_tokens: 40, output_tokens: 8 } } })
+  } else {
+    events.push(
+      { type: 'message_start', message: {
+        id, model, type: 'message', role: 'assistant', content: [], stop_reason: null,
+        stop_sequence: null, usage: { input_tokens: 40, output_tokens: 0 },
+      } },
+      { type: 'content_block_start', index: 0, content_block: invocation ?
+        { type: 'tool_use', id, name: invocation.name, input: {} } : { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: invocation ?
+        { type: 'input_json_delta', partial_json: JSON.stringify(invocation.input) } : { type: 'text_delta', text: 'Fixture finished.' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: invocation ? 'tool_use' : 'end_turn', stop_sequence: null },
+        usage: { output_tokens: 8 } },
+      { type: 'message_stop' },
+    )
+  }
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
+    headers: { 'Content-Type': 'text/event-stream', 'request-id': id },
+  })
+}, { preconnect: () => { throw new Error('Network preconnect forbidden') } })
+
+Object.assign(globalThis, { MACRO: { VERSION: 'script-prompt-fixture' } })
+const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
+const { getSessionId, switchSession } = await import('../bootstrap/state.js')
+const { getDefaultAppState } = await import('../state/AppStateStore.js')
+const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
+const { BashTool } = await import('../tools/BashTool/BashTool.js')
+const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
+const { FileEditTool } = await import('../tools/FileEditTool/FileEditTool.js')
+const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
+const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
+const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
+const { GENERAL_PURPOSE_AGENT } = await import('../tools/AgentTool/built-in/generalPurposeAgent.js')
+const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
+const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
+
+enableConfigs()
+if (gpt) {
+  const { _getConversationIdForRequestForTest, _markStickyHttpFallbackForTest } = await import('../services/api/codex-fetch-adapter.js')
+  const { _setWebSocketFactoryForTest } = await import('../services/api/codex-websocket-transport.js')
+  _setWebSocketFactoryForTest((_url, options) => {
+    _markStickyHttpFallbackForTest(String(options?.headers?.session_id), 'fixture')
+    throw new Error('Synthetic transport unavailable. Use intercepted HTTP.')
+  })
+  _markStickyHttpFallbackForTest(_getConversationIdForRequestForTest('fixture-account', model), 'fixture')
+  if (!saveGlobalConfig(config => ({ ...config, codexOAuth: {
+    accessToken: 'fixture-access-token', refreshToken: 'fixture-refresh-token', accountId: 'fixture-account',
+    credentialGeneration: 0, expiresAt: Date.now() + 86_400_000,
+  } }))) throw new Error('Could not seed the isolated Codex credential')
+}
+switchSession(getSessionId(), null, { fresh: true })
+const fixed: AgentDefinition = {
+  agentType: 'fixed-list', source: 'projectSettings', whenToUse: 'Exercise a fixed tool list.',
+  tools: ['Read'], getSystemPrompt: () => 'Read-only fixture with the declared tool.',
+}
+let state = getDefaultAppState()
+state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true } }
+const session = createQueryEngineAppSession({
+  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool],
+  agents: [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, fixed], commands: [], mcpClients: [],
+  getAppState: () => state, setAppState: update => { state = update(state) },
+  readFileCache: createFileStateCacheWithSizeLimit(10), recordTranscript: async () => null,
+  userSpecifiedModel: model,
+})
+try {
+  for (const role of roles) {
+    const frames = await Array.fromAsync(session.submitMessage(`Fixture parent request for ${role}`))
+    const result = frames.at(-1)
+    if (result?.type !== 'result' || result.subtype !== 'success' || unexpectedRequests.length) {
+      throw new Error(JSON.stringify({ unexpectedRequests, result }))
+    }
+  }
+  await writeFile(join(root, 'evidence.json'), JSON.stringify({
+    requests, file: await readFile(file, 'utf8'),
+    forbidden: await Bun.file('forbidden.txt').exists() || await Bun.file('forbidden-patch.txt').exists(),
+  }))
+} finally { session.dispose?.() }

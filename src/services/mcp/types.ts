@@ -25,12 +25,16 @@ export const TransportSchema = lazySchema(() =>
 )
 export type Transport = z.infer<ReturnType<typeof TransportSchema>>
 
+const ScriptFirstToolsSchema = lazySchema(() => z.array(z.string().min(1).max(512)).max(256).optional()
+  .describe('Original MCP tool names that return only text or structured data and never require direct interaction'))
+
 export const McpStdioServerConfigSchema = lazySchema(() =>
   z.object({
     type: z.literal('stdio').optional(), // Optional for backwards compatibility
     command: z.string().min(1, 'Command cannot be empty'),
     args: z.array(z.string()).default([]),
     env: z.record(z.string(), z.string()).optional(),
+    scriptFirstTools: ScriptFirstToolsSchema(),
   }),
 )
 
@@ -62,6 +66,7 @@ export const McpSSEServerConfigSchema = lazySchema(() =>
     headers: z.record(z.string(), z.string()).optional(),
     headersHelper: z.string().optional(),
     oauth: McpOAuthConfigSchema().optional(),
+    scriptFirstTools: ScriptFirstToolsSchema(),
   }),
 )
 
@@ -93,6 +98,7 @@ export const McpHTTPServerConfigSchema = lazySchema(() =>
     headers: z.record(z.string(), z.string()).optional(),
     headersHelper: z.string().optional(),
     oauth: McpOAuthConfigSchema().optional(),
+    scriptFirstTools: ScriptFirstToolsSchema(),
   }),
 )
 

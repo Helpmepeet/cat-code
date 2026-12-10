@@ -69,17 +69,25 @@ test('instruction discovery does not reject a hook-rewritten compound cd and sti
   expectSingleModelContext(evidence, 1, 'SHELL-FOLDER-RULE')
 }, 30_000)
 
-test('direct Agent has ordinary Auto review and model-visible worker Read delivery', async () => {
-  const evidence = await scenario('worker')
+for (const mode of ['worker', 'worker-legacy'] as const) {
+test(`${mode} inherits the parent roster without losing ordinary Auto review or Read results`, async () => {
+  const evidence = await scenario(mode)
   const parent = evidence.transcript.find((message: any) => message.type === 'user' && message.message.content.some?.(
     (block: any) => block.type === 'tool_result' && block.tool_use_id === 'parent-0',
   ))?.toolUseResult
   expect(parent?.status, JSON.stringify({ requests: evidence.apiRequests, parent })).toBe('completed')
   expect(evidence.workerRequests).toHaveLength(3)
+  for (const request of evidence.workerRequests) {
+    const names = request.tools.map((tool: { name: string }) => tool.name)
+    expect(names).toContain('REPL')
+    expect(names.includes('Bash')).toBe(mode === 'worker-legacy')
+    expect(names.includes('Read')).toBe(mode === 'worker-legacy')
+  }
   expect(JSON.stringify(evidence.workerRequests[1].messages)).toContain('model-visible-worker-read-marker')
   expect(evidence.workerOutput).toBe('ordinary-worker')
   expect(evidence.classifiers.some((request: any) => JSON.stringify(request.messages).includes('printf ordinary-worker > worker.txt'))).toBe(true)
 }, 30_000)
+}
 
 test('an explicit worker permission mode permits consecutive scripts under an equivalent policy', async () => {
   const evidence = await scenario('worker-equivalent-policy')
