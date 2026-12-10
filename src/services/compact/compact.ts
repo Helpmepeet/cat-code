@@ -25,7 +25,6 @@ import type { AgentId } from '../../types/ids.js'
 import type {
   AssistantMessage,
   AttachmentMessage,
-  HookResultMessage,
   Message,
   PartialCompactDirection,
   SystemCompactBoundaryMessage,
@@ -316,7 +315,7 @@ export interface CompactionResult {
   boundaryMarker: SystemMessage
   summaryMessages: UserMessage[]
   attachments: AttachmentMessage[]
-  hookResults: HookResultMessage[]
+  hookResults: Awaited<ReturnType<typeof processSessionStartHooks>>
   messagesToKeep?: Message[]
   userDisplayMessage?: string
   preCompactTokenCount?: number

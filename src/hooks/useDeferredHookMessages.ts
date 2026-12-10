@@ -1,7 +1,8 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useRef } from 'react'
-import type { HookResultMessage, Message } from '../types/message.js'
+import type { Message } from '../types/message.js'
 import { logForDebugging } from '../utils/debug.js'
+import type { processSessionStartHooks } from '../utils/sessionStart.js'
 
 /**
  * Manages deferred SessionStart hook messages so the REPL can render
@@ -12,7 +13,7 @@ import { logForDebugging } from '../utils/debug.js'
  * request to ensure the model always sees hook context.
  */
 export function useDeferredHookMessages(
-  pendingHookMessages: Promise<HookResultMessage[]> | undefined,
+  pendingHookMessages: ReturnType<typeof processSessionStartHooks> | undefined,
   setMessages: (action: React.SetStateAction<Message[]>) => void,
 ): () => Promise<void> {
   const pendingRef = useRef(pendingHookMessages ?? null)

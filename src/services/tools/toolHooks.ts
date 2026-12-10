@@ -14,7 +14,7 @@ import type {
 } from '../../types/message.js'
 import type { PermissionDecision } from '../../types/permissions.js'
 import { issueHookInteractionReceipt } from './toolInputSecurity.js'
-import { createAttachmentMessage } from '../../utils/attachments.js'
+import { createAttachmentMessage, type Attachment } from '../../utils/attachments.js'
 import { logForDebugging } from '../../utils/debug.js'
 import {
   executePostToolHooks,
@@ -68,7 +68,7 @@ export async function* runPostToolUseHooks<Input extends AnyObject, Output>(
         // IMPORTANT: We emit a cancelled event per hook
         if (
           result.message?.type === 'attachment' &&
-          result.message.attachment.type === 'hook_cancelled'
+          (result.message.attachment as Attachment).type === 'hook_cancelled'
         ) {
           logEvent('tengu_post_tool_hooks_cancelled', {
             toolName: sanitizeToolNameForAnalytics(tool.name),
@@ -97,7 +97,7 @@ export async function* runPostToolUseHooks<Input extends AnyObject, Output>(
           result.message &&
           !(
             result.message.type === 'attachment' &&
-            result.message.attachment.type === 'hook_blocking_error'
+            (result.message.attachment as Attachment).type === 'hook_blocking_error'
           )
         ) {
           yield { message: result.message }
@@ -224,7 +224,7 @@ export async function* runPostToolUseFailureHooks<Input extends AnyObject>(
         // Check if we were aborted during hook execution
         if (
           result.message?.type === 'attachment' &&
-          result.message.attachment.type === 'hook_cancelled'
+          (result.message.attachment as Attachment).type === 'hook_cancelled'
         ) {
           logEvent('tengu_post_tool_failure_hooks_cancelled', {
             toolName: sanitizeToolNameForAnalytics(tool.name),
@@ -249,7 +249,7 @@ export async function* runPostToolUseFailureHooks<Input extends AnyObject>(
           result.message &&
           !(
             result.message.type === 'attachment' &&
-            result.message.attachment.type === 'hook_blocking_error'
+            (result.message.attachment as Attachment).type === 'hook_blocking_error'
           )
         ) {
           yield { message: result.message }

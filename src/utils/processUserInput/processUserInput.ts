@@ -32,6 +32,7 @@ import {
 } from '../../types/textInputTypes.js'
 import {
   type AgentMentionAttachment,
+  type Attachment,
   createAttachmentMessage,
   getAttachmentMessages,
 } from '../attachments.js'
@@ -246,17 +247,18 @@ export async function processUserInput({
 
     // TODO: Clean this up
     if (hookResult.message) {
-      switch (hookResult.message.attachment.type) {
+      const attachment = hookResult.message.attachment as Attachment
+      switch (attachment.type) {
         case 'hook_success':
-          if (!hookResult.message.attachment.content) {
+          if (!attachment.content) {
             // Skip if there is no content
             break
           }
           result.messages.push({
             ...hookResult.message,
             attachment: {
-              ...hookResult.message.attachment,
-              content: applyTruncation(hookResult.message.attachment.content),
+              ...attachment,
+              content: applyTruncation(attachment.content),
             },
           })
           break

@@ -1,12 +1,11 @@
 import { getMainThreadAgentType } from '../bootstrap/state.js'
-import type { HookResultMessage } from '../types/message.js'
 import { createAttachmentMessage } from './attachments.js'
 import { logForDebugging } from './debug.js'
 import { withDiagnosticsTiming } from './diagLogs.js'
 import { isBareMode } from './envUtils.js'
 import { updateWatchPaths } from './hooks/fileChangedWatcher.js'
 import { shouldAllowManagedHooksOnly } from './hooks/hooksConfigSnapshot.js'
-import { executeSessionStartHooks, executeSetupHooks } from './hooks.js'
+import { executeSessionStartHooks, executeSetupHooks, type HookExecutionMessage } from './hooks.js'
 import { logError } from './log.js'
 import { loadPluginHooks } from './plugins/loadPluginHooks.js'
 
@@ -19,7 +18,7 @@ type SessionStartHooksOptions = {
 
 // Set by processSessionStartHooks when a hook emits initialUserMessage;
 // consumed once by takeInitialUserMessage. This side channel avoids changing
-// the Promise<HookResultMessage[]> return type that main.tsx and print.ts
+// the hook-message array that main.tsx and print.ts
 // both already await on (sessionStartHooksPromise is kicked in main.tsx and
 // joined later — rippling a structural return-type change through that
 // handoff would touch five callsites for what is a print-mode-only value).
@@ -40,14 +39,14 @@ export async function processSessionStartHooks(
     model,
     forceSyncExecution,
   }: SessionStartHooksOptions = {},
-): Promise<HookResultMessage[]> {
+): Promise<HookExecutionMessage[]> {
   // --bare skips all hooks. executeHooks already early-returns under --bare
   // (hooks.ts:1861), but this skips the loadPluginHooks() await below too —
   // no point loading plugin hooks that'll never run.
   if (isBareMode()) {
     return []
   }
-  const hookMessages: HookResultMessage[] = []
+  const hookMessages: HookExecutionMessage[] = []
   const additionalContexts: string[] = []
   const allWatchPaths: string[] = []
 
@@ -177,12 +176,12 @@ export async function processSessionStartHooks(
 export async function processSetupHooks(
   trigger: 'init' | 'maintenance',
   { forceSyncExecution }: { forceSyncExecution?: boolean } = {},
-): Promise<HookResultMessage[]> {
+): Promise<HookExecutionMessage[]> {
   // Same rationale as processSessionStartHooks above.
   if (isBareMode()) {
     return []
   }
-  const hookMessages: HookResultMessage[] = []
+  const hookMessages: HookExecutionMessage[] = []
   const additionalContexts: string[] = []
 
   if (shouldAllowManagedHooksOnly()) {

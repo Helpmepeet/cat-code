@@ -145,7 +145,7 @@ import { handlePromptSubmit, type PromptInputHelpers } from '../utils/handleProm
 import { useQueueProcessor } from '../hooks/useQueueProcessor.js';
 import { useMailboxBridge } from '../hooks/useMailboxBridge.js';
 import { queryCheckpoint, logQueryProfileReport } from '../utils/queryProfiler.js';
-import type { Message as MessageType, MessageOrigin, UserMessage, ProgressMessage, HookResultMessage, PartialCompactDirection, PriorAssistantContext } from '../types/message.js';
+import type { Message as MessageType, MessageOrigin, UserMessage, ProgressMessage, PartialCompactDirection, PriorAssistantContext } from '../types/message.js';
 import { capturePriorAssistantContext } from '../utils/permissions/priorAssistantContext.js';
 import { query } from '../query.js';
 import { mergeClients, useMergedClients } from '../hooks/useMergedClients.js';
@@ -561,7 +561,7 @@ export type Props = {
   initialFreshUserMessageUuid?: string;
   // Deferred hook messages promise — REPL renders immediately and injects
   // hook messages when they resolve. Awaited before the first API call.
-  pendingHookMessages?: Promise<HookResultMessage[]>;
+  pendingHookMessages?: ReturnType<typeof processSessionStartHooks>;
   initialFileHistorySnapshots?: FileHistorySnapshot[];
   // Content-replacement records from a resumed session's transcript — used to
   // reconstruct contentReplacementState so the same results are re-replaced

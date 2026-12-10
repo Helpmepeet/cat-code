@@ -29,7 +29,7 @@ import { updateTaskState } from '../../utils/task/framework.js'
 import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import { hasCompactedToolReceiptSource } from '../../utils/sessionStorage.js'
 import { assertCodeModeBackgroundAdmission } from '../../tasks/CodeModeTask.js'
-
+import { allowCodeModePollOutput } from '../../utils/hooks.js'
 import { bindToolActivity } from '../../app-runtime/toolActivity.js'
 
 const FOREGROUND_WALL_TIME_MS = 10 * 60_000
@@ -58,6 +58,7 @@ export async function retryFailedCodeModePublications(sessionId: string): Promis
     .map(publication => publication.retry()))
 }
 type ContextMessage = AssistantMessage | UserMessage | AttachmentMessage | SystemMessage
+type PendingCompletion = CodeModeHostCompletion & { selectedOutput?: string }
 const sameMemoryContext = (a: MemoryFileInfo, b: MemoryFileInfo) =>
   a.path === b.path && a.type === b.type && a.content === b.content && a.parent === b.parent &&
   JSON.stringify(a.globs ?? []) === JSON.stringify(b.globs ?? [])
@@ -269,7 +270,7 @@ export class CodeModeHost {
     }
   }
 
-  run(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, background = false): Promise<CodeModeHostCompletion> {
+  run(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, background = false): Promise<PendingCompletion> {
     if (this.controllers.has(cellId)) return Promise.reject(new Error('This Code Mode cell identity is already in flight'))
     if (this.queued >= 8) return Promise.reject(new Error('Code Mode runtime queue is full'))
     const generation = this.generation
@@ -353,14 +354,36 @@ export class CodeModeHost {
     let auditDelivery: Promise<void> = Promise.resolve()
     let taskId = ''
     const releaseToolLane = ownBackgroundToolLane(detached)
-    const completion = this.run(input, cellId, detached, canUseTool, policyIsCurrent, true).catch(error => ({
+    const completion = this.run(input, cellId, detached, canUseTool, policyIsCurrent, true).catch((error): PendingCompletion => ({
       result: {
         kind: 'code-mode' as const, cellId, generation, ...input, status: 'failed' as const,
         output: `Background script failed before execution: ${error instanceof Error ? error.message : String(error)}`,
         calls: [], changedFiles: [],
       } as CodeModeResult,
       messages: [] as Message[],
-    })).finally(releaseToolLane).then(value => {
+    })).finally(releaseToolLane).then(async ({ selectedOutput, ...value }) => {
+      // Settle the gate once, before any receipt, task snapshot, or archive
+      // can observe selected text. Publication retries reuse this completion.
+      let withheld = false
+      if (selectedOutput) {
+        try {
+          withheld = !await allowCodeModePollOutput(selectedOutput, detached)
+        } catch (error) {
+          logError(error)
+          withheld = true
+        }
+      }
+      const outputStopped = !!selectedOutput && detached.abortController.signal.aborted
+      if (outputStopped && (value.result.status === 'completed' || value.result.status === 'yielded')) {
+        const status = value.result.status
+        value.result.status = 'cancelled'
+        value.result.output = value.result.output.replace(`[Code Mode] ${status};`, '[Code Mode] cancelled;')
+      }
+      value.result.output = [
+        outputStopped ? 'Stopped before background Script output was delivered.'
+          : withheld ? 'Selected output was withheld by a UserPromptSubmit hook.' : selectedOutput,
+        value.result.output,
+      ].filter(Boolean).join('\n\n')
       value.result.taskId = taskId
       // Keep guest-selected text inside a JSON string, including tag delimiters.
       // Provider normalization drops provenance metadata, so the body must carry
@@ -387,7 +410,7 @@ export class CodeModeHost {
       }
     })
     let fence: Promise<void> | undefined
-    const rawCancel = () => { this.controllers.get(cellId)?.abort() }
+    const rawCancel = () => { detached.abortController.abort() }
     const retain = () => {
       if (fence) return fence
       let accepted!: () => void
@@ -508,7 +531,7 @@ export class CodeModeHost {
     }
   }
 
-  private async execute(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, background: boolean, principals: ReadonlyMap<string, string>): Promise<CodeModeHostCompletion> {
+  private async execute(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, background: boolean, principals: ReadonlyMap<string, string>): Promise<PendingCompletion> {
     if (this.disposed) throw new Error('Code Mode runtime incarnation has ended')
     const audit: Message[] = []
     let auditBytes = 0
@@ -599,6 +622,7 @@ export class CodeModeHost {
     context.abortController.signal.addEventListener('abort', stop, { once: true })
     if (context.abortController.signal.aborted) stop()
     const output: string[] = []
+    let boundedSelectedOutput = ''
     const result: CodeModeResult = {
       kind: 'code-mode', cellId, generation: this.generation, ...input,
       status: 'running', output: '', calls: dispatch.calls, changedFiles: [],
@@ -703,13 +727,17 @@ export class CodeModeHost {
         ...(result.changedFiles.length ? [`Structured file-change receipts: ${result.changedFiles.map(file => file.path).join(', ')}. Bash effects are not enumerated here.`] : []),
       ].join('\n')
       const boundedNotice = notice.length <= 16_384 ? notice : `${notice.slice(0, 16_256)}\n[Additional receipt details omitted from output; see the call ledger.]`
-      result.output = [selectedOutput.slice(0, 240 * 1024), boundedNotice].filter(Boolean).join('\n\n')
+      boundedSelectedOutput = selectedOutput.slice(0, 240 * 1024)
+      result.output = background
+        ? boundedNotice
+        : [boundedSelectedOutput, boundedNotice].filter(Boolean).join('\n\n')
       context.abortController.signal.removeEventListener('abort', stop)
       this.stopActive = undefined
       this.fenceActive = undefined
     }
     return {
       result,
+      ...(background && boundedSelectedOutput ? { selectedOutput: boundedSelectedOutput } : {}),
       messages: context.onCodeModeAudit ? following : [...audit, ...following],
     }
   }

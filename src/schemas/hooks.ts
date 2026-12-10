@@ -29,9 +29,13 @@ const IfConditionSchema = lazySchema(() =>
 // Internal factory for individual hook schemas (shared between exported
 // discriminated union members and the HookCommandSchema factory)
 function buildHookSchemas() {
+  const onFailure = z.enum(['continue', 'block']).optional().describe(
+    'How PreToolUse handles hook execution failures. Does not override explicit denials.',
+  )
   const BashCommandHookSchema = z.object({
     type: z.literal('command').describe('Shell command hook type'),
     command: z.string().describe('Shell command to execute'),
+    onFailure,
     if: IfConditionSchema(),
     shell: z
       .enum(SHELL_TYPES)
@@ -96,6 +100,7 @@ function buildHookSchemas() {
 
   const HttpHookSchema = z.object({
     type: z.literal('http').describe('HTTP hook type'),
+    onFailure,
     url: z.string().url().describe('URL to POST the hook input JSON to'),
     if: IfConditionSchema(),
     timeout: z
