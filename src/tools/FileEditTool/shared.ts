@@ -36,6 +36,7 @@ import {
   checkWritePermissionForTool,
   matchingRuleForInput,
 } from '../../utils/permissions/filesystem.js'
+import { recordLocalFilePublication } from '../../utils/permissions/localScriptEvidence.js'
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js'
 import { matchWildcardPattern } from '../../utils/permissions/shellRuleMatching.js'
 import type { ValidationResult } from '../../Tool.js'
@@ -574,6 +575,9 @@ export function applyFileMutationSideEffects({
   // Cache publication follows the transaction callback and precedes observers.
   // If it fails, the caller already has the exact filesystem publication.
   updateReadFileStateAfterPublication(publication, readFileState)
+  recordLocalFilePublication(readFileState, publication, content =>
+    encodeFileContent(content, publication.encoding, publication.lineEndings),
+  )
 
   const lspManager = getLspServerManager()
   if (lspManager) {

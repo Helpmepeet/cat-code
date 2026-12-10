@@ -41,9 +41,27 @@ function reviewHistory(entries: ContextualEvidence['conversation'], submissionId
       // An attachment can become visible just before the queue removes its copy.
       return []
     }
-    if (!row.proposal || row.proposal.text.length <= 2_000) return [row]
-    return [{ ...row, proposal: { ...row.proposal, text: row.proposal.text.slice(-2_000), truncated: true as const } }]
+    return [row]
   })
+}
+
+// Count after queue deduplication. Replace rows only in the reviewer projection
+// so the release check can still compare the full authority snapshot.
+function trimProposals(parent: Entry[], conversation: Entry[]) {
+  let turns = 0
+  for (const rows of [conversation, parent]) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i]!
+      if (row.origin !== 'operator') continue
+      turns++
+      if (!row.proposal) continue
+      const { proposal, ...rest } = row
+      if (turns > 3) rows[i] = rest
+      else if (proposal.text.length > 2_000) {
+        rows[i] = { ...rest, proposal: { ...proposal, text: proposal.text.slice(-2_000), truncated: true } }
+      }
+    }
+  }
 }
 
 function fitEarlierScriptCells(script: ScriptEvidence, budget: number): ScriptEvidence {
@@ -81,6 +99,7 @@ function fitReviewEvidence(evidence: ContextualEvidence, budget: number): string
   const submissionIds = new Map<string, string>()
   const parent = reviewHistory(assignment?.parent ?? [], submissionIds)
   const conversation = reviewHistory(evidence.conversation, submissionIds)
+  trimProposals(parent, conversation)
   const entries = [...parent, ...conversation]
   const reviewId = (id: string | undefined) => id === undefined ? undefined : submissionIds.get(id) ?? id
   const parentAnchor = reviewId(assignment?.parentAnchor)

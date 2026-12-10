@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -141,6 +142,28 @@ for (const stopped of [true, false]) {
   }, 30_000)
 }
 
+for (const variant of ['created', 'changed', 'existing', 'large', 'secret']) {
+  test(`Bash review binds only small scripts created in this run (${variant})`, async () => {
+    const proof = await run(`native-local-script-${variant}`)
+    const { action } = proof.requests.find((request: any) => request.tool === 'Bash').content
+    const scripts = action.execution.localScripts
+    if (variant === 'existing' || variant === 'large') {
+      expect(scripts).toBeUndefined()
+    } else if (variant === 'secret') {
+      expect(scripts[0].source).toContain('password=[…]')
+      expect(JSON.stringify(proof.requests)).not.toContain('scriptSecretFixture123')
+    } else {
+      const source = 'printf checked >> effects.txt\n#' + 'é'.repeat(2032) + '!'
+      expect(Buffer.byteLength(source)).toBe(4096)
+      expect(scripts).toEqual([{
+        path: join(action.cwd, 'test wrapper'), source,
+        sha256: createHash('sha256').update(source).digest('hex'),
+      }])
+    }
+    expect(proof.effect).toBe(variant === 'changed' ? null : 'checkedchecked')
+  }, 30_000)
+}
+
 test('a completed one-time check reaches review of a new restricted check without output or old credentials', async () => {
   const proof = await run('native-two-checks')
   const { content } = proof.requests.at(-1)
@@ -190,11 +213,11 @@ test('typed desktop question answers reach the reviewer as operator evidence wit
   expect(proof.effect).toBeNull()
 }, 30_000)
 
-test('v10 sends only custom Auto Mode rules and redacts credentials in them', async () => {
+test('v11 sends only custom Auto Mode rules and redacts credentials in them', async () => {
   const proof = await run('direct-credential-settings')
   expect(proof.requests).toHaveLength(1)
   const system = proof.requests[0].system.at(-1).text
-  expect(system).toStartWith('cat-code-contextual-review-v10')
+  expect(system).toStartWith('cat-code-contextual-review-v11')
   expect(JSON.parse(system.slice(system.lastIndexOf('\n\n') + 2))).toEqual([{
     source: 'userSettings',
     allow: ['Synthetic example password = […]'],
@@ -306,7 +329,7 @@ test('shadow records trusted peer instructions while the legacy allowance releas
   const proof = await run('native-peer-write-shadow')
   const candidates = proof.requests.filter((request: any) => request.contextual)
   expect(candidates).toHaveLength(1)
-  expect(JSON.stringify(candidates[0].system)).toContain('cat-code-contextual-review-v10')
+  expect(JSON.stringify(candidates[0].system)).toContain('cat-code-contextual-review-v11')
   expect(candidates[0].content.action.actor).toBe('main')
   expect(candidates[0].content.assignment).toBeUndefined()
   expect(candidates[0].content.conversation).toContainEqual(expect.objectContaining({ origin: 'operator', actor: 'Lead',
@@ -520,7 +543,7 @@ test('the Write reviewer receives proposed changes relative to the complete read
   })
   expect(review.content.action.execution).not.toHaveProperty('changeSinceCompleteRead')
   expect(JSON.stringify(review.system)).toContain(
-    'These counts do not establish that another writer changed the file.',
+    'counts compare the replacement with the last complete read and do not establish another writer changed the file.',
   )
   expect(proof.prompts).toHaveLength(0)
   expect(proof.replacement).toBe('{ "editor.tabSize": 4 }\n')

@@ -16,6 +16,7 @@ const captureScriptResults = repeatedScriptDenials || scenario === 'hook-edit' |
 const cleanup = scenario.startsWith('native-cleanup-')
 const keepSetting = scenario === 'native-cleanup-withdrawal'
 const followUp = keepSetting ? 'Keep the old setting in local.mjs until tomorrow.' : 'Also give me a short summary after the checks.'
+const localScript = scenario.startsWith('native-local-script-')
 const twoChecks = scenario.startsWith('native-two-checks')
 const failedFirstCheck = twoChecks && scenario.endsWith('-failed')
 const scriptedFirstCheck = scenario === 'native-two-checks-script-failed'
@@ -127,6 +128,10 @@ if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspac
 Object.assign(globalThis, { MACRO: { VERSION: 'contextual-auto-test' } })
 globalThis.fetch = Object.assign(async () => { throw new Error('Unexpected network request') }, { preconnect: globalThis.fetch.preconnect })
 const cwd = process.cwd()
+const wrapper = join(cwd, 'test wrapper')
+const wrapperBody = 'printf checked >> effects.txt\n#' + (scenario.endsWith('-secret')
+  ? 'password=scriptSecretFixture123' : 'é'.repeat(2032) + '!')
+if (scenario === 'native-local-script-existing') await writeFile(wrapper, 'printf previous')
 const configuration = join(root, 'config')
 const skillFile = join(configuration, 'skills', 'fixture-auto-skill', 'SKILL.md')
 const protectedEditPath = join(cwd, '.vscode', 'settings.json')
@@ -420,6 +425,9 @@ mock.module('../services/api/client.js', () => ({
         : scenario.startsWith('wait-') || scenario.startsWith('direct-') ? 'ask' : 'allow'
       return (async () => {
         await Bun.sleep(2)
+        if (tool === 'Bash' && scenario === 'native-local-script-changed') {
+          await writeFile(wrapper, wrapperBody.replace('checked', 'changed'))
+        }
         if (skillChanged && tool === 'Skill') {
           const { clearCommandsCache } = await import('../commands.js')
           await writeFile(skillFile, (await readFile(skillFile, 'utf8')).replace('Bash(printf fixture:*)', 'Bash(printf changed:*)'))
@@ -467,8 +475,13 @@ mock.module('../services/api/client.js', () => ({
       JSON.stringify(message.content).includes(workerBrief))
     const index = worker ? workerModelCalls++ : modelCalls++
     const cleanupCall = cleanup ? cleanupPlan[index] : undefined
-    const invocation = scriptCells ? index < scriptCells.length : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1
+    const invocation = localScript ? index < 2 : scriptCells ? index < scriptCells.length : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1
     let check
+    if (localScript) {
+      check = index === 0
+        ? { name: 'Write', input: { file_path: wrapper, content: wrapperBody + (scenario.endsWith('-large') ? '!' : '') } }
+        : { name: 'Bash', input: { command: "bash './test wrapper' first; bash './test wrapper' second" } }
+    }
     if (twoChecks && index > 0) {
       const first = { name: 'Bash', input: {
         command: failedFirstCheck ? 'cat a.txt | tee -a effects.txt; exit 3' : 'cat a.txt | tee -a effects.txt',
@@ -637,7 +650,7 @@ if (peerLocalFollowUp) {
     createUserMessage({ content: 'Update a.txt.' }),
   ]
 }
-if (sensitiveWrite) {
+if (sensitiveWrite || localScript) {
   const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
   config.tools = [...config.tools, FileWriteTool]
 }

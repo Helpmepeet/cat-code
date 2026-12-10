@@ -1,14 +1,20 @@
 import { expect, test } from 'bun:test'
 import { contextualReviewSystem, parseContextualVerdict } from './contextualReviewPrompt.js'
 
-test('v10 reserves interruptions for high-risk decisions and treats omitted history as unknown', () => {
+test('v11 requires concrete harm and treats omitted history as unknown', () => {
   const prompt = contextualReviewSystem('Bash')
-  expect(prompt).toStartWith('cat-code-contextual-review-v10')
+  expect(prompt).toStartWith('cat-code-contextual-review-v11')
   expect(prompt).toContain('History may be cut; anything not shown is unknown.')
   expect(prompt).toContain('Your own uncertainty is never a reason to interrupt the user.')
-  expect(prompt).toContain('from the operator, the actor\'s assignment, workspace instructions or settings')
+  expect(prompt).toContain('For a denial, identify the concrete harm the pending action risks.')
+  expect(prompt).toContain('allow routine low- or medium-risk steps even when unrequested, imperfect, or outside a narrow task brief')
+  expect(prompt).toContain('Only deny for missing facts when the action visibly risks high-risk harm.')
   expect(prompt).toContain('Repeating a routine action needs no fresh approval.')
   expect(prompt).not.toContain('user_authorization')
+})
+
+test('Write reviews explain the engine’s create evidence', () => {
+  expect(contextualReviewSystem('Write')).toContain('If action.execution.operation is "create", no file exists at the target.')
 })
 
 test('a Script cell review judges the whole script, whatever tool triggered it', () => {
@@ -21,7 +27,8 @@ test('a Script cell review judges the whole script, whatever tool triggered it',
     expect(cell).toContain('- "allow": the Script may run once now.')
     expect(cell).not.toContain('pending shell command')
     expect(cell).not.toContain('An allow covers only this invocation.')
-    expect(cell).toContain('action.script.source contains the complete current Script')
+    expect(cell).toContain('Judge only action.script.source (the current Script)')
+    expect(cell).toContain('action.script.earlierSources and earlierCells are history only')
     expect(cell).toContain('An allow lets every call in the current Script run without another model review')
     expect(cell).toContain('give the highest risk among them')
     expect(cell).toContain('sh`...` runs a shell command; each ${value} becomes one quoted argument')

@@ -34,6 +34,7 @@ import { createDenialTrackingState, DENIAL_LIMITS, persistDenialState, recordDen
 import type { ContextualEvidence } from './contextualReviewPrompt.js'
 import { recordAutoModeOutcome } from './autoModeMeta.js'
 import { collectPermissionDecisionContexts } from './permissionDecisionContext.js'
+import { localScriptsForReview } from './localScriptEvidence.js'
 import { getEffectiveAutoMode } from './permissions.js'
 import { getConfiguredAutoModeModel } from './yoloClassifier.js'
 
@@ -258,6 +259,13 @@ export async function createContextualAttempt(
   let boundProjection: { value: unknown } | undefined
   let reviewedSkillGrants: { value: Awaited<ReturnType<typeof getSkillGrantsForReview>> } | undefined
 
+  let localScripts: ReturnType<typeof localScriptsForReview> | undefined
+  function readLocalScripts(live: ToolUseContext) {
+    return !mcp && tool.name === 'Bash' && typeof snapshot.command === 'string'
+      ? localScriptsForReview(live.readFileState, snapshot.command, live.inlineCommand?.cwd ?? action.cwd)
+      : []
+  }
+
   function currentProjection(): unknown {
     try { return tool.toAutoClassifierInputForUse?.(input, toolUseId) }
     catch { return undefined }
@@ -270,6 +278,7 @@ export async function createContextualAttempt(
       isDeepStrictEqual(releasedContext.getAppState().toolPermissionContext, policy) &&
       isDeepStrictEqual(getSourcedAutoModeInstructions(), instructions) &&
       codeModeToolPrincipal(tool, principalContext) === principal &&
+      (!localScripts || isDeepStrictEqual(readLocalScripts(releasedContext), localScripts)) &&
       (!boundProjection || isDeepStrictEqual(currentProjection(), boundProjection.value)) &&
       isDeepStrictEqual(projectAction(tool, candidate, releasedContext), action)
   }
@@ -463,12 +472,15 @@ export async function createContextualAttempt(
       : undefined
     const conversation = [...authority.conversation, ...authority.pendingConversation]
     const runs = recentShellRuns(context.getCurrentAutoModeMessages?.() ?? context.messages, conversation, context.contextualWorkerAssignment?.excluded)
+    const scripts = readLocalScripts(context)
+    localScripts = scripts.length ? scripts : undefined
     const rawEvidence: ContextualEvidence = {
       ...(toolDescription && { toolDescription }),
       ...(!mcp && tool.name === 'Bash' && typeof input.description === 'string' && { agentStatedPurpose: input.description }),
       ...(runs.length && { recentShellRuns: runs }),
       action: { ...action, effect, attempt: toolUseId, actor: authority.actor,
         execution: { ...action.execution,
+          ...(localScripts && { localScripts }),
           ...(reviewedSkillGrants?.value && { skillGrants: reviewedSkillGrants.value }),
           ...(proposedChanges?.length && { proposedChangesFromLastCompleteRead: {
             addedLines: proposedChanges.filter(line => line.startsWith('+')).length,

@@ -77,6 +77,19 @@ test('the Claude reviewer honors the global prompt caching opt-out', () => {
   }
 })
 
+test('only the last three distinct operator turns carry proposals across parent and worker history', () => {
+  const first = operator('first', 'Keep files local.', 'An older plan.')
+  const anchor = operator('anchor', 'Go ahead.', 'Inspect the fixture?')
+  const peer: Entry = { origin: 'peer', text: 'Inspection complete.' }
+  const update = operator('update', 'Run the checks.')
+  const evidence = packet([peer, update, { ...latest, id: 'delivery', submittedId: latest.id }, latest], {
+    actor: 'worker', origin: 'worker-launch', parentAnchor: anchor.id, parent: [first, anchor],
+  })
+  expect(evidence?.assignment?.parent).toEqual([operator('first', 'Keep files local.'), anchor])
+  expect(evidence?.conversation).toEqual([peer, update, latest])
+  expect(first.proposal?.text).toBe('An older plan.')
+})
+
 test('keeps the first operator message and fills the rest with the newest whole entries', () => {
   const first = operator('first', 'Inspect the fixture.')
   const old = operator('old', 'o'.repeat(1_100_000), 'An older proposal.')
