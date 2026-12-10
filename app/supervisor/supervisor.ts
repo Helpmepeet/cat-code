@@ -65,6 +65,7 @@ import {
 } from '../shared/operationalLog.js'
 import { isDeliveryStage, isSafeDeliveryIdentifier, type DeliveryTrace, type SidecarDeliveryStageRecord } from '../shared/deliveryTrace.js'
 import type { SessionBinding } from '../shared/sessionBinding.js'
+import type { RelocationControls } from '../../src/utils/sessionRelocationState.js'
 
 export type SupervisorOptions = {
   startupTimeoutMs?: number
@@ -207,9 +208,9 @@ export type SpawnConfig = {
   accountSelection?: import('../shared/sessionAccountSelection.js').SessionAccountSelection
   effort?: string
   /** Host-restored session mode; empty when no mode is supplied. */
-  permissionMode?: 'default' | 'acceptEdits' | 'plan' | 'dontAsk' | 'auto'
+  permissionMode?: RelocationControls['mode']
   /** Mode to return to when a relocated Plan session exits Plan. */
-  prePlanMode?: 'default' | 'acceptEdits' | 'dontAsk' | 'auto'
+  prePlanMode?: RelocationControls['prePlanMode']
   /** Selected Fast state from the session's live run controls. */
   fastMode?: boolean
   /** An explicit relocation selection outranks the older transcript model. */
@@ -755,6 +756,10 @@ export class SidecarSupervisor {
   /** Advisory process id for crash/liveness probes; not a routing identity. */
   getSessionProcessId(sessionId: SessionId): number | undefined {
     return this.registry.get(sessionId)?.child.pid
+  }
+
+  getSessionExitCode(sessionId: SessionId): number | null {
+    return this.registry.get(sessionId)?.child.exitCode ?? null
   }
 
   /** The current socket's process instance, replaced on every spawn/restart. */

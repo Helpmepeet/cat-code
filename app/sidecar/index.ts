@@ -25,6 +25,7 @@ import { chmodSync, statSync } from 'node:fs'
 import { FrameDecoder } from '../shared/framing.js'
 import {
   AUTO_RESTORE_UNAVAILABLE_EXIT,
+  BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE,
   MAX_FRAME_BYTES,
   MAX_HISTORY_REPLAY_BYTES,
   MAX_HISTORY_REPLAY_FRAMES,
@@ -39,6 +40,7 @@ import { isSessionBinding, type SessionBinding } from '../shared/sessionBinding.
 import { setManagedSessionPolicy } from '../../src/utils/managedSessionPolicy.js'
 import { getCwd } from '../../src/utils/cwd.js'
 import { getUserSpecifiedModelSetting } from '../../src/utils/model/model.js'
+import { isBypassPermissionsModeDisabled } from '../../src/utils/permissions/permissionSetup.js'
 import type { Message } from '../../src/types/message.js'
 import { processSessionStartHooks } from '../../src/utils/sessionStart.js'
 import {
@@ -109,13 +111,19 @@ class AutoRestoreUnavailableError extends Error {
   }
 }
 
+class BypassRestoreUnavailableError extends Error {
+  constructor() { super('Bypass Permissions is unavailable in this workspace') }
+}
+
 /** Persist only a closed fatal category before the sidecar terminates. */
 function exitAfterFatal(error: unknown): void {
   if (fatalExitStarted) return
   fatalExitStarted = true
-  if (error instanceof AutoRestoreUnavailableError) {
+  if (error instanceof AutoRestoreUnavailableError || error instanceof BypassRestoreUnavailableError) {
     process.stderr.write(`[sidecar] ${error.message}\n`)
-    const code = AUTO_RESTORE_UNAVAILABLE_EXIT[error.reason]
+    const code = error instanceof BypassRestoreUnavailableError
+      ? BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE
+      : AUTO_RESTORE_UNAVAILABLE_EXIT[error.reason]
     if (activeSidecarCleanup) void activeSidecarCleanup.exit(code)
     else process.exit(code)
     return
@@ -391,6 +399,16 @@ async function main(): Promise<void> {
     // it is not the duration of initializeSidecarRuntime (measured above).
     timing.write(timingIdentity, 'replacement_to_runtime_init', 'completed', process.uptime() * 1000)
   }
+  const spawnPermissionMode = readSpawnPermissionMode()
+  const spawnPrePlanMode = readSpawnPrePlanMode()
+  if (spawnPrePlanMode && spawnPermissionMode !== 'plan') {
+    throw new Error('Plan return mode requires a restored Plan session')
+  }
+  const restoresBypass = spawnPermissionMode === 'bypassPermissions' || spawnPrePlanMode === 'bypassPermissions'
+  // A rejected move can be rolled back, but its destination hooks cannot.
+  if (restoresBypass && isBypassPermissionsModeDisabled()) {
+    throw new BypassRestoreUnavailableError()
+  }
   if (args.freshEngineSessionId) {
     // An empty Chat can already have metadata or companion artifacts. Reject a
     // hidden conversation rather than starting a fresh engine over its history.
@@ -544,13 +562,11 @@ async function main(): Promise<void> {
     timingIdentity,
   }))
   disposeDiagnostics = () => diagnostics?.dispose()
-  const spawnPermissionMode = readSpawnPermissionMode()
-  const spawnPrePlanMode = readSpawnPrePlanMode()
-  if (spawnPrePlanMode && spawnPermissionMode !== 'plan') {
-    throw new Error('Plan return mode requires a restored Plan session')
-  }
   if (spawnPermissionMode) {
     if (!permissions) throw new Error('Permission context unavailable for restored mode')
+    if (restoresBypass && permissions.getToolPermissionContext().isBypassPermissionsModeAvailable !== true) {
+      throw new BypassRestoreUnavailableError()
+    }
     if (spawnPermissionMode === 'auto' || spawnPrePlanMode === 'auto') {
       const { unavailableReason } = permissions.getAutoRestoreState()
       if (unavailableReason) throw new AutoRestoreUnavailableError(unavailableReason)

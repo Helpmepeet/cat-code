@@ -24,6 +24,8 @@ import { TranscriptRowsView } from '../renderer/src/TranscriptView.js'
 import { TranscriptModeContext } from '../renderer/src/transcriptMode.js'
 import { createTranscriptState, projectServerFrame, selectNestedTranscriptRows } from '../renderer/src/transcriptProjector.js'
 import { sanitizePath } from '../../src/utils/sessionStoragePortable.js'
+import { readSessionRelocation } from '../../src/utils/sessionRelocationState.js'
+import { BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE } from '../shared/limits.js'
 
 const launch = resolveSidecarLaunch({ packaged: false, mainDir: resolve('app/main') })
 function launchArgs(blocker: string, mode: SidecarMode, fixture?: string) {
@@ -73,10 +75,11 @@ const samples = Number(process.env.CATCODE_JUMP_BASELINE_SAMPLES ?? 1)
 function withoutInheritedLaunchKeys() {
   return Object.fromEntries(Object.keys(process.env).filter(key => key.startsWith('CATCODE_')).map(key => [key, undefined])) as unknown as Record<string, string>
 }
-for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
+for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
   const unresolved = fixture === 'unresolved_installation'
   const retained = fixture === 'retained'
   const queuedHuman = fixture === 'queued_human'
+  const bypass = fixture === 'bypass' || fixture === 'bypass_refused'
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'jump-baseline-')))
   const config = join(root, 'config'), cwd = join(root, 'project')
   mkdirSync(config); mkdirSync(cwd); mkdirSync(join(root, 'home'))
@@ -96,6 +99,14 @@ for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unreso
       hooks: { SessionStart: [{ matcher: 'resume', hooks: [{ type: 'command', command: `"${process.execPath}" "${hook}"` }] }] } }))
   }
   writeFileSync(join(cwd, 'CLAUDE.md'), 'BASELINE_DESTINATION_INSTRUCTIONS\n')
+  const refusedHookMarker = join(root, 'refused-destination-hook')
+  if (fixture === 'bypass_refused') {
+    mkdirSync(join(cwd, '.cat-code'))
+    writeFileSync(join(cwd, '.cat-code', 'settings.json'), JSON.stringify({
+      permissions: { disableBypassPermissionsMode: 'disable' },
+      hooks: { SessionStart: [{ matcher: 'resume', hooks: [{ type: 'command', command: `touch "${refusedHookMarker}"` }] }] },
+    }))
+  }
   if (fixture === 'short') {
     mkdirSync(join(cwd, '.cat-code'))
     writeFileSync(join(cwd, '.cat-code', 'project.json'), JSON.stringify({
@@ -124,6 +135,7 @@ for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unreso
   const destinationModelInputs: string[] = []
   const peerRosterHolds: boolean[] = []
   let dropped = false, sawNullAdmission = false, destinationPermission = false, destinationReady = false
+  let observedMode: string | undefined
   let initialSnapshot: WorkspaceHandoffSnapshot | undefined
   const queuedText = 'Oh, work in cat-code workspace. use peer sesion feature'
   let queuedUuid: string | undefined
@@ -284,6 +296,7 @@ for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unreso
       if (event.type !== 'frame') return
       const { deliveryTrace: _trace, ...frame } = event.frame
       if (frame.kind === 'ready') readyFrames++
+      if (frame.kind === 'permission.context') observedMode = frame.context.mode
       if (queuedHuman) {
         frames.push(frame)
         if (frame.kind === 'queued-prompts.snapshot') queuedUuid ??= frame.prompts.find(prompt => prompt.text === queuedText)?.id
@@ -334,6 +347,11 @@ for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unreso
     const id = created.value.appSessionId
     await until(() => supervisor.listSessions().some(row => row.sessionId === id && row.status === 'ready'))
     await until(() => registry.findSession(id)?.engineSessionId != null)
+    const originalRow = registry.findSession(id)!
+    if (bypass) {
+      supervisor.send(id, { type: 'permission.setMode', requestId: randomUUID(), mode: 'bypassPermissions' })
+      await until(() => observedMode === 'bypassPermissions')
+    }
     expect(supervisor.getSessionSocketPath(id)?.startsWith(`${join(root, 's')}/`)).toBe(true)
     if (retained) {
       supervisor.send(id, { type: 'app.park', requestId: randomUUID() })
@@ -354,6 +372,23 @@ for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unreso
       supervisor.send(id, { type: 'app.submit', requestId: randomUUID(), prompt: queuedText })
       await until(() => queuedUuid !== undefined)
       releaseSource!()
+    }
+    if (fixture === 'bypass_refused') {
+      await until(() => coordinator!.requiresReview(id) && registry.findSession(id)?.cwd === originalRow.cwd)
+      await coordinator.waitForSettlement(id)
+      await until(() => coordinator!.snapshot(id)?.review.noticeUuid != null)
+      expect(coordinator.snapshot(id)).toMatchObject({ location: 'source', consumed: false,
+        continuation: { outcome: 'not_started', admissionGeneration: null } })
+      expect(registry.findSession(id)?.engineSessionId).toBe(originalRow.engineSessionId)
+      expect(readSessionRelocation(originalRow.engineSessionId!)).toMatchObject({ target: { cwd: originalRow.cwd }, controls: { mode: 'bypassPermissions' } })
+      expect(host.listSessions().find(row => row.appSessionId === id)?.workspaceMove).toMatchObject({
+        phase: 'failed', bypassUnavailable: true,
+      })
+      expect(destinationRequests).toBe(0)
+      expect(destinationCommands).not.toContain('continue')
+      expect(existsSync(refusedHookMarker)).toBe(false)
+      expect(observedMode).toBe('bypassPermissions')
+      return
     }
     await until(() => destinationRequests >= 1)
     await until(() => coordinator!.snapshot(id)?.continuation.outcome === 'success')
@@ -424,6 +459,30 @@ for (const fixture of ['short', 'queued_human', 'many_rows', 'retained', 'unreso
     // These three durations all use the coordinator's own monotonic clock.
     // No child timestamps or enclosing/overlapping spans are subtracted.
     expect(Number(requestedProvider.fields?.durationMs)).toBeGreaterThanOrEqual(Number(acceptedProvider.fields?.durationMs))
+    if (fixture === 'bypass') {
+      expect(observedMode).toBe('bypassPermissions')
+      expect(readSessionRelocation(originalRow.engineSessionId!)?.controls.mode).toBe('bypassPermissions')
+      supervisor.send(id, { type: 'app.park', requestId: randomUUID() })
+      await until(() => registry.findSession(id)?.shutdown === 'parked')
+      observedMode = undefined
+      expect((await host.restoreSession(id)).ok).toBe(true)
+      await until(() => observedMode === 'bypassPermissions')
+      expect(registry.findSession(id)?.engineSessionId).toBe(originalRow.engineSessionId)
+      expect(destinationRequests).toBe(1)
+      supervisor.send(id, { type: 'app.park', requestId: randomUUID() })
+      await until(() => registry.findSession(id)?.shutdown === 'parked')
+      mkdirSync(join(cwd, '.cat-code'), { recursive: true })
+      writeFileSync(join(cwd, '.cat-code', 'settings.json'), JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } }))
+      observedMode = undefined
+      expect((await host.restoreSession(id)).ok).toBe(true)
+      await until(() => supervisor.getSessionExitCode(id) === BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE &&
+        registry.findSession(id)?.shutdown === 'clean')
+      expect(observedMode).toBeUndefined()
+      expect(readSessionRelocation(originalRow.engineSessionId!)?.controls.mode).toBe('default')
+      expect((await host.restoreSession(id)).ok).toBe(true)
+      await until(() => observedMode === 'default')
+      expect(destinationRequests).toBe(1)
+    }
     expect(Number(requestedProvider.fields?.durationMs)).toBeGreaterThanOrEqual(Number(acceptance.fields?.durationMs))
     if (queuedHuman) {
       const live = frames.find(frame => frame.kind === 'event' && !frame.replay && frame.event.type === 'message' &&

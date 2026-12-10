@@ -61,6 +61,9 @@ export const AUTO_RESTORE_UNAVAILABLE_EXIT = {
   model: 75,
 } as const
 
+/** The destination policy refused a host-restored Bypass mode. */
+export const BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE = 76
+
 /**
  * Max serialized OUTBOUND frame size (trusted engine output). Large enough to
  * carry base64 images and big tool results; a sanity bound, not a policy gate.

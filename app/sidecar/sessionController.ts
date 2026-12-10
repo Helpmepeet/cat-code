@@ -46,7 +46,7 @@ import { getCommands, isHeadlessSafeCommand, type Command } from '../../src/comm
 import type { SlashCatalogEntry } from '../shared/protocol.js'
 import type { SessionBinding } from '../shared/sessionBinding.js'
 import { getManagedSessionPolicy } from '../../src/utils/managedSessionPolicy.js'
-import { readSessionRelocation } from '../../src/utils/sessionRelocationState.js'
+import { isRelocationPermissionMode, isRelocationPlanReturnMode, readSessionRelocation, type RelocationControls } from '../../src/utils/sessionRelocationState.js'
 import {
   getAgentDefinitionsWithOverrides,
   type AgentDefinitionsResult,
@@ -272,19 +272,19 @@ export function readSpawnEffort(
 
 export function readSpawnPermissionMode(
   env: Record<string, string | undefined> = process.env,
-): 'default' | 'acceptEdits' | 'plan' | 'dontAsk' | 'auto' | undefined {
+): RelocationControls['mode'] | undefined {
   const mode = env.CATCODE_SIDECAR_PERMISSION_MODE
   if (mode === undefined || mode === '') return undefined
-  if (mode === 'default' || mode === 'acceptEdits' || mode === 'plan' || mode === 'dontAsk' || mode === 'auto') return mode
+  if (isRelocationPermissionMode(mode)) return mode
   throw new Error('Invalid host-selected permission mode')
 }
 
 export function readSpawnPrePlanMode(
   env: Record<string, string | undefined> = process.env,
-): 'default' | 'acceptEdits' | 'dontAsk' | 'auto' | undefined {
+): RelocationControls['prePlanMode'] {
   const mode = env.CATCODE_SIDECAR_PRE_PLAN_MODE
   if (mode === undefined || mode === '') return undefined
-  if (mode === 'default' || mode === 'acceptEdits' || mode === 'dontAsk' || mode === 'auto') return mode
+  if (isRelocationPlanReturnMode(mode)) return mode
   throw new Error('Invalid host-selected Plan return mode')
 }
 

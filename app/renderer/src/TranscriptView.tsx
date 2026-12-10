@@ -596,6 +596,9 @@ function ContextTransitionRow({
         {phase === 'moving' && move?.target.path ? (
           <span className="workspace-move-path"> {move.target.displayPath ?? move.target.path}</span>
         ) : null}
+        {phase === 'failed' && move?.bypassUnavailable ? (
+          <span className="workspace-move-path"> Bypass Permissions is unavailable there. Switch modes and try again.</span>
+        ) : null}
         {phase === 'arrived' && onMoveBack ? (
           <button
             type="button"

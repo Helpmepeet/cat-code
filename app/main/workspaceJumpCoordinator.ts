@@ -736,7 +736,10 @@ export class WorkspaceJumpCoordinator {
       JSON.stringify(moved.relocation.target) === JSON.stringify(current.source)
       ? { movedAt: moved.relocation.movedAt, backup: moved.relocation.backup, projectCwd: moved.relocation.source.cwd }
       : current.compensation
+    const bypassRefused = !moved.result.ok && moved.result.error.code === 'bypass_unavailable' &&
+      moved.location === 'source' && current.continuation.admissionGeneration === null && current.continuation.dispatch === 'none'
     this.save({ ...current, location: moved.location, consumed: current.consumed || moved.location === 'destination',
+      ...(bypassRefused ? { continuation: { ...current.continuation, outcome: 'not_started' as const } } : {}),
       ...(compensation ? { compensation } : {}) })
     if (!moved.result.ok || moved.location !== 'destination' || current.cancellation) {
       this.liveMoves.delete(appSessionId)

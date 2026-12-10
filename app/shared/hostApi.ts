@@ -106,6 +106,7 @@ export type WorkspaceMoveDisplay = {
   afterFrameId?: string | null
   toolUseId?: string
   replacedNotice?: string
+  bypassUnavailable?: true
   agentJump?: true
 }
 
@@ -272,6 +273,7 @@ export type HostErrorCode =
    * clears the state. One code that means "stop waiting, this one is stuck".
    */
   | 'session_unreachable'
+  | 'bypass_unavailable'
   /**
    * A close tried to stop the engine and could not confirm that it stopped, so
    * it may still be running. A close that refuses before trying to stop uses

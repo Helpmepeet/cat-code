@@ -1,5 +1,5 @@
 import { workspaceRecoveryRefusalText, type WorkspaceRecoveryPreparation } from '../shared/workspaceHandoff.js'
-import { isRelocationControls, readSessionRelocation, writeSessionRelocation, type RelocationControls, type SessionLocation } from '../../src/utils/sessionRelocationState.js'
+import { isRelocationControls, isRelocationPermissionMode, isRelocationPlanReturnMode, readSessionRelocation, writeSessionRelocation, type RelocationControls, type SessionLocation } from '../../src/utils/sessionRelocationState.js'
 import type { RelocationRequest } from '../../src/utils/sessionRelocationState.js'
 import { hasVerifiedSourceCompensation, readWorkspaceJump, type WorkspaceJumpState } from '../../src/utils/workspaceJumpState.js'
 import type { RunControlsSnapshot } from '../shared/protocol.js'
@@ -45,6 +45,7 @@ import type { SessionBinding } from '../shared/sessionBinding.js'
 import { ManagedStorage } from './managedStorage.js'
 import {
   AUTO_RESTORE_UNAVAILABLE_EXIT,
+  BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE,
   PARKED_EXIT_CODE,
   RESUME_BUSY_EXIT_CODE,
   RESUME_FAILED_EXIT_CODE,
@@ -65,15 +66,20 @@ import {
   type WorkspaceMoveDisplay,
 } from '../shared/hostApi.js'
 
-class AutoRestoreUnavailableError extends Error {
-  constructor(readonly reason: string) { super(`Auto mode is unavailable ${reason}`) }
+class RestoreModeUnavailableError extends Error {
+  constructor(readonly mode: 'auto' | 'bypassPermissions', message: string) { super(message) }
 }
 
-function autoRestoreRefusal(code: number | null): AutoRestoreUnavailableError | null {
-  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT.feature) return new AutoRestoreUnavailableError('because the classifier feature is unavailable')
-  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT.settings) return new AutoRestoreUnavailableError('because the destination settings disable it')
-  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT['circuit-breaker']) return new AutoRestoreUnavailableError('because its circuit breaker is active')
-  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT.model) return new AutoRestoreUnavailableError('for the selected model in this project')
+function restoreModeRefusal(controls: RelocationControls, code: number | null): RestoreModeUnavailableError | null {
+  const mode = controls.mode === 'plan' ? controls.prePlanMode : controls.mode
+  if (mode === 'bypassPermissions' && code === BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE) {
+    return new RestoreModeUnavailableError(mode, 'Bypass Permissions is unavailable in the destination workspace')
+  }
+  if (mode !== 'auto') return null
+  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT.feature) return new RestoreModeUnavailableError(mode, 'Auto mode is unavailable because the classifier feature is unavailable')
+  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT.settings) return new RestoreModeUnavailableError(mode, 'Auto mode is unavailable because the destination settings disable it')
+  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT['circuit-breaker']) return new RestoreModeUnavailableError(mode, 'Auto mode is unavailable because its circuit breaker is active')
+  if (code === AUTO_RESTORE_UNAVAILABLE_EXIT.model) return new RestoreModeUnavailableError(mode, 'Auto mode is unavailable for the selected model in this project')
   return null
 }
 
@@ -404,15 +410,11 @@ export class Host implements HostApi {
         else this.prePlanModes.delete(appSessionId)
         this.permissionClassifierAvailable.set(appSessionId, event.frame.context.permissionClassifierEnabled)
         const mode = event.frame.context.mode
-        if (mode === 'default' || mode === 'acceptEdits' || mode === 'plan' || mode === 'dontAsk' || mode === 'auto') {
+        if (isRelocationPermissionMode(mode)) {
           this.updateRelocationControls(appSessionId, {
             mode,
-            prePlanMode: mode === 'plan' && (
-              event.frame.context.prePlanMode === 'default' ||
-              event.frame.context.prePlanMode === 'acceptEdits' ||
-              event.frame.context.prePlanMode === 'dontAsk' ||
-              event.frame.context.prePlanMode === 'auto'
-            ) ? event.frame.context.prePlanMode : undefined,
+            prePlanMode: mode === 'plan' && isRelocationPlanReturnMode(event.frame.context.prePlanMode)
+              ? event.frame.context.prePlanMode : undefined,
           })
         }
       }
@@ -479,6 +481,18 @@ export class Host implements HostApi {
         // the shutdownAll mark-clean-then-kill ordering is unaffected.
         if (event.code === PARKED_EXIT_CODE) {
           await this.registry.markParked(appSessionId)
+        } else if (event.code === BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE) {
+          if (!this.moving.has(appSessionId)) {
+            const row = this.registry.findSession(appSessionId)
+            const controls = row && this.restoredRelocationControls(row)
+            // A later policy change must not make an already moved Chat
+            // impossible to reopen. Do not retry the launch here.
+            if (controls?.mode === 'bypassPermissions') this.updateRelocationControls(appSessionId, { mode: 'default' })
+            else if (controls?.mode === 'plan' && controls.prePlanMode === 'bypassPermissions') {
+              this.updateRelocationControls(appSessionId, { prePlanMode: 'default' })
+            }
+          }
+          await this.registry.markClean(appSessionId)
         } else if (event.code === RESUME_BUSY_EXIT_CODE) {
           // A different process owns the transcript. This is retryable, not a
           // crashed engine and not evidence that the transcript is unusable.
@@ -1492,8 +1506,10 @@ export class Host implements HostApi {
     if (!row || row.engineSessionId !== state.engineSessionId) return
     try {
       const record = readSessionRelocation(state.engineSessionId)
+      const previous = this.workspaceMoves.get(state.appSessionId)
       const display = workspaceJumpDisplay(state, record?.appSessionId === state.appSessionId ? record.transitions ?? [] : [], this.projectNameForCwd?.(state.target.cwd), status)
-      if (JSON.stringify(display) === JSON.stringify(this.workspaceMoves.get(state.appSessionId) ?? null)) return
+      if (display && display.id === previous?.id && previous.bypassUnavailable) display.bypassUnavailable = true
+      if (JSON.stringify(display) === JSON.stringify(previous ?? null)) return
       if (display) this.workspaceMoves.set(state.appSessionId, display)
       else this.workspaceMoves.delete(state.appSessionId)
       this.emitStatus(state.appSessionId)
@@ -1552,6 +1568,10 @@ export class Host implements HostApi {
         else if (relocation.target.cwd === source) location = 'source'
       }
     } catch { /* An unreadable or moving record must never authorize continuation. */ }
+    const display = this.workspaceMoves.get(appSessionId)
+    if (!result.ok && result.error.code === 'bypass_unavailable' && location === 'source' && display?.id === operationId) {
+      this.workspaceMoves.set(appSessionId, { ...display, bypassUnavailable: true })
+    }
     return { result, location, relocation }
   }
   isHiddenMoveWarmup(appSessionId: SessionId): boolean { return this.hiddenMoveWarmups.has(appSessionId) }
@@ -1660,9 +1680,11 @@ export class Host implements HostApi {
           this.runControls.get(appSessionId)?.fast.supportedByModel === false ||
           this.runControls.get(appSessionId)?.fast.available === false)
       const done = (): void => { clearTimeout(timer); unsubscribe() }
+      const refused = (code: number | null): Error =>
+        restoreModeRefusal(controls, code) ?? new Error('The Chat could not reopen')
       const unsubscribe = this.supervisor.subscribe(event => {
         if (event.sessionId !== appSessionId) return
-        if (event.type === 'exit') { done(); reject(mode === 'auto' || (mode === 'plan' && controls.prePlanMode === 'auto') ? autoRestoreRefusal(event.code) ?? new Error('The Chat could not reopen') : new Error('The Chat could not reopen')) }
+        if (event.type === 'exit') { done(); reject(refused(event.code)) }
         else if (readyWithMode()) { done(); resolve() }
       })
       const timer = setTimeout(() => { done(); reject(new Error('The Chat is taking too long to reopen')) }, 60_000)
@@ -1670,7 +1692,7 @@ export class Host implements HostApi {
       if (readyWithMode()) { done(); resolve() }
       else if (this.supervisor.listSessions().some(item => item.sessionId === appSessionId &&
         (isTerminalStatus(item.status) || item.status === 'disconnected'))) {
-        done(); reject(new Error('The Chat could not reopen'))
+        done(); reject(refused(this.supervisor.getSessionExitCode(appSessionId)))
       }
     })
   }
@@ -1879,26 +1901,27 @@ export class Host implements HostApi {
       this.peerMoveSettled?.(appSessionId)
       return hostError('session_unreachable', 'Wait for this Chat to finish connecting before moving it')
     }
-    if (sourceMode !== 'default' && sourceMode !== 'acceptEdits' && sourceMode !== 'plan' && sourceMode !== 'dontAsk' && sourceMode !== 'auto') {
+    if (!isRelocationPermissionMode(sourceMode)) {
       if (sourceWasInactive) await this.settleInternalMoveWarmup(appSessionId, sourceWasParked)
       this.hiddenMoveWarmups.delete(appSessionId); this.moving.delete(appSessionId); this.emitStatus(appSessionId)
       this.peerMoveSettled?.(appSessionId)
       return hostError('session_unreachable', 'This permission mode cannot move with the Chat')
     }
     const prePlanMode = this.prePlanModes.get(appSessionId)
-    if (sourceMode === 'plan' && prePlanMode !== 'default' && prePlanMode !== 'acceptEdits' &&
-        prePlanMode !== 'dontAsk' && prePlanMode !== 'auto') {
+    if (sourceMode === 'plan' && !isRelocationPlanReturnMode(prePlanMode)) {
       if (sourceWasInactive) await this.settleInternalMoveWarmup(appSessionId, sourceWasParked)
       this.hiddenMoveWarmups.delete(appSessionId); this.moving.delete(appSessionId); this.emitStatus(appSessionId)
       this.peerMoveSettled?.(appSessionId)
       return hostError('session_unreachable', 'Leave Plan before moving this Chat from its current permission mode')
     }
-    const controls: RelocationControls = previousControls && sourceWasInactive ? previousControls : {
+    const controls: RelocationControls = {
+      ...(previousControls && sourceWasInactive ? previousControls : {
+        model: snapshot.model.selected ?? null,
+        ...(snapshot.effort.selected ? { effort: snapshot.effort.selected } : {}),
+        fastMode: snapshot.fast.active,
+      }),
       mode: sourceMode,
-      model: snapshot.model.selected ?? null,
-      ...(snapshot.effort.selected ? { effort: snapshot.effort.selected } : {}),
-      fastMode: snapshot.fast.active,
-      ...(sourceMode === 'plan' ? { prePlanMode: prePlanMode as RelocationControls['prePlanMode'] } : {}),
+      prePlanMode: sourceMode === 'plan' && isRelocationPlanReturnMode(prePlanMode) ? prePlanMode : undefined,
     }
     // Reserve the replacement before stopping the source. Its live slot is
     // transferred rather than counted twice while the source is still ready.
@@ -1966,7 +1989,7 @@ export class Host implements HostApi {
       if (moveCommitted && !destinationVerified) {
         try { this.supervisor.killSession(appSessionId); await this.registry.markClean(appSessionId) }
         catch (cleanupError) { this.log(`[host] moved Chat stop failed: ${errText(cleanupError)}`) }
-        if (error instanceof AutoRestoreUnavailableError) {
+        if (error instanceof RestoreModeUnavailableError) {
           try {
             await this.relocate({ appSessionId, engineSessionId: movingRow.engineSessionId, source: target, target: source, controls, rollback: true })
             await this.registry.updateLocation(appSessionId, source.cwd, source.binding)
@@ -1983,7 +2006,7 @@ export class Host implements HostApi {
             reopenedOriginal = true
           } catch (reopenError) {
             recoveryFailed = true
-            this.log(`[host] original Chat could not reopen after Auto refusal: ${errText(reopenError)}`)
+            this.log(`[host] original Chat could not reopen after permission mode refusal: ${errText(reopenError)}`)
           }
         }
       } else if (sourceParked && !moveCommitted && moveReservation) {
@@ -2036,7 +2059,9 @@ export class Host implements HostApi {
         ['Chat is busy', 'Wait for this Chat to finish before moving it'],
       ]
       const reason = reasons.find(([phrase]) => detail.includes(phrase))?.[1]
-      return hostError('session_unreachable', error instanceof AutoRestoreUnavailableError
+      const code = error instanceof RestoreModeUnavailableError && error.mode === 'bypassPermissions'
+        ? 'bypass_unavailable' : 'session_unreachable'
+      return hostError(code, error instanceof RestoreModeUnavailableError
         ? `${error.message}. ${recoveryFailed ? 'Restore the Chat from the sidebar.' : 'The Chat is back in its original location.'}`
         : recoveryFailed
         ? 'The move failed and the original Chat could not reopen. Restore it from the sidebar.'

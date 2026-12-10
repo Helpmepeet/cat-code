@@ -25,5 +25,9 @@ test('manual move boundaries accept only a picker token and a closed worker requ
   expect(parseSessionRelocationRequest({ ...request, target: { ...target, binding: { kind: 'project', extra: true } } })).toBeNull()
   expect(parseSessionRelocationRequest({ ...request, source: { ...source, cwd: '../chat' } })).toBeNull()
   expect(parseSessionRelocationRequest({ ...request, undo: true })).toBeNull()
-  expect(parseSessionRelocationRequest({ ...request, controls: { mode: 'bypassPermissions' } })).toBeNull()
+  const bypass = { mode: 'bypassPermissions' } as const
+  expect(parseSessionRelocationRequest({ ...request, controls: bypass })?.controls).toEqual(bypass)
+  const planFromBypass = { mode: 'plan', prePlanMode: 'bypassPermissions' } as const
+  expect(parseSessionRelocationRequest({ ...request, controls: planFromBypass })?.controls).toEqual(planFromBypass)
+  expect(parseSessionRelocationRequest({ ...request, controls: { mode: 'default', prePlanMode: 'bypassPermissions' } })).toBeNull()
 })

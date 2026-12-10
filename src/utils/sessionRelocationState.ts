@@ -17,12 +17,22 @@ export type RelocationRequest = {
   /** Host compensation after destination resume failed before the move committed. */
   rollback?: true
 }
+const RELOCATION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'auto', 'bypassPermissions'] as const
+
 export type RelocationControls = {
-  mode: 'default' | 'acceptEdits' | 'plan' | 'dontAsk' | 'auto'
+  mode: typeof RELOCATION_MODES[number]
   model?: string | null
   effort?: string
   fastMode?: boolean
-  prePlanMode?: 'default' | 'acceptEdits' | 'dontAsk' | 'auto'
+  prePlanMode?: Exclude<RelocationControls['mode'], 'plan'>
+}
+
+export function isRelocationPermissionMode(value: unknown): value is RelocationControls['mode'] {
+  return typeof value === 'string' && (RELOCATION_MODES as readonly string[]).includes(value)
+}
+
+export function isRelocationPlanReturnMode(value: unknown): value is NonNullable<RelocationControls['prePlanMode']> {
+  return value !== 'plan' && isRelocationPermissionMode(value)
 }
 export type SessionLocationTransition = {
   id: string
@@ -76,12 +86,11 @@ export function isRelocationControls(value: unknown): value is RelocationControl
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const v = value as Record<string, unknown>
   if (Object.keys(v).some(key => key !== 'mode' && key !== 'model' && key !== 'effort' && key !== 'fastMode' && key !== 'prePlanMode')) return false
-  return (v.mode === 'default' || v.mode === 'acceptEdits' || v.mode === 'plan' || v.mode === 'dontAsk' || v.mode === 'auto') &&
+  return isRelocationPermissionMode(v.mode) &&
     (v.model === undefined || v.model === null || (typeof v.model === 'string' && v.model.length > 0 && v.model.length <= 256)) &&
     (v.effort === undefined || (typeof v.effort === 'string' && v.effort.length > 0 && v.effort.length <= 32)) &&
     (v.fastMode === undefined || typeof v.fastMode === 'boolean') &&
-    (v.prePlanMode === undefined || ((v.mode === 'plan') &&
-      (v.prePlanMode === 'default' || v.prePlanMode === 'acceptEdits' || v.prePlanMode === 'dontAsk' || v.prePlanMode === 'auto')))
+    (v.prePlanMode === undefined || (v.mode === 'plan' && isRelocationPlanReturnMode(v.prePlanMode)))
 }
 export function readSessionRelocation(id: string): SessionRelocation | null {
   // Older transcript fixtures and imported sessions can use non-UUID keys.

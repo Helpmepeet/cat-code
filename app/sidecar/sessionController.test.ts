@@ -830,7 +830,9 @@ test('the spawn run defaults treat an empty env value as absent, never as a valu
   expect(() => readSpawnFastMode({ CATCODE_SIDECAR_FAST_MODE: 'true' })).toThrow()
   expect(readSpawnPermissionMode({ CATCODE_SIDECAR_PERMISSION_MODE: 'plan' })).toBe('plan')
   expect(readSpawnPrePlanMode({ CATCODE_SIDECAR_PRE_PLAN_MODE: 'auto' })).toBe('auto')
-  expect(() => readSpawnPrePlanMode({ CATCODE_SIDECAR_PRE_PLAN_MODE: 'bypassPermissions' })).toThrow()
+  expect(readSpawnPermissionMode({ CATCODE_SIDECAR_PERMISSION_MODE: 'bypassPermissions' })).toBe('bypassPermissions')
+  expect(readSpawnPrePlanMode({ CATCODE_SIDECAR_PRE_PLAN_MODE: 'bypassPermissions' })).toBe('bypassPermissions')
+  expect(() => readSpawnPrePlanMode({ CATCODE_SIDECAR_PRE_PLAN_MODE: 'plan' })).toThrow()
 })
 
 test('normal resume keeps its transcript model and relocation keeps the newer selection', () => {

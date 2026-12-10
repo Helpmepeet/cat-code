@@ -65,6 +65,7 @@ type FakeRecord = {
   sessionId: SessionId
   generation: string
   status: SidecarStatus
+  exitCode?: number | null
   pid: number
   socketPath: string
   cwd: string
@@ -209,6 +210,10 @@ class FakeSupervisor {
     return this.records.get(sessionId)?.pid
   }
 
+  getSessionExitCode(sessionId: SessionId): number | null {
+    return this.records.get(sessionId)?.exitCode ?? null
+  }
+
   getSessionGeneration(sessionId: SessionId): string | undefined {
     return this.records.get(sessionId)?.generation
   }
@@ -327,6 +332,8 @@ class FakeSupervisor {
   }
 
   emit(event: SupervisorEvent): void {
+    const record = this.records.get(event.sessionId)
+    if (record && event.type === 'exit') record.exitCode = event.code
     for (const listener of this.listeners) listener(event)
   }
 }

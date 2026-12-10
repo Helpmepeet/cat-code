@@ -17,6 +17,7 @@ import {
 } from '../shared/workStatus.js'
 import type { LidWorkRuntime } from '../../src/services/lidClosedWork.js'
 import { isPathTrusted } from '../../src/utils/config.js'
+import { isBypassPermissionsModeDisabled } from '../../src/utils/permissions/permissionSetup.js'
 import { InlineCommandRequests, inlineCommandMessageSchema } from './inlineCommandRequests.js'
 /**
  * The headless Bun engine sidecar's socket server.
@@ -2418,7 +2419,11 @@ export class SidecarServer {
         if (this.manualCloseRequested || state.origin !== 'fresh' || state.continuation.id !== message.continuationId ||
             state.continuation.admissionGeneration !== this.generation || state.cancellation ||
             state.location !== 'destination' || getCwd() !== state.target.cwd) throw new Error()
-        if (!isPathTrusted(getCwd()) || this.permissions?.getToolPermissionContext().mode === 'bypassPermissions') {
+        const permissionContext = this.permissions?.getToolPermissionContext()
+        const usesBypass = permissionContext?.mode === 'bypassPermissions' ||
+          permissionContext?.mode === 'plan' && permissionContext.prePlanMode === 'bypassPermissions'
+        if (!isPathTrusted(getCwd()) || (usesBypass &&
+          (!permissionContext.isBypassPermissionsModeAvailable || isBypassPermissionsModeDisabled()))) {
           reason = 'not_trusted'; throw new Error()
         }
         if (status?.record.kind === 'valid' && status.record.record.consumed) {
