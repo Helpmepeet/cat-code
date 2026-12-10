@@ -929,6 +929,7 @@ export class QueryEngine {
       input,
       mode: 'prompt',
       setToolJSX: () => {},
+      promptShellCanUseTool: wrappedCanUseTool,
       context: {
         ...processUserInputContext,
         messages,

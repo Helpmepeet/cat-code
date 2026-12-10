@@ -1,10 +1,13 @@
 import { randomUUID } from 'crypto'
+import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
+import { clearUserApprovalReceipts } from '../services/tools/toolInputSecurity.js'
 import type { Tool, ToolUseContext } from '../Tool.js'
 import { BashTool } from '../tools/BashTool/BashTool.js'
 import { logForDebugging } from './debug.js'
-import { errorMessage, MalformedCommandError, ShellError } from './errors.js'
+import { AbortError, errorMessage, isAbortError, MalformedCommandError, ShellError } from './errors.js'
 import type { FrontmatterShell } from './frontmatterParser.js'
 import { createAssistantMessage } from './messages.js'
+import { isPermissionRequestCancelled } from './permissions/permissionDecisionContext.js'
 import { hasPermissionsToUseTool } from './permissions/permissions.js'
 import { processToolResultBlock } from './toolResultStorage.js'
 
@@ -55,6 +58,26 @@ const BLOCK_PATTERN = /```!\s*\n?([\s\S]*?)\n?```/g
 // eslint-disable-next-line custom-rules/no-lookbehind-regex -- gated by text.includes('!`') below (PR#22986)
 const INLINE_PATTERN = /(?<=^|\s)!`([^`]+)`/gm
 
+const promptShellApproval = Symbol('promptShellApproval')
+type PromptShellContext = ToolUseContext & {
+  [promptShellApproval]?: CanUseToolFn
+}
+
+// Only attach this to the context passed into prompt expansion. Skill loaders
+// spread that context to add author rules; the approval owner must not see them.
+export function withPromptShellApproval(
+  context: ToolUseContext,
+  canUseTool?: CanUseToolFn,
+): ToolUseContext {
+  if (!canUseTool || canUseTool === hasPermissionsToUseTool) return context
+  const scopedContext: PromptShellContext = {
+    ...context,
+    [promptShellApproval]: (tool, input, _, message, id, decision) =>
+      canUseTool(tool, input, { ...context, toolUseId: id }, message, id, decision),
+  }
+  return scopedContext
+}
+
 /**
  * Parses prompt text and executes any embedded shell commands.
  * Supports two syntaxes:
@@ -104,14 +127,46 @@ export async function executeShellCommandsInPrompt(
       const command = match[1]?.trim()
       if (command) {
         try {
-          // Check permissions before executing
-          const permissionResult = await hasPermissionsToUseTool(
+          const signal = context.abortController.signal
+          if (signal.aborted) throw new AbortError()
+          const input = { command }
+          const toolUseID = randomUUID()
+          const assistantMessage = createAssistantMessage({
+            content: [{ type: 'tool_use', id: toolUseID, name: shellTool.name, input }],
+          })
+          let permissionResult = await hasPermissionsToUseTool(
             shellTool,
-            { command },
+            input,
             context,
-            createAssistantMessage({ content: [] }),
-            '',
+            assistantMessage,
+            toolUseID,
           )
+          if (signal.aborted) throw new AbortError()
+          const approve = (context as PromptShellContext)[promptShellApproval]
+          if (permissionResult.behavior === 'ask' && approve) {
+            try {
+              permissionResult = await approve(
+                shellTool, { command }, context, assistantMessage, toolUseID, permissionResult,
+              )
+            } finally {
+              // Prompt expansion executes the original shell-only input, not a
+              // tool-pipeline input that could consume an approval receipt.
+              clearUserApprovalReceipts(toolUseID)
+            }
+            if (signal.aborted || isPermissionRequestCancelled(permissionResult)) {
+              throw new AbortError()
+            }
+            // A response for an edited command cannot authorize the original.
+            if (
+              permissionResult.behavior === 'allow' &&
+              permissionResult.updatedInput !== undefined &&
+              permissionResult.updatedInput.command !== command
+            ) {
+              throw new MalformedCommandError(
+                `Shell command approval changed the command for pattern "${match[0]}"`,
+              )
+            }
+          }
 
           if (permissionResult.behavior !== 'allow') {
             logForDebugging(
@@ -140,6 +195,7 @@ export async function executeShellCommandsInPrompt(
           // is arbitrary user data; a bare string arg would corrupt it.
           result = result.replace(match[0], () => output)
         } catch (e) {
+          if (isAbortError(e)) throw new AbortError()
           if (e instanceof MalformedCommandError) {
             throw e
           }

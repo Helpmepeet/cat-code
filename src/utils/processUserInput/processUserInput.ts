@@ -97,6 +97,7 @@ export async function processUserInput({
   isAlreadyProcessing,
   querySource,
   canUseTool,
+  promptShellCanUseTool,
   skipSlashCommands,
   bridgeOrigin,
   isMeta,
@@ -121,6 +122,7 @@ export async function processUserInput({
   isAlreadyProcessing?: boolean
   querySource?: QuerySource
   canUseTool?: CanUseToolFn
+  promptShellCanUseTool?: CanUseToolFn
   /**
    * When true, input starting with `/` is treated as plain text.
    * Used for remotely-received messages (bridge/CCR) that should not
@@ -172,6 +174,7 @@ export async function processUserInput({
     isMeta,
     skipAttachments,
     preExpansionInput,
+    promptShellCanUseTool,
   )
   queryCheckpoint('query_process_user_input_base_end')
 
@@ -303,6 +306,7 @@ async function processUserInputBase(
   isMeta?: boolean,
   skipAttachments?: boolean,
   preExpansionInput?: string,
+  promptShellCanUseTool?: CanUseToolFn,
 ): Promise<ProcessUserInputBaseResult> {
   let inputString: string | null = null
   let precedingInputBlocks: ContentBlockParam[] = []
@@ -495,6 +499,7 @@ async function processUserInputBase(
       uuid,
       isAlreadyProcessing,
       canUseTool,
+      promptShellCanUseTool,
     )
     return addImageMetadataMessage(slashResult, imageMetadataTexts)
   }
@@ -553,6 +558,7 @@ async function processUserInputBase(
       uuid,
       isAlreadyProcessing,
       canUseTool,
+      promptShellCanUseTool,
     )
     return addImageMetadataMessage(slashResult, imageMetadataTexts)
   }

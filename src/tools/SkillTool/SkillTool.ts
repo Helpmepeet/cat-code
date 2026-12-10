@@ -64,6 +64,7 @@ import { createUserMessage, normalizeMessages } from '../../utils/messages.js'
 import type { ModelAlias } from '../../utils/model/aliases.js'
 import { resolveSkillModelOverride } from '../../utils/model/model.js'
 import { parseToolListFromCLI } from '../../utils/permissions/permissionSetup.js'
+import { withPromptShellApproval } from '../../utils/promptShellExecution.js'
 import { recordSkillUsage } from '../../utils/suggestions/skillUsageTracking.js'
 import { createAgentId } from '../../utils/uuid.js'
 import { runAgent } from '../AgentTool/runAgent.js'
@@ -235,7 +236,11 @@ async function executeForkedSkill(
   })
 
   const { modifiedGetAppState, baseAgent, promptMessages, skillContent } =
-    await prepareForkedCommandContext(command, args || '', context)
+    await prepareForkedCommandContext(
+      command,
+      args || '',
+      withPromptShellApproval(context, canUseTool),
+    )
 
   // Merge skill's effort into the agent definition so runAgent applies it
   const agentDefinition =
@@ -691,6 +696,8 @@ export const SkillTool: Tool<InputSchema, Output, Progress> = buildTool({
       args || '', // Pass args if provided
       commands,
       context,
+      [],
+      canUseTool,
     )
 
     if (!processedCommand.shouldQuery) {
