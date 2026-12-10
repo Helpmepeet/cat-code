@@ -5,7 +5,6 @@ import { TranscriptRowsView } from './TranscriptView.js'
 import { ToolInspector } from './ToolInspector.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
 import { ToolOutputContext } from './toolOutputPanel.js'
-import { revealCodeModeLine, selectCodeModeLine } from './codeModeSelection.js'
 import type { NestedToolUseRow } from './transcriptProjector.js'
 import type { CodeModeEnvelope } from './codeMode.js'
 import { PermissionQueue } from './PermissionQueue.js'
@@ -29,10 +28,6 @@ function row(id = 'cell', patch: Partial<CodeModeEnvelope> = {}): NestedToolUseR
 }
 const transcript = (rows: NestedToolUseRow[]) => <ToolsExpandedContext.Provider value={{ expanded: true, setExpanded: () => {} }}><TranscriptRowsView rows={rows} cwd="/repo" /></ToolsExpandedContext.Provider>
 async function click(element: Element) { await act(async () => { element.dispatchEvent(new MouseEvent('click', { bubbles: true })) }) }
-async function openSource(scope: ParentNode) {
-  const head = scope.querySelector('.code-mode-fold-head.code-mode-script')!
-  if (head.getAttribute('aria-expanded') === 'false') await click(head)
-}
 test('the Script transcript card follows the Lines and Cards preference', async () => {
   const value = row('card-style')
   const view = (style: 'lines' | 'cards') => <ToolCardStyleContext.Provider value={{ style, setStyle: () => {} }}>
@@ -43,7 +38,7 @@ test('the Script transcript card follows the Lines and Cards preference', async 
   await tree.render(view('cards'))
   expect(tree.container.querySelector('.code-mode')?.getAttribute('data-card-style')).toBe('cards')
 })
-test('Script cells show call rows rather than code and keep Output closed until opened', async () => {
+test('Script cards expose child calls without Script source or selected output controls', async () => {
   const value = row('shape-b', { code: 'await Read();\nawait Bash();', calls: [
     { toolUseId: 'r', name: 'Read', input: { file_path: '/a' }, status: 'completed', line: 1 },
     { toolUseId: 'b', name: 'Bash', input: { command: 'echo ok' }, status: 'completed', line: 2 },
@@ -53,47 +48,11 @@ test('Script cells show call rows rather than code and keep Output closed until 
   expect(tree.container.textContent).not.toContain('selected output')
   expect(tree.container.textContent).toContain('/a')
   expect(tree.container.textContent).toContain('echo ok')
-  await click(tree.container.querySelector('.code-mode-output-toggle')!)
-  expect(tree.container.textContent).toContain('selected output')
+  const controls = [...tree.container.querySelectorAll('.code-mode button')]
+  expect(controls.map(button => button.getAttribute('aria-label') ?? button.textContent).join('\n'))
+    .not.toMatch(/\b(Source|Output|Details)\b/i)
 })
 
-test('the footer switches panels, including on a line link, and copies only the open panel', async () => {
-  const code = 'const patch = String.raw`\n' + ['*** Begin Patch', ...Array(6).fill('+ content'), '*** End Patch'].join('\n') + '\n`; output(patch)'
-  const output = 'Updated /repo/file (hunk 2 at old source coordinates [4, 7))\n  14\t  replacement\nDone'
-  const value = row('exclusive-panel', { code, output, calls: [{ toolUseId: 'fold-call', name: 'Bash', status: 'completed', input: {}, line: 10 }], changedFiles: [] })
-  const tree = await harness.mount(transcript([value]))
-  const copies: string[] = []
-  const clipboard = navigator.clipboard
-  const writeText = clipboard.writeText
-  clipboard.writeText = async text => { copies.push(text) }
-  try {
-    const find = (selector: string) => tree.container.querySelector(selector)
-    expect(find('.code-mode-copy')).toBeNull()
-    await openSource(tree.container)
-    const fold = find('.code-mode-script-fold')!
-    expect(fold.textContent).toBe('8 lines')
-    expect(find('.code-mode-script-body')?.textContent).toContain('String.raw`…`; output(patch)')
-    expect(tree.container.textContent).not.toContain('*** Begin Patch')
-    expect(tree.container.textContent).not.toContain('*** End Patch')
-    await click(find('[aria-label="Copy source"]')!)
-    await click(fold)
-    expect(tree.container.textContent).toContain('*** Begin Patch')
-    expect(tree.container.textContent).toContain('*** End Patch')
-    await click(find('.code-mode-output-toggle')!)
-    expect(find('[aria-label="Source"][role="region"]')).toBeNull()
-    expect([...tree.container.querySelectorAll('.code-mode-output .code-mode-script-gutter')].map(gutter => gutter.textContent)).toEqual(['', '14', ''])
-    expect(find('.code-mode-output')?.textContent).toContain('  replacement')
-    expect(find('.code-mode-output')?.textContent).not.toContain('old source coordinates')
-    await click(find('[aria-label="Copy output"]')!)
-    expect(copies).toEqual([code, output])
-    await click(find('.code-mode-line')!)
-    expect(find('.code-mode-output-toggle')?.getAttribute('aria-expanded')).toBe('false')
-    expect(find('.code-mode-output')).toBeNull()
-    expect(find('.code-mode-script-row.is-active .code-mode-script-gutter')?.getAttribute('aria-label')).toBe('Select line 10, executed')
-  } finally {
-    clipboard.writeText = writeText
-  }
-})
 test('same-line reads form an expandable group without absorbing the next line', async () => {
   const value = row('line-group', { code: 'readMany();\nreadOne();', calls: [
     { toolUseId: 'r1', name: 'Read', input: { file_path: '/first' }, status: 'completed', line: 1 },
@@ -150,7 +109,6 @@ test('adjacent edits group by file, sum real diff counts, and keep unlisted file
   await click(edits[0]!)
   expect(tree.container.querySelector('.code-mode-member-body')?.textContent).toContain('old first')
   expect(tree.container.querySelector('.code-mode-member-body')?.textContent).toContain('another')
-  expect(tree.container.querySelector('.code-mode-step.is-selected')).toBeNull()
 })
 
 test('same-line MCP rows show a readable tool name and identify the calls inside', async () => {
@@ -165,7 +123,7 @@ test('same-line MCP rows show a readable tool name and identify the calls inside
   expect([...tree.container.querySelectorAll('.code-mode-group-body .code-mode-member-target')].map(el => el.textContent)).toEqual(['one', 'two'])
 })
 
-test('a Script with one Bash call shows its result and removes only a repeated Output', async () => {
+test('a Script with one Bash call shows the Bash result even when the Script emits a summary', async () => {
   const calls: CodeModeEnvelope['calls'] = [{
     toolUseId: 'bash', name: 'Bash', status: 'completed', line: 1,
     input: { command: 'printf finished' }, result: { content: 'finished', isError: false },
@@ -173,11 +131,9 @@ test('a Script with one Bash call shows its result and removes only a repeated O
   const first = row('one-bash-echo', { calls, output: 'finished', changedFiles: [] })
   const second = row('one-bash-transform', { calls, output: 'completion confirmed', changedFiles: [] })
   const tree = await harness.mount(transcript([first, second]))
-  const [echo, transformed] = [...tree.container.querySelectorAll('.code-mode')]
-  expect(echo!.querySelector('.code-mode-member-body')?.textContent).toContain('finished')
-  expect(echo!.querySelector('.code-mode-output-toggle')).toBeNull()
-  await click(transformed!.querySelector('.code-mode-output-toggle')!)
-  expect(transformed!.querySelector('.code-mode-output')?.textContent).toContain('completion confirmed')
+  const results = [...tree.container.querySelectorAll('.code-mode-member-body')]
+  expect(results).toHaveLength(2)
+  for (const result of results) expect(result.textContent).toContain('finished')
 })
 
 test('a saved Bash result shows its file without a failure indicator after restore', async () => {
@@ -192,7 +148,7 @@ test('a saved Bash result shows its file without a failure indicator after resto
   expect(tree.container.querySelector('[aria-label="Failed"], .code-mode-error')).toBeNull()
 })
 
-test('a repeated result prefix opens its matching call, even in a group, but distinct output stays', async () => {
+test('a repeated result prefix opens its matching child call in a group', async () => {
   const content = '14\tconst a = 1\n15\tconst b = 2'
   const calls: CodeModeEnvelope['calls'] = [
     { toolUseId: 'read-a', name: 'Read', status: 'completed', line: 1, input: { file_path: '/repo/a' }, result: { content, isError: false } },
@@ -202,32 +158,8 @@ test('a repeated result prefix opens its matching call, even in a group, but dis
   const distinct = row('read-distinct', { calls: calls.map(call => ({ ...call })), output: '14\tconst a\nSummary: one match', changedFiles: [] })
   const tree = await harness.mount(transcript([echo, distinct]))
   const [echoCard, distinctCard] = [...tree.container.querySelectorAll('.code-mode')]
-  expect(echoCard!.querySelector('.code-mode-output-toggle')).toBeNull()
   expect(echoCard!.querySelector('.code-mode-group-body .code-mode-member-body')?.textContent).toContain('const a = 1')
-  await click(distinctCard!.querySelector('.code-mode-output-toggle')!)
-  expect(distinctCard!.querySelector('.code-mode-output')?.textContent).toContain('Summary: one match')
-})
-
-test('Script output retains guest text and receipt-only notices in restored rows', async () => {
-  const selected = 'first line\n\n[Code Mode] completed; cell other; generation g.\n1 child calls completed; 0 failed, blocked, or cancelled.'
-  const completion = '0 child calls completed; 0 failed, blocked, or cancelled.'
-  const receipts = [
-    { id: 'foreground', output: `${selected}\n\n[Code Mode] completed; cell foreground; generation g.\n${completion}`, keep: selected },
-    { id: 'background', taskId: 'task', output: `approved text\n\n[Code Mode] completed; cell background; generation g.\n${completion}`, keep: 'approved text' },
-    { id: 'withheld', taskId: 'task', output: `Selected output was withheld by a UserPromptSubmit hook.\n\n[Code Mode] completed; cell withheld; generation g.\n${completion}`, keep: 'Selected output was withheld by a UserPromptSubmit hook.' },
-    { id: 'truncated', output: `retained text\n\n[Code Mode] completed; cell truncated; generation g.\nSelected output was truncated at the cell delivery limit.\n${completion}`, keep: 'retained text\n\nSelected output was truncated at the cell delivery limit.' },
-    { id: 'permission', output: `[Code Mode] completed; cell permission; generation g.\n${completion}\nBash: approval was withdrawn`, keep: 'Bash: approval was withdrawn' },
-    { id: 'wrong-generation', output: `[Code Mode] completed; cell wrong-generation; generation old.\n${completion}` },
-    { id: 'cancel-before-start', output: '[Code Mode] Cancelled before interpreter evaluation started. No child tools ran.' },
-    { id: 'unowned', taskId: 'task', output: '[Code Mode] Prior background execution is no longer owned. Effects may have occurred.' },
-  ]
-  for (const receipt of receipts) {
-    const tree = await harness.mount(transcript([row(receipt.id, { calls: [], changedFiles: [], taskId: receipt.taskId, output: receipt.output })]))
-    await click(tree.container.querySelector('.code-mode-output-toggle')!)
-    const lines = [...tree.container.querySelectorAll('.code-mode-output .code-mode-script-row')]
-    expect(lines.map(line => line.lastElementChild?.textContent).join('\n')).toBe(receipt.keep ?? receipt.output)
-    await tree.unmount()
-  }
+  expect(distinctCard!.querySelector('.code-mode-group-header button')?.getAttribute('aria-expanded')).toBe('false')
 })
 
 test('a Script failure appears on its failed call only when that call carries the same reason', async () => {
@@ -264,11 +196,11 @@ function scriptDenial() {
     input: denied.input, status: 'error', result: { content: raw, isError: true, diff: null },
     codeMode: { cellId: parent.toolUseId, generation: 'g', line: 2 }, autoModeReview: review,
   }
-  return { parent: { ...parent, children: [child] }, child, denied, reason, fence, raw, output }
+  return { parent: { ...parent, children: [child] }, child, denied, reason, fence, raw }
 }
 
 test('Script reviewing becomes a visible denial; only the queued receipt becomes Not run', async () => {
-  const { parent, child, reason, fence, output } = scriptDenial()
+  const { parent, child, reason, fence } = scriptDenial()
   const reviewing = { ...parent, status: 'pending' as const, result: null, children: [{
     ...child, status: 'pending' as const, result: null,
     autoModeReview: { ...child.autoModeReview!, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined },
@@ -304,16 +236,6 @@ test('Script reviewing becomes a visible denial; only the queued receipt becomes
   expect(held!.querySelector('.code-mode-not-run-explanation')?.textContent).toBe('The script stopped before this command could run.')
   expect(tree.container.textContent).not.toContain(fence)
 
-  await click(held!.querySelector('.code-mode-line')!)
-  const gutter = tree.container.querySelector('.code-mode-script-row.is-active .code-mode-script-gutter')!
-  expect(gutter.textContent).toBe('4')
-  expect(gutter.getAttribute('aria-label')).toBe('Select line 4, not run')
-  expect(gutter.getAttribute('title')).toBe('1 not run')
-  expect(gutter.classList.contains('is-executed')).toBe(false)
-  expect(gutter.classList.contains('is-failed')).toBe(false)
-  await click(tree.container.querySelector('.code-mode-output-toggle')!)
-  expect(tree.container.querySelector('.code-mode-script-body.code-mode-output')?.textContent).toContain(output)
-  expect(tree.container.querySelector('[aria-label="Source"][role="region"]')).toBeNull()
 })
 
 test('restored Script denials keep distinct guidance and substantive output', async () => {
@@ -357,19 +279,6 @@ test('a restored Script shows the ledger result until the matching child result 
   await tree.render(view({ ...child, result: { ...child.result!, content: 'Actual child output.' } }))
   expect(denial().querySelector('.inline-tool-output')?.textContent).toContain('Actual child output.')
   expect(denial().textContent).not.toContain('Advice retained in the ledger.')
-})
-
-test('Source distinguishes denied and held calls on the same line', async () => {
-  const { parent } = scriptDenial()
-  const cell = parent.result!.codeMode!
-  const tree = await harness.mount(transcript([{ ...parent, result: { ...parent.result!, codeMode: {
-    ...cell, calls: [cell.calls[0]!, { ...cell.calls[1]!, line: 2 }],
-  } } }]))
-  await click(tree.container.querySelector('.code-mode-linked-call:has(.code-mode-not-run-note) .code-mode-line')!)
-  const gutter = tree.container.querySelector('.code-mode-script-row.is-active .code-mode-script-gutter')!
-  expect(gutter.getAttribute('aria-label')).toBe('Select line 2, executed, 1 not run')
-  expect(gutter.getAttribute('title')).toBe('1 call, failed; 1 not run')
-  expect(gutter.classList.contains('is-failed')).toBe(true)
 })
 
 function focusedScriptDenialView(calls: NestedToolUseRow[]) {
@@ -440,15 +349,7 @@ test('Focused shows the Script title and separate denial notes, with no failed c
   expect(body.querySelector('.code-mode-not-run-explanation')).toBeNull()
 })
 
-test('calls outside the current script have no misleading line link', async () => {
-  const value = row('old-helper', { code: 'Read();', calls: [
-    { toolUseId: 'old', name: 'Read', input: { file_path: '/old' }, status: 'completed', line: 9 },
-  ], changedFiles: [] })
-  const tree = await harness.mount(<ToolOutputContext.Provider value={() => {}}>{transcript([value])}</ToolOutputContext.Provider>)
-  expect(tree.container.textContent).toContain('/old')
-  expect(tree.container.querySelector('.code-mode-line')).toBeNull()
-})
-test('live grouped calls show progress and only the line link selects source', async () => {
+test('live grouped calls show progress and reveal their children when expanded', async () => {
   const value = row('group-progress', { code: 'readMany();', status: 'running', calls: [
     { toolUseId: 'p1', name: 'Read', input: { file_path: '/first' }, status: 'completed', line: 1 },
     { toolUseId: 'p2', name: 'Read', input: { file_path: '/second' }, status: 'running', line: 1 },
@@ -459,63 +360,30 @@ test('live grouped calls show progress and only the line link selects source', a
   expect(group.parentElement?.querySelector('[aria-label="Running"]')).not.toBeNull()
   expect(group.textContent).not.toContain('Running')
   await click(group)
-  expect(tree.container.querySelector('.code-mode-step.is-selected')).toBeNull()
-  expect(tree.container.querySelector('.code-mode-script-body')).toBeNull()
-  await click(group.parentElement!.querySelector('[aria-label="Show line 1 in the source"]')!)
-  expect(tree.container.querySelector('button[aria-label="Select line 1, executed"]')?.getAttribute('aria-pressed')).toBe('true')
+  const children = tree.container.querySelector('.code-mode-group-body')!
+  expect(children.textContent).toContain('first')
+  expect(children.textContent).toContain('second')
 })
 
-test('real transcript renders Script calls, caught errors, partial files and exact audit Output', async () => {
+test('real transcript renders Script calls, caught errors and partial files', async () => {
   const tree = await harness.mount(transcript([row('caught')]))
   expect(tree.container.textContent).toContain('SCRIPT')
   expect(tree.container.textContent).toContain('/a')
   expect(tree.container.textContent).toContain('15 tests failed')
-  await click(tree.container.querySelector('.code-mode-output-toggle')!)
-  expect(tree.container.textContent).toContain('result text')
-  expect(tree.container.textContent).not.toContain('not the audit output')
-  expect([...tree.container.querySelectorAll('.code-mode-output button')].some(button => button.textContent === 'Open')).toBe(false)
   expect(tree.container.querySelector('.code-mode-file')?.textContent).toContain('/a +3')
 })
-test('Script line link opens the inline source and shares selection without selecting other cells', async () => {
-  const first = row('linked-a'), second = row('linked-b')
-  const tree = await harness.mount(transcript([first, second]))
-  const [cardA, cardB] = [...tree.container.querySelectorAll('.code-mode')]
-  expect(cardA!.querySelector('.code-mode-script-body')).toBeNull()
-  await click(cardA!.querySelector('.code-mode-line')!)
-  expect(cardA!.querySelector('.code-mode-fold-head.code-mode-script')?.getAttribute('aria-expanded')).toBe('true')
-  expect(cardA!.querySelector('.code-mode-script-row.is-active')?.textContent).toContain('Read();')
-  expect(cardA!.querySelector('.code-mode-step.is-selected')).not.toBeNull()
-  const gutter = cardA!.querySelector('button[aria-label="Select line 4, executed"]')!
-  expect(gutter.classList.contains('is-failed')).toBe(true)
-  await click(gutter)
-  expect(cardA!.querySelector('.code-mode-step.is-selected')?.textContent).toContain('Bash')
-  expect(cardB!.querySelector('.is-selected')).toBeNull()
-  expect(cardB!.querySelector('.code-mode-script-body')).toBeNull()
-  expect(tree.container.querySelector('.code-mode-source')).toBeNull()
-})
-
-test('a failure attributed to a line names it and marks it in the source', async () => {
+test('a Script failure attributed to a line displays its location', async () => {
   const value = row('failed-line', { status: 'failed', code: 'const r = Read();\nr.content.map(x => x);', calls: [], changedFiles: [], error: 'not a function', line: 2 })
   const tree = await harness.mount(transcript([value]))
   expect(tree.container.querySelector('.code-mode-body > .code-mode-error')?.textContent).toBe('Line 2: not a function')
-  await openSource(tree.container)
-  expect(tree.container.querySelector('button[aria-label="Select line 2"]')?.classList.contains('is-failed')).toBe(true)
-  expect(tree.container.querySelector('button[aria-label="Select line 1"]')?.classList.contains('is-failed')).toBe(false)
 })
 
-test('large outputs and call sets mount bounded children and source lines', async () => {
+test('large Script call sets mount a bounded number of child rows', async () => {
   const value = row('large', { output: 'line\n'.repeat(100000), code: 'Read();\n'.repeat(10000), calls: Array.from({ length: 10000 }, (_, index) => ({ toolUseId: String(index), name: 'Read', input: {}, status: 'completed', line: index + 1 })) })
   const tree = await harness.mount(transcript([value]))
-  expect(tree.container.querySelector('.code-mode-script-body')).toBeNull()
-  await openSource(tree.container)
   const mountedSteps = tree.container.querySelectorAll('.code-mode-step').length
-  const mountedLines = tree.container.querySelectorAll('.code-mode-script-body button[aria-label^="Select line"]').length
   expect(mountedSteps).toBeGreaterThan(0)
   expect(mountedSteps).toBeLessThan(200)
-  expect(mountedLines).toBeGreaterThan(0)
-  expect(mountedLines).toBeLessThan(300)
-  expect(tree.container.querySelector('.code-mode-inline-output')).toBeNull()
-  console.info(`Code Mode bounds: 10000 calls mount ${mountedSteps} rows and ${mountedLines} source lines; collapsed output mounts no body`)
 })
 
 test('running receipt, cancellation and syntax errors remain distinct', async () => {
@@ -525,16 +393,6 @@ test('running receipt, cancellation and syntax errors remain distinct', async ()
   expect(tree.container.textContent).toContain('Stopped after edit')
   expect(tree.container.textContent).toContain('SyntaxError: unexpected token')
 })
-test('source selection notifies only its cell and adds no idle timer work', async () => {
-  let renders = 0
-  const tree = await harness.mount(<>{transcript([row('identity-a')])}<Profiler id="unrelated" onRender={() => { renders++ }}>{transcript([row('identity-b')])}</Profiler></>)
-  const before = renders
-  await act(async () => { selectCodeModeLine('s', 'identity-a', 2) })
-  await act(async () => { await harness.nextFrame() })
-  expect(renders).toBe(before)
-  expect(tree.container.querySelectorAll('.code-mode-step.is-selected')).toHaveLength(1)
-})
-
 test('permission badge is correlated to host child identity, never tool input', async () => {
   const parent = row('permission-source')
   const child = { ...row('r'), result: null, status: 'pending' as const, codeMode: { cellId: parent.toolUseId, generation: 'g', line: 2 } }
@@ -554,42 +412,9 @@ test('streaming input, live children and waiting permissions retain the Script o
   const streaming = { ...value, input: { description: 'Read files', code: '// Read files\nRead(' } }
   await tree.render(transcript([streaming]))
   expect(tree.container.querySelector('.code-mode')).toBe(element)
-  expect(tree.container.textContent).toContain('Waiting for output')
+  expect(tree.container.textContent).not.toContain('Waiting for output')
   await tree.render(<CodeModeCard row={streaming} waitingForApproval renderChild={() => null} />)
   expect(tree.container.textContent).toContain('Waiting for approval')
-})
-
-test('inline Output expands to bounded searchable full output without a second Open control', async () => {
-  const value = row('inline', { output: 'Updated /repo/a (hunk 1 at old source coordinates [0, 2); applied in file order)\n40\tresult\n' + 'result\n'.repeat(50000) })
-  const tree = await harness.mount(transcript([value]))
-  const summary = tree.container.querySelector('.code-mode-output-toggle')!
-  await click(summary)
-  expect(tree.container.querySelector('.code-mode-inline-output input[data-output-search]')).not.toBeNull()
-  expect(tree.container.querySelectorAll('[aria-label="Copy output"]')).toHaveLength(1)
-  expect(tree.container.querySelector('.code-mode-footer [aria-label="Copy output"]')).not.toBeNull()
-  expect(tree.container.querySelector('.code-mode-inline-output .tool-output-gutter')?.textContent).toBe('')
-  expect(tree.container.querySelectorAll('.code-mode-inline-output .tool-output-gutter')[1]?.textContent).toBe('40')
-  expect(tree.container.querySelector('.code-mode-inline-output')?.textContent).not.toContain('old source coordinates')
-  expect([...tree.container.querySelectorAll('.code-mode-inline-output button')].some(button => button.textContent === 'Wrap')).toBe(true)
-  const mounted = tree.container.querySelectorAll('.code-mode-inline-output .tool-output-row').length
-  expect(mounted).toBeGreaterThan(0)
-  expect(mounted).toBeLessThan(300)
-  expect([...tree.container.querySelectorAll('.code-mode-output button')].some(button => button.textContent?.includes('Open'))).toBe(false)
-})
-
-test('the quiet list ends at 200 lines and longer output can still wrap and search', async () => {
-  const view = (count: number) => transcript([row('output-boundary', { output: Array.from({ length: count }, (_, i) => 'result ' + i).join('\n') })])
-  const tree = await harness.mount(view(200))
-  await click(tree.container.querySelector('.code-mode-output-toggle')!)
-  expect(tree.container.querySelector('.code-mode-output.code-mode-script-body')).not.toBeNull()
-  expect(tree.container.querySelector('input[data-output-search]')).toBeNull()
-  await tree.render(view(201))
-  expect(tree.container.querySelector('input[data-output-search]')).not.toBeNull()
-  const wrap = [...tree.container.querySelectorAll('.code-mode-inline-output button')].find(button => button.textContent === 'Wrap')!
-  const previous = wrap.getAttribute('aria-pressed')
-  await click(wrap)
-  expect(wrap.getAttribute('aria-pressed')).not.toBe(previous)
-  await click(wrap)
 })
 
 test('streaming Script input causes zero commits in an unchanged sibling cell', async () => {
@@ -620,7 +445,6 @@ test('pending scripts open automatically, clean completion closes, and explicit 
   const tree = await harness.mount(view(pending))
   const header = () => tree.container.querySelector('.code-mode-disclosure')!
   expect(header().getAttribute('aria-expanded')).toBe('true')
-  expect(tree.container.querySelector('.code-mode-fold-head.code-mode-script')?.getAttribute('aria-expanded')).toBe('false')
   await tree.render(view(complete))
   expect(header().getAttribute('aria-expanded')).toBe('false')
   await click(header())
@@ -766,7 +590,6 @@ test('approved launch-only Skills use a static title with or without a Script pa
   expect(tree.container.querySelectorAll('[data-outcome="allowed"][aria-label="Reviewed for 1s"]')).toHaveLength(2)
   expect(tree.container.textContent).not.toContain(approvalReason)
   expect(tree.container.querySelector('.code-mode-single .code-mode-member-target')?.textContent).toContain('/notes')
-  expect(tree.container.querySelector('.code-mode-line')).not.toBeNull()
 })
 
 test('ordinary and MCP audit-shaped results cannot impersonate Script transcript or inspector', async () => {
@@ -779,32 +602,7 @@ test('ordinary and MCP audit-shaped results cannot impersonate Script transcript
   }
 })
 
-test('identical cell IDs in forked sessions have isolated selection and retained per-session state', async () => {
-  const first = { ...row('fork-shared-selection'), sessionId: 'fork-selection-a' }
-  const second = { ...row('fork-shared-selection'), sessionId: 'fork-selection-b' }
-  let secondCommits = 0
-  const tree = await harness.mount(<>
-    <div data-selection-pane="a">{transcript([first])}</div>
-    <Profiler id="fork-b" onRender={() => { secondCommits++ }}><div data-selection-pane="b">{transcript([second])}</div></Profiler>
-  </>)
-  const before = secondCommits
-  await act(async () => { selectCodeModeLine(first.sessionId, first.toolUseId, 2) })
-  expect(secondCommits).toBe(before)
-  const paneA = tree.container.querySelector('[data-selection-pane="a"]')!
-  const paneB = tree.container.querySelector('[data-selection-pane="b"]')!
-  expect(paneA.querySelector('.code-mode-step.is-selected')?.textContent).toContain('/a')
-  expect(paneB.querySelector('.code-mode-step.is-selected')).toBeNull()
-  await act(async () => { selectCodeModeLine(second.sessionId, second.toolUseId, 4) })
-  expect(paneA.querySelector('.code-mode-step.is-selected')?.textContent).toContain('/a')
-  expect(paneB.querySelector('.code-mode-step.is-selected')?.textContent).toContain('Bash')
-  await tree.unmount()
-  const restored = await harness.mount(transcript([first]))
-  expect(restored.container.querySelector('.code-mode-step.is-selected')?.textContent).toContain('/a')
-  await openSource(restored.container)
-  expect(restored.container.querySelector('button[aria-label="Select line 2, executed"]')?.getAttribute('aria-pressed')).toBe('true')
-})
-
-test('background child frames advance production Script, source gutter and Focused counts before final receipt', async () => {
+test('background child frames advance the Script card and Focused counts before the final receipt', async () => {
   const fixture = codeModeBackgroundFixture('background-dom')
   const view = () => <>
     <div data-background-full>{transcript([fixture.row()])}</div>
@@ -816,12 +614,10 @@ test('background child frames advance production Script, source gutter and Focus
   const full = () => tree.container.querySelector('[data-background-full]')!
   const focusedCount = () => tree.container.querySelector('[data-background-focused] .focused-fold-detail > span:last-child')?.textContent ?? ''
   expect(full().querySelectorAll('.code-mode-step')).toHaveLength(0)
-  await openSource(full())
   fixture.start('live-read', 'Read', 2)
   await tree.render(view())
   expect(full().querySelectorAll('.code-mode-step')).toHaveLength(1)
   expect(full().querySelector('.code-mode-single [aria-label="Running"]')).not.toBeNull()
-  expect(tree.container.querySelector<HTMLButtonElement>('button[aria-label="Select line 2, executed"]')?.title).toContain('running')
   expect(focusedCount()).not.toContain('read 1')
   fixture.finish('live-read')
   await tree.render(view())
@@ -830,15 +626,11 @@ test('background child frames advance production Script, source gutter and Focus
   expect(fixture.row().result!.codeMode!.calls).toEqual([])
   expect(full().querySelector('.code-mode-member')?.textContent).not.toContain('Invented')
   expect(codeModeLiveView(fixture.row())!.calls.map(call => call.name)).toEqual(['Read'])
-  await click(full().querySelector('.code-mode-output-toggle')!)
-  expect(full().querySelector('.code-mode-output')?.textContent).toContain('Background started')
-  await openSource(full())
   fixture.start('live-check', 'Bash', 4)
   fixture.finish('live-check')
   await tree.render(view())
   expect(full().querySelectorAll('.code-mode-step')).toHaveLength(2)
   expect(full().querySelectorAll('.code-mode-linked-call')).toHaveLength(2)
-  expect(tree.container.querySelector('button[aria-label="Select line 4, executed"]')).not.toBeNull()
   expect(focusedCount()).toContain('ran 1')
   const observed = codeModeLiveView(fixture.row())!.calls
   fixture.receipt('running', [{ ...observed[0]!, status: 'running' }])
@@ -849,11 +641,8 @@ test('background child frames advance production Script, source gutter and Focus
   await tree.render(view())
   expect(full().querySelectorAll('.code-mode-step')).toHaveLength(1)
   expect(full().querySelectorAll('.code-mode-linked-call')).toHaveLength(1)
-  expect(tree.container.querySelector('button[aria-label="Select line 4, executed"]')).toBeNull()
   expect(focusedCount()).toContain('read 1')
   expect(focusedCount()).not.toContain('ran 1')
-  await click(full().querySelector('.code-mode-output-toggle')!)
-  expect(full().querySelector('.code-mode-output')?.textContent).toContain('Final selected output')
 })
 
 test('opened named Focused Scripts are headerless and visible without changing Full expansion choices', async () => {
@@ -878,9 +667,7 @@ test('opened named Focused Scripts are headerless and visible without changing F
     const body = tree.container.querySelector('.focused-step-body')!
     expect(Boolean(body.querySelector('.code-mode-header'))).toBe(false)
     expect(body.querySelector('.code-mode-body')).not.toBeNull()
-    expect(body.querySelector('.code-mode-source')).toBeNull()
-    await click(body.querySelector('.code-mode-line')!)
-    expect(body.querySelector('.code-mode-script-row.is-active')).not.toBeNull()
+    expect(body.querySelector('.code-mode-member')?.textContent).toContain('/repo/a')
     await tree.render(view('full'))
     expect(tree.container.querySelector('.code-mode-disclosure')?.getAttribute('aria-expanded')).toBe('false')
     expect(tree.container.querySelector('.code-mode-body')).toBeNull()
@@ -888,7 +675,7 @@ test('opened named Focused Scripts are headerless and visible without changing F
   }
 })
 
-test('zero-call parse failures keep a visible Focused body and reachable Script source', async () => {
+test('zero-call parse failures keep a visible Focused error', async () => {
   const value = { ...row('named-parse', { status: 'failed', calls: [], code: 'const = ;', error: 'SyntaxError: unexpected token' }), status: 'error' as const }
   const user = { id: 'parse-user', sessionId: value.sessionId, frameId: 'parse-user', messageId: 'parse-user', blockIndex: 0, parentToolUseId: null, children: [], kind: 'user-text' as const, role: 'user' as const, content: 'Inspect', isReplay: false }
   const tree = await harness.mount(<TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}><TranscriptRowsView rows={[user, value]} /></TranscriptModeContext.Provider>)
@@ -900,8 +687,6 @@ test('zero-call parse failures keep a visible Focused body and reachable Script 
   const body = tree.container.querySelector('.focused-step-body')!
   expect(Boolean(body.querySelector('.code-mode-header'))).toBe(false)
   expect(body.textContent).toContain('SyntaxError: unexpected token')
-  await openSource(body)
-  expect(body.querySelector('.code-mode-script-body')?.textContent).toContain('const = ;')
 })
 
 test('Script child cards and their inspectors show host-final commands and paths, not submitted history', async () => {
@@ -955,70 +740,6 @@ function sourceWorkspace(value: NestedToolUseRow) {
     </SubagentWorkspace>
   </ToolsExpandedContext.Provider>
 }
-
-test('real workspace Line links reveal source again, including the same previously selected line', async () => {
-  const value = row('workspace-line-reveal', { code: '// Read files\nRead();\n// Verify\nBash();\n' + 'void 0;\n'.repeat(400) })
-  const tree = await harness.mount(sourceWorkspace(value))
-  const line = () => tree.container.querySelector('.code-mode-line')!
-  await click(line())
-  expect(tree.container.querySelector('.code-mode-panel, [aria-label="Script inspector"]')).toBeNull()
-  const scroller = tree.container.querySelector<HTMLElement>('.code-mode-script-body')!
-  expect(tree.container.querySelector('button[aria-label="Select line 2, executed"]')?.getAttribute('aria-pressed')).toBe('true')
-  await act(async () => { scroller.scrollTop = 5000; scroller.dispatchEvent(new Event('scroll')); await harness.nextFrame() })
-  expect(scroller.scrollTop).toBe(5000)
-  await click(line())
-  expect(tree.container.querySelector('.code-mode-script-body') === scroller).toBe(true)
-  expect(scroller.scrollTop).toBeLessThan(5000)
-  expect(tree.container.querySelector('.code-mode-script-row.is-active')?.textContent).toContain('Read();')
-  await click(tree.container.querySelector('.code-mode-fold-head.code-mode-script')!)
-  expect(tree.container.querySelector('.code-mode-script-body')).toBeNull()
-  await click(line())
-  expect(tree.container.querySelector('.code-mode-script-row.is-active')?.textContent).toContain('Read();')
-})
-
-test('a step disclosure leaves selection alone and the gutter and line link share it', async () => {
-  const value = row('workspace-step-select', { code: '// Read files\nRead();\n// Verify\nBash();\n' + 'void 0;\n'.repeat(400) })
-  const tree = await harness.mount(sourceWorkspace(value))
-  await click(tree.container.querySelector('.code-mode-step .code-mode-member')!)
-  expect(tree.container.querySelector('.code-mode-script-body')).toBeNull()
-  expect(tree.container.querySelector('.code-mode-step.is-selected')).toBeNull()
-  await openSource(tree.container)
-  expect(tree.container.querySelector('.code-mode-script-row.is-active')).toBeNull()
-  await click(tree.container.querySelector('.code-mode-line')!)
-  expect(tree.container.querySelector('.code-mode-step.is-selected')?.textContent).toContain('/a')
-  expect(tree.container.querySelector('.code-mode-script-row.is-active')?.textContent).toContain('Read();')
-  await click(tree.container.querySelector('button[aria-label="Select line 4, executed"]')!)
-  expect(tree.container.querySelector('.code-mode-step.is-selected')?.textContent).toContain('Bash')
-  expect(tree.container.querySelector('.code-mode-script-row.is-active')?.textContent).toContain('Bash();')
-})
-
-test('streamed background child updates keep an open source fold and its scroll box', async () => {
-  const fixture = codeModeBackgroundFixture('source-fold-streaming')
-  const tree = await harness.mount(sourceWorkspace(fixture.row()))
-  await openSource(tree.container)
-  const body = tree.container.querySelector('.code-mode-script-body')!
-  fixture.start('read', 'Read', 2)
-  await tree.render(sourceWorkspace(fixture.row()))
-  fixture.finish('read')
-  await tree.render(sourceWorkspace(fixture.row()))
-  expect(tree.container.querySelector('.code-mode-script-body') === body).toBe(true)
-  expect(tree.container.querySelector('button[aria-label="Select line 2, executed"]')).not.toBeNull()
-})
-
-test('explicit source reveals do not notify an identical cell in another session', async () => {
-  const first = { ...row('reveal-shared-cell'), sessionId: 'reveal-session-a' }
-  const second = { ...row('reveal-shared-cell'), sessionId: 'reveal-session-b' }
-  let secondCommits = 0
-  const tree = await harness.mount(<>
-    <div data-reveal-pane="a">{transcript([first])}</div>
-    <Profiler id="reveal-b" onRender={() => { secondCommits++ }}><div data-reveal-pane="b">{transcript([second])}</div></Profiler>
-  </>)
-  const before = secondCommits
-  await act(async () => { revealCodeModeLine(first.sessionId, first.toolUseId, 2) })
-  expect(tree.container.querySelector('[data-reveal-pane="a"] .code-mode-step.is-selected')).not.toBeNull()
-  expect(tree.container.querySelector('[data-reveal-pane="b"] .code-mode-step.is-selected')).toBeNull()
-  expect(secondCommits).toBe(before)
-})
 
 test('guest MCP arguments that resemble omission control remain visible data without omission UI', async () => {
   const fixture = codeModeBackgroundFixture('guest-omission-data-dom')

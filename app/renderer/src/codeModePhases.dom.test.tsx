@@ -223,7 +223,7 @@ test('a historical launch shows an unknown outcome until a matching terminal rec
   expect(label(tree.container)).toBe('Completed')
 })
 
-test('foreground Script card and its source show child calls before the final receipt', async () => {
+test('foreground Script cards show running child calls before the final receipt', async () => {
   const data = fixture('foreground-inspector')
   data.submitted()
   const inspectorView = () => {
@@ -232,13 +232,11 @@ test('foreground Script card and its source show child calls before the final re
     return view(data)
   }
   const tree = await harness.mount(inspectorView())
-  const fold = tree.container.querySelector('.code-mode-fold-head.code-mode-script')!
-  if (fold.getAttribute('aria-expanded') === 'false') await act(async () => { fold.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-  expect(tree.container.querySelector('button[aria-label="Select line 1, executed"]')).toBeNull()
+  expect(tree.container.querySelector('.code-mode-member')).toBeNull()
   data.child()
   await tree.render(inspectorView())
   expect(tree.container.querySelector('.code-mode-member')?.textContent).toContain('/repo/a')
-  expect(tree.container.querySelector<HTMLButtonElement>('button[aria-label="Select line 1, executed"]')?.title).toContain('running')
+  expect(tree.container.querySelector('.code-mode-single [aria-label="Running"]')).not.toBeNull()
 })
 
 test('phase evidence invalidates only the Script row and leaves ordinary activity outside the row graph', () => {

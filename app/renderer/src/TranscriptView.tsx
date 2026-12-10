@@ -42,7 +42,7 @@ import { ComputerPaneContext } from './computerPaneContext.js'
 import './computerPane.css'
 import { AutoModeReviewMark, AutoModeReviewReason } from './AutoModeReviewMark.js'
 import { EmailToolResult } from './EmailToolResult.js'
-import { CodeModeCard, CodeModeLineLink, type CodeModeMemberPresentation } from './CodeModeCard.js'
+import { CodeModeCard, type CodeModeMemberPresentation } from './CodeModeCard.js'
 import { CodeModePath, CodeModeStepHeader } from './CodeModeStep.js'
 import { codeModeChildIsReviewing } from './codeModeLiveView.js'
 import { codeModeMcpName, codeModeStepHasError, isDuplicateScriptDenial } from './codeModeSteps.js'
@@ -2856,9 +2856,6 @@ const CodeModeMember = memo(function CodeModeMember({ row, ...presentation }: Co
       isMemoryRecall(row, waiting) || (row.toolFamily === 'bash' && bashLocalhostUrl(row.result))) {
     return <div className="code-mode-rich-member">
       <TranscriptRowView row={row} narration={false} />
-      {presentation.sourceLine ? <div className="code-mode-step-actions">
-        <CodeModeLineLink line={presentation.sourceLine} onReveal={presentation.onRevealLine} />
-      </div> : null}
       {presentation.error && presentation.error !== row.result?.content && presentation.error !== visibleAutoModeReason(row.autoModeReview)
         ? <pre className="code-mode-error">{presentation.error}</pre> : null}
     </div>
@@ -2894,12 +2891,12 @@ function PatchFileMembers({ row, diffs, presentation, waiting }: {
   })), [row, diffs, keys])
   return <BoundedChildList keys={keys} estimatedChildHeight={22} renderChild={index =>
     <CompactCodeModeMember row={members[index]!} {...presentation} file={diffs[index]!.filePath} openResult={defaults}
-      error={index === 0 ? presentation.error : undefined} sourceLine={index === 0 ? presentation.sourceLine : undefined} waiting={waiting}
+      error={index === 0 ? presentation.error : undefined} waiting={waiting}
       patchBody={<FileDiffNavigator diffs={[diffs[index]!]} showPath={false} renderDiff={diff =>
         <DiffView diff={diff} onOpenFull={openOutput ? () => openOutput(row, index) : null} />} />} />} />
 }
 
-function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file, sourceLine, onRevealLine,
+function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
   grouped, pathPrefix, openResult, waiting, patchBody }: CodeModeMemberPresentation & { row: ToolUseNestedRow; waiting: boolean; patchBody?: ReactNode }) {
   const { expanded: defaults } = useContext(ToolsExpandedContext)
   const focused = useContext(FocusedNamedCallContext) !== null
@@ -2937,7 +2934,6 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file, sou
         : file ? <CodeModePath path={file} cwd={cwd} sessionId={row.sessionId} prefix={pathPrefix} />
           : <span className="code-mode-member-main">{name}</span>}
       digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} script />} hideStatusDot={blockedReview}
-      lineLink={sourceLine ? <CodeModeLineLink line={sourceLine} onReveal={onRevealLine} /> : null}
       fileOpen={openFile ? <button type="button" className="code-mode-open-file" onClick={openFile} aria-label={`Open ${file}`}>Open</button> : null} />
     {open ? (
       <div className={`code-mode-member-body${resolving ? ' animate-arrive' : ''}`}
