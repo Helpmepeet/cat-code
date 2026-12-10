@@ -102,7 +102,7 @@ export function readSessionRelocation(id: string): SessionRelocation | null {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
-  const v = JSON.parse(text) as SessionRelocation
+  const v = JSON.parse(text) as SessionRelocation & { bypass?: { version: number; fastMode?: boolean } }
   if (!v || typeof v !== 'object' || v.version !== 1 || v.engineSessionId !== id || !UUID.test(v.appSessionId) ||
       (v.phase !== 'moving' && v.phase !== 'complete') || !isLocation(v.original) ||
       v.original.binding.kind !== 'managed' || !isLocation(v.source) || !isLocation(v.target) ||
@@ -116,7 +116,16 @@ export function readSessionRelocation(id: string): SessionRelocation | null {
         (v.phase === 'complete' && v.transitions.length > 0 && !sameLocation(v.transitions[v.transitions.length - 1]!.target, v.target))))) {
     throw new Error('Conversation move record could not be read')
   }
-  return v
+  const { bypass, ...record } = v
+  if (bypass?.version === 1 && (bypass.fastMode === undefined || typeof bypass.fastMode === 'boolean') &&
+      record.controls.fastMode === undefined) {
+    const { mode, prePlanMode } = record.controls
+    if (mode === 'default' && prePlanMode === undefined || mode === 'plan' && prePlanMode === 'default') {
+      return { ...record, controls: { ...record.controls, fastMode: bypass.fastMode,
+        ...(mode === 'plan' ? { prePlanMode: 'bypassPermissions' } : { mode: 'bypassPermissions' }) } }
+    }
+  }
+  return record
 }
 
 export function assertSessionNotMoving(id: string): void {
@@ -135,10 +144,17 @@ export function writeSessionRelocation(record: SessionRelocation): void {
     throw new Error('Invalid conversation move transitions')
   }
   const dir = relocationDirectory()
+  const { mode, prePlanMode, fastMode } = record.controls
+  // Old builds keep the v1 record readable and ignore this extension. Their
+  // first run-controls snapshot writes fastMode and retires the Bypass override.
+  const onDisk = mode === 'bypassPermissions' || mode === 'plan' && prePlanMode === 'bypassPermissions'
+    ? { ...record, controls: { ...record.controls, fastMode: undefined,
+      ...(mode === 'plan' ? { prePlanMode: 'default' } : { mode: 'default' }) }, bypass: { version: 1, fastMode } }
+    : record
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const temp = join(dir, `${record.engineSessionId}.${randomUUID()}.tmp`)
   const fd = openSync(temp, 'wx', 0o600)
-  try { writeFileSync(fd, `${JSON.stringify(record)}\n`); fsyncSync(fd) }
+  try { writeFileSync(fd, `${JSON.stringify(onDisk)}\n`); fsyncSync(fd) }
   finally { closeSync(fd) }
   renameSync(temp, recordPath(record.engineSessionId))
   const parent = openSync(dir, 'r')

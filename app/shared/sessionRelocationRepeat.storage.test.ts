@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runSessionRelocationWorker } from '../main/sessionRelocationRunner.js'
-import { readSessionRelocation } from '../../src/utils/sessionRelocationState.js'
-import type { SessionLocation } from '../../src/utils/sessionRelocationState.js'
+import { readSessionRelocation, relocationDirectory, writeSessionRelocation, type SessionLocation } from '../../src/utils/sessionRelocationState.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const minter = join(here, '..', 'sidecar', 'mintTranscript.fixture.ts')
@@ -40,6 +39,31 @@ function outputPath(stdout: string, key: string): string {
   const path = stdout.split('\n').find(line => line.startsWith(`${key}=`))?.slice(key.length + 1)
   if (!path) throw new Error(`Missing ${key}`)
   return path
+}
+
+for (const mode of ['bypassPermissions', 'plan'] as const) {
+  test(`saved ${mode} remains readable in an older build without restoring Bypass after an older wake`, () => {
+    root = mkdtempSync(join(tmpdir(), 'catcode-relocation-controls-'))
+    process.env.CLAUDE_CONFIG_DIR = root
+    const engineSessionId = randomUUID()
+    const original = { cwd: join(root, 'chat'), binding: { kind: 'managed' as const, storageRootId: randomUUID(), storageId: randomUUID() } }
+    const controls = mode === 'plan'
+      ? { mode, prePlanMode: 'bypassPermissions' as const, fastMode: true }
+      : { mode, fastMode: true }
+    writeSessionRelocation({ version: 1, engineSessionId, appSessionId: randomUUID(), phase: 'complete',
+      original, source: original, target: { cwd: join(root, 'project'), binding: { kind: 'project' } },
+      controls, backup: join(root, 'backup'), movedAt: 1 })
+
+    const file = join(relocationDirectory(), `${engineSessionId}.json`)
+    const disk = JSON.parse(readFileSync(file, 'utf8'))
+    const fallback = mode === 'plan' ? { mode, prePlanMode: 'default' } as const : { mode: 'default' } as const
+    expect(disk.controls).toEqual(fallback)
+    expect(readSessionRelocation(engineSessionId)?.controls).toEqual(controls)
+
+    // Version 1 hosts spread the record and publish their live Fast state.
+    writeFileSync(file, JSON.stringify({ ...disk, controls: { ...disk.controls, fastMode: false } }))
+    expect(readSessionRelocation(engineSessionId)?.controls).toEqual({ ...fallback, fastMode: false })
+  })
 }
 
 test('repeated project corrections retain old outputs and rollback drops only its uncommitted boundary', async () => {

@@ -19,10 +19,13 @@ import type { AppState } from '../../src/state/AppStateStore.js'
 import type { Store } from '../../src/state/store.js'
 import type { ToolPermissionContext } from '../../src/Tool.js'
 import {
+  createDisabledBypassPermissionsContext,
   getAutoModeUnavailableReason,
   isAutoModeGateEnabled,
+  isBypassPermissionsModeDisabled,
   transitionPermissionMode,
 } from '../../src/utils/permissions/permissionSetup.js'
+import { resetSettingsCache } from '../../src/utils/settings/settingsCache.js'
 import { isAutoModeActive } from '../../src/utils/permissions/autoModeState.js'
 import { shouldAllowManagedPermissionRulesOnly } from '../../src/utils/permissions/permissionsLoader.js'
 import type { PermissionSetModeMode } from '../shared/protocol.js'
@@ -30,6 +33,13 @@ import type { PermissionSetModeMode } from '../shared/protocol.js'
 export type PermissionDisplayFacts = {
   managedRulesOnly: boolean
   permissionClassifierEnabled: boolean
+}
+
+export function isCurrentBypassPolicyDisabled(): boolean {
+  // Startup hooks and another app instance can write policy without notifying
+  // this engine before it reaches the permission boundary.
+  resetSettingsCache()
+  return isBypassPermissionsModeDisabled()
 }
 
 /**
@@ -68,6 +78,7 @@ export type SidecarPermissionDomain = {
    * destination exists on the wire).
    */
   setMode(mode: PermissionSetModeMode): void
+  disableBypassMode(): void
   /** The engine's live context — the C3 snapshot source of truth. */
   getToolPermissionContext(): ToolPermissionContext
   /**
@@ -112,6 +123,14 @@ export function createSidecarPermissionDomain(
           prev.toolPermissionContext,
         )
         return { ...prev, toolPermissionContext: { ...next, mode } }
+      })
+    },
+
+    disableBypassMode() {
+      appStateStore.setState(prev => {
+        const next = createDisabledBypassPermissionsContext(prev.toolPermissionContext)
+        return { ...prev, toolPermissionContext: next.prePlanMode === 'bypassPermissions'
+          ? { ...next, prePlanMode: 'default' } : next }
       })
     },
 

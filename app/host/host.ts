@@ -221,6 +221,7 @@ export class Host implements HostApi {
   private readonly runControls = new Map<SessionId, RunControlsSnapshot>()
   private readonly permissionModes = new Map<SessionId, string>()
   private readonly prePlanModes = new Map<SessionId, string>()
+  private readonly bypassPermissionAvailable = new Map<SessionId, boolean>()
   private readonly permissionClassifierAvailable = new Map<SessionId, boolean>()
   private readonly browserDirectories = new Map<SessionId, string[]>()
   private readonly evictReplay: (appSessionId: SessionId) => void
@@ -390,6 +391,7 @@ export class Host implements HostApi {
         this.runControls.delete(appSessionId)
         this.permissionModes.delete(appSessionId)
         this.prePlanModes.delete(appSessionId)
+        this.bypassPermissionAvailable.delete(appSessionId)
         this.permissionClassifierAvailable.delete(appSessionId)
       }
       if (event.frame.kind === 'run-controls.snapshot') {
@@ -406,6 +408,7 @@ export class Host implements HostApi {
           this.browserDirectories.set(appSessionId, directories.map(directory => directory.path))
         } else this.browserDirectories.delete(appSessionId)
         this.permissionModes.set(appSessionId, event.frame.context.mode)
+        this.bypassPermissionAvailable.set(appSessionId, event.frame.context.isBypassPermissionsModeAvailable === true)
         if (event.frame.context.prePlanMode) this.prePlanModes.set(appSessionId, event.frame.context.prePlanMode)
         else this.prePlanModes.delete(appSessionId)
         this.permissionClassifierAvailable.set(appSessionId, event.frame.context.permissionClassifierEnabled)
@@ -491,8 +494,11 @@ export class Host implements HostApi {
             else if (controls?.mode === 'plan' && controls.prePlanMode === 'bypassPermissions') {
               this.updateRelocationControls(appSessionId, { prePlanMode: 'default' })
             }
+            await this.registry.markClean(appSessionId)
           }
-          await this.registry.markClean(appSessionId)
+        } else if (this.moving.has(appSessionId) && event.code !== null &&
+            Object.values(AUTO_RESTORE_UNAVAILABLE_EXIT).some(code => code === event.code)) {
+          // The mover owns compensation. Keep the registry row claimed until it settles.
         } else if (event.code === RESUME_BUSY_EXIT_CODE) {
           // A different process owns the transcript. This is retryable, not a
           // crashed engine and not evidence that the transcript is unusable.
@@ -1150,7 +1156,10 @@ export class Host implements HostApi {
       // renderer pins removed ids), so re-emit its (exited, restorable) status
       // instead (SF-2, P3-5 review). Same restorable test as `closeSession`.
       this.releaseSpawnReservation(reservation)
-      if (rowPersisted) await this.registry.markClean(appSessionId)
+      if (rowPersisted) {
+        if (this.moving.has(appSessionId)) await this.registry.markParked(appSessionId)
+        else await this.registry.markClean(appSessionId)
+      }
       const failedDescriptor = this.descriptorFor(appSessionId)
       if (failedDescriptor?.restorable) {
         this.emit({ type: 'session-status', session: failedDescriptor })
@@ -1849,6 +1858,7 @@ export class Host implements HostApi {
           this.runControls.delete(appSessionId)
           this.permissionModes.delete(appSessionId)
           this.prePlanModes.delete(appSessionId)
+          this.bypassPermissionAvailable.delete(appSessionId)
           this.permissionClassifierAvailable.delete(appSessionId)
           if (row.engineSessionId) {
             const restored = await this.restoreSession(appSessionId)
@@ -1914,13 +1924,19 @@ export class Host implements HostApi {
       this.peerMoveSettled?.(appSessionId)
       return hostError('session_unreachable', 'Leave Plan before moving this Chat from its current permission mode')
     }
-    const controls: RelocationControls = {
-      ...(previousControls && sourceWasInactive ? previousControls : {
-        model: snapshot.model.selected ?? null,
-        ...(snapshot.effort.selected ? { effort: snapshot.effort.selected } : {}),
-        fastMode: snapshot.fast.active,
-      }),
+    const parkedControls = sourceWasInactive ? previousControls : null
+    if ((parkedControls?.mode === 'bypassPermissions' || parkedControls?.prePlanMode === 'bypassPermissions') &&
+        this.bypassPermissionAvailable.get(appSessionId) !== true) {
+      await this.settleInternalMoveWarmup(appSessionId, sourceWasParked)
+      this.hiddenMoveWarmups.delete(appSessionId); this.moving.delete(appSessionId); this.emitStatus(appSessionId)
+      this.peerMoveSettled?.(appSessionId)
+      return hostError('bypass_unavailable', 'Bypass Permissions is no longer available for this Chat')
+    }
+    const controls: RelocationControls = parkedControls ?? {
       mode: sourceMode,
+      model: snapshot.model.selected ?? null,
+      ...(snapshot.effort.selected ? { effort: snapshot.effort.selected } : {}),
+      fastMode: snapshot.fast.active,
       prePlanMode: sourceMode === 'plan' && isRelocationPlanReturnMode(prePlanMode) ? prePlanMode : undefined,
     }
     // Reserve the replacement before stopping the source. Its live slot is
@@ -1987,7 +2003,11 @@ export class Host implements HostApi {
     } catch (error) {
       if (this.shutdownStarted) return hostError('session_unreachable', 'Application is shutting down')
       if (moveCommitted && !destinationVerified) {
-        try { this.supervisor.killSession(appSessionId); await this.registry.markClean(appSessionId) }
+        try {
+          this.supervisor.killSession(appSessionId)
+          if (error instanceof RestoreModeUnavailableError) await this.registry.markParked(appSessionId)
+          else await this.registry.markClean(appSessionId)
+        }
         catch (cleanupError) { this.log(`[host] moved Chat stop failed: ${errText(cleanupError)}`) }
         if (error instanceof RestoreModeUnavailableError) {
           try {
@@ -2633,7 +2653,10 @@ export class Host implements HostApi {
   }
 
   private emit(event: HostEvent): void {
-    if (event.type === 'session-removed') this.workspaceMoves.delete(event.appSessionId)
+    if (event.type === 'session-removed') {
+      this.workspaceMoves.delete(event.appSessionId)
+      this.bypassPermissionAvailable.delete(event.appSessionId)
+    }
     for (const listener of this.listeners) {
       listener(event)
     }

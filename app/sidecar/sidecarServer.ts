@@ -17,7 +17,7 @@ import {
 } from '../shared/workStatus.js'
 import type { LidWorkRuntime } from '../../src/services/lidClosedWork.js'
 import { isPathTrusted } from '../../src/utils/config.js'
-import { isBypassPermissionsModeDisabled } from '../../src/utils/permissions/permissionSetup.js'
+import { isCurrentBypassPolicyDisabled } from './permissionDomain.js'
 import { InlineCommandRequests, inlineCommandMessageSchema } from './inlineCommandRequests.js'
 /**
  * The headless Bun engine sidecar's socket server.
@@ -2419,17 +2419,25 @@ export class SidecarServer {
         if (this.manualCloseRequested || state.origin !== 'fresh' || state.continuation.id !== message.continuationId ||
             state.continuation.admissionGeneration !== this.generation || state.cancellation ||
             state.location !== 'destination' || getCwd() !== state.target.cwd) throw new Error()
-        const permissionContext = this.permissions?.getToolPermissionContext()
-        const usesBypass = permissionContext?.mode === 'bypassPermissions' ||
-          permissionContext?.mode === 'plan' && permissionContext.prePlanMode === 'bypassPermissions'
-        if (!isPathTrusted(getCwd()) || (usesBypass &&
-          (!permissionContext.isBypassPermissionsModeAvailable || isBypassPermissionsModeDisabled()))) {
+        if (!isPathTrusted(getCwd())) {
           reason = 'not_trusted'; throw new Error()
         }
         if (status?.record.kind === 'valid' && status.record.record.consumed) {
           disposition = 'already_applied'
         } else {
           if (this.handoffExecutionTask || !this.isParkGateOpen()) { disposition = 'busy'; throw new Error() }
+          const permissions = this.permissions
+          const context = permissions?.getToolPermissionContext()
+          if (permissions && context && (context.mode === 'bypassPermissions' || context.mode === 'plan' && context.prePlanMode === 'bypassPermissions') &&
+              (!context.isBypassPermissionsModeAvailable || isCurrentBypassPolicyDisabled())) {
+            // The workspace already moved. Keep its history, but make the user
+            // decide what to do next rather than starting the held turn.
+            permissions.disableBypassMode()
+            this.inFlightDurableWrites++
+            try { await this.controller.settleWorkspaceHandoff('failed') }
+            finally { this.inFlightDurableWrites-- }
+            reason = 'invalid_state'; throw new Error()
+          }
           this.activeTurn = true
           this.destinationHandoffOperation = message.operationId
           this.beginTurnObservation()
@@ -3992,7 +4000,7 @@ export class SidecarServer {
     // able to grant that capability by sending this frame.
     if (
       parsed.data.mode === 'bypassPermissions' &&
-      permissions.getToolPermissionContext().isBypassPermissionsModeAvailable !== true
+      (permissions.getToolPermissionContext().isBypassPermissionsModeAvailable !== true || isCurrentBypassPolicyDisabled())
     ) {
       this.sendError(
         connection,

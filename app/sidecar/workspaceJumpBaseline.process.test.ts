@@ -75,11 +75,12 @@ const samples = Number(process.env.CATCODE_JUMP_BASELINE_SAMPLES ?? 1)
 function withoutInheritedLaunchKeys() {
   return Object.fromEntries(Object.keys(process.env).filter(key => key.startsWith('CATCODE_')).map(key => [key, undefined])) as unknown as Record<string, string>
 }
-for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
+for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused', 'bypass_late_refused', 'parked_bypass', 'parked_accept_edits', 'queued_human', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
   const unresolved = fixture === 'unresolved_installation'
   const retained = fixture === 'retained'
   const queuedHuman = fixture === 'queued_human'
-  const bypass = fixture === 'bypass' || fixture === 'bypass_refused'
+  const bypass = fixture.startsWith('bypass')
+  const refusedMove = fixture === 'bypass_refused' || fixture === 'bypass_hook_refused'
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'jump-baseline-')))
   const config = join(root, 'config'), cwd = join(root, 'project')
   mkdirSync(config); mkdirSync(cwd); mkdirSync(join(root, 'home'))
@@ -100,7 +101,15 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'man
   }
   writeFileSync(join(cwd, 'CLAUDE.md'), 'BASELINE_DESTINATION_INSTRUCTIONS\n')
   const refusedHookMarker = join(root, 'refused-destination-hook')
-  if (fixture === 'bypass_refused') {
+  const destinationSettings = join(cwd, '.cat-code', 'settings.json')
+  const deniedSettings = JSON.stringify({ permissions: { disableBypassPermissionsMode: 'disable' } })
+  if (fixture === 'bypass_hook_refused') {
+    mkdirSync(join(cwd, '.cat-code'))
+    const hook = join(root, 'disable-bypass.ts')
+    writeFileSync(hook, `const { writeFileSync } = require('node:fs'); writeFileSync(${JSON.stringify(destinationSettings)}, ${JSON.stringify(deniedSettings)}); writeFileSync(${JSON.stringify(refusedHookMarker)}, 'ran');`)
+    writeFileSync(destinationSettings, JSON.stringify({ hooks: { SessionStart: [{ matcher: 'resume',
+      hooks: [{ type: 'command', command: `"${process.execPath}" "${hook}"` }] }] } }))
+  } else if (fixture === 'bypass_refused') {
     mkdirSync(join(cwd, '.cat-code'))
     writeFileSync(join(cwd, '.cat-code', 'settings.json'), JSON.stringify({
       permissions: { disableBypassPermissionsMode: 'disable' },
@@ -244,7 +253,17 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'man
     const host = new Host({ supervisor, registry, timing: input => { timings.push(input) }, log: () => {},
       managedStorage: new ManagedStorage({ appDataBase: join(root, 'app'), ownershipDir: join(config, 'chat-workspaces') }),
       validateCwd: path => { try { return { ok: true, realpath: realpathSync(path) } } catch { return { ok: false } } },
-      relocate: request => observeWorker('relocation', onTiming => runSessionRelocationWorker({ command: launch.command, args: launchArgs(blocker, 'relocation'), cwd: request.source.cwd, request: { type: 'session-relocation', version: 1, ...request }, env, onTiming })),
+      relocate: request => {
+        if (request.rollback && refusedMove) {
+          const saved = JSON.parse(readFileSync(join(root, 'registry', 'registry.json'), 'utf8')) as {
+            sessions: Array<{ appSessionId: string; shutdown: string | null; ownerHostPid: number }>
+          }
+          const owner = saved.sessions.find(row => row.appSessionId === request.appSessionId)
+          expect(owner?.ownerHostPid).toBe(process.pid)
+          expect(owner?.shutdown === null || owner?.shutdown === 'parked').toBe(true)
+        }
+        return observeWorker('relocation', onTiming => runSessionRelocationWorker({ command: launch.command, args: launchArgs(blocker, 'relocation'), cwd: request.source.cwd, request: { type: 'session-relocation', version: 1, ...request }, env, onTiming }))
+      },
     })
     coordinator = new WorkspaceJumpCoordinator({ host, row: id => registry.findSession(id), knownProjects: () => savedRows,
       validateCwd: path => { validationCalls++; try { return { ok: true, realpath: realpathSync(path) } } catch { return { ok: false } } },
@@ -275,6 +294,10 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'man
           if (message.action === 'continue') {
             expect(destinationReady).toBe(true)
             expect(destinationPermission).toBe(true)
+            if (fixture === 'bypass_late_refused') {
+              mkdirSync(join(cwd, '.cat-code'), { recursive: true })
+              writeFileSync(destinationSettings, deniedSettings)
+            }
             expect(coordinator!.snapshot(id)).toMatchObject({ location: 'destination',
               continuation: { admissionGeneration: supervisor.getSessionGeneration(id) } })
             if (fixture === 'lost_continue_command' && !dropped) { dropped = true; return true }
@@ -348,6 +371,18 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'man
     await until(() => supervisor.listSessions().some(row => row.sessionId === id && row.status === 'ready'))
     await until(() => registry.findSession(id)?.engineSessionId != null)
     const originalRow = registry.findSession(id)!
+    if (fixture === 'parked_bypass' || fixture === 'parked_accept_edits') {
+      const mode = fixture === 'parked_bypass' ? 'bypassPermissions' : 'acceptEdits'
+      supervisor.send(id, { type: 'permission.setMode', requestId: randomUUID(), mode })
+      await until(() => observedMode === mode)
+      supervisor.send(id, { type: 'app.park', requestId: randomUUID() })
+      await until(() => registry.findSession(id)?.shutdown === 'parked')
+      observedMode = undefined
+      expect(await host.moveSession(id, cwd)).toMatchObject({ ok: true, value: { cwd, engineSessionId: originalRow.engineSessionId } })
+      expect<string | undefined>(observedMode).toBe(mode)
+      expect(readSessionRelocation(originalRow.engineSessionId!)?.controls.mode).toBe(mode)
+      return
+    }
     if (bypass) {
       supervisor.send(id, { type: 'permission.setMode', requestId: randomUUID(), mode: 'bypassPermissions' })
       await until(() => observedMode === 'bypassPermissions')
@@ -373,7 +408,7 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'man
       await until(() => queuedUuid !== undefined)
       releaseSource!()
     }
-    if (fixture === 'bypass_refused') {
+    if (refusedMove) {
       await until(() => coordinator!.requiresReview(id) && registry.findSession(id)?.cwd === originalRow.cwd)
       await coordinator.waitForSettlement(id)
       await until(() => coordinator!.snapshot(id)?.review.noticeUuid != null)
@@ -386,8 +421,18 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'queued_human', 'man
       })
       expect(destinationRequests).toBe(0)
       expect(destinationCommands).not.toContain('continue')
-      expect(existsSync(refusedHookMarker)).toBe(false)
+      expect(existsSync(refusedHookMarker)).toBe(fixture === 'bypass_hook_refused')
       expect(observedMode).toBe('bypassPermissions')
+      return
+    }
+    if (fixture === 'bypass_late_refused') {
+      await until(() => coordinator!.snapshot(id)?.review.noticeUuid != null)
+      await coordinator.waitForSettlement(id)
+      expect(coordinator.snapshot(id)).toMatchObject({ location: 'destination', review: { required: true } })
+      expect(coordinator.snapshot(id)?.continuation.dispatch).not.toBe('consumed')
+      expect(destinationRequests).toBe(0)
+      expect(observedMode).toBe('default')
+      expect(readSessionRelocation(originalRow.engineSessionId!)?.controls.mode).toBe('default')
       return
     }
     await until(() => destinationRequests >= 1)

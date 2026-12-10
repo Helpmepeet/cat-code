@@ -40,7 +40,7 @@ import { isSessionBinding, type SessionBinding } from '../shared/sessionBinding.
 import { setManagedSessionPolicy } from '../../src/utils/managedSessionPolicy.js'
 import { getCwd } from '../../src/utils/cwd.js'
 import { getUserSpecifiedModelSetting } from '../../src/utils/model/model.js'
-import { isBypassPermissionsModeDisabled } from '../../src/utils/permissions/permissionSetup.js'
+import { isCurrentBypassPolicyDisabled } from './permissionDomain.js'
 import type { Message } from '../../src/types/message.js'
 import { processSessionStartHooks } from '../../src/utils/sessionStart.js'
 import {
@@ -406,7 +406,7 @@ async function main(): Promise<void> {
   }
   const restoresBypass = spawnPermissionMode === 'bypassPermissions' || spawnPrePlanMode === 'bypassPermissions'
   // A rejected move can be rolled back, but its destination hooks cannot.
-  if (restoresBypass && isBypassPermissionsModeDisabled()) {
+  if (restoresBypass && isCurrentBypassPolicyDisabled()) {
     throw new BypassRestoreUnavailableError()
   }
   if (args.freshEngineSessionId) {
@@ -564,7 +564,7 @@ async function main(): Promise<void> {
   disposeDiagnostics = () => diagnostics?.dispose()
   if (spawnPermissionMode) {
     if (!permissions) throw new Error('Permission context unavailable for restored mode')
-    if (restoresBypass && permissions.getToolPermissionContext().isBypassPermissionsModeAvailable !== true) {
+    if (restoresBypass && (isCurrentBypassPolicyDisabled() || permissions.getToolPermissionContext().isBypassPermissionsModeAvailable !== true)) {
       throw new BypassRestoreUnavailableError()
     }
     if (spawnPermissionMode === 'auto' || spawnPrePlanMode === 'auto') {
