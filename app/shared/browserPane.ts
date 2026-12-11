@@ -2,6 +2,7 @@ export type BrowserNavigateInput = { action: 'navigate' | 'back' | 'forward' | '
 export type BrowserTarget = { ref?: string; x?: number; y?: number }
 export type BrowserActInput = BrowserTarget & { action: 'click' | 'type' | 'key' | 'scroll' | 'select' | 'acceptConfirm'; text?: string; key?: string; deltaX?: number; deltaY?: number; value?: string }
 export type BrowserDescribeInput = { operation: 'navigate' | 'read' | 'screenshot' | 'act'; navigate?: BrowserNavigateInput; act?: BrowserActInput }
+export const BROWSER_PANE_AT_CHECK = ['closed', 'hidden', 'selected'] as const
 export type BrowserRequestArgs = {
   'browser.navigate': BrowserNavigateInput
   'browser.read': Record<string, never>
@@ -14,7 +15,7 @@ export type BrowserRequestValues = {
   'browser.read': { url: string; text: string; snapshot: string; truncated: boolean; generation: number }
   'browser.screenshot': { data: string; mimeType: 'image/png'; width: number; height: number }
   'browser.act': { url: string; description: string }
-  'browser.describe': { description: string; url: string; paneAtCheck?: 'closed' | 'hidden' | 'selected' }
+  'browser.describe': { description: string; url: string; paneAtCheck?: typeof BROWSER_PANE_AT_CHECK[number] }
 }
 export type BrowserResult<T = BrowserRequestValues[keyof BrowserRequestValues]> = { ok: true; value: T } | { ok: false; error: { code: 'unavailable' | 'bad_request' | 'internal_error'; message: string } }
 const verbs = ['browser.navigate', 'browser.read', 'browser.screenshot', 'browser.act', 'browser.describe'] as const

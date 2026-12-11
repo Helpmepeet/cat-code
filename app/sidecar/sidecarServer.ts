@@ -107,7 +107,7 @@ import {
 } from '../shared/jsonSafe.js'
 import { scanForSecrets } from '../shared/secretGuard.js'
 import { parsePeerNotice } from '../shared/peerNotice.js'
-import { isBrowserVerb } from '../shared/browserPane.js'
+import { BROWSER_PANE_AT_CHECK, isBrowserVerb } from '../shared/browserPane.js'
 import {
   HOST_REQUEST_TIMEOUT_MS,
   MAX_BROWSER_RESULT_BYTES,
@@ -7543,7 +7543,11 @@ const HOST_RESULT_VALUE_SCHEMAS = {
   'browser.screenshot': z.object({ data: z.string().max(MAX_BROWSER_RESULT_BYTES), mimeType: z.literal('image/png'),
     width: z.number().int().positive().max(4096), height: z.number().int().positive().max(4096) }).strict(),
   'browser.act': z.object({ url: z.string().max(8192), description: z.string().max(8192) }).strict(),
-  'browser.describe': z.object({ description: z.string().max(8192), url: z.string().max(8192) }).strict(),
+  'browser.describe': z.object({
+    description: z.string().max(8192),
+    url: z.string().max(8192),
+    paneAtCheck: z.enum(BROWSER_PANE_AT_CHECK).optional(),
+  }).strict(),
   'peers.list': z.object({
     peers: z.array(peerDescriptorSchema),
     nextCursor: z.string().min(1).max(MAX_HOST_REQUEST_ARG_CHARS).optional(),

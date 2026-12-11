@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PLAN_APPROVE_OPTIONS } from '../shared/planApproval.js'
 import { observeQueryTiming, queryTimingBoundary } from '../../src/utils/queryProfiler.js'
 import { installLidWorkRuntime } from '../../src/services/lidClosedWork.js'
@@ -28,6 +31,7 @@ import type { PermissionUpdate } from '../../src/types/permissions.js'
 import type { PermissionDecision } from '../../src/utils/permissions/PermissionResult.js'
 import { getHumanPermissionRefusal } from '../../src/utils/permissions/permissionDecisionContext.js'
 import { applyPermissionUpdate } from '../../src/utils/permissions/PermissionUpdate.js'
+import { BrowserPaneHost } from '../main/browserPaneHost.js'
 import { preparePermissionResponse } from '../main/permissionResponse.js'
 import { buildDenyResponse } from '../renderer/src/permissionState.js'
 import {
@@ -46,6 +50,7 @@ import {
   selectRawMessageLog,
 } from '../renderer/src/rawMessageLog.js'
 import { FrameDecoder, encodeFrame } from '../shared/framing.js'
+import { isBrowserVerb, parseBrowserArgs } from '../shared/browserPane.js'
 import {
   MAX_FRAME_BYTES,
   MAX_QUESTION_REPLY_FRAME_BYTES,
@@ -120,6 +125,8 @@ import {
 } from './sidecarServer.js'
 import type { SDKMessage } from '../../src/entrypoints/agentSdkTypes.js'
 import { buildProbeToolUseMessage } from './probeAdapter.js'
+import { createBrowserTools } from './browserTools.js'
+import type { PeerHostRequester } from './peerHostRequester.js'
 import type {
   SidecarWorkspaceTrustDomain,
   WorkspaceTrustAcceptResult,
@@ -10033,6 +10040,67 @@ test('IDLE-PARK — the other ordering needs no new gate: a delivered peer messa
 
   expect(parkCount()).toBe(0)
 })
+
+test('BrowserNavigate passes host preflight and opens local HTML through the sidecar', async () => {
+  const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
+  const dir = await mkdtemp(join(tmpdir(), 'browser-sidecar-'))
+  const target = join(dir, 'local page.html')
+  const html = '<!doctype html><title>Sidecar browser fixture</title>'
+  let loadedHtml: string | undefined
+  const host = new BrowserPaneHost({ folders: () => [dir], devOrigin: null, adapter: {
+    startup: async () => {},
+    create: async (id, policy) => ({
+      async navigate(url) {
+        const response = await policy.respond(id, url)
+        expect(response.status).toBe(200)
+        loadedHtml = await response.text()
+      },
+      back: async () => {}, forward: async () => {}, reload: async () => {},
+      destroy: () => {}, clearData: async () => {},
+    }),
+  } })
+  const requestHost: PeerHostRequester = async (verb, args, options) => {
+    const pending = server.requestHost(verb, args, options)
+    const frame = received.at(-1)
+    if (frame?.kind !== 'host.request' || !isBrowserVerb(frame.verb)) throw new Error('Expected a browser host request')
+    const reply = await host.handleRequest(frame.sessionId, {
+      verb: frame.verb, args: parseBrowserArgs(frame.verb, frame.args),
+    })
+    server.handleData(conn, hostPlaneFrame({ type: 'host.result', requestId: frame.requestId, ...reply }))
+    return pending
+  }
+  try {
+    await writeFile(target, html)
+    const tool = createBrowserTools(requestHost)[0]!
+    const input = { action: 'navigate', target }
+    const context = { toolUseId: 'navigate-local-html' } as ToolUseContext
+    expect(await tool.checkPermissions(input, context)).toMatchObject({ behavior: 'passthrough' })
+    expect(tool.toAutoClassifierInputForUse?.(input, context.toolUseId!)).toEqual({
+      description: expect.stringContaining('local page.html'), paneAtCheck: 'closed',
+    })
+    expect(host.get(SESSION)).toBeUndefined()
+
+    const result = await tool.call(input, context, async () => { throw new Error('Unexpected permission callback') }, {} as AssistantMessage)
+    expect(result.data).toMatchObject({ ok: true, value: { url: host.get(SESSION)?.url } })
+    expect(loadedHtml).toBe(html)
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test.each([{ paneAtCheck: 'unknown' }, { paneAtCheck: 'closed', extra: true }])(
+  'browser describe refuses invalid host fields: %o',
+  async extra => {
+    const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
+    const pending = server.requestHost('browser.describe', { operation: 'navigate', navigate: { action: 'reload' } })
+    const frame = received.at(-1)
+    if (frame?.kind !== 'host.request') throw new Error('Expected a browser host request')
+    server.handleData(conn, hostPlaneFrame({ type: 'host.result', requestId: frame.requestId,
+      ok: true, value: { description: 'reload', url: '', ...extra } }))
+    expect(await pending).toMatchObject({ ok: false, error: { code: 'internal_error' } })
+  },
+)
 
 test('a pending browser screenshot larger than 128 KiB arrives intact', async () => {
   const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
