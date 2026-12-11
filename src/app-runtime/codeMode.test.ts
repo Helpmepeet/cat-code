@@ -3,6 +3,7 @@ import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages
 import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { parseFilePatch } from '../tools/FilePatchTool/parser.js'
 
 async function runCodingFixture(root: string, scenario: string, env: Record<string, string> = {}) {
   const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeMode.fixture.ts', import.meta.url).pathname], {
@@ -280,6 +281,31 @@ for (const variant of ['pass', 'fail', 'none', 'spaces', '70', 'overflow', 'warn
     })
   }, 35_000)
 }
+
+test('the rendered patch example preserves literal bytes through the Script worker', async () => {
+  await withCodingEvidence('patch-example', async ({ modelBodies, transcript }, workspace) => {
+    expect(modelBodies[0].tools.map((tool: { name: string }) => tool.name)).not.toContain('apply_patch')
+    const script = transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
+    expect(script?.status).toBe('completed')
+    expect(script.calls.map((call: any) => [call.name, call.status])).toEqual([['apply_patch', 'completed']])
+
+    const before = '  return `Hi ${name}\\n`;'
+    const after = '  return `Hello ${name}\\n`;'
+    const patch: string = script.calls[0].input.input
+    expect(Buffer.from(patch, 'utf8')).toEqual(Buffer.from(
+      `*** Begin Patch\n*** Update File: label.js\n@@\n-${before}\n+${after}\n*** End Patch`,
+      'utf8',
+    ))
+    expect(parseFilePatch(patch).ops).toEqual([{
+      type: 'update',
+      path: 'label.js',
+      hunks: [expect.objectContaining({
+        lines: [{ kind: 'delete', text: before }, { kind: 'add', text: after }],
+      })],
+    }])
+    expect(await readFile(join(workspace, 'label.js'), 'utf8')).toBe(`function label(name) {\n${after}\n}\n`)
+  })
+}, 35_000)
 
 for (const shell of ['/bin/bash', '/bin/zsh']) {
   if (!Bun.file(shell).size) continue

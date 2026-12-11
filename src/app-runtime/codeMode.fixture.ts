@@ -46,6 +46,10 @@ if (compactScopedRules) {
   await symlink(externalRules, '.claude/rules/linked', 'dir')
 }
 const shellExample = scenario === 'shell-example'
+const patchExample = scenario === 'patch-example'
+if (patchExample) {
+  await writeFile('label.js', 'function label(name) {\n  return `Hi ${name}\\n`;\n}\n')
+}
 const exampleVariant = process.env.CODE_MODE_EXAMPLE_VARIANT
 if (shellExample) {
   await mkdir('src')
@@ -435,8 +439,10 @@ mock.module('../services/api/client.js', () => ({
         ...(compactScopedRules && index === 0
           ? ['output((await tools.call({name:"Read",input:{file_path:"src/included/sample.txt"}})).data);'] : []),
       ].join('\n')
-      : shellExample ? index === 0
-      ? body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description?.match(/Example:\n(const defs = [\s\S]*?)\nWrite patches/)?.[1] ?? (() => { throw new Error('Missing rendered REPL example') })()
+      : shellExample || patchExample ? index === 0
+      ? body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description?.match(shellExample
+        ? /Example:\n(const defs = [\s\S]*?)\nWrite patches/
+        : /Patch example:\n(const patch = [\s\S]*?)\nFor other expected failures/)?.[1] ?? (() => { throw new Error(`Missing rendered REPL ${scenario}`) })()
       : undefined : isCodeFirstReopen ? undefined : scenario === 'code-first'
       ? index === 0 ? scripts[0] : undefined
       : backgroundSkillMidflight ? index === 0 ? scripts[0] : undefined
@@ -540,6 +546,7 @@ const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 const notebookTools = scenario === 'notebook' || scriptNotebook
   ? [(await import('../tools/NotebookEditTool/NotebookEditTool.js')).NotebookEditTool]
   : []
+const patchTools = patchExample ? [(await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool] : []
 const discoveryTools = scenario === 'search-exact' ? [
   (await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool,
   (await import('../tools/BriefTool/BriefTool.js')).BriefTool,
@@ -708,7 +715,7 @@ const session = createQueryEngineAppSession({
     engine = new QueryEngine(config)
     return engine
   },
-  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, FileEditTool, SkillTool, TaskStopTool, ...(isMidTurnQuota ? [TaskOutputTool] : []), ...notebookTools, ...parallelGlobTools, ...discoveryTools], commands, mcpClients: [], agents: [],
+  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, FileEditTool, SkillTool, TaskStopTool, ...(isMidTurnQuota ? [TaskOutputTool] : []), ...notebookTools, ...parallelGlobTools, ...discoveryTools, ...patchTools], commands, mcpClients: [], agents: [],
   getAppState: () => state, setAppState: update => {
     state = update(state)
     if (exampleVariant === 'timeout' && Object.values(state.tasks as Record<string, TaskStateBase>).some(task =>
