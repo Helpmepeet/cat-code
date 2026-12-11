@@ -20,8 +20,15 @@ for (const [kind, directory] of [['managed', '/workspace/chat'], ['project', und
     expect(prompt).toContain('ToolSearch when deferred')
     expect(prompt).toContain('Do not load the cua-driver skill or start or use cua-driver through Bash or MCP')
     expect(prompt).toContain('unless the user explicitly requests that driver, even if a skill recommends it')
-    expect(prompt).toContain('report the blocker instead of substituting cua-driver')
-    expect(prompt).toContain('If computer use is disabled or refused, stop; do not switch tools to bypass it')
+  })
+
+  test(`${kind} desktop prompt stops blocked UI operations without stopping MCP maintenance`, () => {
+    const prompt = buildDesktopSystemPrompt({ name: null, createdByName: null, createdById: null }, directory)
+    expect(prompt).toContain('stop the blocked UI operation and report why')
+    expect(prompt).toContain('Do not switch to cua-driver or another tool to carry out the blocked operation')
+    expect(prompt).toContain('does not stop you from diagnosing or maintaining the configured MCP when the user asks')
+    expect(prompt).toContain('Preserve authorization checks')
+    expect(prompt).not.toContain('If computer use is disabled or refused, stop;')
   })
 
   test(`${kind} desktop prompt does not request screenshots to populate the panel`, () => {
