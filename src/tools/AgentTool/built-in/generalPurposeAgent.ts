@@ -58,7 +58,7 @@ ${SHARED_GUIDELINES}`
 export const GENERAL_PURPOSE_AGENT: BuiltInAgentDefinition = {
   agentType: 'general-purpose',
   whenToUse:
-    'General-purpose agent for researching complex questions and executing multi-step tasks. Use it when the work mixes searching with taking actions (editing files, running commands). For read-only codebase searches or questions, prefer the Explore agent when it is listed; use this agent for search only when Explore is unavailable.',
+    'Default worker for bounded research, codebase investigation, and implementation. Describe the assignment and any limits in the prompt.',
   tools: ['*'],
   source: 'built-in',
   baseDir: 'built-in',

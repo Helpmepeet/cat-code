@@ -55,6 +55,24 @@ describe('Agent tool prompt', () => {
     expect(prompt).not.toContain(`- verification: ${VERIFICATION_WHEN_TO_USE} (Tools: All tools except`)
   })
 
+  test.each(['openai', 'firstParty'] as const)('defaults ordinary %s delegation to the generic worker without removing restricted profiles', async provider => {
+    const agents = getBuiltInAgents()
+    process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES = 'false'
+    const prompt = await getPrompt(agents, false, undefined, provider)
+    expect(prompt).toContain('Omit subagent_type for ordinary delegation. A fresh general-purpose worker')
+    expect(prompt).toContain('only when the user explicitly asks for an independent check')
+
+    const restricted = await getPrompt(agents, false, ['verification'], provider)
+    expect(restricted).toContain('The default general-purpose worker is not available here')
+    expect(restricted).not.toContain('Omit subagent_type')
+    expect(restricted).toContain('- verification:')
+
+    process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES = 'true'
+    const attached = await getPrompt(agents, false, undefined, provider)
+    expect(attached).toContain('Omit subagent_type for ordinary delegation when general-purpose is listed')
+    expect(await getPrompt(agents, false, ['verification'], provider)).toBe(attached)
+  })
+
   test('gates normal-mode worker control guidance by caller capabilities', async () => {
     const withoutResume = await getPrompt(
       getBuiltInAgents(),

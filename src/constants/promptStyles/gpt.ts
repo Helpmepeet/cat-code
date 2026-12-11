@@ -33,8 +33,6 @@ import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { SKILL_TOOL_NAME } from '../../tools/SkillTool/constants.js'
 import { GREP_TOOL_NAME } from '../../tools/GrepTool/prompt.js'
 import { ASK_USER_QUESTION_TOOL_NAME, NONBLOCKING_QUESTION_MODEL_CONTRACT } from '../../tools/AskUserQuestionTool/prompt.js'
-import { EXPLORE_AGENT } from '../../tools/AgentTool/built-in/exploreAgent.js'
-import { areExplorePlanAgentsEnabled } from '../../tools/AgentTool/builtInAgents.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { isForkSubagentEnabled } from '../../tools/AgentTool/forkSubagent.js'
 import { isManagedSession } from '../../utils/managedSessionPolicy.js'
@@ -235,17 +233,6 @@ export function getGPTUsingToolsSection(enabledTools: Set<string>): string {
       ? [`Keep ${GREP_TOOL_NAME}'s default head_limit; never pass head_limit:0 unless you genuinely need every match.`]
       : []),
     agentToolRule,
-    ...(hasAgentTool &&
-    areExplorePlanAgentsEnabled() &&
-    !isForkSubagentEnabled()
-      ? [
-          `For simple, directed codebase searches (a specific file/class/function), work directly.`,
-          `When delegation is justified, use ${EXPLORE_AGENT.agentType} for read-only discovery and concise answers. Use a general-purpose or coding worker for deep per-file analysis or implementation. Multiple searches or files alone do not require delegation.`,
-        ]
-      : []),
-    hasAgentTool
-      ? `When the ${AGENT_TOOL_NAME} tool's available-agent list includes implementor or verification, use implementor for bounded implementation slices where delegation helps, and verification only when the user asks for an independent check; keep the scope tight and report results yourself.`
-      : null,
     taskToolName
       ? `When task tracking helps, use ${taskToolName}.`
       : null,

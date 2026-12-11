@@ -121,7 +121,7 @@ Keep the whole response compact and operational.`
 export const IMPLEMENTOR_AGENT: BuiltInAgentDefinition = {
   agentType: 'implementor',
   whenToUse:
-    'Implementor: normal-mode coding worker for bounded implementation slices. Use when a focused code change benefits from an isolated worker with edit/run access; it reports changed files, check results, and blockers back to the main agent.',
+    'Optional coding profile for work that needs a fixed file and shell tool set rather than the default worker. Reports changed files, check results, and blockers.',
   tools: [
     BASH_TOOL_NAME,
     FILE_READ_TOOL_NAME,

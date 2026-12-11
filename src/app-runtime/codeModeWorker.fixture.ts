@@ -38,7 +38,7 @@ mock.module('../services/api/client.js', () => ({
     if (worker) evidence.workerRequests.push(JSON.parse(JSON.stringify(body)))
     if (index > (worker ? workerBackground && !workerAncestry ? 1 : 2 : 1)) throw new Error(`Unexpected ${worker ? 'worker' : 'parent'} request ${index}`)
     const launch = { name: 'Agent', input: {
-      description: 'Read and test isolated worker', subagent_type: 'general-purpose',
+      description: 'Read and test isolated worker',
       prompt: 'Worker fixture: read worker-source.txt, then run the ordinary worker command, and report.',
     } }
     const workerCommand = workerArchive || workerAncestry ? 'printf x >> worker-effects.txt; /bin/sleep 0.1' : 'printf worker-start > worker-start.txt; /bin/sleep 30; printf forbidden > worker-forbidden.txt'
@@ -116,7 +116,7 @@ const session = createQueryEngineAppSession({
   recordTranscript: async messages => { evidence.transcript = JSON.parse(JSON.stringify(messages)); return null },
 })
 const controller = createQueryEngineSessionController(session)
-await controller.submit('Run the parent script.')
+await controller.submit('Run the parent script. Parent-only conversation marker.')
 let failedWorkerArchive: unknown
 if (workerArchive) {
   await new Promise<void>(resolve => {

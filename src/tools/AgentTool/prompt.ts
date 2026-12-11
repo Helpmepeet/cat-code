@@ -218,36 +218,35 @@ ${AGENT_TOOL_NAME}({
     : `Available agent types and the tools they have access to:
 ${effectiveAgents.map(agent => formatAgentLine(agent)).join('\n')}`
 
+  const selection = forkEnabled
+    ? 'Omit subagent_type for ordinary delegation. This starts a fork with your conversation history. Set subagent_type only when a specific profile is requested or its capabilities are needed.'
+    : listViaAttachment
+      ? 'Omit subagent_type for ordinary delegation when general-purpose is listed. This starts a fresh worker. Select a named profile only when the default is unavailable, a specific profile is requested, or its capabilities are needed.'
+    : effectiveAgents.some(agent => agent.agentType === 'general-purpose')
+      ? 'Omit subagent_type for ordinary delegation. A fresh general-purpose worker handles the assignment. Set subagent_type only when a specific profile is requested or its capabilities are needed.'
+      : 'The default general-purpose worker is not available here. If delegation is justified, select a profile from the available list.'
+  const verificationGuidance = 'Use a separate verification worker only when the user explicitly asks for an independent check. Use the verification profile if available; do not substitute a worker with broader access.'
+
   // Shared core prompt used by both coordinator and non-coordinator modes
   const shared = isGPTPromptStyle
     ? `Launch a new agent to handle complex, multi-step tasks autonomously.
 
 TOOL PURPOSE:
-- Use the ${AGENT_TOOL_NAME} tool to delegate work that benefits from specialization, independent research, or parallel execution.
-- Each agent type has specific capabilities and tool access.
+- Use the ${AGENT_TOOL_NAME} tool to delegate bounded work that benefits from separate context, parallel execution, or a specific worker capability.
 
 ${agentListSection}
 
-${
-  forkEnabled
-    ? `AGENT SELECTION:
-- Set \`subagent_type\` to use a specialized agent.
-- Omit \`subagent_type\` to fork yourself. A fork inherits your full conversation context.`
-    : `AGENT SELECTION:
-- Set \`subagent_type\` to select which agent type to use.
-- If you omit it, the general-purpose agent is used.`
-}`
+AGENT SELECTION:
+${selection}
+${verificationGuidance}`
     : `Launch a new agent to handle complex, multi-step tasks autonomously.
 
-The ${AGENT_TOOL_NAME} tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
+The ${AGENT_TOOL_NAME} tool delegates bounded work in a separate context. Named worker profiles can have different capabilities and tools.
 
 ${agentListSection}
 
-${
-  forkEnabled
-    ? `When using the ${AGENT_TOOL_NAME} tool, specify a subagent_type to use a specialized agent, or omit it to fork yourself — a fork inherits your full conversation context.`
-    : `When using the ${AGENT_TOOL_NAME} tool, specify a subagent_type parameter to select which agent type to use. If omitted, the general-purpose agent is used.`
-}`
+${selection}
+${verificationGuidance}`
 
   if (isCoordinator) {
     return `${shared}\n\n${delegationGuidance}${writingThePromptSection}`
@@ -267,14 +266,12 @@ ${
 WHEN NOT TO USE THE ${AGENT_TOOL_NAME} TOOL:
 - If you want to read a specific file path, read directly (e.g., ${FILE_READ_TOOL_NAME}) instead.
 - If you are searching for a specific class definition like "class Foo", search directly (e.g., ${contentSearchHint}) instead.
-- If you are searching for code within a specific file or set of 2-3 files, inspect directly (e.g., ${FILE_READ_TOOL_NAME}) instead.
-- Do not use ${AGENT_TOOL_NAME} for tasks unrelated to the available agent roles.`
+- If you are searching for code within a specific file or set of 2-3 files, inspect directly (e.g., ${FILE_READ_TOOL_NAME}) instead.`
       : `
 When NOT to use the ${AGENT_TOOL_NAME} tool:
 - If you want to read a specific file path, read directly (e.g., ${FILE_READ_TOOL_NAME}) instead of using ${AGENT_TOOL_NAME}
 - If you are searching for a specific class definition like "class Foo", search directly (e.g., ${contentSearchHint}) instead
 - If you are searching for code within a specific file or set of 2-3 files, inspect directly (e.g., ${FILE_READ_TOOL_NAME}) instead of using ${AGENT_TOOL_NAME}
-- Other tasks that are not related to the agent descriptions above
 `
 
   // Removed: this note pushed aggressive concurrent/background spawning

@@ -54,11 +54,13 @@ const promptsSource = await Bun.file(
 ).text()
 
 describe('Normal mode static delegation guidance', () => {
-  test('suggests implementor and verification without a worker-first mandate', () => {
-    expect(promptsSource).toContain('available-agent list includes implementor or verification')
-    expect(promptsSource).not.toContain(
-      'In normal mode, prefer a worker over main-thread execution for any implementation expected to touch multiple files',
-    )
+  test('does not steer ordinary work to a specific worker role', async () => {
+    const tools = getTools(getEmptyToolPermissionContext())
+    for (const model of ['claude-opus-5', 'gpt-6.2-sol']) {
+      const prompt = (await getSystemPrompt(tools, model)).join('\n')
+      expect(prompt).not.toMatch(/use implementor for|use Explore for read-only discovery/)
+      expect(prompt).not.toContain('prefer a worker over main-thread execution')
+    }
   })
 
   // A requested review is the task itself, not a candidate for delegation. The

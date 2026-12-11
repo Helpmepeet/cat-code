@@ -18,7 +18,7 @@ const workerReply = 'Isolated worker finished.'
 const agentInput = {
   description: 'Verify worker effort',
   prompt: 'Return the worker marker.',
-  ...(!fork && { subagent_type: 'general-purpose' }),
+  ...(resumeWorker && { subagent_type: 'general-purpose' }),
   ...(scenario === 'explicit' || scenario === 'resume-explicit' || fork ? { effort: 'xhigh' } : {}),
   ...(scenario === 'low' && { effort: 'low' }),
 }
