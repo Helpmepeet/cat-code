@@ -249,7 +249,13 @@ export async function sendContextualReview(
       default: stopReason = response.stop_reason == null ? 'missing' : 'other'
     }
     if (stopReason === 'end_turn' || stopReason === 'stop_sequence') {
-      const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('')
+      const blocks = response.content.filter(block => block.type === 'text')
+      // Codex can send commentary separately from a verdict. Untagged
+      // responses keep the original parsing path for providers without phases.
+      const phase = (block: (typeof blocks)[number]) => 'phase' in block ? block.phase : undefined
+      const hasPhases = blocks.some(block => phase(block) === 'commentary' || phase(block) === 'final_answer')
+      const text = (hasPhases ? blocks.filter(block => phase(block) === 'final_answer') : blocks)
+        .map(block => block.text).join('')
       const parsed = parseContextualVerdict(text)
       if ('verdict' in parsed) result = { status: 'valid', verdict: parsed.verdict }
       else {

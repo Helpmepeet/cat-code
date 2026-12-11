@@ -194,6 +194,27 @@ test('an over-budget current source cannot fit even after dropping all earlier c
     source, earlierSources: [{ cell: 1, source: 'const value = 1;' }] })).toBeUndefined()
 })
 
+test('only the final answer supplies a verdict when Codex tags its text phases', async () => {
+  const verdict = { decision: 'allow', risk: 'low', rationale: 'Routine local test.' } as const
+  const json = JSON.stringify(verdict)
+  const block = (text: string, phase?: 'commentary' | 'final_answer') => ({
+    type: 'text' as const, text, citations: null, ...(phase && { phase }),
+  })
+  const review = (content: ReturnType<typeof block>[]) =>
+    sendContextualReview(reviewOptions, new AbortController().signal, async () => ({
+      id: 'fixture', model: profile.model, role: 'assistant', type: 'message', content,
+      stop_reason: 'end_turn', stop_sequence: null, container: null, context_management: null,
+      usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: null, cache_read_input_tokens: null,
+        cache_creation: null, inference_geo: null, server_tool_use: null, service_tier: null, speed: null, iterations: null },
+    }))
+
+  const valid = { status: 'valid', verdict }
+  expect(await review([block('Checking.', 'commentary'), block(json, 'final_answer')])).toEqual(valid)
+  expect(await review([block(json)])).toEqual(valid)
+  expect(await review([block(json, 'commentary'), block(json)])).toEqual({ status: 'invalid' })
+  expect(await review([block(json, 'commentary'), block('{', 'final_answer')])).toEqual({ status: 'invalid' })
+})
+
 test('logs why an invalid verdict failed without logging review text or changing the result', async () => {
   const log = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
   try {
