@@ -33,7 +33,6 @@ import { GrepTool } from '../tools/GrepTool/GrepTool.js'
 import { getDescription as getGrepDescription } from '../tools/GrepTool/prompt.js'
 import { DESCRIPTION as globDescription } from '../tools/GlobTool/prompt.js'
 import { getBashPrompt } from '../tools/BashTool/prompt.js'
-import { areExplorePlanAgentsEnabled } from '../tools/AgentTool/builtInAgents.js'
 import { getPrompt as getSkillPrompt } from '../tools/SkillTool/prompt.js'
 import { getPrompt as getTodoPrompt } from '../tools/TodoWriteTool/prompt.js'
 import { getPrompt as getTaskCreatePrompt } from '../tools/TaskCreateTool/prompt.js'
@@ -489,17 +488,14 @@ describe('provider and prompt regressions', () => {
     }
   })
 
-  test('search tools do not mandate delegation and enabled Explore guidance is benefit-based', () => {
+  test('search tools do not mandate delegation and GPT guidance does not default to Explore', () => {
     expect(globDescription).not.toContain('Agent tool')
     for (const provider of ['openai', 'firstParty'] as const) {
       expect(getGrepDescription(provider)).not.toContain('Use Agent')
     }
     const guidance = getGPTUsingToolsSection(new Set(['Agent']))
-    expect(guidance.includes('When delegation is justified, use')).toBe(areExplorePlanAgentsEnabled())
-    expect(guidance).not.toContain('targeted lookups directly')
-    if (areExplorePlanAgentsEnabled()) {
-      expect(guidance).toContain('Multiple searches or files alone do not require delegation')
-    }
+    expect(guidance).toContain('Work directly unless delegation has a concrete benefit')
+    expect(guidance).not.toContain('use Explore for read-only discovery')
   })
 
   test('optional skill selection preserves explicit invocation and read-before-use across providers', async () => {

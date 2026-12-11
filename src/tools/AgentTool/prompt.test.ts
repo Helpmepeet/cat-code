@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { getBuiltInAgents } from './builtInAgents.js'
+import { EXPLORE_AGENT } from './built-in/exploreAgent.js'
+import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
 import { VERIFICATION_AGENT, VERIFICATION_WHEN_TO_USE } from './built-in/verificationAgent.js'
 import { formatAgentLine, getPrompt } from './prompt.js'
 import { PLAN_AGENT } from './built-in/planAgent.js'
@@ -71,6 +73,23 @@ describe('Agent tool prompt', () => {
     const attached = await getPrompt(agents, false, undefined, provider)
     expect(attached).toContain('Omit subagent_type for ordinary delegation when general-purpose is listed')
     expect(await getPrompt(agents, false, ['verification'], provider)).toBe(attached)
+  })
+
+  test.each(['openai', 'firstParty'] as const)('keeps Explore optional in the %s worker catalog', async provider => {
+    const agents = [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT]
+    const exploreEntry = formatAgentLine(EXPLORE_AGENT)
+    expect(exploreEntry).toContain('Prefer the default worker for ordinary delegated research')
+    expect(exploreEntry).toContain('choose Explore when fast, read-only search across multiple locations or naming patterns is the specific need')
+
+    process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES = 'false'
+    const inline = await getPrompt(agents, false, undefined, provider)
+    expect(inline).toContain(exploreEntry)
+    expect(inline).toContain('Omit subagent_type for ordinary delegation')
+
+    process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES = 'true'
+    const attached = await getPrompt(agents, false, undefined, provider)
+    expect(attached).not.toContain(exploreEntry)
+    expect(attached).toContain('Omit subagent_type for ordinary delegation when general-purpose is listed')
   })
 
   test('gates normal-mode worker control guidance by caller capabilities', async () => {

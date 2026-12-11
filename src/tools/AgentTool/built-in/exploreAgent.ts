@@ -91,7 +91,7 @@ Complete the user's search request efficiently and report your findings clearly.
 }
 
 const EXPLORE_WHEN_TO_USE =
-  'Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). It is built for speed and breadth: it locates and summarizes code, it does not review, audit, or classify it, and it runs without your project conventions (CLAUDE.md) loaded. Do NOT use it for work that needs reading each file in full to characterize/audit/classify it, or whose per-file output another step depends on — use the general-purpose agent for that, even across many files. When calling this agent, specify the desired thoroughness level (this controls search breadth, not audit depth): "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.'
+  'Optional profile for fast, broad codebase discovery. Prefer the default worker for ordinary delegated research; choose Explore when fast, read-only search across multiple locations or naming patterns is the specific need. It locates and summarizes code without loading project conventions (CLAUDE.md). Use the default worker for work that needs those conventions, full per-file analysis, or detailed results another step depends on. Explore does not review, audit, or classify code. If you select Explore, specify the search breadth: "quick", "medium", or "very thorough".'
 
 export const EXPLORE_AGENT: BuiltInAgentDefinition = {
   agentType: 'Explore',
