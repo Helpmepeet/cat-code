@@ -718,6 +718,93 @@ describe('bounded complete-plan ambiguity witnesses', () => {
   })
 })
 
+describe('shared exact start discovery', () => {
+  test('places 25 spread-out hunks in an 8,312-line source at default limits', () => {
+    const sourceLines = Array.from({ length: 1_039 }, (_, index) => [
+      `// Handles event ${index}.`,
+      `export function handle${index}(record: EventRecord) {`,
+      '  const name = record.name.trim()',
+      '  if (!name) return null',
+      "  const category = record.category ?? 'general'",
+      '  return { name, category }',
+      '}',
+      '',
+    ]).flat()
+    const starts = Array.from({ length: 25 }, (_, index) => (3 + 42 * index) * 8 + 1)
+    const hunks = starts.map(start => hunk([
+      context(sourceLines[start]!),
+      context(sourceLines[start + 1]!),
+      deleted(sourceLines[start + 2]!),
+      added('  if (name.length === 0) return null'),
+      context(sourceLines[start + 3]!),
+    ]))
+    const result = success(plan(`${sourceLines.join('\n')}\n`, hunks))
+    expect(result.plan.hunks.map(({ sourceStart, sourceEnd }) => [sourceStart, sourceEnd]))
+      .toEqual(starts.map(start => [start, start + 4]))
+    expect(result.usage.candidatesRetained).toBe(25)
+    expect(result.usage.sourcePositionsScanned).toBeLessThan(9_000)
+  })
+
+  test('verifies repeated anchors and extends discovery for a shorter later fingerprint', () => {
+    const result = success(plan('shared\nwrong\nshared\nfirst\nend first\nshared\nsecond\n', [
+      hunk([context('shared'), deleted('first'), added('new first'), context('end first')]),
+      hunk([context('shared'), deleted('second'), added('new second')]),
+    ]))
+    expect(result.plan.hunks.map(({ sourceStart, sourceEnd }) => [sourceStart, sourceEnd]))
+      .toEqual([[2, 5], [5, 7]])
+    expect(result.usage.candidatesRetained).toBe(2)
+  })
+
+  test('finds a second complete plan even after many nonmatching starts for its anchor', () => {
+    const source = `shared\nfirst\n${'shared\nnoise\n'.repeat(50)}shared\nfirst\nfence\n`
+    const error = failure(plan(source, [
+      hunk([context('shared'), deleted('first'), added('new first')]),
+      hunk([context('fence')]),
+    ], { diagnostics: true }))
+    expect(error.code).toBe('PATCH_ANCHOR_AMBIGUOUS')
+    expect(error.completePlanWitnesses?.map(witness => witness.placements.map(({ start }) => start)))
+      .toEqual([[0, 104], [102, 104]])
+  })
+
+  test('fails closed if discovery runs out of budget before later starts are covered', () => {
+    const error = failure(plan('first\nsecond\nnoise\nfirst\n', [
+      hunk([context('first')]),
+      hunk([context('second')]),
+    ], { limits: { maxSourcePositionsScanned: 3 } }))
+    expect(error.code).toBe('PATCH_PLANNER_LIMIT')
+    expect(error.usage.sourcePositionsScanned).toBe(3)
+  })
+
+  test('charges cached starts and their remaining fingerprint comparisons', () => {
+    const error = failure(plan('shared\nfirst\nshared\nsecond\n', [
+      hunk([context('shared'), context('first')]),
+      hunk([context('shared'), context('second')]),
+    ], { limits: { maxSourcePositionsScanned: 8 } }))
+    expect(error.code).toBe('PATCH_PLANNER_LIMIT')
+    expect(error.usage.sourcePositionsScanned).toBe(8)
+  })
+
+  test('keeps a single interior hunk on the direct scan when followed by hard EOF', () => {
+    const result = success(plan('shared\nwrong\nshared\nfirst\nfirst\n', [
+      hunk([context('shared'), context('first')]),
+      hunk([deleted('first'), added('last')], { isEndOfFile: true }),
+    ], { limits: { maxSourcePositionsScanned: 7 } }))
+    expect(result.plan.hunks.map(({ sourceStart, boundary }) => [sourceStart, boundary]))
+      .toEqual([[2, 'none'], [4, 'eof']])
+    expect(result.usage.sourcePositionsScanned).toBe(7)
+  })
+
+  test('checks only the boundary for a matching hard EOF hunk even with an active index', () => {
+    const result = success(plan('first\ntail\nsecond\ntail\n', [
+      hunk([context('first')]),
+      hunk([context('second')]),
+      hunk([context('tail')], { isEndOfFile: true }),
+    ], { limits: { maxSourcePositionsScanned: 6 } }))
+    expect(result.plan.hunks[2]).toMatchObject({ sourceStart: 3, boundary: 'eof' })
+    expect(result.usage.sourcePositionsScanned).toBe(6)
+  })
+})
+
 describe('bounded planning and diagnostics', () => {
   test('distinguishes present but nonconsecutive old-side lines', () => {
     const error = failure(

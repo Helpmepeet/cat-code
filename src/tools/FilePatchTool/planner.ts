@@ -175,6 +175,7 @@ export type PlannerLimits = {
 }
 
 export type PlannerUsage = {
+  /** Includes shared exact-index lookups and visits to cached starts. */
   sourcePositionsScanned: number
   candidatesRetained: number
   hintComparisons: number
@@ -211,6 +212,11 @@ type EffectiveHunk = {
   noNewlineAtEndOfFile: boolean
   markers: readonly PlannerNewlineMarker[]
   legacyOutputAtEof?: 'present' | 'absent'
+}
+
+type ExactStartIndex = {
+  startsByAnchor: Map<string, number[]>
+  nextUnscanned: number
 }
 
 type CandidateSet = {
@@ -360,6 +366,46 @@ function fingerprint(hunk: EffectiveHunk): string[] {
   return hunk.lines.filter(line => line.kind !== 'add').map(line => line.text)
 }
 
+function createExactStartIndex(hunks: readonly EffectiveHunk[]): ExactStartIndex | undefined {
+  if (hunks.length < 2) return undefined
+  const startsByAnchor = new Map<string, number[]>()
+  let searches = 0
+  for (const hunk of hunks) {
+    if (hunk.isEndOfFile) continue
+    const anchor = hunk.lines.find(line => line.kind !== 'add')?.text
+    if (anchor === undefined) continue
+    searches += 1
+    if (!startsByAnchor.has(anchor)) startsByAnchor.set(anchor, [])
+  }
+  return searches > 1 ? { startsByAnchor, nextUnscanned: 0 } : undefined
+}
+
+function* indexedExactStarts(
+  index: ExactStartIndex,
+  anchor: string,
+  maxStart: number,
+  sourceLines: readonly string[],
+  counters: PlannerCounters,
+): Generator<number, void> {
+  const starts = index.startsByAnchor.get(anchor)!
+  for (const start of starts) {
+    if (start > maxStart) return
+    charge(counters, 'sourcePositionsScanned')
+    yield start
+  }
+  // Extend the shared prefix only as far as this hunk needs. Keep at most one
+  // offset per charged source line, and only for requested anchors. Exhausting
+  // the scan budget throws rather than treating a partial index as complete.
+  while (index.nextUnscanned <= maxStart) {
+    charge(counters, 'sourcePositionsScanned')
+    const start = index.nextUnscanned++
+    const matchingStarts = index.startsByAnchor.get(sourceLines[start]!)
+    if (matchingStarts === undefined) continue
+    matchingStarts.push(start)
+    if (matchingStarts === starts) yield start
+  }
+}
+
 function candidateBoundary(
   hunk: EffectiveHunk,
   start: number,
@@ -431,6 +477,7 @@ function discoverCandidates(
   sourceLines: readonly string[],
   counters: PlannerCounters,
   totalCandidates: { value: number },
+  exactStartIndex: ExactStartIndex | undefined,
 ): CandidateSet {
   const hints = effectiveHints(hunk.hints)
   const fp = fingerprint(hunk)
@@ -540,15 +587,26 @@ function discoverCandidates(
   let exactCoordinatesOmitted = 0
   const candidates: HunkCandidate[] = []
   let boundaryExactMatch = false
+  const starts = exactStartIndex !== undefined && !hunk.isEndOfFile
+    ? indexedExactStarts(exactStartIndex, fp[0]!, maxStart, sourceLines, counters)
+    : undefined
+  // The index checks exact string equality for the first line, not just a
+  // hash. Every remaining line still needs to match at every eligible start.
+  const firstOffset = starts === undefined ? 0 : 1
 
   // Check the only admissible EOF position first. Interior matches are useful
   // failure evidence, but cannot affect a successful hard-EOF placement.
   for (let position = 0; position <= maxStart; position += 1) {
-    const start = hunk.isEndOfFile
-      ? position === 0 ? maxStart : position - 1
-      : position
+    let start = position
+    if (starts !== undefined) {
+      const next = starts.next()
+      if (next.done) break
+      start = next.value
+    } else if (hunk.isEndOfFile) {
+      start = position === 0 ? maxStart : position - 1
+    }
     let matches = true
-    for (let offset = 0; offset < fp.length; offset += 1) {
+    for (let offset = firstOffset; offset < fp.length; offset += 1) {
       // Charge the actual line comparisons, not merely the candidate-window
       // starts. This prevents a long repeated fingerprint from doing
       // quadratic unaccounted work before the planner fails closed.
@@ -1495,6 +1553,7 @@ export function planUpdateHunks(input: PlanUpdateInput): PlannerResult {
   }
 
   try {
+    const exactStartIndex = createExactStartIndex(hunks)
     const candidateSets: CandidateSet[] = []
     let indentationAdjusted = false
     for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
@@ -1505,6 +1564,7 @@ export function planUpdateHunks(input: PlanUpdateInput): PlannerResult {
         source.lines,
         counters,
         totalCandidates,
+        exactStartIndex,
       )
       // Existing exact matches, including ones blocked by hints/EOF, are not
       // permission to substitute indentation elsewhere.
