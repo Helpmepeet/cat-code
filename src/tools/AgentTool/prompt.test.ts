@@ -78,8 +78,8 @@ describe('Agent tool prompt', () => {
   test.each(['openai', 'firstParty'] as const)('keeps Explore optional in the %s worker catalog', async provider => {
     const agents = [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT]
     const exploreEntry = formatAgentLine(EXPLORE_AGENT)
-    expect(exploreEntry).toContain('Prefer the default worker for ordinary delegated research')
-    expect(exploreEntry).toContain('choose Explore when fast, read-only search across multiple locations or naming patterns is the specific need')
+    expect(exploreEntry).toContain('Optional profile for fast, broad, read-only codebase searches')
+    expect(exploreEntry).not.toContain('answer questions about the codebase')
 
     process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES = 'false'
     const inline = await getPrompt(agents, false, undefined, provider)

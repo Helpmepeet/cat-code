@@ -91,7 +91,7 @@ Complete the user's search request efficiently and report your findings clearly.
 }
 
 const EXPLORE_WHEN_TO_USE =
-  'Optional profile for fast, broad codebase discovery. Prefer the default worker for ordinary delegated research; choose Explore when fast, read-only search across multiple locations or naming patterns is the specific need. It locates and summarizes code without loading project conventions (CLAUDE.md). Use the default worker for work that needs those conventions, full per-file analysis, or detailed results another step depends on. Explore does not review, audit, or classify code. If you select Explore, specify the search breadth: "quick", "medium", or "very thorough".'
+  'Optional profile for fast, broad, read-only codebase searches. Skips CLAUDE.md; not for reviews, audits, or full per-file analysis. Specify search breadth: "quick", "medium", or "very thorough".'
 
 export const EXPLORE_AGENT: BuiltInAgentDefinition = {
   agentType: 'Explore',
