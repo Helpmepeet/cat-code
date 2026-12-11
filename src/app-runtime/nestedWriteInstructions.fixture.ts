@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import { join } from 'node:path'
 import { isENOENT } from '../utils/errors.js'
 
@@ -11,7 +12,7 @@ if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspac
 }
 Object.assign(globalThis, { MACRO: { VERSION: 'nested-write-test' } })
 
-const model = 'gpt-6.2-astra'
+const model = currentCodexRelease('astra').id
 const accessToken = 'fixture-access-token'
 const target = join(process.cwd(), 'nested', 'new.txt')
 const observations: { hasRule: boolean; contentOnDisk: string | null; tools: string[] }[] = []

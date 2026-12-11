@@ -260,12 +260,12 @@ describe('assembled system prompt', () => {
   })
 
   const opus = currentClaudeRelease('opus').wire.firstParty
-  const astra = currentCodexRelease('astra').id
+  const astraModel = currentCodexRelease('astra').id
   const cases: [name: string, model: string, tools: ToolList][] = [
     ['gpt-5.6.full', 'gpt-5.6-terra', FULL_TOOLS],
     ['gpt-5.6.minimal', 'gpt-5.6-terra', MINIMAL_TOOLS],
-    ['gpt-6.full', astra, FULL_TOOLS],
-    ['gpt-6.minimal', astra, MINIMAL_TOOLS],
+    ['gpt-6.full', astraModel, FULL_TOOLS],
+    ['gpt-6.minimal', astraModel, MINIMAL_TOOLS],
     ['claude.full', opus, FULL_TOOLS],
     ['claude.lean', opus, FULL_TOOLS],
   ]
@@ -287,6 +287,9 @@ describe('assembled system prompt', () => {
     expect(await assemble(MINIMAL_TOOLS, 'gpt-5.6-terra')).toContain(
       'You are powered by the model named GPT-5.6 Terra. The exact model ID is gpt-5.6-terra.',
     )
+    expect(await assemble(MINIMAL_TOOLS, 'gpt-6.2-astra')).toContain(
+      'You are powered by the model named GPT-6.2 Astra. The exact model ID is gpt-6.2-astra.',
+    )
   })
 
   // A normalization gap would otherwise show up as a snapshot that churns on
@@ -301,9 +304,9 @@ describe('assembled system prompt', () => {
   // pinning the generation-specific differences from the GPT-5.6 baseline.
   test('active and replayed GPT-6 models share the same prompt family', async () => {
     const astra = normalizeModelIdentity(
-      await assemble(FULL_TOOLS, 'gpt-6.2-astra'),
+      await assemble(FULL_TOOLS, astraModel),
     )
-    for (const model of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol']) {
+    for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol']) {
       const prompt = normalizeModelIdentity(await assemble(FULL_TOOLS, model))
       expect({ model, prompt }).toEqual({ model, prompt: astra })
     }
@@ -311,7 +314,7 @@ describe('assembled system prompt', () => {
 
   test('GPT-6 family differs only in task execution, actions and tone from GPT-5.6 baseline, with shared contracts intact', async () => {
     const baseline = normalizeModelIdentity(await assemble(FULL_TOOLS, 'gpt-5.6-terra'))
-    const astra = normalizeModelIdentity(await assemble(FULL_TOOLS, 'gpt-6.2-astra'))
+    const astra = normalizeModelIdentity(await assemble(FULL_TOOLS, astraModel))
     const sol = normalizeModelIdentity(await assemble(FULL_TOOLS, 'gpt-6.2-sol'))
     const replayedSol = normalizeModelIdentity(await assemble(FULL_TOOLS, 'gpt-6-sol'))
     const luna = normalizeModelIdentity(await assemble(FULL_TOOLS, 'gpt-6-luna'))
@@ -351,12 +354,12 @@ describe('assembled system prompt', () => {
     clearSystemPromptSections()
     const first = await assemble(FULL_TOOLS, 'gpt-5.6-terra', false)
     // Keep tools identical here: changing them could hide a missing family key.
-    const astra = await assemble(FULL_TOOLS, 'gpt-6.2-astra', false)
+    const astra = await assemble(FULL_TOOLS, astraModel, false)
     const last = await assemble(FULL_TOOLS, 'gpt-5.6-terra', false)
     expect(last).toBe(first)
     expect(first).not.toContain('Infer action intent from context')
     expect(astra).toContain('Infer action intent from context')
-    const minimal = await assemble(MINIMAL_TOOLS, 'gpt-6.2-astra', false)
+    const minimal = await assemble(MINIMAL_TOOLS, astraModel, false)
     // Loaded file/skill instructions can affect work without a current Skill tool.
     expect(minimal).toContain('Check whether a file or skill requirement applies')
     expect(minimal).not.toContain('Work directly unless delegation has a concrete benefit')
@@ -365,20 +368,10 @@ describe('assembled system prompt', () => {
   })
 
   test('family selection matches exact transport identity, including malformed names', async () => {
-    for (const model of [
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
-      'gpt-6.1-terra',
-      'gpt-6-sol',
-      'gpt-6-luna',
-      'GPT-6.2-ASTRA',
-      'gpt-6.2-astra ',
-      'gpt-6.2-astra-future',
-      'gpt-5.6-terra',
-      'gpt-5.6-sol',
-      'claude-opus-5',
-    ]) {
-      const expected = model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol' || model === 'gpt-6.1-terra' || model === 'gpt-6-sol' || model === 'gpt-6-luna'
+    const gpt6Models = [astraModel, 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna']
+    const otherModels = [astraModel.toUpperCase(), astraModel + ' ', astraModel + '-future', 'gpt-5.6-terra', 'gpt-5.6-sol', 'claude-opus-5']
+    for (const model of [...gpt6Models, ...otherModels]) {
+      const expected = gpt6Models.includes(model)
       expect(getGPTPromptFamily(model) === 'gpt-6').toBe(expected)
       const prompt = (await getSystemPrompt(MINIMAL_TOOLS, model, [], [], 'openai')).join('\n')
       expect(prompt.includes('Infer action intent from context')).toBe(expected)
@@ -386,17 +379,17 @@ describe('assembled system prompt', () => {
   })
 
   test('shell inspection supports mutations while patch deletion requires a recorded Read', async () => {
-    const patch = await assemble(toolList('apply_patch', 'Bash'), 'gpt-6.2-astra')
+    const patch = await assemble(toolList('apply_patch', 'Bash'), astraModel)
     expect(patch).toContain('Shell reads can supply this understanding.')
     expect(patch).toContain('Bare apply_patch Delete requires a complete recorded Read and unchanged file identity.')
     for (const mutationTool of ['Edit', 'Write']) {
-      const prompt = await assemble(toolList(mutationTool, 'Read', 'Bash'), 'gpt-6.2-astra')
+      const prompt = await assemble(toolList(mutationTool, 'Read', 'Bash'), astraModel)
       expect(prompt).toContain('Inspect the relevant current contents of an existing file before changing it')
       expect(prompt).toContain('Shell reads can supply this understanding.')
       expect(prompt).not.toContain('recorded Read')
       expect(prompt).not.toContain('mutation tool\'s Read prerequisites')
     }
-    expect(await assemble(MINIMAL_TOOLS, 'gpt-6.2-astra')).not.toContain('Inspect the relevant current contents of an existing file before changing it')
+    expect(await assemble(MINIMAL_TOOLS, astraModel)).not.toContain('Inspect the relevant current contents of an existing file before changing it')
   })
 
   test('task tools retain optional routing without repeating their lifecycle descriptions', async () => {
@@ -408,14 +401,14 @@ describe('assembled system prompt', () => {
   })
 
   test('real family instructions survive final OpenAI request assembly', async () => {
-    for (const model of ['gpt-5.6-terra', 'gpt-6.2-astra']) {
+    for (const model of ['gpt-5.6-terra', astraModel]) {
       const systemPrompt = await getSystemPrompt(MINIMAL_TOOLS, model)
       const assembly = buildProviderInstructionAssembly({
         provider: 'openai', messages: [], systemPrompt,
         userContext: { project: 'fixture user instructions' },
         systemContext: { gitStatus: 'fixture volatile status' },
       }).openAIInstructionAssembly!
-      expect(assembly.instructions.includes('Infer action intent from context')).toBe(model === 'gpt-6.2-astra')
+      expect(assembly.instructions.includes('Infer action intent from context')).toBe(model === astraModel)
       expect(assembly.instructions).toContain(OUTCOME_REPORTING_RULE)
       expect(assembly.instructions).not.toContain('fixture user instructions')
       expect(assembly.instructions).not.toContain('fixture volatile status')
@@ -426,7 +419,7 @@ describe('assembled system prompt', () => {
   test('family defaults preserve Learning pauses and Explanatory formatting', async () => {
     for (const style of ['Learning', 'Explanatory'] as const) {
       outputStyleSpy.mockResolvedValue(outputStyles.OUTPUT_STYLE_CONFIG[style])
-      for (const model of ['gpt-5.6-terra', 'gpt-6.2-astra']) {
+      for (const model of ['gpt-5.6-terra', astraModel]) {
         const prompt = await assemble(MINIMAL_TOOLS, model)
         expect(prompt).toContain(outputStyles.OUTPUT_STYLE_CONFIG[style]!.prompt)
         expect(prompt).toContain('Respect the user\'s requested workflow and intentional pauses in the selected output style')

@@ -145,22 +145,27 @@ describe('migrateRetiredGptModels', () => {
 
   test('migrates the runtime main-loop override and is idempotent on a second startup', () => {
     setUserSettings({
-      model: 'gpt-5.5',
-      availableModels: ['gpt-5.5', 'gpt-5.6-terra'],
-      modelOverrides: { 'gpt-5.5': 'legacy-terra-override' },
+      model: 'gpt-6.2-astra',
+      availableModels: ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.2-sol'],
+      modelOverrides: {
+        'gpt-6.2-astra': 'old-astra',
+        'gpt-6.3-astra': 'keep-current-astra',
+      },
     })
-    mainLoopOverride = 'gpt-6-astra[1m]'
+    mainLoopOverride = 'gpt-6.2-astra[1m]'
 
-    migrateRetiredGptModels()
-    migrateRetiredGptModels()
+    expect(migrateRetiredGptModels()).toBeNull()
+    const migrated = readFileSync(join(settingsDir, 'settings.json'), 'utf8')
+    expect(migrateRetiredGptModels()).toBeNull()
+    expect(readFileSync(join(settingsDir, 'settings.json'), 'utf8')).toBe(migrated)
 
     expect(getSettingsForSource('userSettings')).toEqual({
-      model: 'gpt-6.1-terra',
-      availableModels: ['gpt-6.1-terra'],
-      modelOverrides: { 'gpt-6.1-terra': 'legacy-terra-override' },
+      model: 'gpt-6.3-astra',
+      availableModels: ['gpt-6.3-astra', 'gpt-6.2-sol'],
+      modelOverrides: { 'gpt-6.3-astra': 'keep-current-astra' },
     })
-    expect(mainLoopOverrideWrites).toEqual(['gpt-6.2-astra'])
-    expect(mainLoopOverride).toBe('gpt-6.2-astra')
+    expect(mainLoopOverrideWrites).toEqual(['gpt-6.3-astra'])
+    expect(mainLoopOverride).toBe('gpt-6.3-astra')
   })
 
   test('migrates Terra pins while preserving successor overrides and unrelated settings', () => {

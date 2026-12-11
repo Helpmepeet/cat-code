@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import { join } from 'node:path'
 import type { AppState } from '../state/AppStateStore.js'
 import type { SessionId } from '../types/ids.js'
@@ -13,7 +14,7 @@ if (!root || process.cwd() !== join(root, 'workspace') ||
 const phase = process.argv[2]
 const gpt = process.env.CLAUDE_CODE_USE_OPENAI === '1'
 const probeScriptAgent = !gpt && phase === 'fresh'
-const model = gpt ? 'gpt-6.2-astra' : 'claude-sonnet-4-5'
+const model = gpt ? currentCodexRelease('astra').id : 'claude-sonnet-4-5'
 const accessToken = 'fixture-access-token'
 const accountId = 'fixture-account'
 const endpoint = gpt

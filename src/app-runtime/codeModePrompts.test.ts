@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +17,7 @@ for (const provider of ['gpt', 'claude']) {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-prompts-')))
     try {
       await Promise.all([mkdir(join(root, 'config')), mkdir(join(root, 'workspace'))])
-      const model = provider === 'gpt' ? 'gpt-6.2-astra' : 'claude-sonnet-4-5'
+      const model = provider === 'gpt' ? currentCodexRelease('astra').id : 'claude-sonnet-4-5'
       const child = Bun.spawn([
         process.execPath, '--feature=CODE_MODE', new URL('./codeModePrompts.fixture.ts', import.meta.url).pathname,
       ], {

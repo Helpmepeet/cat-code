@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from 'bun:test'
+import { currentCodexRelease } from '../model/configs.js'
 import { getPromptCache1hEligible, setPromptCache1hEligible } from '../../bootstrap/state.js'
 import * as debug from '../debug.js'
 import { buildSideQueryRequest } from '../sideQuery.js'
@@ -11,7 +12,7 @@ const action = {
   tool: 'Bash', effect: 'Write a fixture file', input: { command: 'printf fixture > marker.txt' },
   actor: 'peer-session', cwd: '/fixture', attempt: 'call',
 }
-const profile = { provider: 'openai', model: 'gpt-6.2-astra' } as const
+const profile = { provider: 'openai', model: currentCodexRelease('astra').id } as const
 const reviewOptions = { ...profile, messages: [], querySource: 'auto_mode' as const }
 const operator = (id: string, text: string, proposal?: string): Entry => ({
   id, text, origin: 'operator', ...(proposal && { proposal: { id: `proposal-${id}`, text: proposal } }),

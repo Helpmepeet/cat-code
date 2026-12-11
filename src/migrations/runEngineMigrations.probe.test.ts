@@ -176,12 +176,13 @@ describe('runEngineMigrations process ownership', () => {
           'gpt-6.1-sol',
           'gpt-6.2-sol',
           'gpt-6-astra',
+          'gpt-6.2-astra',
           'claude-fable-5',
           'claude-fable-5-2',
           'custom-model',
         ],
         modelOverrides: {
-          'gpt-6-astra': 'legacy-override',
+          'gpt-6.2-astra': 'legacy-override',
           'claude-fable-5': 'legacy-fable-override',
           'claude-fable-5-2': 'keep-current-fable-override',
           'custom-model': 'keep-override',
@@ -298,12 +299,12 @@ describe('runEngineMigrations process ownership', () => {
       model: 'claude-fable-5-2',
       availableModels: [
         'gpt-6.2-sol',
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
         'claude-fable-5-2',
         'custom-model',
       ],
       modelOverrides: {
-        'gpt-6.2-astra': 'legacy-override',
+        'gpt-6.3-astra': 'legacy-override',
         'claude-fable-5-2': 'keep-current-fable-override',
         'custom-model': 'keep-override',
       },
@@ -314,6 +315,7 @@ describe('runEngineMigrations process ownership', () => {
       },
     })
     expect(userSettings.modelOverrides).not.toHaveProperty('claude-fable-5')
+    expect(userSettings.modelOverrides).not.toHaveProperty('gpt-6.2-astra')
 
     const localSettings = JSON.parse(
       readFileSync(join(workspace, '.cat-code', 'settings.local.json'), 'utf8'),

@@ -25,7 +25,7 @@ test('usage status distinguishes current choices from retained releases', () => 
         expect(isCurrentUsageModel(named(label))).toBe(true);
         expect(isRetiredUsageModel(named(label))).toBe(false);
     }
-    for (const label of ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-5.6-luna']) {
+    for (const label of ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-5.6-luna']) {
         expect(isCurrentUsageModel(named(label))).toBe(false);
         expect(isRetiredUsageModel(named(label))).toBe(true);
     }

@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import { join } from 'node:path'
 import type { Message } from '../types/message.js'
 
@@ -9,7 +10,7 @@ if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspac
 }
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-codex-test' } })
 
-const model = 'gpt-6.2-astra'
+const model = currentCodexRelease('astra').id
 const accessToken = 'fixture-access-token'
 const deferredName = 'mcp__fixture__lookup'
 const phase = process.env.CODE_MODE_CODEX_PHASE

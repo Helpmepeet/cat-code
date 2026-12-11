@@ -587,19 +587,20 @@ test('LIVE: the desktop Fast control is not supported for Anthropic models', () 
   }
 })
 
-test('LIVE: a non-interactive Codex sidecar offers Fast and applies the composer toggle', () => {
+test('LIVE: a non-interactive Codex sidecar upgrades an Astra selection and offers Fast', () => {
   const previousOverride = getMainLoopModelOverride()
   const previousProvider = getSessionProvider()
   const previousInteractive = getIsInteractive()
   try {
     setIsInteractive(false)
     setSessionProvider('openai')
-    setMainLoopModelOverride('gpt-6-astra')
-    const store = makeStore({ mainLoopModel: 'gpt-6-astra' })
+    setMainLoopModelOverride('gpt-6.2-astra')
+    const store = makeStore({ mainLoopModel: 'gpt-6.2-astra', effortValue: 'ultra' })
     const domain = createSidecarRunControlsDomain(store)
 
-    expect(domain.setModel('gpt-6-astra').ok).toBe(true)
-    expect(getMainLoopModelOverride()).toBe('gpt-6.2-astra')
+    expect(domain.setModel('gpt-6.2-astra').ok).toBe(true)
+    expect(getMainLoopModelOverride()).toBe('gpt-6.3-astra')
+    expect(store.getState().effortValue).toBeUndefined()
     expect(domain.getSnapshot().fast).toMatchObject({
       active: false,
       supportedByModel: true,
@@ -609,7 +610,7 @@ test('LIVE: a non-interactive Codex sidecar offers Fast and applies the composer
     expect(domain.setFast(true)).toMatchObject({ ok: true, changed: true })
     expect(store.getState().fastMode).toBe(true)
     expect(domain.getSnapshot().fast.active).toBe(true)
-    expect(domain.getSnapshot().model.current).toBe('gpt-6.2-astra')
+    expect(domain.getSnapshot().model.current).toBe('gpt-6.3-astra')
   } finally {
     setMainLoopModelOverride(previousOverride)
     setSessionProvider(previousProvider)

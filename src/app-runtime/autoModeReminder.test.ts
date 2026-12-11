@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +37,7 @@ for (const [provider, surface] of cases) {
           CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
           ANTHROPIC_BASE_URL: 'https://auto-reminder.invalid', ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential',
           CLAUDE_CODE_USE_OPENAI: provider === 'gpt' ? '1' : '0',
-          ANTHROPIC_MODEL: provider === 'gpt' ? 'gpt-6.2-astra' : 'claude-sonnet-4-5',
+          ANTHROPIC_MODEL: provider === 'gpt' ? currentCodexRelease('astra').id : 'claude-sonnet-4-5',
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
           ENABLE_TOOL_SEARCH: 'false',
         },

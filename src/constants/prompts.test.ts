@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import { enhanceSystemPromptWithEnvDetails, getSystemPrompt, LEAN_SYSTEM_PROMPT_ENV } from './prompts.js'
 import {
   getGPTIntroSection,
@@ -151,7 +152,7 @@ describe('web research policy delivery', () => {
 
   test.each([
     ['gpt-6.2-sol', 'openai'],
-    ['gpt-6.2-astra', 'openai'],
+    [currentCodexRelease('astra').id, 'openai'],
     ['gpt-5.6-terra', 'openai'],
     ['claude-sonnet-5-5', 'firstParty'],
     ['claude-opus-5-5', 'firstParty'],

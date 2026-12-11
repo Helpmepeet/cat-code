@@ -282,13 +282,14 @@ describe('AgentTool effort input', () => {
     }).success).toBe(false)
   })
 
-  test('accepts Astra as an explicit model override', () => {
+  test('accepts current Astra but not retired Astra as a new model override', () => {
     const parsed = inputSchema().safeParse({
       ...baseInput,
-      model: 'gpt-6.2-astra',
+      model: 'gpt-6.3-astra',
     })
     expect(parsed.success).toBe(true)
-    expect(parsed.success && parsed.data.model).toBe('gpt-6.2-astra')
+    expect(parsed.success && parsed.data.model).toBe('gpt-6.3-astra')
+    expect(inputSchema().safeParse({ ...baseInput, model: 'gpt-6.2-astra' }).success).toBe(false)
   })
 
   test('accepts a named effort level from the calling agent', () => {

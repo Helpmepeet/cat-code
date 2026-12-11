@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { currentCodexRelease } from '../utils/model/configs.js'
 
 const root = process.env.HOME
 if (!root || process.cwd() !== join(root, 'workspace') ||
@@ -8,7 +9,7 @@ if (!root || process.cwd() !== join(root, 'workspace') ||
 
 const scriptFirst = process.argv[2] === 'script'
 const gpt = process.env.CLAUDE_CODE_USE_OPENAI === '1'
-const model = gpt ? 'gpt-6.2-astra' : 'claude-sonnet-4-5'
+const model = gpt ? currentCodexRelease('astra').id : 'claude-sonnet-4-5'
 const endpoint = gpt ? 'https://chatgpt.com/backend-api/codex/responses' : 'https://auto-reminder.invalid/v1/messages'
 const requests: Record<string, unknown>[] = []
 const unexpectedRequests: string[] = []

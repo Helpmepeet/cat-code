@@ -26,6 +26,7 @@ import {
   mapClaudeModelToCodex,
   mapConversationIdToTrackingKey,
   mapEffortToCodex,
+  requireExactCodexModel,
   resetCodexCacheContext,
   translateCodexStreamToAnthropic,
   translateCodexWsStreamToAnthropic,
@@ -1139,14 +1140,22 @@ describe('codex-fetch-adapter', () => {
     expect(mapEffortToCodex('minimal', 'gpt-5.6-luna')).toBe('none')
   })
 
-  test('mapEffortToCodex maps minimal to low for GPT-6.2 Astra and Sol', () => {
-    expect(mapEffortToCodex('minimal', 'gpt-6.2-astra')).toBe('low')
-    expect(mapEffortToCodex('minimal', 'gpt-6.2-sol')).toBe('low')
-    expect(mapEffortToCodex('max', 'gpt-6.2-astra')).toBe('max')
-    expect(mapEffortToCodex('ultra', 'gpt-6.2-astra')).toBe('ultra')
+  test('sends GPT-6.3 Astra for a retired Astra selection with supported effort', () => {
+    const request = {
+      model: 'gpt-6.2-astra',
+      _openaiInstructionAssembly: { instructions: 'test instructions', inputMessages: [] },
+    }
+    expect(translateToCodexBody({ ...request, thinking: { type: 'disabled' } }).codexBody)
+      .toMatchObject({ model: 'gpt-6.3-astra', reasoning: { effort: 'low' } })
+    expect(translateToCodexBody({ ...request, output_config: { effort: 'ultra' } }).codexBody)
+      .toMatchObject({ model: 'gpt-6.3-astra', reasoning: { effort: 'max' } })
+    expect(() => requireExactCodexModel(request.model)).toThrow('routes it to gpt-6.3-astra')
+    expect(() => requireExactCodexModel('gpt-6.3-astra')).not.toThrow()
   })
 
   test('mapEffortToCodex preserves supported reasoning levels', () => {
+    expect(mapEffortToCodex('minimal', 'gpt-6.2-sol')).toBe('low')
+    expect(mapEffortToCodex('max', 'gpt-6.3-astra')).toBe('max')
     expect(mapEffortToCodex('xhigh', 'gpt-6.2-sol')).toBe('xhigh')
     expect(mapEffortToCodex('max', 'gpt-6.2-sol')).toBe('max')
     expect(mapEffortToCodex('ultra', 'gpt-6.2-sol')).toBe('ultra')

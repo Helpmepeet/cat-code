@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { currentCodexRelease } from '../../utils/model/configs.js'
 import { canonicalizeCodexItem, translateToCodexBody } from './codex-fetch-adapter.js'
 import { reconcileCanonicalDelta } from './codex-websocket-transport.js'
 
@@ -38,7 +39,7 @@ function native(tool: Item) {
 const discovered = [...initial, call('search_1'), result('search_1', [deferred.name])]
 
 describe('authorized cache-preserving Codex deferred tools', () => {
-  for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']) {
+  for (const model of [currentCodexRelease('astra').id, 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']) {
     test(`${model} places native definitions immediately after the discovering output`, () => {
       const body = translate([...initial, call('search_1'), result('search_1', [deferred.name, custom.name])], [search, ordinary, deferred, custom], model)
       expect(body.tools).toEqual([native(search), native(ordinary)])

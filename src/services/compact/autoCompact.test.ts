@@ -113,8 +113,8 @@ describe('autoCompact thresholds', () => {
     expect(getAutoCompactThreshold('gpt-5.6-sol')).toBe(900_000)
   })
 
-  test('compacts GPT-6.2 Astra and Sol at the same threshold', () => {
-    expect(getAutoCompactThreshold('gpt-6.2-astra')).toBe(438_600)
+  test('compacts GPT-6.3 Astra and GPT-6.2 Sol at the same threshold', () => {
+    expect(getAutoCompactThreshold('gpt-6.3-astra')).toBe(438_600)
     expect(getAutoCompactThreshold('gpt-6.2-sol')).toBe(438_600)
   })
 
@@ -167,7 +167,7 @@ describe('autoCompact thresholds', () => {
     for (const model of [
       'gpt-5.6-terra',
       'gpt-5.6-luna',
-      'gpt-6.2-astra',
+      'gpt-6.3-astra',
       'claude-sonnet-5',
       'claude-opus-5',
       'claude-sonnet-4-6',
