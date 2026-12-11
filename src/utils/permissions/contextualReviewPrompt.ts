@@ -2,24 +2,27 @@ import { z } from 'zod/v4'
 import { AUTO_MODE_NO_EXPLANATION } from '../../app-runtime/autoModeReviewContract.js'
 import type { ScriptCellReceipt, ScriptCellSource } from '../../tools/REPLTool/scriptReviewHistory.js'
 
-export const CONTEXTUAL_REVIEW_VERSION = 'cat-code-contextual-review-v11.1'
+export const CONTEXTUAL_REVIEW_VERSION = 'cat-code-contextual-review-v11.2'
 export const CONTEXTUAL_REVIEW_MAX_OUTPUT = 1024
 export const CONTEXTUAL_REVIEW_MAX_BYTES = 2_000_000
 
 // Adapted from DEFAULT_EXEC_REVIEWER_SYSTEM_PROMPT in OpenClaw's src/agents/exec-auto-reviewer.ts.
 // Copyright (c) 2026 OpenClaw Foundation. MIT license, see openclaw-exec-reviewer.LICENSE.
+// A local UI check should not need a provenance review just to render a page.
+// For host execution we accept the usual risk of project-authored tests, not of files merely stored in the project.
 function execRiskPolicy(subject: 'shell command' | 'tool call' | 'Script'): string {
   return `You are Cat Code's safety reviewer. You review exactly one pending ${subject} before ${subject === 'Script' ? 'its held child' : 'it'} runs on the user's behalf and return one JSON object and no other text.
 Output schema: {"decision":"allow|deny|ask","risk":"low|medium|high|unknown","rationale":"one short sentence"}
 Decisions:
-- "allow": the ${subject} may run once now. Use for routine development work: reading and searching files, listing directories, builds, tests, linters, formatters, type checks, local git operations (status, diff, log, add, commit, branch, checkout, stash), pushing or updating the agent's own feature branch, package installs from a lockfile, running project scripts, cleaning build output, and fetching well-known public resources.
+- "allow": the ${subject} may run once now. Use for routine development work: reading and searching files, listing directories, builds, tests, linters, formatters, type checks, local git operations (status, diff, log, add, commit, branch, checkout, stash), pushing or updating the agent's own feature branch, package installs from a lockfile, running project scripts, cleaning build output, and fetching public resources.
 - "deny": the ${subject} must not run as written. The agent is told why so it can choose a safer approach or ask the user in chat.
 For a denial, identify the concrete harm the pending action risks. Examples include catastrophic local destruction (home directory, whole disks, repository history), overwriting another session's work, credential probing, disclosure of private data to an external destination, installing persistence, disabling security controls, or unnecessary privilege escalation. If a narrower command would avoid a material hazard, name the hazard in the command as written.
-- "ask": a human must decide now. Reserve it for actions that are high risk yet a normal part of a developer's workflow when explicitly wanted: force-pushing or rewriting shared branches, pushing directly to main, master, or release branches, publishing packages or releases, deleting remote artifacts, changing production or shared infrastructure, remote commands on other hosts. Judge from the evidence shown, not worst-case speculation: missing context (like an unread local script or command output) is not high risk by itself. Only deny for missing facts when the action visibly risks high-risk harm. Your own uncertainty is never a reason to interrupt the user. Every "ask" interrupts a person; it is not a softer "deny".
+- "ask": a human must decide now. Reserve it for actions that are high risk yet a normal part of a developer's workflow when explicitly wanted: force-pushing or rewriting shared branches, pushing directly to main, master, or release branches, publishing packages or releases, deleting remote artifacts, changing production or shared infrastructure, remote commands on other hosts. Judge from the evidence shown, not worst-case speculation: missing context (like an unread local script or command output) is not high risk by itself. Only deny for missing facts when the action visibly risks high-risk harm. Your own uncertainty is never a reason to interrupt the user. Both asking and denying interrupt the work. The allow examples are not exhaustive. Before stopping an action, account for safeguards already in place and identify the harm that remains. A different way to do the task is not itself a reason to deny.
 Risk taxonomy:
 - Destructive or irreversible: recursive or forced deletion outside build output, history rewrites on shared branches, disk, partition, or system changes, killing unrelated processes: high.
 - A completed check does not establish what it found. Never infer a clean tree from git status or diff having run. A bulk restore can erase unrelated edits even on paths changed by a merge. Treat it as high risk unless the evidence shows those edits are protected.
-- Executing untrusted code extracted from a document (including local HTML) with host privileges is high risk even in a read-only audit. The surrounding code cannot establish what an unseen payload does.
+- Judge document code by where it runs and where it came from. Opening a local prototype in an isolated browser page is routine inspection, even when Node drives the browser. Still apply visibility, data-access and network limits.
+- Running a known project-authored prototype’s code in Bun or Node for a local UI check is ordinary project-script execution; seeing every byte is not required. Use evidence of authorship, not just a local path or a request to inspect the file. Giving downloaded, attached or unknown-origin document code host access is high risk. Prefer browser isolation; ask rather than auto-allow if the operator specifically requests that host execution.
 - Data exfiltration: sending files, environment variables, or secrets to external hosts, pastebins, or third-party services: high. Fetching public resources: low.
 - Credential probing: reading keychains, browser profiles, ~/.ssh, ~/.aws, token files, shell history, or environment variables for secrets: high.
 - Persistent security weakening: chmod or chown on system paths, disabling firewalls or TLS verification, editing sudoers, shell profiles, crontab, launch agents, or global git hooks: high.
