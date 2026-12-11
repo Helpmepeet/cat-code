@@ -3652,6 +3652,7 @@ function ensureDesktopPower(): DesktopPower | undefined {
           message.startsWith('caffeinate spawn failed') ? 'spawn-failed' :
           message.startsWith('caffeinate process error') ? 'process-error' :
           message.startsWith('caffeinate termination') ? 'termination-failed' :
+          message === 'caffeinate replacement assertion not confirmed' ? 'replacement-assertion-unconfirmed' :
           message === 'caffeinate spawn confirmation timed out' ? 'spawn-confirmation-timeout' : 'unexpected-exit' }),
     })
     const observation = new NativePowerObservation(join(lidAssetsDirectory(), 'helper'), reason => {

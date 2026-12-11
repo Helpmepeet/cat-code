@@ -3,13 +3,13 @@ import { EventEmitter } from 'events'
 import { spawn, type ChildProcess } from 'child_process'
 import { createPreventSleepOwner } from '../../app/shared/sleepAssertion.js'
 
-function harness() {
+function harness(hasIdleAssertion: (pid: number, signal: AbortSignal) => Promise<boolean> = async () => true) {
   let now = 0
   let throws = false
   const timers = new Map<object, { at: number; callback: () => void }>()
   const children: FakeChild[] = []
   class FakeChild extends EventEmitter {
-    pid: number | undefined = 123
+    pid: number | undefined = 123 + children.length
     kills = 0
     killResult = true
     killError = false
@@ -22,6 +22,7 @@ function harness() {
   }
   const owner = createPreventSleepOwner({
     enabled: true,
+    hasIdleAssertion,
     spawn() {
       if (throws) throw new Error('spawn unavailable')
       const child = new FakeChild()
@@ -127,14 +128,22 @@ describe('idle sleep process lifecycle', () => {
     expect(h.owner.snapshot().tracked).toBe(0)
   })
 
-  test('renews only after successor spawn, retaining failed terminations with a two-child cap', () => {
-    const h = harness()
+  test('renews only after observing the successor assertion, retaining failed terminations with a two-child cap', async () => {
+    const holders = new Set([123, 999])
+    const observed: number[] = []
+    const h = harness(async pid => { observed.push(pid); return holders.has(pid) })
     h.owner.start(); h.children[0]!.emit('spawn')
     h.advance(240_000)
     expect(h.children).toHaveLength(2)
     expect(h.children[0]!.kills).toBe(0)
     h.children[0]!.killResult = false
     h.children[1]!.emit('spawn')
+    await Promise.resolve()
+    expect(h.children[0]!.kills).toBe(0)
+    expect(observed).toEqual([124])
+    holders.add(124)
+    h.advance(250)
+    await Promise.resolve()
     expect(h.children[0]!.kills).toBe(1)
     h.advance(1_000_000)
     expect(h.children).toHaveLength(2)
@@ -142,6 +151,38 @@ describe('idle sleep process lifecycle', () => {
     h.children[0]!.emit('exit')
     h.advance(30_000)
     expect(h.children).toHaveLength(3)
+  })
+
+  test('a successor that never acquires protection times out without releasing its predecessor and is retried', async () => {
+    const stalled = Promise.withResolvers<boolean>()
+    const h = harness(pid => pid === 124 ? stalled.promise : Promise.resolve(true))
+    h.owner.start(); h.children[0]!.emit('spawn')
+    h.advance(240_000); h.children[1]!.emit('spawn')
+    h.advance(5_000)
+    expect(h.children.map(c => c.kills)).toEqual([0, 1])
+    expect(h.owner.snapshot()).toMatchObject({ active: 1, retiring: 1, retryPending: true })
+    h.children[1]!.emit('exit')
+    stalled.resolve(true); await Promise.resolve()
+    expect(h.children[0]!.kills).toBe(0)
+    h.advance(500); h.children[2]!.emit('spawn'); await Promise.resolve()
+    expect(h.children[0]!.kills).toBe(1)
+    expect(h.owner.snapshot()).toMatchObject({ active: 1, retiring: 1, tracked: 2 })
+  })
+
+  test('ending work during handoff cancels the observation and ignores its late answer', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    const signals: AbortSignal[] = []
+    const h = harness((_pid, signal) => { signals.push(signal); return answer.promise })
+    h.owner.start(); h.children[0]!.emit('spawn')
+    h.advance(240_000); h.children[1]!.emit('spawn')
+    h.owner.stop()
+    expect(signals[0]?.aborted).toBe(true)
+    expect(h.children.map(c => c.kills)).toEqual([1, 1])
+    for (const child of h.children) child.emit('exit')
+    answer.resolve(true); await Promise.resolve(); h.advance(300_000)
+    expect(h.timers.size).toBe(0)
+    expect(h.children).toHaveLength(2)
+    expect(h.owner.snapshot()).toMatchObject({ desired: false, tracked: 0, retryPending: false })
   })
 
   test('unexpected exit and asynchronous spawn failure recover promptly', () => {

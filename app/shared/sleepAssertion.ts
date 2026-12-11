@@ -1,18 +1,22 @@
 import type { ChildProcess } from 'child_process'
+import { hasMacIdleAssertion } from './macIdleAssertion.js'
 
 // Shared lifecycle only: neither the Electron owner nor terminal wrapper loads
 // the other's runtime, logging, or cleanup machinery.
 const RENEW_MS = 240_000
 const SPAWN_TIMEOUT_MS = 10_000
+const ASSERTION_TIMEOUT_MS = 5_000
+const ASSERTION_POLL_MS = 250
 const STABLE_PROCESS_MS = 10_000
 const MAX_RETRY_MS = 30_000
 
 type Timer = ReturnType<typeof setTimeout>
-type Entry = { child: ChildProcess; state: 'starting' | 'active' | 'retiring'; timer?: Timer }
+type Entry = { child: ChildProcess; state: 'starting' | 'active' | 'retiring'; timer?: Timer; confirmation?: AbortController }
 
 export interface PreventSleepDependencies {
   enabled: boolean
   spawn: () => ChildProcess
+  hasIdleAssertion?: (pid: number, signal: AbortSignal) => Promise<boolean>
   setTimeout: (callback: () => void, ms: number) => Timer
   clearTimeout: (timer: Timer) => void
   log: (message: string) => void
@@ -62,6 +66,7 @@ export function createPreventSleepOwner(deps: PreventSleepDependencies) {
   }
   function retire(entry: Entry) {
     entry.state = 'retiring'
+    entry.confirmation?.abort()
     if (entry.timer) deps.clearTimeout(entry.timer)
     entry.timer = undefined
     try {
@@ -97,7 +102,7 @@ export function createPreventSleepOwner(deps: PreventSleepDependencies) {
     const entry: Entry = { child, state: 'starting' }
     children.add(entry)
     child.unref()
-    child.once('spawn', () => {
+    function activate() {
       if (entry.state !== 'starting') return
       if (entry.timer) deps.clearTimeout(entry.timer)
       entry.timer = undefined
@@ -116,6 +121,38 @@ export function createPreventSleepOwner(deps: PreventSleepDependencies) {
       if (renewal) deps.clearTimeout(renewal)
       renewal = later(() => { renewal = undefined; ensure(true) }, RENEW_MS)
       if (children.size > 1) scheduleRetry()
+    }
+    child.once('spawn', () => {
+      if (entry.state !== 'starting') return
+      if (!Array.from(children).some(other => other !== entry && other.state === 'active')) {
+        activate()
+        return
+      }
+      // Spawn is not an assertion acknowledgement. Keep the incumbent through
+      // probe failures; only a positive observation for this PID may replace it.
+      if (entry.timer) deps.clearTimeout(entry.timer)
+      const controller = new AbortController()
+      entry.confirmation = controller
+      let poll: Timer | undefined
+      controller.signal.addEventListener('abort', () => { if (poll) deps.clearTimeout(poll) }, { once: true })
+      entry.timer = later(() => {
+        failure('caffeinate replacement assertion not confirmed')
+        retire(entry)
+        scheduleRetry()
+      }, ASSERTION_TIMEOUT_MS)
+      const check = async () => {
+        const pid = child.pid
+        let confirmed = false
+        try {
+          if (pid !== undefined) confirmed = await (deps.hasIdleAssertion ?? hasMacIdleAssertion)(pid, controller.signal)
+        } catch { /* An unreadable snapshot cannot authorize retirement. */ }
+        if (controller.signal.aborted) return
+        if (!confirmed) { poll = later(() => { void check() }, ASSERTION_POLL_MS); return }
+        controller.abort()
+        entry.confirmation = undefined
+        activate()
+      }
+      void check()
     })
     child.on('error', error => {
       failure(`caffeinate process error: ${error.message}`)
@@ -127,6 +164,7 @@ export function createPreventSleepOwner(deps: PreventSleepDependencies) {
     })
     const finished = () => {
       if (!children.delete(entry)) return
+      entry.confirmation?.abort()
       if (entry.timer) deps.clearTimeout(entry.timer)
       const unexpected = entry.state !== 'retiring'
       if (unexpected && desired()) failure('caffeinate exited unexpectedly')
