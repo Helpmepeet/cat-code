@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { buildCodeModeShellCommand, codeModeShellInput } from './codeModeShell.js'
 
 test.each([
@@ -29,6 +32,54 @@ test('a later interpolation still requires a check even after a complete command
   }
 })
 
+test.each([
+  { literals: ['cat << ', ''], value: 'EOF', message: 'heredoc' },
+  { literals: ['cat <<< ', ''], value: 'data', message: 'here-string' },
+  { literals: ['cat <& ', ''], value: 0, message: 'descriptor' },
+  { literals: ['printf x 2>&', ''], value: 1, message: 'descriptor' },
+  { literals: ['printf x > ', ''], value: ['a', 'b'], message: 'one path' },
+  { literals: ['printf x > ', ''], value: ['a'], message: 'one path' },
+  { literals: ['printf x > ', ''], value: '', message: 'nonempty path' },
+  { literals: ['printf x > prefix-', ''], value: 'a', message: 'separate word' },
+  { literals: ['printf x > ', '.txt'], value: 'a', message: 'separate word' },
+  { literals: ['printf x > ', '*'], value: 'a', message: 'separate word' },
+  { literals: ['printf x > ', '\\\n.txt'], value: 'a', message: 'separate word' },
+  { literals: ['printf x > ', ' > ;'], value: 'a', message: 'redirection a target' },
+  { literals: ['printf x > ', ' "'], value: 'a', message: 'unterminated quote' },
+  { literals: ['cat <', ' <(printf data)'], value: 'a', message: 'process substitution' },
+  { literals: ['cat < \\', ''], value: 'a', message: 'backslash touches' },
+])('$ rejects unverified redirection syntax: $literals', ({ literals, value, message }) => {
+  const target = typeof value === 'object' ? [...value] : value
+  expect(() => buildCodeModeShellCommand({ dollar: true, literals: [...literals], values: [target] })).toThrow(message)
+})
+
+test('sh still refuses an interpolated redirection target', () => {
+  expect(() => buildCodeModeShellCommand({ literals: ['cat < ', ''], values: ['a'] }))
+    .toThrow('cannot be a redirection target')
+})
+
+test.each([
+  { literals: ['echo $(', ')'], values: ['fixture'], message: 'substitution' },
+  { literals: ['echo <(', ')'], values: ['fixture'], message: 'process substitution' },
+  { literals: ['(( 1 + ', ' ))'], values: [2], message: 'arithmetic' },
+  { literals: ['(\\\n( 1 + ', ' ))'], values: [2], message: 'line continuation' },
+  { literals: ['x=(', ')'], values: ['fixture'], message: 'arrays' },
+  { literals: ['echo (', ')'], values: ['fixture'], message: 'parenthesis' },
+  { literals: ['(printf %s ', ') ', ''], values: ['first', 'second'], message: 'after a subshell' },
+  { literals: ['(printf %s ', '; true'], values: ['fixture'], message: 'Close the subshell' },
+  { literals: ['(printf %s ', ') > ;'], values: ['fixture'], message: 'redirection a target' },
+  { literals: ['(printf %s ', ')suffix; true'], values: ['fixture'], message: 'after a subshell' },
+  { literals: ['(printf %s ', ') (true)'], values: ['fixture'], message: 'parenthesis syntax' },
+  { literals: ['(if true; then printf %s ', '; fi)'], values: ['fixture'], message: 'shell control flow' },
+])('$ rejects ambiguous or malformed parenthesis syntax: $literals', ({ literals, values, message }) => {
+  expect(() => buildCodeModeShellCommand({ dollar: true, literals: [...literals], values: [...values] })).toThrow(message)
+})
+
+test('sh still refuses an interpolation inside a subshell group', () => {
+  expect(() => buildCodeModeShellCommand({ literals: ['(printf %s ', ')'], values: ['a'] }))
+    .toThrow('parenthesis syntax')
+})
+
 test('the dollar helper defaults to the shell handoff deadline without changing ordinary sh', () => {
   expect(codeModeShellInput({ dollar: true, command: 'pwd' }).input).toEqual({ command: 'pwd', timeout: 600_000 })
   expect(codeModeShellInput({ dollar: true, command: 'pwd', timeout: 99 }).input.timeout).toBe(99)
@@ -46,6 +97,56 @@ test.each(['1+2', '0008', 'non-numeric'])('.env does not hand arithmetic to the 
 })
 
 for (const shell of ['/bin/bash', '/bin/zsh']) {
+  test(`$ permits bare arguments in simple subshells with ${shell}`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'code-mode-group-'))
+    try {
+      const command = buildCodeModeShellCommand({
+        dollar: true,
+        literals: ['(printf %s ', '; (printf %s ', ')) > ', ' && cat < ', ''],
+        values: ["a 'literal; $(printf harmless)", '+next', 'subshell file', 'subshell file'],
+      })
+      const cleanArgs = shell.endsWith('zsh') ? ['-f'] : ['--noprofile', '--norc']
+      const actual = Bun.spawnSync([shell, ...cleanArgs, '-c', command], { cwd })
+      expect(actual.stderr.toString()).toBe('')
+      expect(actual.exitCode).toBe(0)
+      expect(actual.stdout.toString()).toBe("a 'literal; $(printf harmless)+next")
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+  test(`$ redirects to one literal path with ${shell}`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'code-mode-redirect-'))
+    try {
+      const input = "-in '$(printf harmless);[]*\nfile"
+      const output = "-out '$(printf harmless);[]*\nfile"
+      writeFileSync(join(cwd, input), 'original')
+      const command = buildCodeModeShellCommand({
+        dollar: true,
+        literals: ['cat <', ' > ', '; printf %s ', ' >>', '; cat < ', ' | tr a-z A-Z'],
+        values: [input, output, '+next', output, output],
+      })
+      const cleanArgs = shell.endsWith('zsh') ? ['-f'] : ['--noprofile', '--norc']
+      const actual = Bun.spawnSync([shell, ...cleanArgs, '-c', command], { cwd })
+      expect(actual.stderr.toString()).toBe('')
+      expect(actual.exitCode).toBe(0)
+      expect(actual.stdout.toString()).toBe('ORIGINAL+NEXT')
+      expect(readFileSync(join(cwd, output), 'utf8')).toBe('original+next')
+      const extra = buildCodeModeShellCommand({
+        dollar: true,
+        literals: ['cat <> ', ' 1>|', '; printf %s redirected 2>', '; printf %s combined &>', ''],
+        values: [input, output, 'stderr file', 'combined file'],
+      })
+      const extraActual = Bun.spawnSync([shell, ...cleanArgs, '-c', extra], { cwd })
+      expect(extraActual.stderr.toString()).toBe('')
+      expect(extraActual.exitCode).toBe(0)
+      expect(extraActual.stdout.toString()).toBe('redirected')
+      expect(readFileSync(join(cwd, output), 'utf8')).toBe('original')
+      expect(readFileSync(join(cwd, 'stderr file'), 'utf8')).toBe('')
+      expect(readFileSync(join(cwd, 'combined file'), 'utf8')).toBe('combined')
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
   test(`.env accepts ordinary terminal dimensions in ${shell}`, () => {
     const args = shell.endsWith('zsh') ? ['-f'] : ['--noprofile', '--norc']
     const { input } = codeModeShellInput({

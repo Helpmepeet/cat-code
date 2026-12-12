@@ -90,6 +90,7 @@ const valueHelp = 'Pass a string, a finite number, or a nonempty array of those 
 const assignment = /^[A-Za-z_]\w*\+?=/
 const wordBoundary = /^[ \t\n;|&<>]/
 const horizontalBlank = /^[ \t]/
+const fileRedirection = /^(?:<|<>|>>?|>\||&>>?)$/
 // These words can change where the shell expects a command or other syntax.
 // Ordinary executables and builtins may interpret their arguments independently.
 const commandSyntax = new Set([
@@ -143,12 +144,15 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
   let word = ''
   let commandSeen = false
   let optionsEnded = false
-  let redirect = false
+  let redirect = ''
   let comment = false
   let result = ''
+  let subshellDepth = 0
+  let subshellClosed = false
   function finishWord() {
     if (!word) return
-    if (redirect) redirect = false
+    if (redirect) redirect = ''
+    else if (subshellClosed) unsupported('a word after a subshell')
     else if (!commandSeen && !assignment.test(word)) {
       if (commandSyntax.has(word)) unsupported(`shell control flow or command modifiers (${word})`)
       if (!(dollar && word === '[') && !/^[A-Za-z_./][A-Za-z0-9_./-]*$/.test(word)) {
@@ -161,9 +165,16 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
 
   function endCommand() {
     finishWord()
-    if (redirect) throw new RuntimeRequestError('Give each sh redirection a literal target.')
+    if (redirect) missingRedirectTarget()
     commandSeen = false
     optionsEnded = false
+    subshellClosed = false
+  }
+
+  function missingRedirectTarget(): never {
+    throw new RuntimeRequestError(dollar
+      ? 'Give each $ redirection a target.'
+      : 'Give each sh redirection a literal target.')
   }
 
   for (const [index, part] of parts.entries()) {
@@ -214,21 +225,39 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
         if (char === '<' && next === '<') unsupported('a heredoc or here-string')
         numericGlob.lastIndex = offset
         if (char === '<' && numericGlob.test(part)) unsupported('a zsh numeric glob')
-        if (redirect && !word) throw new RuntimeRequestError('Give each sh redirection a literal target.')
+        if (redirect && !word) missingRedirectTarget()
         // Digits immediately before the operator are a file descriptor.
         if (!redirect && /^\d+$/.test(word)) word = ''
         finishWord()
-        redirect = true
+        const start = offset
         if (next && (next === '&' || (char === '<' && next === '>') || (char !== '<' && next === '>') || (char === '>' && next === '|'))) offset++
+        if (dollar && char === '&' && part[offset + 1] === '>') offset++
+        redirect = part.slice(start, offset + 1)
         if (part[offset + 1] === '!') unsupported('a redirection immediately followed by !')
       } else if (char === '\n' || char === ';' || char === '|' || char === '&') {
         // Nothing following this unquoted operator can change how the last
         // value was quoted. Leave independent literal syntax to the shell.
-        if (index === values.length) return result + part
+        if (index === values.length && !subshellDepth) {
+          if (subshellClosed) finishWord()
+          if (dollar && redirect && !word) missingRedirectTarget()
+          return result + part
+        }
         if ((char === ';' && (next === ';' || next === '&')) || (char === '|' && next === '&') ||
             (char === '&' && (next === '!' || next === '|'))) unsupported('this shell control operator')
         if ((char === '|' || char === '&') && next === char) offset++
         endCommand()
+      } else if (dollar && char === '(') {
+        // A subshell starts a command. Never enter a parenthesized word.
+        if (next === '(') unsupported('shell arithmetic')
+        if (next === ')' || next === '|' || word || commandSeen || redirect || subshellClosed) {
+          unsupported('parenthesis syntax such as arrays or process substitution')
+        }
+        subshellDepth++
+      } else if (dollar && char === ')') {
+        if (!subshellDepth) unsupported('an unmatched closing parenthesis')
+        endCommand()
+        subshellDepth--
+        subshellClosed = true
       } else if (char === '{') {
         braceList.lastIndex = offset
         const expansion = braceList.exec(part)?.[0]
@@ -251,19 +280,30 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     const nextPart = parts[index + 1]!
     if (comment) throw new RuntimeRequestError('The sh value is inside a comment. Move it to a command argument.')
     if (quote) throw new RuntimeRequestError(`Put the ${tag} value outside quotes. ${tag} quotes each interpolated argument for you.`)
-    if (redirect) throw new RuntimeRequestError('The sh value cannot be a redirection target. Write the target in the shell text or pass the value to a command that takes a path argument.')
-    if (assignment.test(word)) throw new RuntimeRequestError('The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
+    if (redirect && !dollar) throw new RuntimeRequestError('The sh value cannot be a redirection target. Write the target in the shell text or pass the value to a command that takes a path argument.')
+    if (subshellClosed && !redirect) unsupported('an argument after a subshell')
+    if (!redirect && assignment.test(word)) throw new RuntimeRequestError('The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
     const endsArgument = nextPart
-      ? wordBoundary.test(nextPart) || /^\\\n[ \t]/.test(nextPart)
+      ? wordBoundary.test(nextPart) || /^\\\n[ \t]/.test(nextPart) || (subshellDepth > 0 && nextPart.startsWith(')'))
       : index + 1 === values.length
-    const joined = dollar && !Array.isArray(values[index]) &&
+    const value = values[index]
+    if (redirect) {
+      if (!fileRedirection.test(redirect)) {
+        throw new RuntimeRequestError('Write the file descriptor in the shell text, or use a file redirection such as <, >, or >> with a path.')
+      }
+      if (word || !endsArgument) {
+        throw new RuntimeRequestError('Put the $ redirection target in a separate word. Build the full path in JavaScript.')
+      }
+      if (Array.isArray(value)) throw new RuntimeRequestError('Pass one path as the $ redirection target.')
+      if (value === '') throw new RuntimeRequestError('Pass a nonempty path as the $ redirection target.')
+    }
+    const joined = dollar && !redirect && !Array.isArray(value) &&
       /^(?:[A-Za-z0-9_./%:@+,=\-]|'')*$/.test(word) &&
       (endsArgument || !nextPart || /^[A-Za-z0-9_./%:@+,=\-*?]/.test(nextPart))
     if (!joined && (word || !endsArgument)) {
       throw new RuntimeRequestError('The sh value must be a separate argument, not joined to other text or another value. Build the full argument in JavaScript, or use a glob-aware tool for dynamic patterns.')
     }
-    if (!commandSeen) throw new RuntimeRequestError('The sh value must follow a literal command name. It cannot supply the command name.')
-    const value = values[index]
+    if (!commandSeen && !subshellClosed) throw new RuntimeRequestError('The sh value must follow a literal command name. It cannot supply the command name.')
     const args = Array.isArray(value) ? value : [value]
     if (!args.length) throw new RuntimeRequestError(`The sh argument array is empty. Handle the empty case before running the command. ${valueHelp}`)
     result += args.map(item => {
@@ -280,7 +320,8 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     word = "''" // The last inserted argument occupies this word until the next delimiter.
   }
   if (quote) throw new RuntimeRequestError('Close the unterminated quote in the sh command.')
+  if (subshellDepth) throw new RuntimeRequestError('Close the subshell group with a closing parenthesis.')
   finishWord()
-  if (redirect) throw new RuntimeRequestError('Give each sh redirection a literal target.')
+  if (redirect) missingRedirectTarget()
   return result
 }
