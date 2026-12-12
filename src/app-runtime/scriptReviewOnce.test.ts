@@ -439,7 +439,8 @@ test('a persistent outage offers one action only and leaves the next Script chil
   expect(proof.requests).toHaveLength(4)
   expect(proof.requests[3].content.action.input.command).toContain('printf queued')
   expect(proof.prompts).toEqual([expect.objectContaining({
-    human_only: true, input: expect.objectContaining({ command: 'printf effect >> effects.txt' }),
+    tool_name: 'Bash', title: 'Allow Bash once?', human_only: true,
+    input: expect.objectContaining({ command: 'printf effect >> effects.txt' }),
     decision_reason: expect.stringMatching(/could not reach the reviewer.*Approval applies to this action only/),
   })])
   expect(proof.prompts[0].decision_reason).not.toContain(coverNote)

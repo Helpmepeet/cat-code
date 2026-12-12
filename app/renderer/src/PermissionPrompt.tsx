@@ -99,11 +99,15 @@ export function PermissionPrompt({
   onSnooze?: () => void
 }) {
   const toolName = request.request.tool_name
-  const showFullAction = isOneActionPermissionRequest(request.request)
-  const commandCard = !showFullAction && !denyOnly && (toolName === 'Bash' || toolName === 'PowerShell')
-  const editCard = !showFullAction && toolName === 'Edit'
+  const oneAction = isOneActionPermissionRequest(request.request)
+  // The command card shows the engine's reason in place of the generic title.
+  // Keep the title visible if it is the only explanation of the approval scope.
+  const commandCard = !denyOnly && (toolName === 'Bash' || toolName === 'PowerShell') &&
+    (!oneAction || Boolean(request.request.decision_reason?.trim()))
+  const editCard = !oneAction && toolName === 'Edit'
   const compactCard = commandCard || editCard
-  const [selectedSuggestions, setSelectedSuggestions] = useState<number[]>([])
+  const [checkedSuggestions, setSelectedSuggestions] = useState<number[]>([])
+  const selectedSuggestions = oneAction ? [] : checkedSuggestions
 
   function changeSuggestion(index: number, checked: boolean) {
     setSelectedSuggestions(previous => {
@@ -140,8 +144,8 @@ export function PermissionPrompt({
     agentTypeMeta(relayingWorker?.role)?.label.toLowerCase() ??
     'coding worker'
   const preview = useMemo(
-    () => compactCard || showFullAction ? null : selectPermissionPreview(toolName, request.request.input),
-    [compactCard, showFullAction, toolName, request.request.input],
+    () => compactCard || oneAction ? null : selectPermissionPreview(toolName, request.request.input),
+    [compactCard, oneAction, toolName, request.request.input],
   )
   const options = useMemo(
     () => compactCard ? [] : buildPermissionOptions(request.request, denyOnly === true),
@@ -377,7 +381,9 @@ export function PermissionPrompt({
         />
       ) : commandCard ? (
         <CommandPermissionContent
-          request={request.request}
+          request={oneAction && request.request.permission_suggestions
+            ? { ...request.request, permission_suggestions: [] }
+            : request.request}
           titleId={titleId}
           worker={relayed ? { name: workerName, role: workerRole, face: workerFace } : undefined}
           scriptSource={scriptSource}
@@ -462,7 +468,7 @@ export function PermissionPrompt({
       ) : null}
       {request.request.decision_reason ? (
         <p className="mt-1 text-xs text-text-subtle">
-          {showFullAction ? '' : 'Why: '}{request.request.decision_reason}
+          {oneAction ? '' : 'Why: '}{request.request.decision_reason}
         </p>
       ) : null}
       {request.request.blocked_path ? (

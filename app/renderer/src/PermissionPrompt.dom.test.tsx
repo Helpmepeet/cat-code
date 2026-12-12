@@ -332,6 +332,36 @@ const editRequest: PermissionRequest = {
   },
 }
 
+for (const tool_name of ['Bash', 'PowerShell']) {
+  test(`Auto Mode recovery uses the ${tool_name} card without granting any rules`, async () => {
+    const allowed: number[][] = []
+    let declined = 0
+    const reason = 'Auto Mode could not reach the reviewer after retrying. Working directory "/repo". Approval applies to this action only.'
+    const approval: PermissionRequest = { ...request, request: {
+      ...request.request, tool_name, title: `Allow ${tool_name} once?`, human_only: true,
+      input: { command: 'bun run typecheck' }, decision_reason: reason,
+    } }
+    const view = (current: PermissionRequest) => <PermissionPrompt keyboardTarget request={current}
+      onAllow={indices => allowed.push(indices)} onDeny={() => { declined++ }} />
+    const tree = await harness.mount(view(request))
+    await settleFocus()
+    // Even a retained selection must not turn a one-time answer into a rule.
+    await act(async () => tree.container.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+    await tree.render(view(approval))
+    const card = tree.container.querySelector<HTMLElement>('.command-permission-card')!
+    expect(card).not.toBeNull()
+    expect(card.textContent).toContain(reason)
+    expect(card.querySelector('pre')?.textContent).toContain('bun run typecheck')
+    expect(card.querySelector('input[type=checkbox]')).toBeNull()
+    await act(async () => card.querySelector<HTMLButtonElement>('.command-permission-run')!.click())
+    await act(async () => card.focus())
+    await key(card, 'Enter')
+    await key(card, 'Escape')
+    expect(allowed).toEqual([[], []])
+    expect(declined).toBe(1)
+  })
+}
+
 test('one-action approval shows the exact input and offers only one-time approval or decline', async () => {
   const allowed: number[][] = []
   let declined = 0
