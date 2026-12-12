@@ -12,6 +12,9 @@ function launch(root: string, phase: string, sourcePath = '') {
     env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
       CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
       ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0',
+      // This fixture provides an Anthropic review transport. Never select an
+      // account-dependent classifier from the machine running the test.
+      CLAUDE_CODE_AUTO_MODE_MODEL: 'sonnet',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
       CODE_MODE_TEST_ROOT: root, CODE_MODE_RESUME_PHASE: phase, CODE_MODE_SOURCE_PATH: sourcePath },
   })

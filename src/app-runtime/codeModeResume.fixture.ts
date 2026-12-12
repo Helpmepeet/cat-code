@@ -2,6 +2,7 @@ import { mock } from 'bun:test'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { SessionId } from '../types/ids.js'
+import { contextualReviewFixtureText } from './contextualReviewFixtureText.js'
 const root = process.env.CODE_MODE_TEST_ROOT!
 const phase = process.env.CODE_MODE_RESUME_PHASE!
 const autoSeed = phase === 'auto-seed'
@@ -24,7 +25,7 @@ mock.module('../services/api/client.js', () => ({
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: any) => {
     if (auto && !body.stream) {
       if (body.tool_choice) throw new Error('Unexpected legacy review')
-      reviews.push(JSON.parse(body.messages.at(-1).content))
+      reviews.push(JSON.parse(contextualReviewFixtureText(body.messages.at(-1)?.content)))
       return Promise.resolve({
         id: 'review', model: body.model, role: 'assistant', type: 'message',
         stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 20, output_tokens: 10 },

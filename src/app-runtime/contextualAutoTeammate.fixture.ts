@@ -2,6 +2,7 @@ import { mock } from 'bun:test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ToolUseConfirm } from '../components/permissions/PermissionRequest.js'
+import { contextualReviewFixtureText } from './contextualReviewFixtureText.js'
 
 const root = process.env.TEAMMATE_TEST_ROOT
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
@@ -34,7 +35,7 @@ mock.module('../services/api/client.js', () => ({
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create(body: any) {
     if (!body.stream) {
-      const content = JSON.parse(body.messages.at(-1).content)
+      const content = JSON.parse(contextualReviewFixtureText(body.messages.at(-1)?.content))
       if (content.action.tool !== workerAction.name) throw new Error('Unexpected review action')
       assignment = content.assignment
       return Promise.resolve({

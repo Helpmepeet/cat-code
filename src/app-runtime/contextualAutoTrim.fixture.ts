@@ -1,6 +1,8 @@
 import { mock } from 'bun:test'
 import { join } from 'node:path'
+import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { ContextualEvidence } from '../utils/permissions/contextualReviewPrompt.js'
+import { contextualReviewFixtureText } from './contextualReviewFixtureText.js'
 
 const root = process.env.CONTEXTUAL_TRIM_ROOT
 const cwd = process.cwd()
@@ -25,13 +27,13 @@ mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('Unexpected OAuth request') },
   getAnthropicClient: async () => ({ beta: { messages: { create(body: {
-    stream: boolean; model: string; system: { text: string }[]; messages: { content: string }[]
+    stream: boolean; model: string; system: { text: string }[]; messages: BetaMessageParam[]
   }) {
     const id = `fixture-response-${++calls}`
     const message = { id, type: 'message', role: 'assistant', model: body.model, content: [],
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } }
     if (!body.stream) {
-      const content = body.messages.at(-1)!.content
+      const content = contextualReviewFixtureText(body.messages.at(-1)?.content)
       const evidence = JSON.parse(content) as ContextualEvidence
       const system = body.system.map(block => block.text).join('')
       reviews.push({ bytes: Buffer.byteLength(content) + Buffer.byteLength(system),

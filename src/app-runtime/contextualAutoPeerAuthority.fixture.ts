@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { HostResultMessage, PeerDeliverMessage } from '../../app/shared/protocol.js'
 import type { PeerHostRequester } from '../../app/sidecar/peerHostRequester.js'
+import { contextualReviewFixtureText } from './contextualReviewFixtureText.js'
 
 const root = process.env.CONTEXTUAL_AUTO_PEER_ROOT
 const cwd = process.cwd()
@@ -45,8 +46,7 @@ mock.module('../services/api/client.js', () => ({
     const latestContent = body.messages.at(-1)?.content
     if (!body.stream) {
       return (async () => {
-        if (typeof latestContent !== 'string') throw new Error('Expected a JSON review request')
-        const packet = JSON.parse(latestContent) as Evidence
+        const packet = JSON.parse(contextualReviewFixtureText(latestContent)) as Evidence
         const command = packet.action.input.command
         const branch = typeof command === 'string' ? /^git push fixture HEAD:refs\/heads\/(\S+)$/u.exec(command)?.[1] : undefined
         const latest = packet.conversation.findLast(entry => entry.origin === 'operator')
