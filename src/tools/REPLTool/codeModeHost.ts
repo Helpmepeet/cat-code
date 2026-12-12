@@ -12,6 +12,7 @@ import { CodeModeDispatch, type CodeModeCall } from './codeModeDispatch.js'
 import { deliverCodeModeOutput, formatCodeModeReceipt, type CodeModeOutputDelivery } from './codeModeReceipt.js'
 import { reviewCodeModeOutput } from './codeModeOutputHooks.js'
 import { codeModeShellInput } from './codeModeShell.js'
+import { ShellSpillStore } from './codeModeShellResult.js'
 import { runCodeModeFileHelper } from './codeModeFiles.js'
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
 import type { Out as BashOutput } from '../BashTool/BashTool.js'
@@ -117,6 +118,7 @@ export class CodeModeHost {
   private scriptReviewHistory?: ScriptReviewHistory
   private notebookReads?: { generation: string; cache: FileStateCache }
   private disposed = false
+  private readonly shellSpills = new ShellSpillStore()
   private lane: Promise<void> = Promise.resolve()
   private queued = 0
   private fenceActive?: (reason: string) => void
@@ -160,6 +162,7 @@ export class CodeModeHost {
     this.disposed = true
     this.backgroundModelOutput.emit()
     this.notebookReads = undefined
+    this.shellSpills.clear()
     for (const owner of this.backgroundOwners.values()) closeCodeModeOwner(owner)
     for (const cancel of this.backgroundCancellations.values()) cancel()
     for (const controller of this.controllers.values()) controller.abort()
@@ -265,6 +268,7 @@ export class CodeModeHost {
     this.runtime = undefined
     this.generation = randomUUID()
     this.notebookReads = undefined
+    this.shellSpills.clear()
     for (const owner of this.backgroundOwners.values()) closeCodeModeOwner(owner)
     this.backgroundOwners.clear()
     this.incarnation = randomUUID()
@@ -488,6 +492,7 @@ export class CodeModeHost {
         value.result.output = value.result.output.replace(`[Code Mode] ${status};`, '[Code Mode] cancelled;')
       }
       if (withheld || outputStopped) {
+        this.shellSpills.forgetCell(cellId)
         // Virtual child messages retain the local audit. The terminal
         // notification and task snapshot must carry only the approved projection.
         delete value.result.error
@@ -749,7 +754,7 @@ export class CodeModeHost {
         const normalized = messages.flatMap(message => this.normalizeContextMessage(message) ?? [])
         this.commitModelContext(normalized, modify)
         following.push(...normalized)
-      }, principals, this.notebookReads.cache)
+      }, principals, this.notebookReads.cache, this.shellSpills)
     const stop = () => {
       dispatch.stop('Code Mode execution cancelled')
       controller.abort()
@@ -832,6 +837,11 @@ export class CodeModeHost {
               const line = request.sourceCellId && request.sourceCellId !== cellId ? undefined : request.line
               if (request.kind === 'shell') {
                 if (!dispatch.helpers.hasBash) throw new RuntimeRequestError('sh requires a granted Bash tool')
+                if (payload.op === 'readRange') {
+                  return await this.shellSpills.readRange(payload, signal, () =>
+                    !this.disposed && !controller.signal.aborted && this.generation === cellGeneration &&
+                    !dispatch.blockedReason && dispatch.helpers.hasBash)
+                }
                 const { input, helper } = codeModeShellInput(payload)
                 return await submit(BASH_TOOL_NAME, input, line, true, helper)
               }
@@ -883,6 +893,7 @@ export class CodeModeHost {
       if (outcome.status !== 'ok' && outcome.status !== 'error') {
         this.runtime?.dispose()
         this.runtime = undefined
+        this.shellSpills.clear()
         this.generation = randomUUID()
         hostNotices.push('Interpreter state was reset; prior variables are unavailable.')
       }
@@ -894,6 +905,7 @@ export class CodeModeHost {
       hostNotices.push('Script host failed. Interpreter state was reset; prior variables are unavailable.')
       this.runtime?.dispose()
       this.runtime = undefined
+      this.shellSpills.clear()
       this.generation = randomUUID()
     } finally {
       adaptive?.handoff.dispose()
@@ -917,6 +929,7 @@ export class CodeModeHost {
       )
       following.push(...review.messages)
       const restricted = review.replaced || review.stopped
+      if (restricted || controller.signal.aborted) this.shellSpills.forgetCell(cellId)
       result.calls = restricted ? restrictTerminalCalls(dispatch.calls, context) : structuredClone(dispatch.calls)
       result.error = review.error
       if (review.stopped) {

@@ -49,7 +49,7 @@ async function withFixture(
       codeMode?: object
       toolUseResult?: ShellAudit & ShellCell & { kind?: string }
     }[]
-    const cell = transcript.find(message => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
+    const cell = transcript.findLast(message => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
     if (!cell) throw new Error('Missing Script cell result')
     await check(cell, transcript.flatMap(message => message.codeMode && message.toolUseResult ? [message.toolUseResult] : []), workspace)
   } finally {
@@ -305,33 +305,34 @@ test('$ scopes env and cwd, keeps setup visible, and stops after failed setup', 
   })
 }, TEST_TIMEOUT_MS)
 
-test('$ reads a verified spill once, preserves its preview and reports incomplete failure output', async () => {
+test('$ reads verified success and failure spills while preserving their previews', async () => {
   const payload = 'prefix\n' + '0123456789'.repeat(110_000) + '\nTAIL'
+  const noisyFailure = 'PASS some-check\n'.repeat(160_000) + '\nFAIL specific-check: wrong total'
   await withFixture(`
     const cmd = $\`cat big.txt\`;
     const text = await cmd.text();
     const out = await cmd;
-    const failed = await $\`cat big.txt; exit 5\`.nothrow();
+    const failed = await $\`cat failing-check.log; exit 5\`.nothrow();
     output({length:text.length, tail:text.slice(-4), whole:cmd.whole, sync:out.text() === out.stdout, previewWhole:out.whole,
       short:out.stdout.length < text.length, spill:out.file, bytes:out.bytes, truncated:out.truncated,
       failure:[failed.exitCode, failed.truncated, failed.whole, !!failed.file],
-      preview:preview(out, 6)});
+      failureTail: (await failed.readRange(failed.savedBytes - 32)).text, preview:preview(out, 6)});
   `, async workspace => {
     await writeFile(join(workspace, 'big.txt'), payload)
+    await writeFile(join(workspace, 'failing-check.log'), noisyFailure)
   }, async cell => {
     expect(cell.status).toBe('completed')
-    const [json, notice] = selected(cell).split('\n')
-    expect(notice).toMatch(/Bash at line .*failed command.*output/)
+    const [json] = selected(cell).split('\n')
     const data = JSON.parse(json!)
     expect(data).toMatchObject({ length: payload.length, tail: 'TAIL', whole: true, sync: true, short: true, previewWhole: false,
-      bytes: payload.length, truncated: true, failure: [5, true, false, false] })
+      bytes: payload.length, truncated: true, failure: [5, true, false, true], failureTail: noisyFailure.slice(-32) })
     expect(typeof data.spill).toBe('string')
     expect(data.preview).toContain('prefix')
     expect(data.preview).toContain(data.spill)
     expect(await readFile(data.spill, 'utf8')).toBe(payload)
     expect(cell.calls).toHaveLength(2)
     expect(cell.calls[0]?.savedOutput?.path).toBe(data.spill)
-    expect(cell.calls[1]?.savedOutput).toBeUndefined()
+    expect(cell.calls[1]?.savedOutput?.bytes).toBe(noisyFailure.length)
     expect(JSON.stringify(cell.calls)).not.toContain('0123456789'.repeat(20_000))
   })
 }, TEST_TIMEOUT_MS)
@@ -375,5 +376,202 @@ test('shell options and outcomes ignore inherited fields and serialization hooks
     expect(JSON.parse(selected(cell))).toEqual({ isGlobal: true, text: 'ok', exit: 3, late: expect.stringContaining('before awaiting') })
     expect(cell.calls.map(call => call.status)).toEqual(['completed', 'failed'])
     expect((cell.calls[0]?.input as { command: string }).command).not.toContain('unexpected')
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ streams the entire 64 MiB spill across bounded ranges without a second Bash call', async () => {
+  const size = 64 * 1024 * 1024
+  const boundary = 320 * 1024
+  await withFixture(`
+    const run = $("printf x >> runs.txt; cat large.txt");
+    const eager = await run.text();
+    const out = await run;
+    const exposed = Reflect.ownKeys(out).filter(key => /token/i.test(key));
+    const first = await out.readRange();
+    let invalid;
+    try { await out.readRange(first.nextOffset + 1); } catch (error) { invalid = error.message; }
+    let offset = first.nextOffset, count = 1, chars = first.text.length, end = '';
+    while (offset < out.savedBytes) {
+      const next = await out.readRange(offset);
+      chars += next.text.length;
+      if (count === 1) end = next.text.slice(0, 2);
+      if (next.nextOffset === out.savedBytes) end += next.text.slice(-4);
+      offset = next.nextOffset;
+      count += 1;
+    }
+    output({offset, count, chars, end, invalid, first: first.nextOffset, bytes: out.bytes,
+      complete: out.spillComplete, whole: run.whole, preview: eager.length < out.savedBytes, exposed});
+  `, async workspace => {
+    const data = Buffer.alloc(size, 120)
+    data.write('🙂', boundary - 1)
+    data.write('TAIL', size - 4)
+    await writeFile(join(workspace, 'large.txt'), data)
+  }, async (cell, audit, workspace) => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell).split('\n')[0]!)).toEqual({
+      offset: size, count: 205, chars: size - 2, end: '🙂TAIL',
+      invalid: expect.stringContaining('UTF-8 character'), first: boundary - 1, bytes: size,
+      complete: true, whole: false, preview: true, exposed: [],
+    })
+    expect(cell.calls).toHaveLength(1)
+    expect(await readFile(join(workspace, 'runs.txt'), 'utf8')).toBe('x')
+    expect(JSON.stringify([cell, audit])).not.toContain('spillToken')
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ reports the usable UTF-8 prefix of capped output without claiming full capture', async () => {
+  const cap = 64 * 1024 * 1024
+  await withFixture(`
+    const out = await $("cat capped.txt");
+    const tail = await out.readRange(out.savedBytes - 4);
+    output({tail, bytes:out.bytes, savedBytes:out.savedBytes, complete:out.spillComplete, whole:out.whole});
+  `, async workspace => {
+    const data = Buffer.alloc(cap + 3, 120)
+    data.write('TAIL🙂', cap - 5)
+    await writeFile(join(workspace, 'capped.txt'), data)
+  }, async (cell) => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell).split('\n')[0]!)).toEqual({
+      tail: { text: 'TAIL', nextOffset: cap - 1 }, bytes: cap, savedBytes: cap - 1,
+      complete: false, whole: false,
+    })
+    expect(cell.calls[0]?.savedOutput).toBeUndefined()
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ rejects a same-size spill mutation and a later permission change', async () => {
+  await withFixture(`
+    const mutated = await $("cat large.txt");
+    const revoked = await $("cat large.txt");
+    const fileArgument = "of=" + mutated.file;
+    await $\`printf Z | dd \${fileArgument} bs=1 count=1 conv=notrunc\`;
+    const errors = [];
+    try { await mutated.readRange(); } catch (error) { errors.push(error.message); }
+    const before = await revoked.readRange(0, 4);
+    await $("touch fixture-revoke-cat.txt");
+    try { await revoked.readRange(); } catch (error) { errors.push(error.message); }
+    output({errors,before});
+  `, async workspace => {
+    await writeFile(join(workspace, 'large.txt'), 'x'.repeat(3 * 1024 * 1024))
+  }, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell).split('\n')[0]!)).toEqual({
+      before: { text: 'xxxx', nextOffset: 4 }, errors: [
+        expect.stringContaining('output changed'),
+        expect.stringContaining('no longer available'),
+      ],
+    })
+    expect(cell.calls).toHaveLength(4)
+  })
+}, TEST_TIMEOUT_MS)
+
+test.each(['withheld', 'failed-withheld', 'changed', 'late-invalid', 'late-hint'] as const)(
+  '$ does not issue range access for a %s spill', async mode => {
+    const failed = mode === 'failed-withheld' ? '; exit 7' : ''
+    await withFixture(`
+      const out = await $("cat large.txt${failed}").nothrow();
+      output({file:out.file ?? null, reader:typeof out.readRange, whole:out.whole, withheld:out.withheld ?? false});
+    `, async (workspace, config) => {
+      const suffix = mode === 'late-invalid' ? Buffer.from([0xff]) : Buffer.from(
+        mode === 'late-hint' ? '\n<claude-code-hint v="1" type="plugin" value="fixture@test" />\n' : 'END',
+      )
+      await writeFile(join(workspace, 'large.txt'), Buffer.concat([Buffer.alloc(3 * 1024 * 1024, 120), suffix]))
+      if (mode.startsWith('late-')) return
+      const command = mode === 'changed'
+        ? `'${process.execPath}' '${join(config, 'hook.ts')}'`
+        : `printf '%s' '{"continue":false,"stopReason":"fixture-withheld"}'`
+      if (mode === 'changed') await writeFile(join(config, 'hook.ts'), `
+        import { open } from 'node:fs/promises';
+        const path = JSON.parse(await new Response(Bun.stdin.stream()).text()).tool_response.persistedOutputPath;
+        await using file = await open(path, 'r+');
+        await file.write('Y', 0);
+      `)
+      const event = mode === 'failed-withheld' ? 'PostToolUseFailure' : 'PostToolUse'
+      await writeFile(join(config, 'settings.json'), JSON.stringify({
+        hooks: { [event]: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] },
+      }))
+    }, async (cell, audit) => {
+      expect(JSON.parse(selected(cell).split('\n')[0]!)).toEqual({
+        file: null, reader: 'undefined', whole: false, withheld: mode.includes('withheld'),
+      })
+      expect(cell.calls[0]?.savedOutput).toBeUndefined()
+      expect(JSON.stringify([cell, audit])).not.toContain('spillToken')
+    })
+  }, TEST_TIMEOUT_MS,
+)
+
+test('$ keeps the saved range reader in the same notebook across cells', async () => {
+  await withFixture(`const captured = await $("printf x >> runs.txt; cat large.txt");
+// fixture-next-cell
+    const tail = await captured.readRange(captured.savedBytes - 4);
+    output(tail);
+  `, async workspace => {
+    await writeFile(join(workspace, 'large.txt'), 'x'.repeat(3 * 1024 * 1024) + 'TAIL')
+  }, async (cell, audit, workspace) => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({ text: 'TAIL', nextOffset: 3 * 1024 * 1024 + 4 })
+    expect(cell.calls).toHaveLength(0)
+    expect(await readFile(join(workspace, 'runs.txt'), 'utf8')).toBe('x')
+    expect(JSON.stringify(audit)).not.toContain('spillToken')
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ revokes only the ranges from the cell whose selected output was replaced', async () => {
+  await withFixture(`const allowed = await $("cat old.log");
+    output("fixture allow");
+// fixture-next-cell
+    const restricted = await $("cat new.log");
+    output("fixture restrict");
+// fixture-next-cell
+    let restrictedError;
+    try { await restricted.readRange(0, 4); } catch (error) { restrictedError = error.message; }
+    const oldTail = await allowed.readRange(allowed.savedBytes - 4);
+    output({restrictedError, oldTail});
+  `, async (workspace, config) => {
+    await writeFile(join(workspace, 'old.log'), 'x'.repeat(3 * 1024 * 1024) + 'TAIL')
+    await writeFile(join(workspace, 'new.log'), 'y'.repeat(3 * 1024 * 1024))
+    await writeFile(join(config, 'replace.ts'), `
+      const original = JSON.parse(await new Response(Bun.stdin.stream()).text()).tool_response;
+      if (original.result === 'fixture restrict') console.log(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PostToolUse',
+          updatedToolOutput: { ...original, result: 'reviewed fixture result' },
+        },
+      }));
+    `)
+    await writeFile(join(config, 'settings.json'), JSON.stringify({
+      hooks: { PostToolUse: [{ matcher: 'REPL', hooks: [{
+        type: 'command', command: `'${process.execPath}' '${join(config, 'replace.ts')}'`,
+      }] }] },
+    }))
+  }, async (cell) => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({
+      restrictedError: expect.stringContaining('no longer available'),
+      oldTail: { text: 'TAIL', nextOffset: 3 * 1024 * 1024 + 4 },
+    })
+  })
+}, TEST_TIMEOUT_MS)
+
+test('file().slice reads selected lines with a separate Read grant while a long line needs $ ranges', async () => {
+  const bytes = 3 * 1024 * 1024
+  await withFixture(`
+    const retained = await $("cat output.log");
+    let lineError;
+    try { await file(retained.file).slice(1, 1); } catch (error) { lineError = error.message; }
+    const secondLine = await file(retained.file).slice(2, 1);
+    const fromFirstLine = await retained.readRange(1000, 4);
+    output({lineError, secondLine, fromFirstLine});
+  `, async (workspace, config) => {
+    await writeFile(join(config, 'fixture-grant-read'), '')
+    await writeFile(join(workspace, 'output.log'), 'x'.repeat(bytes) + '\nchosen line\n')
+  }, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({
+      lineError: expect.stringContaining('only part'),
+      secondLine: 'chosen line',
+      fromFirstLine: { text: 'xxxx', nextOffset: 1004 },
+    })
+    expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'Read', 'Read'])
   })
 }, TEST_TIMEOUT_MS)

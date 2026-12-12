@@ -1,3 +1,5 @@
+import type { ShellSpill } from './shellSpill.js'
+
 export type ScriptShellOutcome = {
   exitCode: number | null
   stdout: string
@@ -6,6 +8,7 @@ export type ScriptShellOutcome = {
   truncationReason?: string
   interrupted: boolean
   note?: string
+  spill?: ShellSpill
   running?: { taskId: string; outputPath: string }
 }
 

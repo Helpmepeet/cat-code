@@ -6,9 +6,7 @@ import { feature } from 'bun:bundle';
 import { recordThreadGoalCommandEvidence } from '../../utils/threadGoalEvidenceRecorder.js'
 import { saveThreadGoal } from '../../utils/sessionStorage.js'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-import { constants as fsConstants, type BigIntStats } from 'fs';
-import { isUtf8 } from 'node:buffer';
-import { copyFile, lstat, stat as fsStat, truncate as fsTruncate, link, open } from 'fs/promises';
+import { copyFile, lstat, stat as fsStat, truncate as fsTruncate, link } from 'fs/promises';
 import * as React from 'react';
 import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js';
 import type { AppState } from 'src/state/AppState.js';
@@ -30,7 +28,7 @@ import { isEnvTruthy } from '../../utils/envUtils.js';
 import { ShellError } from '../../utils/errors.js';
 import { fileIdentitiesEqual } from '../../utils/file.js';
 import { truncate } from '../../utils/format.js';
-import { readFileRange, tailFile } from '../../utils/fsOperations.js';
+import { readFileRange, sameFileVersion, tailFile } from '../../utils/fsOperations.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { expandPath } from '../../utils/path.js';
 import {
@@ -74,6 +72,7 @@ import {
   writeFileWithSideEffects,
 } from '../FileEditTool/shared.js';
 import { captureScriptShellOutcome, getScriptShellOutcome } from './shellOutcome.js';
+import { readShellSpillRange, retainShellSpill, verifyShellSpill, type ShellSpill } from './shellSpill.js';
 import { shouldUseSandbox } from './shouldUseSandbox.js';
 import { BASH_TOOL_NAME } from './toolName.js';
 import { BackgroundHint, renderToolResultMessage, renderToolUseErrorMessage, renderToolUseMessage, renderToolUseProgressMessage, renderToolUseQueuedMessage } from './UI.js';
@@ -320,47 +319,15 @@ const outputSchema = lazySchema(() => z.object({
 type OutputSchema = ReturnType<typeof outputSchema>;
 export type Out = z.infer<OutputSchema>;
 
-const savedOutputVersions = new WeakMap<Out, { path: string; stat: BigIntStats }>();
-
-function sameSavedOutput(expected: BigIntStats, current: BigIntStats): boolean {
-  return current.isFile() && current.dev === expected.dev && current.ino === expected.ino &&
-    current.size === expected.size && current.mtimeNs === expected.mtimeNs && current.ctimeNs === expected.ctimeNs;
-}
-
-/** Recheck the captured file after hooks, before Script publishes a reference. */
-export async function verifyScriptShellSavedOutput(output: Out): Promise<{ path: string; bytes: number } | undefined> {
-  const capture = savedOutputVersions.get(output);
-  if (!capture || !getScriptShellOutcome(output)) return;
-  const current = await lstat(capture.path, { bigint: true }).catch(() => undefined);
-  if (!current || !sameSavedOutput(capture.stat, current)) return;
-  return { path: capture.path, bytes: Number(capture.stat.size) };
-}
-
 /** Read the original capture only when it remains complete and unchanged. */
 export async function readScriptShellSavedOutput(output: Out, maxBytes: number): Promise<{ path: string; bytes: number; text: string } | undefined> {
-  const capture = savedOutputVersions.get(output);
-  if (!capture || !getScriptShellOutcome(output) || !Number.isSafeInteger(maxBytes) ||
-      maxBytes < 0 || capture.stat.size > BigInt(maxBytes)) return;
-  try {
-    const { path, stat } = capture;
-    await using file = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-    if (!sameSavedOutput(stat, await file.stat({ bigint: true }))) return;
-    const bytes = Number(stat.size);
-    const buffer = Buffer.allocUnsafe(bytes);
-    let offset = 0;
-    while (offset < bytes) {
-      const read = await file.read(buffer, offset, bytes - offset, offset);
-      if (read.bytesRead === 0) return;
-      offset += read.bytesRead;
-    }
-    if (!sameSavedOutput(stat, await file.stat({ bigint: true })) ||
-        !sameSavedOutput(stat, await lstat(path, { bigint: true })) || !isUtf8(buffer)) return;
-    const text = buffer.toString('utf8');
-    if (isImageOutput(text) || extractClaudeCodeHints(text, '').stripped !== text) return;
-    return { path, bytes, text };
-  } catch {
-    return;
-  }
+  const spill = getScriptShellOutcome(output)?.spill;
+  if (!output.persistedOutputComplete || !spill?.complete || !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 0 || spill.stat.size > BigInt(maxBytes)) return;
+  const bytes = Number(spill.stat.size);
+  const result = await readShellSpillRange(spill, bytes, 0, bytes);
+  if (!result || isImageOutput(result.text) || extractClaudeCodeHints(result.text, '').stripped !== result.text) return;
+  return { path: spill.path, bytes, text: result.text };
 }
 
 // Re-export BashProgress from centralized types to break import cycles
@@ -973,21 +940,34 @@ export const BashTool = buildTool({
     const MAX_PERSISTED_SIZE = 64 * 1024 * 1024;
     let persistedOutputPath: string | undefined;
     let persistedOutputSize: number | undefined;
+    let retainedSpill: ShellSpill | undefined;
     if (result.outputFilePath && result.outputTaskId) {
       try {
-        const fileStat = await fsStat(result.outputFilePath);
-        persistedOutputSize = fileStat.size;
         await ensureToolResultsDir();
         const dest = getToolResultPath(result.outputTaskId, false);
-        if (fileStat.size > MAX_PERSISTED_SIZE) {
-          await fsTruncate(result.outputFilePath, MAX_PERSISTED_SIZE);
+        if (untrimmedOutput) {
+          const version = result.outputFileVersion;
+          if (version) {
+            persistedOutputSize = Number(version.size);
+            retainedSpill = await retainShellSpill(
+              result.outputFilePath, version, dest, MAX_PERSISTED_SIZE,
+              !result.interrupted && !result.backgroundTaskId && !result.timedOut,
+            );
+            persistedOutputPath = retainedSpill?.path;
+          }
+        } else {
+          const fileStat = await fsStat(result.outputFilePath);
+          persistedOutputSize = fileStat.size;
+          if (fileStat.size > MAX_PERSISTED_SIZE) {
+            await fsTruncate(result.outputFilePath, MAX_PERSISTED_SIZE);
+          }
+          try {
+            await link(result.outputFilePath, dest);
+          } catch {
+            await copyFile(result.outputFilePath, dest);
+          }
+          persistedOutputPath = dest;
         }
-        try {
-          await link(result.outputFilePath, dest);
-        } catch {
-          await copyFile(result.outputFilePath, dest);
-        }
-        persistedOutputPath = dest;
       } catch {
         // File may already be gone — stdout preview is sufficient
       }
@@ -1006,6 +986,7 @@ export const BashTool = buildTool({
         let truncationReason: string | undefined;
         if (result.timedOut) truncationReason = 'Shell output stopped when the command timed out.';
         else if (error.interrupted) truncationReason = 'Shell output stopped when the command was interrupted.';
+        else if (result.stdoutUnavailable) truncationReason = 'The original shell output file could not be read.';
         else if (result.stdoutInvalidUtf8) truncationReason = 'The captured shell output contains invalid UTF-8.';
         else if (result.outputFilePath) truncationReason = 'Only the beginning of the failed command’s output is available.';
         else if (stripped.length > limit) truncationReason = 'The middle of the failed command’s output was omitted.';
@@ -1017,6 +998,7 @@ export const BashTool = buildTool({
           stderr: [result.shellNotice, sandboxNotices + stderrForShellReset].filter(Boolean).join(EOL),
           truncated: truncationReason !== undefined,
           truncationReason,
+          spill: stripped === result.stdout ? retainedSpill : undefined,
         });
         return error;
       };
@@ -1056,10 +1038,11 @@ export const BashTool = buildTool({
       persistedOutputSize > 0 && persistedOutputSize === result.outputFileSize && persistedOutputSize <= MAX_PERSISTED_SIZE
       ? { path: persistedOutputPath, bytes: persistedOutputSize }
       : undefined;
-    const fullOutput = retainedCapture && retainedCapture.bytes <= CODE_MODE_GUEST_DATA_BYTES
-      ? await readFileRange(retainedCapture.path, 0, CODE_MODE_GUEST_DATA_BYTES).catch(() => null)
+    const fullOutput = retainedSpill && retainedCapture && retainedCapture.bytes <= CODE_MODE_GUEST_DATA_BYTES
+      ? await readFileRange(retainedCapture.path, 0, CODE_MODE_GUEST_DATA_BYTES, retainedSpill.stat).catch(() => null)
       : null;
-    const recovered = fullOutput !== null && !fullOutput.invalidUtf8 &&
+    const recovered = fullOutput?.fileVersion && retainedSpill && sameFileVersion(retainedSpill.stat, fullOutput.fileVersion) &&
+      !fullOutput.invalidUtf8 &&
       fullOutput.bytesRead === fullOutput.bytesTotal && fullOutput.bytesTotal === persistedOutputSize;
     const stdout = recovered ? fullOutput.content : untrimmedOutput ? result.stdout : stdoutAccumulator.toString();
     const commandType = input.command.split(' ')[0];
@@ -1113,7 +1096,7 @@ export const BashTool = buildTool({
     }
     const outputIncomplete = (result.outputFilePath && !recovered) || stdoutAccumulator.truncated ||
       wasInterrupted || result.backgroundTaskId ||
-      (untrimmedOutput && (stdout !== compressedStdout || (!recovered && result.stdoutInvalidUtf8)));
+      (untrimmedOutput && (stdout !== compressedStdout || result.stdoutUnavailable || (!recovered && result.stdoutInvalidUtf8)));
     const needsSavedOutput = !recovered || outputIncomplete;
     const data: Out = {
       stdout: compressedStdout,
@@ -1132,7 +1115,7 @@ export const BashTool = buildTool({
     };
     // JSON escaping and metadata can push a fully captured result over the
     // guest limit. Save the original text before replacing it with a preview.
-    let persistedExactText = false;
+    let persistedTextSpill: ShellSpill | undefined;
     if (untrimmedOutput && !data.outputIncomplete &&
         Buffer.byteLength(JSON.stringify(data)) > CODE_MODE_GUEST_DATA_BYTES) {
       data.outputIncomplete = true;
@@ -1146,27 +1129,30 @@ export const BashTool = buildTool({
           // The persistence helper also reports an existing path for an ID.
           // Compare the bytes before treating that path as this command's output.
           const bytes = Buffer.byteLength(stdout);
-          const check = await readFileRange(saved.filepath, 0, bytes).catch(() => null);
-          if (check && check.bytesRead === bytes && check.bytesTotal === bytes && !check.invalidUtf8 && check.content === stdout) {
+          const version = await lstat(saved.filepath, { bigint: true }).catch(() => undefined);
+          const spill = version?.isFile() && version.size === BigInt(bytes)
+            ? { path: saved.filepath, stat: version, complete: true } : undefined;
+          const check = spill ? await readFileRange(saved.filepath, 0, bytes, spill.stat).catch(() => null) : null;
+          if (spill && check && check.bytesRead === bytes && check.bytesTotal === bytes && !check.invalidUtf8 &&
+              check.content === stdout && await verifyShellSpill(spill)) {
             data.persistedOutputPath = saved.filepath;
             data.persistedOutputSize = bytes;
-            persistedExactText = true;
+            persistedTextSpill = spill;
           }
         }
       }
       data.stdout = generatePreview(stdout, PREVIEW_SIZE_BYTES).preview;
     }
+    const spill = persistedTextSpill ?? (stdout === compressedStdout && !data.isImage
+      ? retainedSpill : undefined);
     if (completedCapture && data.outputIncomplete) {
-      if (data.persistedOutputPath && data.persistedOutputSize !== undefined &&
-          (persistedExactText || retainedCapture?.path === data.persistedOutputPath && stdout === compressedStdout)) {
-        const version = await lstat(data.persistedOutputPath, { bigint: true }).catch(() => undefined);
-        if (version?.isFile() && version.size === BigInt(data.persistedOutputSize)) {
-          data.persistedOutputComplete = true;
-          savedOutputVersions.set(data, { path: data.persistedOutputPath, stat: version });
-        }
+      if (spill?.complete && spill.path === data.persistedOutputPath && await verifyShellSpill(spill)) {
+        data.persistedOutputComplete = true;
       }
       if (!data.outputIncompleteReason) {
-        if (fullOutput?.invalidUtf8 || (!result.outputFilePath && result.stdoutInvalidUtf8)) {
+        if (result.stdoutUnavailable) {
+          data.outputIncompleteReason = 'The original shell output file could not be read.';
+        } else if (fullOutput?.invalidUtf8 || (!result.outputFilePath && result.stdoutInvalidUtf8)) {
           data.outputIncompleteReason = 'Shell output contains invalid UTF-8.';
         } else if (stdout !== compressedStdout) {
           data.outputIncompleteReason = 'Bash filtered or transformed the captured output.';
@@ -1188,6 +1174,7 @@ export const BashTool = buildTool({
         truncated: data.outputIncomplete === true || data.isImage === true,
         truncationReason: data.isImage ? 'Shell output is an image.' : data.outputIncompleteReason,
         interrupted: data.interrupted,
+        spill: data.outputIncomplete ? spill : undefined,
         ...(result.backgroundTaskId ? {
           running: { taskId: result.backgroundTaskId, outputPath: getTaskOutputPath(result.backgroundTaskId) }
         } : {}),
@@ -1281,6 +1268,7 @@ async function* runShellCommand({
   // and when background tasks are not disabled
   const shellCommand = await exec(command, abortController.signal, 'bash', {
     timeout: timeoutMs,
+    verifyOutputCapture: scriptShell,
     onProgress(lastLines, allLines, totalLines, totalBytes, isIncomplete) {
       lastProgressOutput = lastLines;
       fullOutput = allLines;
@@ -1384,6 +1372,7 @@ async function* runShellCommand({
       if (taskOutput.stdoutToFile && !taskOutput.outputFileRedundant) {
         fixedResult.outputFilePath = taskOutput.path;
         fixedResult.outputFileSize = taskOutput.outputFileSize;
+        fixedResult.outputFileVersion = taskOutput.stdoutFileVersion;
         fixedResult.outputTaskId = taskOutput.taskId;
       }
       return fixedResult;

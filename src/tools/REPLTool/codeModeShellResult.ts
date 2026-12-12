@@ -1,10 +1,64 @@
-import {
-  readScriptShellSavedOutput, verifyScriptShellSavedOutput, type Out as BashOutput,
-} from '../BashTool/BashTool.js'
+import { randomUUID } from 'node:crypto'
+import type { Out as BashOutput } from '../BashTool/BashTool.js'
 import { getScriptShellOutcome, type ScriptShellOutcome } from '../BashTool/shellOutcome.js'
+import { inspectShellSpill, readShellSpillRange, verifyShellSpill, type ShellSpill } from '../BashTool/shellSpill.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { ShellHelper } from './codeModeShell.js'
-import { boundRuntimeError, HELPER_TEXT_BYTES, type JsonValue } from './runtime/protocol.js'
+import { boundRuntimeError, HELPER_TEXT_BYTES, RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
+
+// A JSON string can grow up to 6x when serialized. At this size, a sequential
+// scan of the entire 64 MiB retained file fits the existing request limits.
+const MAX_SHELL_RANGE_BYTES = 320 * 1024
+const MAX_RECENT_SHELL_SPILLS = 16
+
+export class ShellSpillStore {
+  private readonly captures = new Map<string, {
+    spill: ShellSpill
+    savedBytes: number
+    stillAuthorized: () => boolean
+    cellId: string
+  }>()
+
+  remember(spill: ShellSpill, savedBytes: number, stillAuthorized: () => boolean, cellId: string): string {
+    if (this.captures.size >= MAX_RECENT_SHELL_SPILLS) {
+      this.captures.delete(this.captures.keys().next().value!)
+    }
+    const token = randomUUID()
+    this.captures.set(token, { spill, savedBytes, stillAuthorized, cellId })
+    return token
+  }
+
+  clear(): void { this.captures.clear() }
+
+  forgetCell(cellId: string): void {
+    for (const [token, capture] of this.captures) {
+      if (capture.cellId === cellId) this.captures.delete(token)
+    }
+  }
+
+  async readRange(payload: Record<string, JsonValue>, signal: AbortSignal, stillCurrent: () => boolean): Promise<JsonValue> {
+    const { token, offset = 0, maxBytes = MAX_SHELL_RANGE_BYTES } = payload
+    if (typeof token !== 'string' || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
+        typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 4 || maxBytes > MAX_SHELL_RANGE_BYTES) {
+      throw new RuntimeRequestError('Use a nonnegative byte offset and a range size between 4 and 327680 bytes.')
+    }
+    const capture = this.captures.get(token)
+    const authorized = () => {
+      if (!capture || this.captures.get(token) !== capture) return false
+      if (!capture.stillAuthorized()) {
+        this.captures.delete(token)
+        return false
+      }
+      return !signal.aborted && stillCurrent()
+    }
+    if (!capture || !authorized()) throw new RuntimeRequestError('This saved shell output is no longer available to Script.')
+    if (offset > capture.savedBytes) throw new RuntimeRequestError('The byte offset exceeds the saved shell output.')
+    const result = await readShellSpillRange(capture.spill, capture.savedBytes, offset, maxBytes, signal)
+    if (!authorized()) throw new RuntimeRequestError('This saved shell output is no longer available to Script.')
+    if (!result) throw new RuntimeRequestError('The saved shell output changed, or the byte offset splits a UTF-8 character.')
+    return result
+  }
+}
 
 /** A native result can have a short display receipt, a longer authorized
  * capture, or both. Never put a full private reader payload in the transcript.
@@ -13,6 +67,7 @@ export async function projectShellResult(
   call: CodeModeCall, helper: ShellHelper, receipt: Record<string, JsonValue>,
   output: BashOutput | undefined, failure: ScriptShellOutcome | undefined,
   withheld: boolean, signal: AbortSignal,
+  shellSpills?: ShellSpillStore, stillAuthorized?: () => boolean, cellId?: string,
 ): Promise<{ receipt: JsonValue; guest: JsonValue; notice?: string }> {
   const outcome = failure ?? getScriptShellOutcome(output)
   const unavailable = (reason: string, extra: Record<string, JsonValue> = {}) => {
@@ -38,33 +93,52 @@ export async function projectShellResult(
   }
   let fullText: string | undefined
   let saved: CodeModeCall['savedOutput']
-  if (output?.persistedOutputComplete) {
-    saved = await verifyScriptShellSavedOutput(output)
-    if (saved && helper.readFull && saved.bytes <= HELPER_TEXT_BYTES) {
-      const full = await readScriptShellSavedOutput(output, HELPER_TEXT_BYTES)
-      if (full && Buffer.byteLength(JSON.stringify(full.text)) <= HELPER_TEXT_BYTES) fullText = full.text
-      if (!full) saved = await verifyScriptShellSavedOutput(output)
-    }
+  const spill = outcome.spill
+  if (!helper.dollar && output?.persistedOutputComplete) {
+    const verified = spill?.complete && await verifyShellSpill(spill)
     if (signal.aborted) return unavailable('The shell command was interrupted before text could be delivered.')
-    if (!saved) return unavailable('Bash could not verify that the saved shell output is still available.')
-    call.savedOutput = saved
+    if (!verified || !spill) return unavailable('Bash could not verify that the saved shell output is still available.')
+    saved = { path: spill.path, bytes: Number(spill.stat.size) }
   }
 
   const { stdout, stderr, exitCode, note, running, truncated } = outcome
+  let rangeEvidence: Record<string, JsonValue> | undefined
+  if (helper.dollar && !running && spill) {
+    if (!stillAuthorized?.()) return unavailable('Bash permission changed before shell text could be delivered.')
+    const savedBytes = await inspectShellSpill(spill, signal)
+    if (signal.aborted) return unavailable('The shell command was interrupted before text could be delivered.')
+    if (!await verifyShellSpill(spill)) return unavailable('Bash could not verify that the saved shell output is still available.')
+    if (savedBytes !== undefined) {
+      const bytes = Number(spill.stat.size)
+      if (spill.complete && helper.readFull && savedBytes <= HELPER_TEXT_BYTES) {
+        const full = await readShellSpillRange(spill, savedBytes, 0, savedBytes, signal)
+        if (!full) return unavailable('Bash could not verify that the saved shell output is still available.')
+        if (Buffer.byteLength(JSON.stringify(full.text)) <= HELPER_TEXT_BYTES) fullText = full.text
+      }
+      if (signal.aborted || !stillAuthorized()) return unavailable('Bash permission changed before shell text could be delivered.')
+      if (spill.complete) saved = { path: spill.path, bytes }
+      rangeEvidence = {
+        file: spill.path, bytes, savedBytes, spillComplete: spill.complete,
+        ...(shellSpills && cellId ? { spillToken: shellSpills.remember(spill, savedBytes, stillAuthorized, cellId) } : {}),
+      }
+    }
+  }
+  if (saved) call.savedOutput = saved
   const evidence = {
     exitCode, ...(note ? { note } : {}), ...(running ? { running } : {}),
     truncated, whole: !running && (!truncated || fullText !== undefined),
   }
   if (helper.dollar) {
     const notice = !truncated || running || fullText !== undefined ? undefined
-      : !saved ? outcome.truncationReason ?? 'Only part of the shell output was captured.'
-      : helper.readFull ? 'Shell reader returned a preview. Read the saved file in ranges for the remaining output.'
-      : undefined
+      : !rangeEvidence && spill ? 'The saved shell output could not be delivered as verified text.'
+      : !rangeEvidence ? outcome.truncationReason ?? 'Only part of the shell output was captured.'
+      : helper.readFull && rangeEvidence ? 'Shell reader returned a preview. Use readRange() to inspect the saved output.'
+      : spill?.complete === false ? outcome.truncationReason : undefined
     return {
       receipt, notice,
       guest: {
         ...evidence, stdout, stderr,
-        ...(saved ? { file: saved.path, bytes: saved.bytes } : {}),
+        ...(rangeEvidence ?? (saved ? { file: saved.path, bytes: saved.bytes } : {})),
         ...(fullText !== undefined ? { fullText } : {}),
       },
     }

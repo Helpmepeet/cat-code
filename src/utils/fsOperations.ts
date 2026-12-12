@@ -636,6 +636,12 @@ export type ReadFileRangeResult = {
   bytesRead: number
   bytesTotal: number
   invalidUtf8?: true
+  fileVersion?: fs.BigIntStats
+}
+
+export function sameFileVersion(expected: fs.BigIntStats, actual: fs.BigIntStats): boolean {
+  return actual.isFile() && actual.dev === expected.dev && actual.ino === expected.ino &&
+    actual.size === expected.size && actual.mtimeNs === expected.mtimeNs && actual.ctimeNs === expected.ctimeNs
 }
 
 /**
@@ -647,9 +653,15 @@ export async function readFileRange(
   path: string,
   offset: number,
   maxBytes: number,
+  expectedFile?: Pick<fs.BigIntStats, 'dev' | 'ino'>,
 ): Promise<ReadFileRangeResult | null> {
-  await using fh = await open(path, 'r')
-  const size = (await fh.stat()).size
+  await using fh = await open(path, expectedFile && process.platform !== 'win32'
+    ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK : 'r')
+  const fileVersion = expectedFile ? await fh.stat({ bigint: true }) : undefined
+  if (expectedFile && (!fileVersion?.isFile() || fileVersion.dev !== expectedFile.dev || fileVersion.ino !== expectedFile.ino)) {
+    throw new Error('Command output file was replaced.')
+  }
+  const size = fileVersion ? Number(fileVersion.size) : (await fh.stat()).size
   if (size <= offset) {
     return null
   }
@@ -669,6 +681,9 @@ export async function readFileRange(
     }
     totalRead += bytesRead
   }
+  if (fileVersion && (totalRead !== bytesToRead || !sameFileVersion(fileVersion, await fh.stat({ bigint: true })))) {
+    throw new Error('Command output file changed while it was being read.')
+  }
 
   const content = buffer.toString('utf8', 0, totalRead)
   // A decoded replacement character can also be a valid part of the input.
@@ -677,6 +692,7 @@ export async function readFileRange(
     content,
     bytesRead: totalRead,
     bytesTotal: size,
+    ...(fileVersion ? { fileVersion } : {}),
     ...(invalidUtf8 ? { invalidUtf8: true as const } : {}),
   }
 }

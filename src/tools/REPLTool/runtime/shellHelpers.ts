@@ -6,7 +6,7 @@ export const shellHelpers = String.raw`
     const shellReplace = String.prototype.replaceAll;
     const shellResults = new CompletionWeakSet();
     const shellMethod = (value, key, d) => !d.enumerable &&
-      (key === 'text' || key === 'lines' || key === 'json' || key === 'toString') &&
+      (key === 'text' || key === 'lines' || key === 'json' || key === 'toString' || key === 'readRange') &&
       apply(completionHas, shellResults, [value]);
     let pendingShell;
     const flushShell = () => { if (pendingShell) pendingShell(); };
@@ -97,6 +97,10 @@ export const shellHelpers = String.raw`
         if (dollar) {
           exact = receipt.fullText ?? stdout;
           delete out.fullText;
+          const token = receipt.spillToken;
+          delete out.spillToken;
+          if (typeof token === 'string') define(out, 'readRange', { value: (offset = 0, maxBytes) =>
+            call('shell', { __proto__: null, op: 'readRange', token, offset, ...(maxBytes === undefined ? {} : { maxBytes }) }) });
           // The promise's eager reader may have retrieved the entire file.
           // The synchronous readers on the resolved object see its preview.
           out.whole = whole && !out.truncated;

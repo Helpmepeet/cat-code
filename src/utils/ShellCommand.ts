@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'child_process'
+import type { BigIntStats } from 'node:fs'
 import { stat } from 'fs/promises'
 import type { Readable } from 'stream'
 import { generateTaskId } from '../Task.js'
@@ -15,6 +16,7 @@ import { TaskOutput } from './task/TaskOutput.js'
 export type ExecResult = {
   stdout: string
   stdoutInvalidUtf8?: true
+  stdoutUnavailable?: true
   stderr: string
   code: number
   interrupted: boolean
@@ -26,6 +28,7 @@ export type ExecResult = {
   outputFilePath?: string
   /** Total size of the output file in bytes (set when outputFilePath is set). */
   outputFileSize?: number
+  outputFileVersion?: BigIntStats
   /** The task ID for the output file (set when outputFilePath is set). */
   outputTaskId?: string
   /** Error message when the command failed before spawning (e.g., deleted cwd). */
@@ -356,6 +359,7 @@ class ShellCommandImpl implements ShellCommand {
       code,
       stdout,
       ...(this.taskOutput.stdoutInvalidUtf8 ? { stdoutInvalidUtf8: true } : {}),
+      ...(this.taskOutput.stdoutUnavailable ? { stdoutUnavailable: true } : {}),
       stderr: this.taskOutput.getStderr(),
       interrupted: code === SIGKILL,
       backgroundTaskId: this.#backgroundTaskId,
@@ -369,6 +373,7 @@ class ShellCommandImpl implements ShellCommand {
         // Large file — tell the caller where the full output lives
         result.outputFilePath = this.taskOutput.path
         result.outputFileSize = this.taskOutput.outputFileSize
+        result.outputFileVersion = this.taskOutput.stdoutFileVersion
         result.outputTaskId = this.taskOutput.taskId
       }
     }

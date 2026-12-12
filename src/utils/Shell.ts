@@ -182,6 +182,7 @@ const resolveProvider: Record<ShellType, () => Promise<ShellProvider>> = {
 }
 
 export type ExecOptions = {
+  verifyOutputCapture?: boolean
   cwd?: string
   requireExactCommand?: boolean
   stdin?: 'ignore'
@@ -366,6 +367,14 @@ export async function exec(
             fsConstants.O_APPEND |
             O_NOFOLLOW,
     )
+    if (options?.verifyOutputCapture) {
+      try {
+        taskOutput.bindStdoutFile(await outputHandle.stat({ bigint: true }))
+      } catch (error) {
+        await outputHandle.close()
+        throw error
+      }
+    }
   }
 
   // Composed first so the worker allowlist can filter the whole thing. Filtering

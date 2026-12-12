@@ -6,7 +6,7 @@ type PolicyCheck = () => boolean
 
 const wrapperApprovals = new WeakMap<ToolUseContext, { input: object; policyIsCurrent: PolicyCheck }>()
 
-export function captureCodeModePermissionPolicy(context: ToolUseContext): PolicyCheck {
+export function captureCodeModePermissionPolicy(context: Pick<ToolUseContext, 'getAppState'>): PolicyCheck {
   const policy = structuredClone(context.getAppState().toolPermissionContext)
   const mode = getEffectiveAutoMode(policy)
   return () => {

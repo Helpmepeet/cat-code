@@ -1,5 +1,5 @@
 import { open, unlink } from 'fs/promises'
-import { constants } from 'fs'
+import { constants, type BigIntStats } from 'fs'
 import { CircularBuffer } from '../CircularBuffer.js'
 import { logForDebugging } from '../debug.js'
 import { readFileRange, tailFile } from '../fsOperations.js'
@@ -86,6 +86,9 @@ export class TaskOutput {
   /** Set by getStdout() — total file size in bytes. */
   #outputFileSize = 0
   #stdoutInvalidUtf8 = false
+  #stdoutFileIdentity?: Pick<BigIntStats, 'dev' | 'ino'>
+  #stdoutFileVersion?: BigIntStats
+  #stdoutUnavailable = false
 
   // --- Shared poller state ---
 
@@ -388,7 +391,7 @@ export class TaskOutput {
   async #readStdoutFromFile(): Promise<string> {
     const maxBytes = getMaxOutputLength()
     try {
-      const result = await readFileRange(this.path, 0, maxBytes)
+      const result = await readFileRange(this.path, 0, maxBytes, this.#stdoutFileIdentity)
       if (!result) {
         this.#outputFileRedundant = true
         return ''
@@ -400,8 +403,10 @@ export class TaskOutput {
       this.#outputFileSize = bytesTotal
       this.#outputFileRedundant = bytesTotal <= bytesRead
       this.#stdoutInvalidUtf8 = invalidUtf8 === true
+      this.#stdoutFileVersion = result.fileVersion
       return content
     } catch (err) {
+      this.#stdoutUnavailable = this.#stdoutFileIdentity !== undefined
       // Surface the error instead of silently returning empty. An ENOENT here
       // means the output file was deleted while the command was running
       // (historically: cross-session startup cleanup in the same project dir).
@@ -413,9 +418,18 @@ export class TaskOutput {
       logForDebugging(
         `TaskOutput.#readStdoutFromFile: failed to read ${this.path} (${code}): ${err}`,
       )
-      return `<bash output unavailable: output file ${this.path} could not be read (${code}). This usually means another Cat Code process in the same project deleted it during startup cleanup.>`
+      return this.#stdoutUnavailable
+        ? 'The original shell output file could not be read.'
+        : `<bash output unavailable: output file ${this.path} could not be read (${code}). This usually means another Cat Code process in the same project deleted it during startup cleanup.>`
     }
   }
+
+  bindStdoutFile({ dev, ino }: Pick<BigIntStats, 'dev' | 'ino'>): void {
+    this.#stdoutFileIdentity = { dev, ino }
+  }
+
+  get stdoutFileVersion(): BigIntStats | undefined { return this.#stdoutFileVersion }
+  get stdoutUnavailable(): boolean { return this.#stdoutUnavailable }
 
   /** Sync getter for ExecResult.stderr */
   getStderr(): string {

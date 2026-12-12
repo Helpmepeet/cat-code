@@ -20,7 +20,8 @@ import {
 import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue, type RuntimeNamedToolUpdate } from './runtime/protocol.js'
 import { BashTool, type Out as BashOutput } from '../BashTool/BashTool.js'
 import { getScriptShellOutcome, isScriptShellOutputWithheld, type ScriptShellOutcome } from '../BashTool/shellOutcome.js'
-import { projectShellResult } from './codeModeShellResult.js'
+import { projectShellResult, type ShellSpillStore } from './codeModeShellResult.js'
+import { captureCodeModePermissionPolicy } from './codeModeAdmission.js'
 import type { ShellHelper } from './codeModeShell.js'
 import { isToolResultContentEmpty, PERSISTED_OUTPUT_TAG } from '../../utils/toolResultStorage.js'
 import { withCodeModeRead, type FileStateCache } from '../../utils/fileStateCache.js'
@@ -131,6 +132,7 @@ export class CodeModeDispatch {
     private readonly following: (messages: readonly Message[], modify?: (context: ToolUseContext) => ToolUseContext) => Promise<void>,
     principals: ReadonlyMap<string, string> = captureCodeModeToolPrincipals(context.options.tools, context),
     private readonly notebookReads?: FileStateCache,
+    private readonly shellSpills?: ShellSpillStore,
   ) { this.principals = new Map(principals) }
 
   private syncHumanWait(): void {
@@ -372,6 +374,7 @@ export class CodeModeDispatch {
     let received = false
     let shellOutput: BashOutput | undefined
     let shellFailure: ScriptShellOutcome | undefined
+    let shellPolicy: (() => boolean) | undefined
     let shellWithheld = false
     let withheld = false
     const childMedia: UserMessage[] = []
@@ -418,6 +421,11 @@ export class CodeModeDispatch {
           messages: [...this.context.messages, assistant],
           onToolExecutionStart: () => {
             checkFileHelperTool(this.assertCurrentPrincipal(name, dispatchedPrincipal))
+            if (shellHelper && shellHelper.dollar && this.shellSpills) {
+              // A retained reader is a continuation of this authorized result.
+              // Capture the policy at execution, not when the command completes.
+              shellPolicy = captureCodeModePermissionPolicy({ getAppState: this.context.getAppState })
+            }
             this.context.onToolExecutionStart?.()
             concurrentRead = !!preparedRead && canOverlapCodeModeRead(this.context, name, preparedRead)
             if (this.activeReads.size && !concurrentRead) {
@@ -641,7 +649,7 @@ export class CodeModeDispatch {
       if (shellHelper) {
         const projected = await projectShellResult(
           call, shellHelper, result as Record<string, JsonValue>, shellOutput, shellFailure,
-          withheld || shellWithheld, childController.signal,
+          withheld || shellWithheld, childController.signal, this.shellSpills, shellPolicy, this.identity.cellId,
         )
         result = projected.receipt
         shellGuest = projected.guest
