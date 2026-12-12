@@ -54,3 +54,23 @@ test('a newer unchanged request supersedes an older effort change', () => {
   prepareCodexReasoningEffort('same-session', next, 'low')?.()
   expect(next).toEqual(expected)
 })
+
+test('a mode transition belongs to its conversation, account, and model', () => {
+  const routedKey = (conversation: string, account: string, model: string) =>
+    JSON.stringify([conversation, account, model])
+  const key = routedKey('chat-a', 'account-a', 'astra')
+  prepareCodexReasoningEffort(key, request([first], 'low'), 'low')?.()
+  prepareCodexReasoningEffort(key, request([first, followUp], 'disabled'), 'low')?.()
+  for (const other of [
+    routedKey('chat-b', 'account-a', 'astra'),
+    routedKey('chat-a', 'account-b', 'astra'),
+    routedKey('chat-a', 'account-a', 'other-model'),
+  ]) {
+    const body = request([first, followUp], 'high')
+    prepareCodexReasoningEffort(other, body, 'low')?.()
+    expect(body).toEqual(request([first, followUp], 'high'))
+  }
+  const continued = request([first, followUp], 'high')
+  prepareCodexReasoningEffort(key, continued, 'low')?.()
+  expect(continued).toEqual(request([first, followUp, update('disabled'), update('high')], 'low'))
+})
