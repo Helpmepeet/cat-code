@@ -85,6 +85,19 @@ test('buildPaletteItems surfaces active-session actions only when available', ()
   expect(minimalIds).toContain('action:open-tasks')
 })
 
+test('Inspect Scripts is offered for an active chat with an inspector and invokes its handler', () => {
+  let opened = false
+  const handlers = { ...noopHandlers(), inspectScripts: () => { opened = true } }
+  const inspect = (activeSessionId: SessionId | null, actions: PaletteHandlers) =>
+    buildPaletteItems({ rows: [], activeSessionId, handlers: actions }).find(item => item.id === 'action:inspect-scripts')
+  expect(inspect(null, handlers)).toBeUndefined()
+  expect(inspect('a', noopHandlers())).toBeUndefined()
+  const item = inspect('a', handlers)
+  expect(item?.label).toBe('Inspect Scripts')
+  item?.run()
+  expect(opened).toBe(true)
+})
+
 test('session rows carry an identity+state aria-label and correct run wiring', () => {
   const calls: { selected: SessionId | null; restored: SessionId | null } = {
     selected: null,

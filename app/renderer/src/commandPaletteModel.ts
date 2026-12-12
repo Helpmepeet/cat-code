@@ -51,6 +51,7 @@ export type PaletteHandlers = {
   closeActiveSession: () => void
   restartActiveSession: () => void
   copyActiveTranscript: () => void
+  inspectScripts?: () => void
   selectLiveSession: (sessionId: SessionId) => void
   restoreSession: (sessionId: SessionId) => void
   openTasks: () => void
@@ -149,6 +150,15 @@ export function buildPaletteItems(input: PaletteInput): PaletteItem[] {
       ariaLabel: 'Copy active transcript for LLM',
       keywords: 'copy transcript export clipboard llm',
       run: handlers.copyActiveTranscript,
+    })
+    if (handlers.inspectScripts) items.push({
+      id: 'action:inspect-scripts',
+      kind: 'action',
+      group: 'Actions',
+      label: 'Inspect Scripts',
+      ariaLabel: 'Inspect Scripts',
+      keywords: 'script code source output receipt transcript history',
+      run: handlers.inspectScripts,
     })
   }
 

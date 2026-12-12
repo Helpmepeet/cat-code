@@ -135,6 +135,7 @@ import {
   isDesktopNewChatCommand,
 } from './desktopChatCommands.js'
 import { CommandPalette } from './CommandPalette.js'
+import { ScriptInspector } from './ScriptInspector.js'
 import { buildPaletteItems, type PaletteItem } from './commandPaletteModel.js'
 import { applyServerFrameBatch, batch, withBatch } from './serverFrameBatch.js'
 import {
@@ -737,6 +738,7 @@ export function App() {
   )
   const [shellError, setShellError] = useState<string | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [scriptInspectorSessionId, setScriptInspectorSessionId] = useState<SessionId | null>(null)
   const [activeSessionId, setActiveSessionId] = useState<SessionId | null>(null)
   const activeSessionIdRef = useRef(activeSessionId)
   activeSessionIdRef.current = activeSessionId
@@ -4614,6 +4616,14 @@ export function App() {
   useEffect(() => paletteOpen ? subscribeWorkspaceFileAvailability(() => updatePaletteFileAvailability(value => value + 1)) : undefined, [paletteOpen])
   const paletteTranscript = paletteOpen && activeSessionId ? selectPaneTranscript({ previewState: previewTranscript, sessionId: activeSessionId,
     previewOpen: shell.previews[activeSessionId] === true, liveTranscript: transcript }).transcript : null
+  const scriptInspectorChat = activeView === 'chat' && activeSessionId === selectedNavigationSessionId ? activeSessionId : null
+  const scriptInspectorTranscript = scriptInspectorChat && scriptInspectorSessionId === scriptInspectorChat
+    ? selectPaneTranscript({ previewState: previewTranscript, sessionId: scriptInspectorChat,
+      previewOpen: shell.previews[scriptInspectorChat] === true, liveTranscript: transcript }).transcript
+    : null
+  useEffect(() => {
+    if (scriptInspectorSessionId && scriptInspectorSessionId !== scriptInspectorChat) setScriptInspectorSessionId(null)
+  }, [scriptInspectorSessionId, scriptInspectorChat])
   const paletteFiles = paletteTranscript && activeSessionId ? paneFileIndex({
     rows: selectNestedTranscriptRows(paletteTranscript, activeSessionId, true),
     order: selectTranscriptRows(paletteTranscript, activeSessionId, true).map(row => row.id),
@@ -4661,6 +4671,7 @@ export function App() {
           copyActiveTranscript: () => {
             if (selectedNavigationSessionId) copyForLlm(selectedNavigationSessionId)
           },
+          inspectScripts: scriptInspectorChat ? () => setScriptInspectorSessionId(scriptInspectorChat) : undefined,
           selectLiveSession: selectTab,
           restoreSession: sessionId => void performRestore(sessionId),
           openTasks: () => openTasksDialog(),
@@ -5483,6 +5494,13 @@ export function App() {
           }
           items={paletteItems}
         />
+        {scriptInspectorTranscript && scriptInspectorChat ? (
+          <ScriptInspector
+            key={scriptInspectorChat}
+            rows={selectNestedTranscriptRows(scriptInspectorTranscript, scriptInspectorChat)}
+            onClose={() => setScriptInspectorSessionId(null)}
+          />
+        ) : null}
 
         {/* Background tasks dialog (P4-9): ⌘K → "Background tasks" or a pane dock. */}
         <TasksDialog
