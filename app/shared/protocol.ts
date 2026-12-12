@@ -1108,6 +1108,7 @@ export type ReadyFrame = {
   engineSessionId: string
   /** Desktop restore state. Additive when introduced; absent means no interrupted turn. */
   turnInterrupted?: boolean
+  restingUntil?: number
   workspace?: WorkspaceObservation
   payload: AppReadyPayload
 }
@@ -2229,6 +2230,7 @@ export type TaskControlResultFrame = {
 export const RUN_CONTROL_VERB_TYPES = [
   'model.set',
   'effort.set',
+  'persistent.set',
   'fast.set',
 ] as const
 
@@ -2259,6 +2261,7 @@ export type RunControlFastSetMessage = {
 export type RunControlVerbMessage =
   | RunControlModelSetMessage
   | RunControlEffortSetMessage
+  | { type: 'persistent.set'; requestId: string; active: boolean }
   | RunControlFastSetMessage
 
 /**
@@ -2319,6 +2322,7 @@ export type RunControlModelOption = {
 }
 
 export type RunControlsSnapshot = {
+  persistent?: { active: boolean; unavailableReason?: string }
   /** Effective session mode, not an enrollment or a writable preference. */
   codeMode?: 'unknown' | 'unavailable' | 'on' | 'off' | 'save-failed'
   /**
@@ -4576,6 +4580,7 @@ export type CatCodeBridge = {
  * (SECURITY-MINIMUM T4).
  */
 export type SubmitOptions = {
+  composer?: boolean
   /** Context selection only; the receiver validates against engine history. */
   observedProposal?: { messageUuid: string; text: string } | null
   isMeta?: boolean

@@ -1233,6 +1233,7 @@ export class SidecarServer {
       goalSnapshot: this.controller.getGoalSnapshot(),
       pendingPermissionRequests: this.controller.getPendingPermissionRequests(),
     }
+    const restingUntil = this.controller.getRestingUntil?.() ?? null
     const preparedPayload = this.prepareOutboundPayload(readyPayload, 'ready', 'payload')
     if (preparedPayload) {
       this.send(connection, {
@@ -1241,6 +1242,7 @@ export class SidecarServer {
         sessionId: this.sessionId,
         engineSessionId: this.engineSessionId,
         ...(this.turnInterrupted ? { turnInterrupted: true } : {}),
+        ...(restingUntil !== null ? { restingUntil } : {}),
         ...(this.workspaceObserver ? { workspace: this.workspaceObserver.getSnapshot() } : {}),
         payload: preparedPayload,
       })
@@ -2137,7 +2139,7 @@ export class SidecarServer {
           )
           return
         }
-        this.handleSubmit(connection, message, correlation.data.options?.submitId)
+        this.handleSubmit(connection, message, correlation.data.options?.submitId, correlation.data.options?.composer)
         return
       }
     }
@@ -2553,6 +2555,7 @@ export class SidecarServer {
     let persisted = false
     const started = this.startTurn({
       prompt: command.value,
+      composer: command.composer,
       ...(command.uuid !== undefined ? { uuid: command.uuid } : {}),
       ...(command.isMeta !== undefined ? { isMeta: command.isMeta } : {}),
       priorAssistantContext: command.priorAssistantContext ?? null,
@@ -2734,6 +2737,7 @@ export class SidecarServer {
     prompt,
     uuid = randomUUID(),
     isMeta,
+    composer,
     goalSnapshot,
     origin,
     priorAssistantContext = null,
@@ -2748,6 +2752,7 @@ export class SidecarServer {
     prompt: AppSessionPrompt
     uuid?: string
     isMeta?: boolean
+    composer?: boolean
     goalSnapshot?: ReturnType<typeof parseThreadGoal>
     origin?: MessageOrigin
     priorAssistantContext?: import('../../src/types/message.js').PriorAssistantContext | null
@@ -2786,6 +2791,7 @@ export class SidecarServer {
       submitPromise = this.controller.submit(prompt, {
         uuid,
         isMeta,
+        composer,
         priorAssistantContext,
         additionalQueuedInputs,
         ...(goalSnapshot !== undefined ? { goalSnapshot } : {}),
@@ -2889,6 +2895,15 @@ export class SidecarServer {
     // Messages ONLY. `turn.status` is this controller's own bookkeeping and it
     // fires at both ends of every turn, so counting it as liveness would have
     // reset the quiet clock without the engine having produced anything.
+    if (event.type === 'turn.persistent') {
+      if (event.unavailableReason) return
+      if (event.until !== null) this.clearTurnStallTimer()
+      else {
+        this.turnLastEventAtMs = Date.now()
+        this.armTurnStallTimer(this.turnStallMs)
+      }
+      return
+    }
     if (event.type !== 'message') return
     // A worker launched by an earlier turn must not keep this one looking alive.
     if (!turnOwned) return
@@ -2906,7 +2921,7 @@ export class SidecarServer {
     if (this.turnStallMs <= 0) return
     const timer = setTimeout(() => {
       this.turnStallTimer = null
-      if (this.turnStartedAtMs === 0 || this.turnStallReported) return
+      if (this.turnStartedAtMs === 0 || this.turnStallReported || this.controller.getRestingUntil?.() != null) return
       const quietMs = Date.now() - this.turnLastEventAtMs
       // A long turn is not a stalled one, and neither is one waiting on a
       // permission the user has not answered: that wait is designed, and its
@@ -3024,7 +3039,7 @@ export class SidecarServer {
    * Staging BEFORE the enqueue matters: the queue's change signal is
    * synchronous, so the snapshot it publishes must already know about this one.
    */
-  private enqueueMidTurnPrompt(prompt: AppSubmitPrompt, isMeta?: boolean, priorAssistantContext: import('../../src/types/message.js').PriorAssistantContext | null = null, submitId?: string): void {
+  private enqueueMidTurnPrompt(prompt: AppSubmitPrompt, isMeta?: boolean, priorAssistantContext: import('../../src/types/message.js').PriorAssistantContext | null = null, submitId?: string, composer?: boolean): void {
     const uuid = randomUUID()
     this.stagedPrompts.set(uuid, {
       prompt, serializedBytes: submitPromptSerializedBytes(prompt),
@@ -3036,6 +3051,7 @@ export class SidecarServer {
       mode: 'prompt',
       uuid,
       priorAssistantContext,
+      ...(composer ? { composer } : {}),
       ...(isMeta ? { isMeta: true } : {}),
     })
   }
@@ -3645,6 +3661,7 @@ export class SidecarServer {
     connection: Connection,
     message: AppSubmitMessage,
     submitId: string | undefined,
+    composer?: boolean,
   ): void {
     const refuseSubmit = (
       code: ErrorFrame['code'],
@@ -3812,7 +3829,7 @@ export class SidecarServer {
         return
       }
       this.enqueueMidTurnPrompt(message.prompt, message.options?.isMeta,
-        this.controller.bindObservedProposal(message.options?.observedProposal), submitId)
+        this.controller.bindObservedProposal(message.options?.observedProposal), submitId, composer)
       queryTimingBoundary({ stage: 'submit_received', engineSessionId: this.engineSessionId })
       void this.acknowledgeQueuedSubmit(connection, message, submitId)
       return
@@ -3829,6 +3846,7 @@ export class SidecarServer {
       priorAssistantContext: this.controller.bindObservedProposal(message.options?.observedProposal),
       onAccepted: () => queryTimingBoundary({ stage: 'submit_received', engineSessionId: this.engineSessionId }),
       isMeta: message.options?.isMeta,
+      composer,
       goalSnapshot,
       generateTitle: true,
       onInputPersisted: acknowledgeInput,
@@ -4424,6 +4442,9 @@ export class SidecarServer {
         break
       case 'effort.set':
         result = runControls.setEffort(verb.effort)
+        break
+      case 'persistent.set':
+        result = runControls.setPersistent(verb.active)
         break
       case 'fast.set':
         result = runControls.setFast(verb.active)
@@ -6875,6 +6896,7 @@ const submitCorrelationSchema = z.object({
   options: z
     .object({
       submitId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS).optional(),
+      composer: z.boolean().optional(),
     })
     .optional(),
 })
@@ -7264,6 +7286,7 @@ function checkStrictKeys(message: unknown): string | null {
     // renderer authors ONLY the value/selection — any other key is rejected.
     ['model.set', new Set(['type', 'requestId', 'model'])],
     ['effort.set', new Set(['type', 'requestId', 'effort'])],
+    ['persistent.set', new Set(['type', 'requestId', 'active'])],
     ['fast.set', new Set(['type', 'requestId', 'active'])],
     // P4-6b session-action verbs (app-owned; see SESSION_ACTION_VERB_TYPES). The
     // renderer authors ONLY intent. Any other key is rejected fail-closed.
@@ -7324,7 +7347,7 @@ function checkStrictKeys(message: unknown): string | null {
   // renderer-authored, so it is bounded and type-checked by
   // `submitCorrelationSchema` below, and it authorizes nothing — unlike
   // `options.uuid`, which is engine identity and stays rejected.
-  const allowedOptionKeys = new Set(['isMeta', 'goalSnapshot', 'submitId', 'observedProposal'])
+  const allowedOptionKeys = new Set(['composer', 'isMeta', 'goalSnapshot', 'submitId', 'observedProposal'])
   // The renderer-facing permission contract (protocol.ts PermissionResponseInput)
   // exposes ONLY these keys. The reused Zod schema also accepts host-only
   // escalations (allow.updatedPermissions, deny.interrupt=true); the key and
@@ -7839,6 +7862,11 @@ const runControlVerbMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('effort.set'),
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
     effort: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
+  }),
+  z.object({
+    type: z.literal('persistent.set'),
+    requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
+    active: z.boolean(),
   }),
   z.object({
     type: z.literal('fast.set'),

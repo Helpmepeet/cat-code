@@ -1,3 +1,4 @@
+import { isPersistentClockTool } from '../../utils/clockToolNames.js'
 import { findToolByName, type Tool, type ToolUseContext, type Tools } from '../../Tool.js'
 import { zodToJsonSchema } from '../../utils/zodToJsonSchema.js'
 import { createHash } from 'node:crypto'
@@ -76,6 +77,7 @@ export function codeModeExclusion(tool: Tool, context?: ToolUseContext): string 
   if (isCuaDriverToolCall(tool.name, undefined, { tool, clients: context?.options.mcpClients ?? [] })) {
     return 'Configured computer/browser integration requires direct interaction and media delivery'
   }
+  if (isPersistentClockTool(tool.name)) return 'The turn clock requires a direct call'
   const reason = !tool.isMcp && !tool.mcpInfo ? directOnly.get(tool.name) : undefined
   if (reason) return reason
   // These concrete integrations own focus, takeover, or workspace transitions.

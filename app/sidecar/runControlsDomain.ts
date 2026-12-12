@@ -24,6 +24,8 @@
  * levels / booleans only, never a token.
  */
 
+import { persistentProfile, persistentSelection, persistentSettingsConflict } from '../../src/utils/persistentMode.js'
+import { shouldEnableThinkingByDefault } from '../../src/utils/thinking.js'
 import { effortOptionsForSelection } from './effortOptions.js'
 export { effortOptionsForSelection } from './effortOptions.js'
 
@@ -52,6 +54,7 @@ import {
 } from '../../src/utils/messages.js'
 import {
   convertEffortValueToLevel,
+  getEffortEnvOverride,
   getSupportedEffortLevels,
   modelSupportsEffort,
   reconcileEffortForModel,
@@ -163,6 +166,7 @@ export function createRealRunControlExecutor(
           ...prev,
           mainLoopModel: model,
           mainLoopModelForSession: null,
+          ...(persistentProfile(getAPIProvider(), getMainLoopModel()) ? {} : { persistentMode: false }),
           effortValue: reconcileEffortForModel(getMainLoopModel(), prev.effortValue),
           ...(fastOff ? { fastMode: false } : {}),
         }
@@ -217,6 +221,7 @@ export type SidecarRunControlsDomain = {
   setModel(model: string | null): RunControlSetResult
   /** Set the reasoning effort through the engine's own `/effort` write. */
   setEffort(effort: string): RunControlSetResult
+  setPersistent(active: boolean): RunControlSetResult
   /** Toggle fast mode through the engine's own `/fast` write. */
   setFast(active: boolean): RunControlSetResult
   /** Lock provider-family changes as soon as the first turn is accepted. */
@@ -494,8 +499,22 @@ export function createSidecarRunControlsDomain(
         'Could not set model',
       )
     },
+    setPersistent(active) {
+      const mode = snapshot().persistent
+      if (!mode || mode.unavailableReason) {
+        return { ok: false, changed: false, message: mode?.unavailableReason ?? 'Persistent mode is unavailable for this model.' }
+      }
+      return runWrite(
+        () => store.setState(prev => ({ ...prev, persistentMode: active })),
+        active ? 'Persistent mode enabled for new messages.' : 'Persistent mode disabled for new messages.',
+        'Could not change Persistent mode',
+      )
+    },
     setEffort(effort) {
       const currentSnapshot = snapshot()
+      if (currentSnapshot.persistent?.active) {
+        return { ok: false, changed: false, message: 'Turn off Persistent mode to change reasoning effort.' }
+      }
       const supported =
         effort === 'auto' ||
         effort === 'unset' ||
@@ -619,6 +638,7 @@ function runControlSignature(state: AppState): string {
     state.mainLoopModel ?? null,
     state.mainLoopModelForSession ?? null,
     state.effortValue ?? null,
+    state.persistentMode ?? false,
     state.fastMode ?? false,
     state.toolPermissionContext.mode,
     state.authVersion,
@@ -707,7 +727,18 @@ export function buildRunControlsSnapshot(state: AppState): RunControlsSnapshot {
     ? null
     : safe(() => getFastModeUnavailableReason(), null)
 
+  const provider = safe(getAPIProvider, 'firstParty' as const)
+  const supportsPersistent = current && persistentProfile(provider, current)
+  const override = getEffortEnvOverride()
+  const settingsConflict = supportsPersistent && (persistentSettingsConflict() || !shouldEnableThinkingByDefault())
+  const persistent = supportsPersistent ? {
+    active: !settingsConflict && persistentSelection(state.persistentMode),
+    ...(settingsConflict ? { unavailableReason: 'Current thinking or effort settings prevent Persistent mode.' }
+      : override !== undefined ? { unavailableReason: 'Reasoning effort is set by the environment.' } : {}),
+  } : undefined
+
   return {
+    ...(persistent ? { persistent } : {}),
     // No observation yet; the domain layers the live/history estimate on top.
     cacheExpired: null,
     model: {

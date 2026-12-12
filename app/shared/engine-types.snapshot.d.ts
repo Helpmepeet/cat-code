@@ -271,6 +271,11 @@ export type AppSessionEvent =
       activeTurn: boolean
     }
   | {
+      type: 'turn.persistent'
+      until: number | null
+      unavailableReason?: string
+    }
+  | {
       type: 'question.snapshot'
       snapshot: QuestionSnapshot
     }

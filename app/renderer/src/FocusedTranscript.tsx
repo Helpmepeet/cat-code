@@ -30,9 +30,17 @@ const CASCADE_MS = 1200
 /** The stylesheet's `.focused-tick-out` duration. */
 const TICK_OUT_MS = 180
 
-export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderRows, renderReasoning, liveState = null, tasks = null, cwd = null, latestLive = true }: {
+export function RestingStatus({ until }: { until: number }) {
+  const date = new Date(until)
+  return <span role="status" className="text-sm text-text-muted">Resting until <time dateTime={date.toISOString()}>
+    {date.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}
+  </time></span>
+}
+
+export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderRows, renderReasoning, liveState = null, tasks = null, cwd = null, latestLive = true, restingUntil }: {
   turn: FocusedTurnItem
   latestLive?: boolean
+  restingUntil?: number
   liveState?: FocusedLiveState | null
   tasks?: TasksSnapshot | null
   /** Project folder trimmed from path targets, as Full does. */
@@ -53,7 +61,8 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   const cascadeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (cascadeTimer.current) clearTimeout(cascadeTimer.current) }, [])
   const headLive = useSettling(turn.live)
-  const label = headLive ? 'Working' : 'Worked'
+  const resting = turn.live && latestLive && restingUntil !== undefined
+  const label = resting ? 'Resting' : headLive ? 'Working' : 'Worked'
   const time = headLive || turn.durationMs === null ? '' : formatDuration(turn.durationMs)
   // A running Script can already own completed inner work.
   const settled = useMemo(() => headLive
@@ -93,7 +102,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
       data-focused-live={turn.live ? '' : undefined}>
       <button type="button" className="focused-fold-head" aria-expanded={open} aria-controls={bodyId} onClick={toggle} data-pane-anchor-exclude="">
         <span className="focused-fold-chevron" data-open={open ? '' : undefined} aria-hidden><FocusedChevron /></span>
-        <FocusedTicker tickKey={label} className="focused-fold-label"><span className="focused-shimmer">{label}</span></FocusedTicker>
+        <FocusedTicker tickKey={label} className="focused-fold-label"><span className={resting ? undefined : 'focused-shimmer'}>{label}</span></FocusedTicker>
         <FocusedTicker tickKey={detail} className="focused-fold-detail">{detail}</FocusedTicker>
         <DiffTotals summary={settled} />
         <FailureMark summary={turn} failedAs={turn.failedAs} />
@@ -111,13 +120,13 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
               ? <div data-focused-update data-latest={segment.id === latestUpdate ? '' : undefined}><FocusedStaticRows segment={segment} narration renderRows={renderRows} /></div>
               : segment.kind === 'speech' ? <div className="focused-lifted-speech"><FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} /></div>
               : segment.kind === 'recall' ? <FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} />
-              : segment.kind === 'reasoning' ? <FocusedStaticReasoning segment={segment} live={turn.live && !turn.answering && segment === last} renderReasoning={renderReasoning} />
-              : <FocusedStep segment={segment} live={turn.live} rolling={latestLive && segment === latestStretch && !turn.answering} preparing={segment === latestStretch ? preparing : []} liveState={liveState} callContext={callContext} renderRows={renderRows} />}
+              : segment.kind === 'reasoning' ? <FocusedStaticReasoning segment={segment} live={turn.live && !resting && !turn.answering && segment === last} renderReasoning={renderReasoning} />
+              : <FocusedStep segment={segment} live={turn.live && !resting} rolling={latestLive && segment === latestStretch && !turn.answering} preparing={segment === latestStretch ? preparing : []} liveState={liveState} callContext={callContext} renderRows={renderRows} />}
           </FocusedSegmentBlock>
           }}
           footer={<>
           {background.length ? <FocusedBackground jobs={background} /> : null}
-          {turn.live && latestLive && !turn.answering && !pending && !liveState?.streaming
+          {turn.live && latestLive && !resting && !turn.answering && !pending && !liveState?.streaming
             ? <FocusedThinking liveState={liveState} /> : null}
           </>}
         />

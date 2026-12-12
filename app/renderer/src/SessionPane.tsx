@@ -106,6 +106,7 @@ import {
 import type { ToolCardExpansionStore } from './toolCardExpansion.js'
 import { observePaneBottomLock, observePaneScroll } from './markdownScrollCoordinator.js'
 import { TranscriptModeContext } from './transcriptMode.js'
+import { RestingStatus } from './FocusedTranscript.js'
 import { createFocusedTranscriptScroll } from './focusedTranscriptScroll.js'
 import { TranscriptOutline } from './TranscriptOutline.js'
 import { selectPaneFollowIntent } from './paneAnchorModel.js'
@@ -285,6 +286,7 @@ export function SessionPane({
   slashCatalog = EMPTY_SLASH_CATALOG,
   onSetModel,
   onSetEffort,
+  onSetPersistent,
   onSetFast,
   copyForLlm,
   denyPermission,
@@ -2004,6 +2006,7 @@ export function SessionPane({
           <TranscriptView
             projects={projects}
             turnLive={generating}
+            restingUntil={activeConnection.restingUntil}
             focusedTasks={tasksSnapshot}
             columnRef={transcriptColumnRef}
             welcomeExiting={welcomePhase === 'exiting'}
@@ -2198,9 +2201,9 @@ export function SessionPane({
                   aria-hidden
                 />
                 <span className="font-semibold">
-                  {paused ? 'Waiting for approval' : activity.verb}
+                  {activeConnection.restingUntil ? 'Resting' : paused ? 'Waiting for approval' : activity.verb}
                 </span>
-                <PaneElapsedReadout turnStartedAt={turnStartedAt} />
+                {activeConnection.restingUntil === undefined ? <PaneElapsedReadout turnStartedAt={turnStartedAt} /> : null}
                 <span aria-hidden>↓</span>
               </>
             ) : (
@@ -2361,20 +2364,27 @@ export function SessionPane({
           ref={activityEntrance.ref}
           onAnimationEnd={activityEntrance.onAnimationEnd}
         >
-          <ActivityIndicator
-            verb={activity.verb}
-            target={activity.target}
-            targetIsProse={'targetIsProse' in activity && activity.targetIsProse}
-            turnStartedAt={turnStartedAt}
-            outputTokens={generating && jumpMove?.phase !== 'moving' ? outputTokens : UNAVAILABLE_OUTPUT_TOKENS}
-            paused={paused}
-            compacting={compacting}
-            stopError={stopError}
-            todoPlan={todoPlan}
-          />
+          {activeConnection.restingUntil ? (
+            <RestingStatus until={activeConnection.restingUntil} />
+          ) : (
+            <ActivityIndicator
+              verb={activity.verb}
+              target={activity.target}
+              targetIsProse={'targetIsProse' in activity && activity.targetIsProse}
+              turnStartedAt={turnStartedAt}
+              outputTokens={generating && jumpMove?.phase !== 'moving' ? outputTokens : UNAVAILABLE_OUTPUT_TOKENS}
+              paused={paused}
+              compacting={compacting}
+              stopError={stopError}
+              todoPlan={todoPlan}
+            />
+          )}
         </div>
       ) : null}
 
+      {activeConnection.persistentUnavailable ? (
+        <div role="status" className="text-sm text-text-muted">{activeConnection.persistentUnavailable}</div>
+      ) : null}
       {completionBlocked ? (
         <div className="flex items-center gap-3 text-sm text-text-subtle" role="status">
           <span>{jumpMove?.completion === 'checking'
@@ -2722,6 +2732,7 @@ export function SessionPane({
           runControls={runControls}
           onSetModel={onSetModel}
           onSetEffort={onSetEffort}
+          onSetPersistent={onSetPersistent}
           onSetFast={onSetFast}
           permissionContext={permissionContext}
           onSetMode={setPermissionMode}
@@ -3095,6 +3106,7 @@ type SessionPaneProps = {
   onSetModel?: (model: string | null) => void
   /** P4-24c — set this session's reasoning-effort tier (a level, or `auto` to clear). */
   onSetEffort?: (effort: string) => void
+  onSetPersistent?: (active: boolean) => void
   /** P4-24c — toggle this session's fast mode on/off. */
   onSetFast?: (active: boolean) => void
   copyForLlm: () => void

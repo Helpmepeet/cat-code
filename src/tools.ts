@@ -1,3 +1,4 @@
+import { PersistentCurrentTimeTool, PersistentSleepTool } from './tools/PersistentClockTool/PersistentClockTool.js'
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle'
 import { type Tool, type Tools } from './Tool.js'
@@ -440,4 +441,9 @@ export function assembleToolPool(
       .concat(uniquelyNamedMcpTools.sort(byName)),
     'name',
   )
+}
+
+/** Added to the executable and advertised pools together by the root query. */
+export function getPersistentClockTools(): Tools {
+  return [PersistentCurrentTimeTool, PersistentSleepTool]
 }

@@ -1,3 +1,4 @@
+import { createSignal } from '../../utils/signal.js'
 import { activeDeadline } from './runtime/activeDeadline.js'
 import { randomUUID } from 'node:crypto'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
@@ -95,10 +96,17 @@ export class CodeModeHost {
   private backgroundDeliveries = new Map<string, Promise<void>>()
   private backgroundCancellations = new Map<string, () => void>()
   private backgroundOwners = new Map<string, CodeModeOwner>()
+  private readonly backgroundModelOutput = createSignal()
+  readonly subscribeBackgroundModelOutput = this.backgroundModelOutput.subscribe
+
+  hasPendingBackgroundModelOutput(): boolean {
+    return [...this.backgroundModelWakes.values()].some(wake => wake.ready)
+  }
+
   private pendingModelMessages = new Map<string, ContextMessage>()
   private hasTurnReceiptCheckpoints = false
   private backgroundModelTurns = 0
-  private backgroundModelWakes = new Map<string, { enqueue?: () => void; discard?: () => void }>()
+  private backgroundModelWakes = new Map<string, { ready?: boolean; enqueue?: () => void; discard?: () => void }>()
   private requiredModelMessages = new Map<string, ContextMessage>()
   private pendingMemoryMessages = new Map<string, AttachmentMessage>()
   private pendingContextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
@@ -404,7 +412,9 @@ export class CodeModeHost {
       if (!needsSavedReceipt) {
         this.pendingModelMessages.set(notification.uuid, notification)
       }
-      if (!context.agentId) this.backgroundModelWakes.set(notification.uuid, {})
+      if (!context.agentId) {
+        this.backgroundModelWakes.set(notification.uuid, {})
+      }
       return {
         ...value, messages: [...value.messages, notification],
       }
@@ -465,6 +475,13 @@ export class CodeModeHost {
     }
     this.backgroundCancellations.set(cellId, () => { cancel(); void task.cancel().catch(logError) })
     const deliver = () => task.deliver(async final => {
+      // The active query owns the durable receipt checkpoint. Wake it as
+      // soon as the completed Script has a result ready for that checkpoint.
+      const wake = selectedReceipt && this.backgroundModelWakes.get(selectedReceipt.uuid)
+      if (wake) {
+        wake.ready = true
+        this.backgroundModelOutput.emit()
+      }
       await auditDelivery
       if (fence) { await fence; return }
       try {

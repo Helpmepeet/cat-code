@@ -85,6 +85,8 @@ export function createQueryEngineAppSession(
           yield* engine.continueHandoff(options.handoffContinuation.operationId, options)
         } else yield* engine.submitMessage(prompt, {
           uuid: options?.uuid,
+          composer: options?.composer,
+          onPersistentStatus: options?.onPersistentStatus,
           isMeta: options?.isMeta,
           origin: options?.origin,
           priorAssistantContext: options?.priorAssistantContext,

@@ -3580,6 +3580,7 @@ export function App() {
     try {
       getBridge().submit(sessionId, submitPrompt, {
         submitId,
+        composer: true,
         observedProposal,
         ...(file ? { fileAttachmentToken: file.token } : {}),
       })
@@ -3640,6 +3641,7 @@ export function App() {
           buildSubmitPrompt(pending.text, pending.images ?? []),
           {
             submitId,
+            composer: true,
             observedProposal: pending.observedProposal ?? null,
             ...(pending.file
               ? { fileAttachmentToken: pending.file.token }
@@ -4255,6 +4257,20 @@ export function App() {
                 )
 	              }
 	            }}
+                onSetPersistent={active => {
+                  try {
+                    getBridge().runControlVerb(sessionId, {
+                      type: 'persistent.set',
+                      requestId: newRequestId(),
+                      active,
+                    })
+                    setTransportErrors(prev => reduceTransportErrorCleared(prev, sessionId))
+                  } catch (error) {
+                    setTransportErrors(prev =>
+                      reduceTransportErrorSet(prev, sessionId, errorMessage(error)),
+                    )
+                  }
+                }}
 	            onSetFast={active => {
 	              try {
 	                getBridge().runControlVerb(sessionId, {

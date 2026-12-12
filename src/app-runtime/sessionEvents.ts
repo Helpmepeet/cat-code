@@ -63,6 +63,12 @@ export type AppSessionQuestionSnapshotEvent = {
 
 import type { QuestionSnapshot } from '../utils/pendingQuestions.js'
 
+export type AppSessionPersistentStatusEvent = {
+  type: 'turn.persistent'
+  until: number | null
+  unavailableReason?: string
+}
+
 export type AppSessionEvent =
   | AutoModeReview
   | ToolActivity
@@ -72,6 +78,7 @@ export type AppSessionEvent =
   | AppSessionPermissionResolvedEvent
   | AppSessionAbortStatusEvent
   | AppSessionTurnStatusEvent
+  | AppSessionPersistentStatusEvent
   | AppSessionQuestionSnapshotEvent
 
 export function createMessageEvent(message: SDKMessage): AppSessionMessageEvent {

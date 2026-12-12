@@ -1,3 +1,4 @@
+import { CLOCK_SLEEP } from '../../utils/clockToolNames.js'
 import type { ToolUseBlock } from '@anthropic-ai/sdk/resources/index.mjs'
 import { getAcceptedHandoff } from '../../app-runtime/handoff.js'
 import {
@@ -49,6 +50,7 @@ type TrackedTool = {
  * - Results are buffered and emitted in the order tools were received
  */
 export class StreamingToolExecutor {
+  private streamFinished = false
   private tools: TrackedTool[] = []
   private toolUseContext: ToolUseContext
   private readonly turnAbortController: AbortController
@@ -183,6 +185,8 @@ export class StreamingToolExecutor {
     }
     for (const tool of this.tools) {
       if (tool.status !== 'queued') continue
+      // A rest must never overlap a provider stream or its idle watchdog.
+      if (!this.streamFinished && tool.block.name === CLOCK_SLEEP) break
 
       if (this.canExecuteTool(tool.isConcurrencySafe)) {
         await this.executeTool(tool)
@@ -535,6 +539,7 @@ export class StreamingToolExecutor {
       return
     }
 
+    this.streamFinished = true
     while (this.hasUnfinishedTools()) {
       await this.processQueue()
       await this.settleTerminalHandoff()

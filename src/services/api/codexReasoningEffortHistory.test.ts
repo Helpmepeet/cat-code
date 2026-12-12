@@ -42,3 +42,15 @@ test('failed or cleared requests do not commit a reasoning pin', () => {
   prepareCodexReasoningEffort('conversation', unchanged, 'low')?.()
   expect(unchanged).toEqual(request([first, followUp], 'low'))
 })
+
+test('a newer unchanged request supersedes an older effort change', () => {
+  prepareCodexReasoningEffort('same-session', request([first], 'low'), 'low')?.()
+  const completeOlder = prepareCodexReasoningEffort('same-session', request([first, followUp], 'disabled'), 'low')
+  prepareCodexReasoningEffort('same-session', request([first, followUp], 'low'), 'low')?.()
+  completeOlder?.()
+
+  const next = request([first, followUp, { role: 'user', content: 'Next question.' }], 'low')
+  const expected = structuredClone(next)
+  prepareCodexReasoningEffort('same-session', next, 'low')?.()
+  expect(next).toEqual(expected)
+})

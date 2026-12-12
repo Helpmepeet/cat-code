@@ -8,7 +8,10 @@ type Transport = 'http' | 'websocket'
 type Scenario = 'continue' | 'limit' | 'streamed-tool' | 'terminal-tool' |
   'end-turn-false' | 'end-turn-true' | 'end-turn-missing' | 'end-turn-tool' |
   'end-turn-empty' | 'end-turn-reasoning' | 'end-turn-empty-true' | 'end-turn-empty-missing' |
-  'tool-namespaces' | 'unknown-namespace' | 'reasoning-effort' | 'initial-persistent-effort'
+  'tool-namespaces' | 'unknown-namespace' | 'reasoning-effort' | 'initial-persistent-effort' |
+  'persistent-build' | 'persistent-background' | 'persistent-stop' | 'persistent-pause' | 'persistent-stale' |
+  'persistent-fallback' | 'persistent-http-404' | 'persistent-scheduled' | 'persistent-goal' | 'persistent-extra' |
+  'persistent-disabled' | 'persistent-env' | 'persistent-raw'
 type Evidence = {
   requests: Array<{
     transport: Transport
@@ -26,6 +29,8 @@ type Evidence = {
   wroteFile: boolean
   assistantText?: string[]
   effects?: string
+  clockStatus: Array<{ until: number | null; unavailableReason?: string }>
+  rejectedContinuation: boolean
   calls: string[]
   recordedCalls?: Array<{ id: string; name: string; codexNamespace?: string }>
 }
@@ -165,8 +170,8 @@ for (const transport of ['http', 'websocket'] as const) {
     const updates = bodies.map(body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning?.effort))
     if (transport === 'websocket') {
       expect(bodies.map(body => body.previous_response_id))
-        .toEqual([undefined, 'end-turn-response-0', 'end-turn-response-1', 'end-turn-response-2'])
-      expect(updates).toEqual([[], ['disabled'], [], ['high']])
+        .toEqual([undefined, undefined, 'end-turn-response-1', undefined])
+      expect(updates).toEqual([[], ['disabled'], [], ['disabled', 'high']])
     } else {
       expect(updates).toEqual([[], ['disabled'], ['disabled'], ['disabled', 'high']])
       expect(bodies[3]!.input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content))
@@ -210,3 +215,103 @@ for (const transport of ['http', 'websocket'] as const) {
     }, 20_000)
   }
 }
+
+
+const inputContains = (request: Evidence['requests'][number], text: string) =>
+  JSON.stringify(request.body.input).includes(text)
+
+for (const transport of ['http', 'websocket'] as const) {
+  test(`Persistent build task reads the clock, rests, and receives steering over ${transport}`, async () => {
+    const { requests, result, clockStatus } = await capture(transport, 'persistent-build')
+    expect(requests.map(request => request.transport)).toEqual([transport, transport, transport])
+    expect(requests[0]!.body.reasoning?.effort).toBe('disabled')
+    expect(requests[0]!.body.tools?.find(tool => tool.name === 'clock')?.tools?.map(tool => tool.name))
+      .toEqual(['curr_time', 'sleep'])
+    expect(inputContains(requests[0]!, '<persistent_mode>')).toBe(true)
+    expect(inputContains(requests[0]!, 'The task deadline is')).toBe(true)
+    expect(clockStatus).toEqual([{ until: expect.any(Number) }, { until: null }])
+    const last = requests[2]!
+    expect(last.body.input).toContainEqual(expect.objectContaining({
+      type: 'function_call_output', call_id: 'clock-call-1', output: expect.stringContaining('"interrupted":true'),
+    }))
+    expect(JSON.stringify(last.body.input).match(/Only fix the tests\./g)).toHaveLength(1)
+    expect(result).toMatchObject({ is_error: false, result: 'The second part is ready.' })
+  }, 20_000)
+
+  test(`Stop during a Persistent wait sends no follow-up over ${transport}`, async () => {
+    const { requests, clockStatus } = await capture(transport, 'persistent-stop')
+    expect(requests).toHaveLength(1)
+    expect(clockStatus).toEqual([{ until: expect.any(Number) }, { until: null }])
+  }, 20_000)
+
+  test(`Persistent reasoning-only continuation accepts steering over ${transport}`, async () => {
+    const { requests, result } = await capture(transport, 'persistent-pause')
+    expect(requests).toHaveLength(4)
+    expect(JSON.stringify(requests[1]!.body.input).match(/Only fix the tests\./g)).toHaveLength(1)
+    expect(result.is_error).toBe(false)
+  }, 20_000)
+}
+
+for (const scenario of ['persistent-scheduled', 'persistent-goal', 'persistent-extra', 'persistent-disabled', 'persistent-raw'] as const) {
+  test(`${scenario} cannot activate Persistent mode`, async () => {
+    const { requests, result, clockStatus } = await capture('http', scenario)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.body.reasoning?.effort).not.toBe('disabled')
+    expect(requests[0]!.body.tools?.some(tool => tool.name === 'clock')).toBe(false)
+    expect(inputContains(requests[0]!, '<persistent_mode>')).toBe(false)
+    expect(clockStatus).toHaveLength(scenario === 'persistent-extra' || scenario === 'persistent-disabled' ? 1 : 0)
+    expect(result.is_error).toBe(false)
+  }, 20_000)
+}
+
+test('Astra recovers a stale WebSocket continuation without repeating the sleep', async () => {
+  const { requests, clockStatus, rejectedContinuation, result } = await capture('websocket', 'persistent-stale')
+  expect(rejectedContinuation).toBe(true)
+  expect(requests).toHaveLength(3)
+  expect(clockStatus).toEqual([{ until: expect.any(Number) }, { until: null }])
+  expect(requests[2]!.body.previous_response_id).toBeUndefined()
+  expect(JSON.stringify(requests[2]!.body.input).match(/Only fix the tests\./g)).toHaveLength(1)
+  expect(result.is_error).toBe(false)
+}, 20_000)
+
+test('Persistent sleep wakes for a real background Script and delivers its selected result once', async () => {
+  const { requests, clockStatus, result } = await capture('http', 'persistent-background')
+  expect(requests).toHaveLength(3)
+  expect(clockStatus).toEqual([{ until: expect.any(Number) }, { until: null }])
+  const final = requests[2]!.body.input
+  expect(final).toContainEqual(expect.objectContaining({
+    type: 'function_call_output', call_id: 'clock-call-1', output: expect.stringContaining('"interrupted":true'),
+  }))
+  const background = final.filter(item => item.role === 'user' && JSON.stringify(item).includes('<background-code-mode-data>'))
+  expect(background).toHaveLength(1)
+  expect(JSON.stringify(background[0])).toContain('build-finished-marker')
+  expect(result.is_error).toBe(false)
+}, 20_000)
+
+test('Astra materializes a pre-output fallback and retains the Persistent transition and continuation', async () => {
+  const { requests, result } = await capture('http', 'persistent-fallback')
+  expect(requests).toHaveLength(6)
+  expect(requests[2]!.body.input).toEqual(requests[1]!.body.input)
+  expect(requests[3]!.body.input).toContainEqual({ type: 'configuration_update', reasoning: { effort: 'disabled' } })
+  expect(requests[5]!.body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning?.effort))
+    .toEqual(['disabled', 'high'])
+  expect(result.is_error).toBe(false)
+}, 20_000)
+
+
+test('a Persistent streaming HTTP 404 retries the same logical step over WebSocket', async () => {
+  const { requests, result } = await capture('http', 'persistent-http-404')
+  expect(requests.map(request => request.transport)).toEqual(['http', 'websocket'])
+  expect(requests[1]!.body.input).toEqual(requests[0]!.body.input)
+  expect(requests[1]!.body.reasoning?.effort).toBe('disabled')
+  expect(result.is_error).toBe(false)
+}, 20_000)
+
+
+test('the environment can select Persistent on an eligible composer turn', async () => {
+  const { requests, result } = await capture('http', 'persistent-env')
+  expect(requests).toHaveLength(1)
+  expect(requests[0]!.body.reasoning?.effort).toBe('disabled')
+  expect(inputContains(requests[0]!, '<persistent_mode>')).toBe(true)
+  expect(result.is_error).toBe(false)
+}, 20_000)

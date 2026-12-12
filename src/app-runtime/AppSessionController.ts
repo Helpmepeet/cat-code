@@ -1,3 +1,4 @@
+import type { PersistentTurnStatus } from '../utils/persistentMode.js'
 import { withToolActivity } from './toolActivity.js'
 import { randomUUID } from 'crypto'
 import type { InlineCommandRun, InlineCommandSource } from '../../app/shared/inlineCommand.js'
@@ -42,6 +43,7 @@ export type AppQueuedTurnInput = {
 }
 
 export type AppSessionSubmitOptions = {
+  composer?: boolean
   priorAssistantContext?: PriorAssistantContext | null
   uuid?: string
   isMeta?: boolean
@@ -69,6 +71,8 @@ export type AppSessionControllerAdapter = {
     prompt: AppSessionPrompt
     options?: {
       priorAssistantContext?: PriorAssistantContext | null
+      composer?: boolean
+      onPersistentStatus?: (status: PersistentTurnStatus) => void
       uuid?: string
       isMeta?: boolean
       origin?: MessageOrigin
@@ -119,6 +123,10 @@ type PendingPermissionRequest = {
 }
 
 export class AppSessionController {
+  private restingUntil: number | null = null
+
+  getRestingUntil(): number | null { return this.restingUntil }
+
   private readonly listeners = new Set<AppSessionEventListener>()
   private readonly pendingPermissionRequests = new Map<
     string,
@@ -651,6 +659,12 @@ export class AppSessionController {
             prompt,
             options: {
               uuid: options?.uuid,
+              composer: options?.composer,
+              onPersistentStatus: status => {
+                if (this.restingUntil === status.until && !status.unavailableReason) return
+                this.restingUntil = status.until
+                this.emit({ type: 'turn.persistent', ...status })
+              },
               isMeta: options?.isMeta,
               origin: options?.origin,
               priorAssistantContext: options?.priorAssistantContext ?? null,
@@ -763,6 +777,10 @@ export class AppSessionController {
   private setActiveTurn(activeTurn: boolean): void {
     if (this.activeTurn === activeTurn) return
     this.activeTurn = activeTurn
+    if (!activeTurn && this.restingUntil !== null) {
+      this.restingUntil = null
+      this.emit({ type: 'turn.persistent', until: null })
+    }
     this.emit(createTurnStatusEvent(activeTurn))
     this.resolveIdleWaiters()
   }

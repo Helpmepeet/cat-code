@@ -1,3 +1,6 @@
+import { CLOCK_SLEEP, isPersistentClockTool } from './utils/clockToolNames.js'
+import { persistentProfile, persistentSettingsConflict, validUtc, type createPersistentTurn, type PersistentTurnStatus } from './utils/persistentMode.js'
+import { filterToolsByDenyRules, getPersistentClockTools } from './tools.js'
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import type {
   BetaJSONOutputFormat,
@@ -124,6 +127,7 @@ const jobClassifier = feature('TEMPLATES')
 import {
   remove as removeFromQueue,
   getCommandsByMaxPriority,
+  getCommandQueueSnapshot,
   isSlashCommand,
 } from './utils/messageQueueManager.js'
 import { notifyCommandLifecycle } from './utils/commandLifecycle.js'
@@ -342,6 +346,8 @@ export type QueryParams = {
   taskBudget?: { total: number }
   deps?: QueryDeps
   flushTurnReceipts?: () => Promise<void>
+  persistentTurn?: ReturnType<typeof createPersistentTurn>
+  onPersistentStatus?: (status: PersistentTurnStatus) => void
 }
 
 // -- query loop state
@@ -431,6 +437,124 @@ async function* queryLoop(
   let userContextRevision = getUserContextRevision()
   const isMainThread =
     querySource.startsWith('repl_main_thread') || querySource === 'sdk'
+
+  let persistentConflictReported = false
+
+  function eligibleQueuedCommands(currentAgentId: ToolUseContext['agentId'], drainLater: boolean) {
+    return getCommandsByMaxPriority(drainLater || !isMainThread ? 'later' : 'next').filter(cmd => {
+      if (cmd.mode !== 'prompt' && cmd.mode !== 'task-notification') return false
+      if (isSlashCommand(cmd) || cmd.origin?.kind === 'deferred-continuation') return false
+      if (isMainThread && isCodeModeTaskWake(cmd.origin)) return false
+      if (cmd.origin?.kind === 'question-reply' && cmd.origin.engineSessionId !== undefined &&
+        cmd.origin.engineSessionId !== getSessionId()) return false
+      return isMainThread ? cmd.agentId === undefined
+        : cmd.mode === 'task-notification' && cmd.agentId === currentAgentId
+    })
+  }
+
+  async function* drainQueuedAttachments(
+    context: ToolUseContext,
+    history: Message[],
+    results: Message[],
+    nextTurnCount: number,
+    drainLater: boolean,
+    queuedOnly = false,
+  ): AsyncGenerator<AttachmentMessage, void> {
+    const currentAgentId = context.agentId
+    const queuedCommandsSnapshot = eligibleQueuedCommands(currentAgentId, drainLater)
+    if (queuedOnly && !queuedCommandsSnapshot.length) return
+    const preparedQueuedAttachments: AttachmentMessage[] = []
+    for await (const attachment of getAttachmentMessages(
+      null,
+      context,
+      null,
+      queuedCommandsSnapshot,
+      [...history, ...results],
+      querySource,
+      { queuedOnly },
+    )) {
+      if (
+        maxTurns &&
+        nextTurnCount > maxTurns &&
+        attachment.attachment.type === 'queued_command' &&
+        attachment.attachment.commandMode === 'local-agent-message'
+      ) {
+        continue
+      }
+      preparedQueuedAttachments.push(attachment)
+    }
+
+    // Attachment preparation may resize images or perform other asynchronous
+    // work. A send-now interruption during that window still owns the queued
+    // prompt: leave it queued for the sidecar's between-turn submission, and
+    // do not publish a transcript attachment that was never sent to a model.
+    const acceptedQueuedAttachments = new Map<string, { timestamp?: string; data: Record<string, unknown> }>()
+    for (const attachment of preparedQueuedAttachments) {
+      if (context.abortController.signal.aborted) break
+      const data = attachment.attachment
+      if (data.type === 'queued_command' && data.source_uuid &&
+        !getCommandQueueSnapshot().some(cmd => cmd.uuid === data.source_uuid)) continue
+      yield attachment
+      results.push(attachment)
+      if (typeof attachment.attachment === 'object' && attachment.attachment !== null) {
+        const data = attachment.attachment as Record<string, unknown>
+        if (data.type === 'queued_command' && typeof data.source_uuid === 'string' && data.source_uuid) {
+          acceptedQueuedAttachments.set(data.source_uuid, { timestamp: attachment.timestamp, data })
+        }
+      }
+    }
+
+    // Remove only commands that were actually consumed as attachments.
+    // Prompt and task-notification commands are converted to attachments above.
+    const consumedCommands = queuedCommandsSnapshot.filter(cmd =>
+      cmd.uuid ? acceptedQueuedAttachments.has(cmd.uuid)
+        : !context.abortController.signal.aborted && getCommandQueueSnapshot().includes(cmd),
+    )
+    if (consumedCommands.length > 0) {
+      for (const cmd of consumedCommands) {
+        if (cmd.uuid) {
+          consumedCommandUuids.push(cmd.uuid)
+          // Use the attachment's persisted time, not the later time at which
+          // its yield resumes after the transcript durability barrier.
+          const attachment = acceptedQueuedAttachments.get(cmd.uuid)
+          const data = attachment?.data
+          const origin = queuedCommandOrigin(data)
+          const agentOutcome = !currentAgentId && typeof data?.prompt === 'string' && isAgentOutcomeOrigin(origin)
+            ? { prompt: data.prompt, origin } : undefined
+          notifyCommandLifecycle(cmd.uuid, 'started', attachment?.timestamp, agentOutcome)
+        }
+        if (cmd.mode === 'task-notification' && typeof cmd.value === 'string') {
+          const details = parseTaskNotificationDetails(cmd.value)
+          if (
+            details?.taskId &&
+            (details.status === 'completed' ||
+              details.status === 'failed' ||
+              details.status === 'killed')
+          ) {
+            emitTaskTerminatedSdk(
+              details.taskId,
+              details.status === 'killed' ? 'stopped' : details.status,
+              {
+                runId: cmd.taskRunId,
+                toolUseId: details.toolUseId,
+                summary: details.summary,
+                outputFile: details.outputFile,
+                usage: details.usage
+                  ? {
+                      total_tokens: details.usage.totalTokens,
+                      tool_uses: details.usage.toolUses,
+                      duration_ms: details.usage.durationMs,
+                    }
+                  : undefined,
+              },
+            )
+          }
+        }
+      }
+      removeFromQueue(consumedCommands, 'reserve')
+    }
+
+  }
 
   async function reloadUserInstructions(revision: number): Promise<void> {
     const refreshed = await getUserContext()
@@ -566,6 +690,13 @@ async function* queryLoop(
     const nextUserContextRevision = getUserContextRevision()
     if (nextUserContextRevision !== userContextRevision) {
       await reloadUserInstructions(nextUserContextRevision)
+    }
+    if (toolUseContext.persistentClock) {
+      toolUseContext = {
+        ...toolUseContext,
+        persistentClock: undefined,
+        options: { ...toolUseContext.options, tools: toolUseContext.options.tools.filter(tool => !isPersistentClockTool(tool.name)) },
+      }
     }
     toolUseContext = withUserInstructions(toolUseContext)
     const {
@@ -913,13 +1044,8 @@ async function* queryLoop(
 
     queryCheckpoint('query_setup_start')
     const useStreamingToolExecution = config.gates.streamingToolExecution
-    let streamingToolExecutor = useStreamingToolExecution
-      ? new StreamingToolExecutor(
-          toolUseContext.options.tools,
-          canUseTool,
-          toolUseContext,
-        )
-      : null
+    let streamingToolExecutor: StreamingToolExecutor | null = null
+    const baseToolUseContext = toolUseContext
 
     queryCheckpoint('query_setup_end')
 
@@ -1028,6 +1154,36 @@ async function* queryLoop(
       while (attemptWithFallback) {
         attemptWithFallback = false
         try {
+          const turn = params.persistentTurn
+          const profile = turn?.sessionId === getSessionId() && isMainThread && !baseToolUseContext.agentId
+            ? persistentProfile(currentProvider, currentModel)
+            : undefined
+          const turnClockTools = profile ? getPersistentClockTools() : []
+          const clockTools = filterToolsByDenyRules(turnClockTools, appState.toolPermissionContext)
+          const conflict = !turn ? undefined
+            : !profile ? 'the current model or provider does not support it'
+            : !validUtc(turn.started) ? 'the turn clock is unavailable'
+            : persistentSettingsConflict() || baseToolUseContext.options.thinkingConfig.type === 'disabled'
+              ? 'the current effort or thinking settings override it'
+              : clockTools.length !== turnClockTools.length ? 'the clock tools are denied'
+              : undefined
+          const persistentStep = turn && profile && !conflict ? turn.step(profile) : undefined
+          if (conflict && !persistentConflictReported) {
+            persistentConflictReported = true
+            params.onPersistentStatus?.({ until: null, unavailableReason: `Persistent mode is unavailable because ${conflict}.` })
+          }
+          toolUseContext = persistentStep && turn ? {
+            ...baseToolUseContext,
+            persistentClock: {
+              utcNow: turn.utcNow,
+              hasInput: () => eligibleQueuedCommands(undefined, true).length > 0,
+              onRest: until => params.onPersistentStatus?.({ until }),
+            },
+            options: { ...baseToolUseContext.options, tools: [...baseToolUseContext.options.tools, ...clockTools] },
+          } : baseToolUseContext
+          if (useStreamingToolExecution) {
+            streamingToolExecutor = new StreamingToolExecutor(toolUseContext.options.tools, canUseTool, toolUseContext)
+          }
           if (toolUseContext.agentId) {
             const agentId = toolUseContext.agentId
             const runId = toolUseContext.agentRunId
@@ -1105,7 +1261,7 @@ async function* queryLoop(
             systemPrompt: instructionAssembly.systemPrompt,
             openAIInstructionAssembly: instructionAssembly.openAIInstructionAssembly,
             thinkingConfig: toolUseContext.options.thinkingConfig,
-            tools: modelTools,
+            tools: persistentStep ? [...modelTools, ...clockTools] : modelTools,
             signal: requestController?.signal ?? toolUseContext.abortController.signal,
             options: {
               async getToolPermissionContext() {
@@ -1146,7 +1302,8 @@ async function* queryLoop(
               ),
               queryTracking,
               effortValue: appState.effortValue,
-              codexEffortUpdates: !toolUseContext.agentId,
+              codexEffortUpdates: !toolUseContext.agentId && isMainThread,
+              persistentStep,
               advisorModel: appState.advisorModel,
               skipCacheWrite,
               outputFormat,
@@ -1438,20 +1595,10 @@ async function* queryLoop(
             providerStopReason = undefined
             providerCompletedResponse = false
 
-            // Discard pending results from the failed attempt and create a
-            // fresh executor. This prevents orphan tool_results (with old
-            // tool_use_ids) from leaking into the retry.
-            if (streamingToolExecutor) {
-              streamingToolExecutor.discard()
-              streamingToolExecutor = new StreamingToolExecutor(
-                toolUseContext.options.tools,
-                canUseTool,
-                toolUseContext,
-              )
-            }
+            streamingToolExecutor?.discard()
 
             // Update tool use context with new model
-            toolUseContext.options.mainLoopModel = fallbackModel
+            baseToolUseContext.options.mainLoopModel = fallbackModel
 
             // Thinking signatures are model-bound: replaying a protected-thinking
             // block (e.g. capybara) to an unprotected fallback (e.g. opus) 400s.
@@ -2090,9 +2237,12 @@ async function* queryLoop(
           })
           return { reason: 'max_turns', turnCount: nextTurnCount }
         }
+        const queuedInput: Message[] = []
+        yield* drainQueuedAttachments(toolUseContext, [...messagesForQuery, ...assistantMessages], queuedInput, nextTurnCount, false, true)
+        if (toolUseContext.abortController.signal.aborted) return { reason: 'aborted_streaming' }
         state = {
           ...state,
-          messages: [...messagesForQuery, ...assistantMessages],
+          messages: [...messagesForQuery, ...assistantMessages, ...queuedInput],
           toolUseContext,
           autoCompactTracking: tracking,
           pendingToolUseSummary: undefined,
@@ -2549,83 +2699,9 @@ async function* queryLoop(
       queryDepth: queryTracking.depth,
     })
 
-    // Get queued commands snapshot before processing attachments.
-    // These will be sent as attachments so Claude can respond to them in the current turn.
-    //
-    // Shell and local-agent completions use 'next' and drain without Sleep.
-    // Other producers can still request 'later'; Sleep flushes those too.
-    //
-    // Slash commands are excluded from mid-turn drain — they must go through
-    // processSlashCommand after the turn ends (via useQueueProcessor), not be
-    // sent to the model as text. Bash-mode commands are already excluded by
-    // INLINE_NOTIFICATION_MODES in getQueuedCommandAttachments.
-    //
-    // Deferred continuations are excluded for the same structural reason: the
-    // attachment path cannot satisfy their contract. They must reach onQuery
-    // as a user message so REPL.tsx can run the durable pre-provider transcript
-    // barrier and settle the runner's UUID registry from the query lifecycle —
-    // an attachment never enters newMessages, so the barrier would be skipped
-    // and the runner's job/session locks would be held for the process
-    // lifetime. Left queued, useQueueProcessor submits them after the turn.
-    //
-    // Agent scoping: the queue is a process-global singleton shared by the
-    // coordinator and all in-process subagents. Each loop drains only what's
-    // addressed to it — main thread drains agentId===undefined, subagents
-    // drain their own agentId. User prompts (mode:'prompt') still go to main
-    // only; subagents never see the prompt stream.
-    // eslint-disable-next-line custom-rules/require-tool-match-name -- ToolUseBlock.name has no aliases
     const nextTurnCount = turnCount + 1
-    const sleepRan = toolUseBlocks.some(b => b.name === SLEEP_TOOL_NAME)
-    const currentAgentId = toolUseContext.agentId
-    const queuedCommandsSnapshot = getCommandsByMaxPriority(
-      sleepRan || !isMainThread ? 'later' : 'next',
-    ).filter(cmd => {
-      if (isSlashCommand(cmd)) return false
-      if (isMainThread && isCodeModeTaskWake(cmd.origin)) return false
-      if (cmd.origin?.kind === 'deferred-continuation') return false
-      if (cmd.origin?.kind === 'question-reply' && cmd.origin.engineSessionId !== undefined && cmd.origin.engineSessionId !== getSessionId()) return false
-      if (isMainThread) return cmd.agentId === undefined
-      // Subagents only drain task-notifications addressed to them — never
-      // user prompts, even if someone stamps an agentId on one.
-      return cmd.mode === 'task-notification' && cmd.agentId === currentAgentId
-    })
-
-    const preparedQueuedAttachments: AttachmentMessage[] = []
-    for await (const attachment of getAttachmentMessages(
-      null,
-      updatedToolUseContext,
-      null,
-      queuedCommandsSnapshot,
-      [...messagesForQuery, ...assistantMessages, ...toolResults],
-      querySource,
-    )) {
-      if (
-        maxTurns &&
-        nextTurnCount > maxTurns &&
-        attachment.attachment.type === 'queued_command' &&
-        attachment.attachment.commandMode === 'local-agent-message'
-      ) {
-        continue
-      }
-      preparedQueuedAttachments.push(attachment)
-    }
-
-    // Attachment preparation may resize images or perform other asynchronous
-    // work. A send-now interruption during that window still owns the queued
-    // prompt: leave it queued for the sidecar's between-turn submission, and
-    // do not publish a transcript attachment that was never sent to a model.
-    const acceptedQueuedAttachments = new Map<string, { timestamp?: string; data: Record<string, unknown> }>()
-    for (const attachment of preparedQueuedAttachments) {
-      if (toolUseContext.abortController.signal.aborted) break
-      yield attachment
-      toolResults.push(attachment)
-      if (typeof attachment.attachment === 'object' && attachment.attachment !== null) {
-        const data = attachment.attachment as Record<string, unknown>
-        if (data.type === 'queued_command' && typeof data.source_uuid === 'string' && data.source_uuid) {
-          acceptedQueuedAttachments.set(data.source_uuid, { timestamp: attachment.timestamp, data })
-        }
-      }
-    }
+    const sleepRan = toolUseBlocks.some(block => block.name === SLEEP_TOOL_NAME || block.name === CLOCK_SLEEP)
+    yield* drainQueuedAttachments(updatedToolUseContext, [...messagesForQuery, ...assistantMessages], toolResults, nextTurnCount, sleepRan)
 
     // Memory prefetch consume: only if settled and not already consumed on
     // an earlier iteration. If not settled yet, skip (zero-wait) and retry
@@ -2663,57 +2739,6 @@ async function* queryLoop(
         yield msg
         toolResults.push(msg)
       }
-    }
-
-    // Remove only commands that were actually consumed as attachments.
-    // Prompt and task-notification commands are converted to attachments above.
-    const consumedCommands = queuedCommandsSnapshot.filter(cmd =>
-      (cmd.mode === 'prompt' || cmd.mode === 'task-notification') &&
-      (!toolUseContext.abortController.signal.aborted ||
-        (cmd.uuid && acceptedQueuedAttachments.has(cmd.uuid) && isAgentOutcomeOrigin(queuedCommandOrigin(cmd)))),
-    )
-    if (consumedCommands.length > 0) {
-      for (const cmd of consumedCommands) {
-        if (cmd.uuid) {
-          consumedCommandUuids.push(cmd.uuid)
-          // Use the attachment's persisted time, not the later time at which
-          // its yield resumes after the transcript durability barrier.
-          const attachment = acceptedQueuedAttachments.get(cmd.uuid)
-          const data = attachment?.data
-          const origin = queuedCommandOrigin(data)
-          const agentOutcome = !currentAgentId && typeof data?.prompt === 'string' && isAgentOutcomeOrigin(origin)
-            ? { prompt: data.prompt, origin } : undefined
-          notifyCommandLifecycle(cmd.uuid, 'started', attachment?.timestamp, agentOutcome)
-        }
-        if (cmd.mode === 'task-notification' && typeof cmd.value === 'string') {
-          const details = parseTaskNotificationDetails(cmd.value)
-          if (
-            details?.taskId &&
-            (details.status === 'completed' ||
-              details.status === 'failed' ||
-              details.status === 'killed')
-          ) {
-            emitTaskTerminatedSdk(
-              details.taskId,
-              details.status === 'killed' ? 'stopped' : details.status,
-              {
-                runId: cmd.taskRunId,
-                toolUseId: details.toolUseId,
-                summary: details.summary,
-                outputFile: details.outputFile,
-                usage: details.usage
-                  ? {
-                      total_tokens: details.usage.totalTokens,
-                      tool_uses: details.usage.toolUses,
-                      duration_ms: details.usage.durationMs,
-                    }
-                  : undefined,
-              },
-            )
-          }
-        }
-      }
-      removeFromQueue(consumedCommands, 'reserve')
     }
 
     // Instrumentation: Track file change attachments after they're added

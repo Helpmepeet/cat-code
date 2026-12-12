@@ -216,6 +216,7 @@ function RunControl({
   readOnlyMode,
   onSetModel,
   onSetEffort,
+  onSetPersistent,
   onSetFast,
   onSetMode,
   faceProps,
@@ -232,6 +233,7 @@ function RunControl({
   readOnlyMode: string | null
   onSetModel?: (model: string | null) => void
   onSetEffort?: (effort: string) => void
+  onSetPersistent?: (active: boolean) => void
   onSetFast?: (active: boolean) => void
   onSetMode: (mode: PermissionSetModeMode) => void
   faceProps?: ComposerFaceProps
@@ -278,7 +280,7 @@ function RunControl({
     ? display.effort.supported && display.effort.options.length > 0
     : reasoningEffort !== null
   const effort = display?.effort.current ?? reasoningEffort
-  const effortLabel = hasEffort
+  const effortLabel = display?.persistent?.active ? 'Persistent' : hasEffort
     ? effort
       ? `${formatEffort(effort)}${display?.effort.selected === null ? ' (Auto)' : ''}`
       : 'Auto'
@@ -297,7 +299,7 @@ function RunControl({
   ].filter(Boolean).join(', ')
   const interactive = snapshot != null && (
     permissionContext !== null ||
-    onSetModel != null || onSetEffort != null || onSetFast != null
+    onSetModel != null || onSetEffort != null || onSetPersistent != null || onSetFast != null
   )
   const modelEnabled = snapshot != null && onSetModel != null && snapshot.model.options.some(option => option.value !== null)
   // The provider-default row is not offered: it names no model, so picking it
@@ -342,7 +344,7 @@ function RunControl({
     if (target !== 'model' && target !== 'mode' && target !== 'effort') return
     focusAfterStep.current = null
     commandTarget.current = target === 'mode' ? null : target
-    const level = snapshot?.effort.selected ?? snapshot?.effort.current
+    const level = snapshot?.persistent?.active ? undefined : snapshot?.effort.selected ?? snapshot?.effort.current
     setOpenFocus(target === 'effort' && level ? `[data-effort-rung="${level}"]` : RUN_PANEL_FOCUS)
     setStep(target === 'effort' ? 'main' : target)
     setOpen(true)
@@ -423,7 +425,7 @@ function RunControl({
                 </span>
                 {modelEnabled ? <StepChevron /> : null}
               </button>
-              {hasEffort && snapshot && onSetEffort ? (
+              {hasEffort && snapshot && onSetEffort && !snapshot.persistent?.active ? (
                 <div className="pt-1">
                   <EffortSlider
                     key={JSON.stringify([snapshot.model.provider, snapshot.model.current, snapshot.effort.options])}
@@ -434,6 +436,23 @@ function RunControl({
                       onSetEffort(effort)
                       if (commandTarget.current === 'effort') close()
                     }}
+                  />
+                </div>
+              ) : null}
+              {snapshot?.persistent && onSetPersistent ? (
+                <div
+                  className="composer-run-row"
+                  title={snapshot.persistent.unavailableReason ?? 'Longer runs may use more tokens. Applies to new messages. /goal manages saved goals separately.'}
+                >
+                  <span className="flex flex-col">
+                    Persistent
+                    <span className="text-[11px] text-text-muted">May use more tokens</span>
+                  </span>
+                  <ToggleSwitch
+                    label="Persistent mode"
+                    value={snapshot.persistent.active}
+                    disabled={Boolean(snapshot.persistent.unavailableReason)}
+                    onChange={onSetPersistent}
                   />
                 </div>
               ) : null}
@@ -1566,6 +1585,7 @@ export function ComposerActionsBar({
   readOnlyRunControls,
   onSetModel,
   onSetEffort,
+  onSetPersistent,
   onSetFast,
   permissionContext,
   permissionModeReadOnly = null,
@@ -1613,6 +1633,7 @@ export function ComposerActionsBar({
   readOnlyRunControls?: RunControlsSnapshot | null
   onSetModel?: (model: string | null) => void
   onSetEffort?: (effort: string) => void
+  onSetPersistent?: (active: boolean) => void
   onSetFast?: (active: boolean) => void
   permissionContext: PermissionContextSnapshot | null
   /** The mode a session with no live context ran under, from its cached
@@ -1827,6 +1848,7 @@ export function ComposerActionsBar({
           readOnlyMode={permissionModeReadOnly}
           onSetModel={onSetModel}
           onSetEffort={onSetEffort}
+          onSetPersistent={onSetPersistent}
           onSetFast={onSetFast}
           onSetMode={onSetMode}
           faceProps={faceProps('run-controls')}

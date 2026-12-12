@@ -1,3 +1,4 @@
+import { isPersistentClockTool } from '../../utils/clockToolNames.js'
 import { createContextualAttempt } from '../../utils/permissions/contextualAuthorization.js'
 import { basename } from 'path'
 import { bindCodeModeWrapperApproval, captureCodeModePermissionPolicy } from '../../tools/REPLTool/codeModeAdmission.js'
@@ -545,7 +546,9 @@ export async function* runToolUse(
   const builtin = !resolvedTool?.isMcp && !resolvedTool?.mcpInfo
   const control = builtin && (canonicalName === REPL_TOOL_NAME || canonicalName === 'TaskStop' || canonicalName === 'TaskOutput' ||
     canonicalName === 'JumpToProject' || canonicalName === 'EnterWorktree' || canonicalName === 'ExitWorktree')
-  const release = control ? () => {} : await acquireCodeModeToolLane(toolUseContext)
+  // Clock waits can end on a Script that still needs to run a child tool.
+  const clock = builtin && canonicalName !== undefined && isPersistentClockTool(canonicalName)
+  const release = control || clock ? () => {} : await acquireCodeModeToolLane(toolUseContext)
   if (!release) {
     const content = createToolResultStopMessage(toolUse.id)
     content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)

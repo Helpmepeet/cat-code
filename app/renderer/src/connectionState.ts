@@ -38,6 +38,8 @@ export type ConnectionSnapshot = {
     | LifecycleFrame['status']
   inputEnabled: boolean
   userStopped?: boolean
+  restingUntil?: number
+  persistentUnavailable?: string
 }
 
 export type ConnectionState = {
@@ -249,6 +251,7 @@ export function reduceConnectionState(
         [frame.sessionId]: {
           status: 'ready',
           inputEnabled: frame.payload.inputEnabled,
+          ...(frame.restingUntil !== undefined ? { restingUntil: frame.restingUntil } : {}),
           ...(frame.payload.abort.status === 'aborted' && frame.payload.abort.reason === 'user-stop' ? { userStopped: true } : {}),
         },
       },
@@ -265,6 +268,14 @@ export function reduceConnectionState(
         },
       },
     }
+  }
+  if (frame.kind === 'event' && frame.event.type === 'turn.persistent') {
+    const existing = state.sessions[frame.sessionId]
+    const restingUntil = frame.event.until ?? undefined
+    const persistentUnavailable = frame.event.unavailableReason
+    if (existing?.status !== 'ready' ||
+        (existing.restingUntil === restingUntil && existing.persistentUnavailable === persistentUnavailable)) return state
+    return { ...state, sessions: { ...state.sessions, [frame.sessionId]: { ...existing, restingUntil, persistentUnavailable } } }
   }
   if (frame.kind === 'event' && frame.event.type === 'abort.status') {
     const existing = state.sessions[frame.sessionId]
@@ -291,7 +302,10 @@ export function reduceConnectionState(
       ...state,
       sessions: {
         ...state.sessions,
-        [frame.sessionId]: { ...existing, inputEnabled },
+        [frame.sessionId]: {
+          ...existing, inputEnabled,
+          ...(frame.event.activeTurn && existing.persistentUnavailable ? { persistentUnavailable: undefined } : {}),
+        },
       },
     }
   }

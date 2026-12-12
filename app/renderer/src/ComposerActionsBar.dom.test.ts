@@ -351,3 +351,35 @@ test('a default popover consumer still restores its opener when removed unexpect
     opener.remove()
   }
 })
+
+test('Persistent explains the token cost, locks the ladder, and restores fixed effort', async () => {
+  const initial = bar(() => {}).props.runControls!
+  const toggled: boolean[] = []
+  const view = (active: boolean) => bar(() => {}, {
+    onSetPersistent: next => toggled.push(next),
+    runControls: {
+      ...initial,
+      persistent: { active },
+      effort: { current: 'high', selected: 'high', supported: true, options: ['low', 'high'] },
+    },
+  })
+  const tree = await harness.mount(view(false))
+  const trigger = modeFace(tree.container)
+  await act(async () => trigger.click())
+  await act(async () => { await harness.nextFrame() })
+  expect(document.querySelector('[data-effort-rung="high"]')).not.toBeNull()
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain('May use more tokens')
+  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Persistent mode"]')!
+  await act(async () => toggle().click())
+  expect(toggled).toEqual([true])
+  await tree.render(view(true))
+  expect(trigger.textContent).toContain('Persistent')
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
+  expect(document.querySelector('[data-effort-rung]')).toBeNull()
+
+  await act(async () => toggle().click())
+  expect(toggled).toEqual([true, false])
+  await tree.render(view(false))
+  expect(trigger.textContent).toContain('High')
+  expect(document.querySelector('[data-effort-rung="high"]')).not.toBeNull()
+})

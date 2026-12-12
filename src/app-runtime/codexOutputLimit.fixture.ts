@@ -9,17 +9,37 @@ if (!root || process.cwd() !== join(root, 'workspace') ||
 }
 
 const [transport, scenario] = process.argv.slice(2)
-const effortFixture = scenario === 'reasoning-effort' || scenario === 'initial-persistent-effort'
+const persistentFixture = scenario?.startsWith('persistent-') === true
+const effortFixture = persistentFixture || scenario === 'reasoning-effort' || scenario === 'initial-persistent-effort'
 const namespaceFixture = scenario === 'tool-namespaces' || scenario === 'unknown-namespace'
 const model = effortFixture ? 'gpt-6.3-astra' : 'gpt-6.2-sol'
 const accountId = 'output-limit-fixture'
 const accessToken = 'synthetic-output-limit-token'
 const toolTarget = join(root, 'workspace', 'unexpected-write.txt')
 const explicitContinuation = scenario?.startsWith('end-turn-')
+const backgroundFixture = scenario === 'persistent-background'
+const buildFixture = scenario === 'persistent-build'
+const stopFixture = scenario === 'persistent-stop'
+const pauseFixture = scenario === 'persistent-pause'
+const staleFixture = scenario === 'persistent-stale'
+const fallbackFixture = scenario === 'persistent-fallback'
+const route404 = scenario === 'persistent-http-404'
 const appendTool = scenario === 'end-turn-tool'
 const effectLog = join(root, 'workspace', 'effects.txt')
 const requests: Array<{ transport: string; body: Record<string, unknown> }> = []
 const unexpectedRequests: string[] = []
+const clockStatus: Array<{ until: number | null; unavailableReason?: string }> = []
+const steeringText = 'Only fix the tests.'
+let enqueueSteer: () => void
+let rejectedContinuation = false
+
+function clockCall(index: number, name: string, args = {}) {
+  const item = {
+    type: 'function_call', id: `clock-item-${index}`, call_id: `clock-call-${index}`,
+    name, namespace: 'clock', arguments: JSON.stringify(args),
+  }
+  return { type: 'response.output_item.done', output_index: 0, item }
+}
 
 function reasoningItem(index: number) {
   return { type: 'response.output_item.done', output_index: 0, item: {
@@ -99,6 +119,53 @@ function respond(requestTransport: string, body: Record<string, unknown>) {
       { type: 'response.completed', response: { id: 'namespace-response', end_turn: false } },
     ]
   }
+  if (backgroundFixture || buildFixture || stopFixture || pauseFixture || staleFixture || fallbackFixture) {
+    if (staleFixture && body.previous_response_id === 'clock-response-0' && !rejectedContinuation) {
+      rejectedContinuation = true
+      return [{ type: 'error', error: { code: 'previous_response_not_found', message: 'Previous response not found' } }]
+    }
+    const completed = (end_turn: boolean) => ({
+      type: 'response.completed', response: { id: `clock-response-${index}`, end_turn },
+    })
+    if (pauseFixture && index < 3) {
+      if (index === 0) enqueueSteer()
+      return [reasoningItem(index), completed(false)]
+    }
+    if (fallbackFixture && index === 0) {
+      const events = respondWithEndTurn(index)
+      const terminal = events.at(-1)!
+      if ('response' in terminal) terminal.response.end_turn = true
+      return events
+    }
+    if (fallbackFixture && index === 1) {
+      return [{ type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', summary: [] } }]
+    }
+    if (fallbackFixture && index === 2) return [completed(false)]
+    if (backgroundFixture && index === 0) {
+      const item = {
+        type: 'function_call', id: 'script-item', call_id: 'script-call', name: 'REPL',
+        arguments: JSON.stringify({
+          description: 'Wait for a local build fixture and report its result',
+          code: `await tools.call({name:"Bash",input:{command:"while [ ! -e release-build ]; do /bin/sleep 0.02; done",work_lifetime:"finite",run_in_background:false}}); output("build-finished-marker");`,
+          run_in_background: true,
+        }),
+      }
+      return [
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: item.arguments },
+        { type: 'response.output_item.done', output_index: 0, item },
+        completed(false),
+      ]
+    }
+    const sleepIndex = buildFixture || backgroundFixture ? 1 : 0
+    if (index === sleepIndex && !pauseFixture && !fallbackFixture) {
+      return [clockCall(index, 'sleep', { duration_ms: 300_000 }), completed(false)]
+    }
+    if (buildFixture && index === 0) {
+      return [clockCall(index, 'curr_time'), completed(false)]
+    }
+    return respondWithEndTurn(index)
+  }
   if (effortFixture) {
     const events = respondWithEndTurn(index)
     for (const event of events) {
@@ -153,7 +220,12 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     unexpectedRequests.push(url)
     throw new Error('Unexpected HTTP request from fixture')
   }
-  const events = respond('http', JSON.parse(String(init.body)))
+  const body = JSON.parse(String(init.body))
+  if (route404 && requests.length === 0) {
+    requests.push({ transport: 'http', body })
+    return new Response(null, { status: 404 })
+  }
+  const events = respond('http', body)
   return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
     headers: { 'Content-Type': 'text/event-stream' },
   })
@@ -162,7 +234,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
 Object.assign(globalThis, { MACRO: { VERSION: 'codex-output-limit-fixture' } })
 const { _setWebSocketFactoryForTest } = await import('../services/api/codex-websocket-transport.js')
 _setWebSocketFactoryForTest((url, options) => {
-  if (transport !== 'websocket' || url !== 'wss://chatgpt.com/backend-api/codex/responses' ||
+  if ((transport !== 'websocket' && !route404) || url !== 'wss://chatgpt.com/backend-api/codex/responses' ||
       new Headers(options.headers).get('Authorization') !== `Bearer ${accessToken}`) {
     unexpectedRequests.push(url)
     throw new Error('Unexpected WebSocket connection from fixture')
@@ -188,6 +260,8 @@ const { codexCredentialLifecycle } = await import('../services/api/codexCredenti
 const { getSessionId, switchSession } = await import('../bootstrap/state.js')
 const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
+const { enqueue } = await import('../utils/messageQueueManager.js')
+enqueueSteer = () => enqueue({ uuid: crypto.randomUUID(), mode: 'prompt', value: steeringText, composer: true })
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
@@ -203,7 +277,7 @@ if (!saveGlobalConfig(config => ({ ...config,
     expiresAt: Date.now() + 86_400_000 },
 }))) throw new Error('Could not seed isolated Codex fixture credentials')
 switchSession(getSessionId())
-if (transport === 'http') _markStickyHttpFallbackForTest(_getConversationIdForRequestForTest(accountId, model), 'fixture')
+if (transport === 'http') _markStickyHttpFallbackForTest(_getConversationIdForRequestForTest(accountId, model), 'fixture', accountId)
 
 const initial = getDefaultAppState()
 const deniedName = codexNamespacedToolName('unapproved', 'sleep')
@@ -227,7 +301,10 @@ const namespaceTestTools = ['clock', 'calendar', 'unapproved', 'flat'].map(names
   mapToolResultToToolResultBlockParam(data, tool_use_id) { return { type: 'tool_result', tool_use_id, content: String(data) } },
   renderToolUseMessage() { return null },
 }))
-const tools = namespaceFixture ? namespaceTestTools
+const tools = backgroundFixture ? [
+  (await import('../tools/REPLTool/REPLTool.js')).REPLTool,
+  (await import('../tools/BashTool/BashTool.js')).BashTool,
+] : namespaceFixture ? namespaceTestTools
   : appendTool ? [(await import('../tools/BashTool/BashTool.js')).BashTool]
   : [FileWriteTool]
 const session = createQueryEngineAppSession({
@@ -236,15 +313,46 @@ const session = createQueryEngineAppSession({
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
   customSystemPrompt: 'Answer the isolated fixture request.',
   thinkingConfig: effortFixture ? { type: 'adaptive' } : { type: 'disabled' },
-  ...(namespaceFixture ? {} : { recordTranscript: async () => null }),
+  ...(namespaceFixture || persistentFixture ? {} : { recordTranscript: async () => null }),
 })
 try {
-  if (scenario === 'initial-persistent-effort') state = { ...state, effortValue: 'persistent' }
-  const frames = await Array.fromAsync(session.submitMessage('Write a short prose answer.'))
-  if (scenario === 'reasoning-effort') {
-    for (const [index, effortValue] of (['persistent', 'persistent', 'high'] as const).entries()) {
-      state = { ...state, effortValue }
-      frames.push(...await Array.fromAsync(session.submitMessage(`Follow-up ${index + 1}.`)))
+  if (scenario === 'initial-persistent-effort' || persistentFixture) state = { ...state, persistentMode: true }
+  if (scenario === 'reasoning-effort' || fallbackFixture) state = { ...state, effortValue: 'low', persistentMode: false }
+  if (scenario === 'persistent-extra') process.env.CLAUDE_CODE_EXTRA_BODY = '{"output_config":{"effort":"high"}}'
+  if (scenario === 'persistent-disabled') process.env.CLAUDE_CODE_DISABLE_THINKING = '1'
+  if (scenario === 'persistent-env') {
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'persistent'
+    state = { ...state, persistentMode: false, effortValue: 'high' }
+  }
+  if (scenario === 'persistent-raw') {
+    process.env.CLAUDE_CODE_EXTRA_BODY = '{"output_config":{"effort":"disabled"}}'
+    state = { ...state, persistentMode: false, effortValue: 'persistent' }
+  }
+  const onPersistentStatus = (status: typeof clockStatus[number]) => {
+    clockStatus.push(status)
+    if (status.until === null) return
+    if (stopFixture) session.interrupt?.()
+    else if (backgroundFixture) void Bun.write('release-build', 'done')
+    else {
+      const outbound = requests.length
+      setTimeout(() => {
+        if (requests.length !== outbound) throw new Error('Model request escaped during a local rest')
+        enqueueSteer()
+      }, 20)
+    }
+  }
+  const frames = await Array.fromAsync(session.submitMessage(
+    buildFixture ? 'Watch the build, fix any failures, then verify the result.' : 'Write a short prose answer.',
+    {
+      composer: scenario !== 'persistent-scheduled',
+      ...(scenario === 'persistent-goal' ? { isMeta: true } : {}),
+      onPersistentStatus,
+    },
+  ))
+  if (scenario === 'reasoning-effort' || fallbackFixture) {
+    for (const [index, persistentMode] of [true, true, false].entries()) {
+      state = { ...state, persistentMode, effortValue: persistentMode ? 'low' : 'high' }
+      frames.push(...await Array.fromAsync(session.submitMessage(`Follow-up ${index + 1}.`, { composer: true })))
     }
   }
   if (unexpectedRequests.length) throw new Error(JSON.stringify(unexpectedRequests))
@@ -263,7 +371,7 @@ try {
     })
   }
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
-    requests, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(), calls, recordedCalls,
+    requests, clockStatus, rejectedContinuation, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(), calls, recordedCalls,
     ...(explicitContinuation && {
       assistantText: frames.flatMap(frame => frame.type === 'assistant'
         ? frame.message.content.flatMap(block =>

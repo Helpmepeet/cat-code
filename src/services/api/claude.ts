@@ -1,3 +1,4 @@
+import type { PersistentStep } from '../../utils/persistentMode.js'
 import { matchClaudeRelease } from '../../utils/model/configs.js'
 import { StreamIdleError, withStreamIdleDeadline, streamIdleTimeoutMs } from './streamIdle.js'
 import type {
@@ -123,7 +124,7 @@ import {
   buildProviderInstructionAssembly,
   type OpenAIInstructionAssembly,
 } from './instructionAssembly.js'
-import { CodexResponseFailedError } from './codex-fetch-adapter.js'
+import { CodexResponseFailedError, runWithCodexPersistentStep } from './codex-fetch-adapter.js'
 import {
   createModelCallRecorder,
   type ModelAttempt,
@@ -887,6 +888,7 @@ export type Options = {
   temperatureOverride?: number
   effortValue?: EffortValue
   codexEffortUpdates?: boolean
+  persistentStep?: PersistentStep
   mcpTools: Tools
   hasPendingMcpServers?: boolean
   queryTracking?: QueryChainTracking
@@ -1078,6 +1080,7 @@ export async function* executeNonStreamingRequest(
    * from. Emitted in tengu_nonstreaming_fallback_error for funnel correlation.
    */
   originatingRequestId?: string | null,
+  persistentStep?: PersistentStep,
 ): AsyncGenerator<SystemAPIErrorMessage, BetaMessage> {
   const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs()
   const generator = withRetry(
@@ -1110,7 +1113,7 @@ export async function* executeNonStreamingRequest(
 
       try {
         // biome-ignore lint/plugin: non-streaming API call
-        const result = await anthropic.beta.messages.create(
+        const result = await runWithCodexPersistentStep(persistentStep, async () => anthropic.beta.messages.create(
           {
             ...adjustedParams,
             model: normalizeModelStringForAPI(adjustedParams.model),
@@ -1119,7 +1122,7 @@ export async function* executeNonStreamingRequest(
             signal: retryOptions.signal,
             timeout: fallbackTimeoutMs,
           },
-        )
+        ))
         recordedAttempt.end('succeeded')
         return result
       } catch (err) {
@@ -1814,7 +1817,7 @@ async function* queryModel(
     }
   }
 
-  const effort = resolveAppliedEffort(options.model, options.effortValue)
+  const effort = options.persistentStep ? undefined : resolveAppliedEffort(options.model, options.effortValue)
 
   if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
     // Exclude defer_loading tools from the hash -- the API strips them from the
@@ -2201,7 +2204,6 @@ async function* queryModel(
       messages: stripRejectedThinkingSuffix(requestMessages),
       system,
       tools: allTools,
-      ...openAIInstructionAssemblyPayload,
       tool_choice:
         requiresAdaptiveThinking &&
         (options.toolChoice?.type === 'tool' || options.toolChoice?.type === 'any')
@@ -2218,6 +2220,7 @@ async function* queryModel(
           context_management: contextManagement,
         }),
       ...extraBodyParams,
+      ...openAIInstructionAssemblyPayload,
       ...(Object.keys(outputConfig).length > 0 && {
         output_config: outputConfig,
       }),
@@ -2360,7 +2363,7 @@ async function* queryModel(
         const observeMainProvider = !options.agentId && (options.querySource === 'sdk' || options.querySource === 'repl_main_thread')
         if (observeMainProvider) queryTimingBoundary({ stage: 'provider_request', engineSessionId: getSessionId() })
         try {
-          result = await anthropic.beta.messages
+          result = await runWithCodexPersistentStep(options.persistentStep, () => anthropic.beta.messages
             .create(
               { ...params, stream: true },
               {
@@ -2370,7 +2373,7 @@ async function* queryModel(
                 }),
               },
             )
-            .withResponse()
+            .withResponse())
         } catch (error) {
           if (observeMainProvider) queryTimingBoundary({ stage: 'provider_failed', engineSessionId: getSessionId(), durationMs: performance.now() - providerRequestStarted })
           recordedAttempt.end(
@@ -3336,6 +3339,7 @@ async function* queryModel(
         modelCallRecorder,
         requestProvider,
         streamRequestId,
+        options.persistentStep,
       )
 
       const m: AssistantMessage = {
@@ -3453,6 +3457,7 @@ async function* queryModel(
           modelCallRecorder,
           requestProvider,
           failedRequestId,
+          options.persistentStep,
         )
 
         const m: AssistantMessage = {

@@ -297,6 +297,7 @@ export type QueuePriority = 'now' | 'next' | 'later'
  * Queued command type
  */
 export type QueuedCommand = {
+  composer?: boolean
   priorAssistantContext?: PriorAssistantContext | null
   value: string | Array<ContentBlockParam>
   mode: PromptInputMode

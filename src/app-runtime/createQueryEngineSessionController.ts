@@ -1,3 +1,4 @@
+import type { PersistentTurnStatus } from '../utils/persistentMode.js'
 import type { SDKMessage } from '../entrypoints/agentSdkTypes.js'
 import type { InlineCommandRun } from '../../app/shared/inlineCommand.js'
 import type { InlineCommandOperation } from './inlineCommand.js'
@@ -21,6 +22,8 @@ export type QueryEngineSessionOptions = HandoffTurnLifecycleOptions & {
   /** Minted only inside the fresh execution claim, never by app input. */
   freshHandoffAdmission?: import('../../app/shared/workspaceHandoff.js').WorkspaceHandoffIdentity
   priorAssistantContext?: PriorAssistantContext | null
+  composer?: boolean
+  onPersistentStatus?: (status: PersistentTurnStatus) => void
   uuid?: string
   isMeta?: boolean
   origin?: MessageOrigin

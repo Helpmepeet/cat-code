@@ -364,6 +364,7 @@ export const TranscriptView = memo(function TranscriptView({
   state,
   compacting,
   turnLive = false,
+  restingUntil,
   focusedTasks = null,
   activeSessionId,
   accounts,
@@ -406,6 +407,7 @@ export const TranscriptView = memo(function TranscriptView({
   compacting?: boolean
   /** SessionPane's current turn liveness, never inferred from historical rows. */
   turnLive?: boolean
+  restingUntil?: number
   focusedTasks?: import('../../shared/protocol.js').TasksSnapshot | null
   activeSessionId: SessionId | null
   /** In-session empty-state Welcome context (Chat.jsx:1272). */
@@ -489,6 +491,7 @@ export const TranscriptView = memo(function TranscriptView({
       boundaryRows={projectedRows}
       compacting={compacting ?? false}
       turnLive={turnLive}
+      restingUntil={restingUntil}
       focusedLiveState={selectFocusedLiveState(state, activeSessionId)}
       focusedTasks={focusedTasks}
       accounts={accounts ?? null}
@@ -621,6 +624,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   boundaryRows = rows,
   compacting = false,
   turnLive = false,
+  restingUntil,
   focusedTasks = null,
   leases = null,
   accounts = null,
@@ -663,6 +667,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   /** A compaction is running: mounts the live seam under the last row. */
   compacting?: boolean
   turnLive?: boolean
+  restingUntil?: number
   focusedTasks?: import('../../shared/protocol.js').TasksSnapshot | null
   /** This session's Codex leases; null on an Anthropic path and after a restore. */
   leases?: LeaseSnapshot | null
@@ -889,7 +894,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     if (entry.kind === 'transition') return renderTransition(entry.transition, entryKeys[index])
     if (entry.kind === 'focused') return (
       <div data-row-key={entry.turn.id} data-transcript-entry={entryKeys[index]} key={entry.turn.id}>
-        <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
+        <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} restingUntil={entry.turn.live ? restingUntil : undefined} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
       </div>
     )
     const item = entry.item

@@ -684,3 +684,37 @@ test('LIVE: the real executor wires the engine setters — model override flips,
     else process.env.CLAUDE_CODE_EFFORT_LEVEL = prevEffortEnv
   }
 })
+
+test('Persistent is session-scoped, honors environment effort, and restores the selected tier', () => {
+  const oldProvider = getSessionProvider()
+  const oldModel = getMainLoopModelOverride()
+  const oldEnv = process.env.CLAUDE_CODE_EFFORT_LEVEL
+  const astra = currentCodexRelease('astra')
+  try {
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+    setSessionProvider('openai')
+    setMainLoopModelOverride(astra.id)
+    const store = makeStore({ mainLoopModel: astra.id, effortValue: 'high' })
+    const domain = createSidecarRunControlsDomain(store)
+    expect(domain.getSnapshot().persistent).toMatchObject({ active: false })
+    expect(domain.setPersistent(true)).toMatchObject({ ok: true, changed: true })
+    expect(domain.getSnapshot().persistent).toMatchObject({ active: true })
+    expect(domain.setEffort('low').ok).toBe(false)
+    expect(store.getState().effortValue).toBe('high')
+    expect(domain.setPersistent(false).ok).toBe(true)
+    expect(domain.getSnapshot().effort.current).toBe('high')
+
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'persistent'
+    expect(domain.getSnapshot().persistent).toMatchObject({ active: true, unavailableReason: expect.any(String) })
+    expect(domain.setPersistent(false).ok).toBe(false)
+
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
+    expect(domain.getSnapshot().persistent).toMatchObject({ active: false, unavailableReason: expect.any(String) })
+    expect(domain.getSnapshot().effort.current).toBe('low')
+  } finally {
+    if (oldEnv === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+    else process.env.CLAUDE_CODE_EFFORT_LEVEL = oldEnv
+    setMainLoopModelOverride(oldModel)
+    setSessionProvider(oldProvider)
+  }
+})

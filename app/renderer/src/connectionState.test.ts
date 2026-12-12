@@ -596,3 +596,20 @@ test('session removal drops the connection entry', () => {
   const state = { sessions: { gone: { status: 'ready' as const, inputEnabled: true } } }
   expect(reduceConnectionState(state, { type: 'session-removed', sessionId: 'gone' })).toEqual({ sessions: {} })
 })
+
+test('resting state is restored per session and clears when the turn wakes', () => {
+  const until = Date.UTC(2026, 11, 13)
+  const ready = { ...validReady, restingUntil: until, payload: { ...validReady.payload, inputEnabled: false, activeTurn: true } } as ServerFrame
+  let state = reduceConnectionState(createConnectionState(), ready)
+  state = reduceConnectionState(state, { ...validReady, sessionId: 'other' } as ServerFrame)
+  expect(selectConnection(state, 'session-1')).toMatchObject({ restingUntil: until, inputEnabled: false })
+  expect(selectConnection(state, 'other').restingUntil).toBeUndefined()
+  const wake: ServerFrame = {
+    kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: 'session-1',
+    event: { type: 'turn.persistent', until: null },
+  }
+  state = reduceConnectionState(state, wake)
+  expect(selectConnection(state, 'session-1').restingUntil).toBeUndefined()
+  expect(selectConnection(state, 'session-1').inputEnabled).toBe(false)
+  expect(reduceConnectionState(state, wake)).toBe(state)
+})

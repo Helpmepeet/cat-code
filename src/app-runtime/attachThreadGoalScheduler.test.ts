@@ -548,3 +548,47 @@ test.each([false, true])('a pending desktop wrap-up survives reopening and runs 
     controller.dispose()
   }
 }, 2000)
+
+test('rest is charged at manual turn settlement and admits one ordinary goal wrap-up', async () => {
+  let now = NOW
+  let goal = createThreadGoal('session-1', 'Wait for the build', undefined, now)
+  const rest = Promise.withResolvers<void>()
+  const wake = Promise.withResolvers<void>()
+  const wrapped = Promise.withResolvers<void>()
+  let turns = 0
+  const controller = new AppSessionController({
+    async *runTurn({ options }) {
+      turns++
+      if (turns === 1) {
+        expect(options?.composer).toBe(true)
+        options?.onPersistentStatus?.({ until: now + 43_200_000 })
+        rest.resolve()
+        await wake.promise
+        options?.onPersistentStatus?.({ until: null })
+      } else {
+        expect(options?.isMeta).toBe(true)
+        expect(options?.composer).toBeUndefined()
+        wrapped.resolve()
+      }
+      yield { type: 'result', subtype: 'success', usage: { input_tokens: 0, output_tokens: 0 } } as never
+    },
+  })
+  const attachment = attachThreadGoalScheduler({
+    controller, ownerId: 'persistent-rest', getGoal: () => goal, saveGoal: next => { goal = next }, now: () => now,
+  })
+  try {
+    const running = controller.submit('Watch the local build', { composer: true })
+    await rest.promise
+    now += 43_200_000
+    expect(goal.status).toBe('active')
+    expect(turns).toBe(1)
+    wake.resolve()
+    await running
+    await wrapped.promise
+    expect(goal).toMatchObject({ status: 'budget_limited', budgetWrapUpPending: false })
+    expect(turns).toBe(2)
+  } finally {
+    attachment.detach()
+    controller.dispose()
+  }
+})

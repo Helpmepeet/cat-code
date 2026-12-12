@@ -254,6 +254,7 @@ export const STICKY_FRAME_KINDS: readonly ServerFrame['kind'][] = (
 type SessionEntry = {
   ready: ServerFrame | null
   questionSnapshot: ServerFrame | null
+  turnRest: ServerFrame | null
   /**
    * One slot per `sticky` kind. Keyed by kind so a later snapshot REPLACES the
    * earlier one; a `Map` because re-setting an existing key keeps its original
@@ -300,6 +301,7 @@ export class FrameReplayBuffer {
       entry = {
         ready: null,
         questionSnapshot: null,
+        turnRest: null,
         sticky: new Map(),
         recent: [],
         recentBytes: 0,
@@ -314,6 +316,13 @@ export class FrameReplayBuffer {
     const retention = FRAME_RETENTION[frame.kind]
     if (frame.kind === 'event' && frame.event.type === 'question.snapshot') {
       entry.questionSnapshot = frame
+      return
+    }
+    if (frame.kind === 'event' && frame.event.type === 'turn.status' && frame.event.activeTurn) {
+      entry.turnRest = null
+    }
+    if (frame.kind === 'event' && frame.event.type === 'turn.persistent') {
+      entry.turnRest = frame
       return
     }
     if (retention === 'none') {
@@ -338,6 +347,7 @@ export class FrameReplayBuffer {
       entry.sticky.delete('inline-command.snapshot')
       entry.ready = frame
       entry.questionSnapshot = null
+      entry.turnRest = null
       return
     }
     if (retention === 'sticky') {
@@ -521,6 +531,7 @@ export class FrameReplayBuffer {
     }
     frames.push(...entry.recent)
     if (entry.questionSnapshot) frames.push(entry.questionSnapshot)
+    if (entry.turnRest) frames.push(entry.turnRest)
     if (entry.previewTruncated) {
       frames.push(previewReplayTruncationFrame(sessionId))
     }

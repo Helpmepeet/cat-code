@@ -169,7 +169,13 @@ type CodexRelease = {
   minimalOnWire?: 'low' | 'none'
   maxOnWire?: 'max'
   ultraOnWire?: 'ultra' | 'max'
-  persistentReasoning?: { defaultEffort: CodexEffort }
+  persistentReasoning?: {
+    defaultEffort: CodexEffort
+    budgetMs: number
+    renewalMs: number
+    instructions: string
+    budgetInstructions: string
+  }
   appendOnlyTools?: boolean
   autoCompactCeiling?: number
   fastMode?: boolean
@@ -203,7 +209,17 @@ const CODEX_FAMILIES = {
       minimalOnWire: 'low',
       maxOnWire: 'max',
       ultraOnWire: 'max',
-      persistentReasoning: { defaultEffort: 'low' },
+      persistentReasoning: {
+        defaultEffort: 'low',
+        budgetMs: 86_400_000,
+        renewalMs: 43_200_000,
+        instructions: `Take end-to-end ownership of the user's objective. Anticipate useful follow-up work, challenge your assumptions, and verify the outcome. When the first satisfactory result has room for meaningful improvement, investigate and iterate. If progress stalls, try promising alternatives and finish independent work. Follow long-running operations through their outcome and investigate failures.
+
+Let the user's goal, success criteria, permissions, and explicit limits guide your work. Respect review-only requests and stay within scope. If the user asks a side question, answer in commentary and resume remaining work. If they redirect, pause, or stop the task, follow that direction. Share meaningful progress while work remains.
+
+Use clock.sleep between checks when waiting for an external event and useful independent work is exhausted. Continue monitoring until the requested stopping condition. Use a final answer when the work is complete or genuinely blocked. Use the rolling deadline to plan useful work. Finish promptly once the outcome is verified.`,
+        budgetInstructions: 'Use the 24-hour planning window to pursue and verify the best achievable outcome. Before finishing, consider what you would do if the user said “keep going.” Take promising in-scope steps now. Use clock.curr_time to check UTC as needed.',
+      },
     },
     {
       ...codex6,

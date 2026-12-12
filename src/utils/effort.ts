@@ -202,10 +202,9 @@ export function resolveAppliedEffort(
     return undefined
   }
   const resolved =
-    envOverride ?? appStateEffortValue ?? getDefaultEffortForModel(model)
-  if (resolved === 'persistent' && getCodexRelease(model)?.persistentReasoning) {
-    return resolved
-  }
+    (envOverride === 'persistent' ? undefined : envOverride) ??
+    (appStateEffortValue === 'persistent' ? undefined : appStateEffortValue) ??
+    getDefaultEffortForModel(model)
   if (
     typeof resolved === 'string' &&
     !getSupportedEffortLevels(model).includes(resolved)

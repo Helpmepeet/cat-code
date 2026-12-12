@@ -4289,6 +4289,9 @@ function fakeRunControlsDomain(): {
       if (changed) listener?.()
       return { ok: true, message: `Effort set to ${next}.`, changed }
     },
+    setPersistent() {
+      return { ok: false, message: 'Persistent mode is unavailable for this model.', changed: false }
+    },
     setFast(active) {
       calls.push(`fast:${active}`)
       const changed = active !== fast

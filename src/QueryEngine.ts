@@ -1,3 +1,4 @@
+import { createPersistentTurn, persistentProfile, persistentSelection, type PersistentTurnStatus } from './utils/persistentMode.js'
 import { feature } from 'bun:bundle'
 import { PendingQuestionRuntime } from './utils/pendingQuestionRuntime.js'
 import { wrapCommandText } from './utils/messages.js'
@@ -94,7 +95,7 @@ import {
   getMainLoopModel,
   parseUserSpecifiedModel,
 } from './utils/model/model.js'
-import { getAPIProvider } from './utils/model/providers.js'
+import { getAPIProvider, resolveRequestProvider } from './utils/model/providers.js'
 import { loadAllPluginsCacheOnly } from './utils/plugins/pluginLoader.js'
 import {
   type ProcessUserInputContext,
@@ -577,6 +578,8 @@ export class QueryEngine {
     prompt: string | ContentBlockParam[],
     options?: {
       uuid?: string
+      composer?: boolean
+      onPersistentStatus?: (status: PersistentTurnStatus) => void
       isMeta?: boolean
       origin?: MessageOrigin
       priorAssistantContext?: import('./types/message.js').PriorAssistantContext | null
@@ -595,9 +598,21 @@ export class QueryEngine {
   ): AsyncGenerator<SDKMessage, void, unknown> {
     // This wrapper runs at acceptance, not at the generator's first next().
     // Queue delivery must supply its original binding, including explicit null.
+    const uuid = options?.uuid ?? randomUUID()
+    let persistentTurn: ReturnType<typeof createPersistentTurn> | undefined
+    if (options?.composer && !options.isMeta && !options.origin &&
+        persistentSelection(this.config.getAppState().persistentMode)) {
+      const model = this.config.userSpecifiedModel
+        ? parseUserSpecifiedModel(this.config.userSpecifiedModel)
+        : getMainLoopModel()
+      if (persistentProfile(resolveRequestProvider(model), model)) {
+        persistentTurn = createPersistentTurn({ sessionId: getSessionId(), turnId: uuid, started: Date.now() })
+      }
+    }
     return this.submitAcceptedMessage(prompt, {
       ...options,
-      uuid: options?.uuid ?? randomUUID(),
+      uuid,
+      persistentTurn,
       priorAssistantContext: options?.priorAssistantContext === undefined
         ? capturePriorAssistantContext(this.mutableMessages)
         : options.priorAssistantContext,
@@ -606,7 +621,9 @@ export class QueryEngine {
 
   private async *submitAcceptedMessage(
     prompt: string | ContentBlockParam[],
-    options: NonNullable<Parameters<QueryEngine['submitMessage']>[1]>,
+    options: NonNullable<Parameters<QueryEngine['submitMessage']>[1]> & {
+      persistentTurn?: ReturnType<typeof createPersistentTurn>
+    },
   ): AsyncGenerator<SDKMessage, void, unknown> {
     this.assertToolEffectsSettled()
     let freshHandoffAdmitted = false
@@ -1442,6 +1459,8 @@ export class QueryEngine {
       maxTurns,
       taskBudget,
       flushTurnReceipts,
+      persistentTurn: options.persistentTurn,
+      onPersistentStatus: options.onPersistentStatus,
     })
     let queryTerminal: { reason: string } | undefined
     async function* observeQuery() { queryTerminal = yield* queryIterator }

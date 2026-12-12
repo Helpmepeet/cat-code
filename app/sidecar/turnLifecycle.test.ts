@@ -468,3 +468,43 @@ test('workspace observation follows a foreground worker\'s steps but not out-of-
   controller.emitMessage(user('14', 'tu-bg', 'tu-grep') as never)
   expect(continued).toBe(3)
 })
+
+test('a 12-hour rest is reconnectable and the stall watchdog rearms after wake', async () => {
+  const resting = Promise.withResolvers<void>()
+  const wake = Promise.withResolvers<void>()
+  const awake = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const until = Date.now() + 43_200_000
+  const { server, events, connection } = makeServer({
+    async *runTurn({ options }) {
+      options?.onPersistentStatus?.({ until })
+      resting.resolve()
+      await wake.promise
+      options?.onPersistentStatus?.({ until: null })
+      awake.resolve()
+      await finish.promise
+    },
+  })
+  submit(server, connection)
+  await resting.promise
+  const decoder = new FrameDecoder(MAX_OUTBOUND_FRAME_BYTES)
+  const attached: unknown[] = []
+  server.addConnection({
+    write(data) {
+      for (const value of decoder.push(Buffer.from(data))) {
+        if (value.kind === 'frame') attached.push(value.payload)
+      }
+    },
+    end() {},
+  })
+  expect(attached).toContainEqual(expect.objectContaining({
+    kind: 'ready', restingUntil: until, payload: expect.objectContaining({ activeTurn: true }),
+  }))
+  await sleep(STALL_MS * 3)
+  expect(events.filter(event => event.kind === 'stalled')).toHaveLength(0)
+  wake.resolve()
+  await awake.promise
+  await sleep(STALL_MS * 3)
+  expect(events.filter(event => event.kind === 'stalled')).toHaveLength(1)
+  finish.resolve()
+})

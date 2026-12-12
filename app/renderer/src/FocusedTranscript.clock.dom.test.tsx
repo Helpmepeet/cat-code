@@ -173,3 +173,18 @@ test('streaming a tail rerenders only changed static segments and keeps latest a
   expect(tree.container.querySelector('[data-latest]')).toBeNull()
   expect(rowCalls).toEqual([])
 })
+
+test('resting shows a stable label without running the foreground elapsed clock', async () => {
+  const c = counters(turn([user, call]))
+  const state: FocusedLiveState = {
+    ...live,
+    activities: { call: { type: 'tool.activity', toolUseId: 'call', phase: 'executing', startedAt: now } },
+  }
+  const tree = await harness.mount(<FocusedTranscript turn={c.observed}
+    liveState={state} restingUntil={now + 43_200_000} renderRows={c.renderRows} renderReasoning={c.renderReasoning} />)
+  expect(tree.container.querySelector('.focused-fold-label')?.textContent).toBe('Resting')
+  expect(timers.size).toBe(0)
+  const counts = c.counts()
+  await tick(43_200_000)
+  expect(c.counts()).toEqual(counts)
+})

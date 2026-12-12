@@ -1,3 +1,4 @@
+import type { PersistentStep } from '../../utils/persistentMode.js'
 /**
  * Codex Fetch Adapter
  *
@@ -1609,7 +1610,10 @@ async function prepareCodexPDFDocuments(
  * @param anthropicBody - The Anthropic request body to translate
  * @returns Object containing the translated Codex body and model
  */
-export function translateToCodexBody(anthropicBody: Record<string, unknown>): {
+export function translateToCodexBody(
+  anthropicBody: Record<string, unknown>,
+  persistentStep?: PersistentStep,
+): {
   codexBody: Record<string, unknown>
   codexModel: string
   stableInstructions: string
@@ -1756,9 +1760,22 @@ export function translateToCodexBody(anthropicBody: Record<string, unknown>): {
     thinking === false ||
     (typeof thinking === 'object' && thinking?.type === 'disabled')
   const rawEffort = outputConfig?.effort
-  const codexEffort = thinkingDisabled
+  const effortName = typeof rawEffort === 'string' ? rawEffort.toLowerCase() : undefined
+  const activationValue = effortName === 'persistent' || effortName === 'disabled'
+  if (persistentStep && (
+    !getCodexRelease(codexModel)?.persistentReasoning ||
+    thinkingDisabled ||
+    (rawEffort != null && !activationValue) ||
+    !['curr_time', 'sleep'].every(name => topLevelTools.some(tool =>
+      typeof tool.name === 'string' &&
+      codexToolWireName(tool.name).namespace === 'clock' &&
+      codexToolWireName(tool.name).name === name))
+  )) {
+    throw new Error('Persistent mode is unavailable with the current model, thinking settings, or tools.')
+  }
+  const codexEffort = persistentStep ? 'disabled' : thinkingDisabled
     ? mapEffortToCodex('minimal', codexModel)
-    : mapEffortToCodex(rawEffort, codexModel)
+    : activationValue ? undefined : mapEffortToCodex(rawEffort, codexModel)
   if (codexEffort) {
     const summaryDetail = thinkingDisabled
       ? 'none'
@@ -3059,7 +3076,9 @@ async function processCodexEvents(
     closeToolCallBlock(controller, encoder, toolCall.index)
   }
 
-  if (completedAtMs !== null && !outputLimitError) requestCacheMetadata?.commitReasoningEffort?.()
+  if (completedAtMs !== null && !outputLimitError && canReportOutputLimit) {
+    requestCacheMetadata?.commitReasoningEffort?.()
+  }
   finishStream(
     controller,
     encoder,
@@ -3424,7 +3443,7 @@ function materializeAnthropicMessageFromSse(
     }
   }
 
-  if (!message || !message.id || message.content.length === 0) {
+  if (!message || !message.id || (message.content.length === 0 && message.stop_reason !== 'pause_turn')) {
     throw new Error(
       'Codex non-streaming fallback produced an empty or invalid assistant message',
     )
@@ -3547,6 +3566,7 @@ async function translateCodexStreamToAnthropicMessage(
   if (codexResponseId) {
     message.id = codexResponseId
   }
+  requestCacheMetadata?.commitReasoningEffort?.()
 
   return new Response(JSON.stringify(message), {
     status: 200,
@@ -4079,6 +4099,15 @@ type CodexFetchResolvedTokens = CodexCredentialHandle & {
   source?: 'pool' | 'config'
 }
 
+const requestPersistentStep = new AsyncLocalStorage<PersistentStep>()
+
+export function runWithCodexPersistentStep<T>(
+  step: PersistentStep | undefined,
+  operation: () => Promise<T>,
+): Promise<T> {
+  return step ? requestPersistentStep.run(step, operation) : operation()
+}
+
 const requestAccountObserver = new AsyncLocalStorage<(accountId: string) => void>()
 
 /** Attribute failures to credentials resolved for this attempt, not the later lease. */
@@ -4145,8 +4174,10 @@ export function createCodexFetch(
     const poolManagedCredentials = resolvedTokens?.source === 'pool'
 
     // Translate to Codex format
+    const persistentStep = requestPersistentStep.getStore()
     const { codexBody, codexModel, stableInstructions } = translateToCodexBody(
       await prepareCodexPDFDocuments(anthropicBody),
+      persistentStep,
     )
     const isStreamingAnthropicRequest = anthropicBody.stream === true
     const reviewDiagnostics = isStreamingAnthropicRequest ? undefined : codexReviewDiagnostics.getStore()
@@ -4164,12 +4195,12 @@ export function createCodexFetch(
     const cacheContextKey = `${currentAccountId}:${codexModel}`
     const assembly = anthropicBody._openaiInstructionAssembly as OpenAIInstructionAssemblyPayload
     const persistentReasoning = getCodexRelease(codexModel)?.persistentReasoning
-    const commitReasoningEffort = isStreamingAnthropicRequest &&
-      assembly.effortUpdates === true && persistentReasoning
+    const commitReasoningEffort = (assembly.effortUpdates === true || persistentStep) && persistentReasoning
       ? prepareCodexReasoningEffort(
           JSON.stringify([conversationId, currentAccountId, codexModel]),
           codexBody,
           persistentReasoning.defaultEffort,
+          persistentStep ? { step: persistentStep, profile: persistentReasoning } : undefined,
         )
       : undefined
 
