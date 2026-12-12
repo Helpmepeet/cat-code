@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { CLOCK_SLEEP, CLOCK_TIME } from '../../../src/utils/clockToolNames.js'
 import type { TasksSnapshot } from '../../shared/protocol.js'
 import { backgroundAgentState, focusedCallLine, focusedCallPhase, type FocusedCallContext } from './focusedCallText.js'
 import type { FocusedCall } from './focusedLive.js'
@@ -35,6 +36,12 @@ describe('focused call phase', () => {
 })
 
 describe('focused call line', () => {
+  test('clock calls use readable names in both transcript views', () => {
+    expect(deriveTarget(call(CLOCK_SLEEP))).toBe('Rest')
+    expect(deriveTarget(call(CLOCK_TIME))).toBe('Current time')
+    expect(focusedCallLine(pending(CLOCK_SLEEP), ctx()).verb).toBe('Resting')
+    expect(words(focusedCallLine(call(CLOCK_TIME), ctx()))).toEqual(['Checked the time', '', null])
+  })
   test('core tools use their verbs and trim the project folder', () => {
     const run = pending('Bash', { command: 'bun test' }, { activity: executing })
     expect(focusedCallLine(run, ctx({ signalled: true }))).toMatchObject({ phase: 'running', verb: 'Running', verbTone: 'live', target: 'bun test', targetFace: 'mono', mark: '$' })

@@ -18,6 +18,7 @@
  * Phases: preparing, queued, reviewing, approval, running (the tool's present
  * verb), done and failed (its past verb), stopped, blocked.
  */
+import { CLOCK_SLEEP, CLOCK_TIME } from '../../../src/utils/clockToolNames.js'
 import type { TasksSnapshot } from '../../shared/protocol.js'
 import { deriveAgentDisplayVocabulary } from './agentIdentity.js'
 import { askUserQuestionTranscriptPresentation, isUserRejectionResult } from './askUserQuestionTranscript.js'
@@ -165,6 +166,10 @@ function callWords(call: FocusedCall, ctx: FocusedCallContext): Words {
   }
   const str = (key: string) => inputString(input, key)
   switch (toolName) {
+    case CLOCK_SLEEP:
+      return { present: 'Resting', past: 'Rested', target: '', face: 'sans' }
+    case CLOCK_TIME:
+      return { present: 'Checking the time', past: 'Checked the time', target: '', face: 'sans' }
     case 'WebSearch': case 'web_search':
       return str('query') ? { present: 'Searching the web for', past: 'Searched the web for', target: str('query')! }
         : { present: 'Searching the web', past: 'Searched the web', target: '' }

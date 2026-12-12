@@ -1,3 +1,4 @@
+import { CLOCK_SLEEP, CLOCK_TIME } from '../../../src/utils/clockToolNames.js'
 import type { NestedToolUseRow as ToolUseNestedRow } from './transcriptProjector.js'
 import { ADD_FILE_PREFIX, DELETE_FILE_PREFIX, UPDATE_FILE_PREFIX, isFilePatchToolName } from '../../../src/tools/FilePatchTool/constants.js'
 
@@ -136,6 +137,8 @@ export function deriveTarget(
   row: ToolUseNestedRow,
   cwd: string | null = null,
 ): string {
+  if (row.toolName === CLOCK_SLEEP) return 'Rest'
+  if (row.toolName === CLOCK_TIME) return 'Current time'
   const input = row.input
   const str = (key: string): string | null => {
     const value = input[key]
