@@ -1,6 +1,6 @@
 import { newQuickJSWASMModule, type QuickJSDeferredPromise, type QuickJSHandle } from 'quickjs-emscripten'
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
-import { boundRuntimeError, encode, type RuntimeLimits } from './protocol'
+import { boundRuntimeError, encode, textFrames, type RuntimeLimits } from './protocol'
 import { transform } from './transform'
 import { completionHelpers } from './completion'
 import { asyncIteration } from './asyncIteration'
@@ -36,6 +36,7 @@ let waitStarted: number | undefined
 let nextRequest = 0
 let requests = 0
 let outputBytes = 0
+let implicitBytes = 0
 const pending = new Map<number, QuickJSDeferredPromise>()
 type Submission = {
   type: 'request'; id: number; cellId: string; kind: string; text: string
@@ -173,6 +174,9 @@ function pump() {
         executed += jobs
         if (!runtime.hasPendingJob()) break
       }
+      // A fulfilled promise may still retain a large response. Keep the
+      // continuation fence, but release settled handles between guest turns.
+      if (watched.size) unresolvedContinuations()
       if (heapOverLimit()) throw new Error('Retained heap limit')
       if (performance.now() >= deadline) throw new Error('Cell computation limit')
       if (runtime.hasPendingJob()) { pump(); return }
@@ -285,15 +289,17 @@ async function initialize(l: RuntimeLimits) {
       const kind = ctx.getString(kindHandle)
       const display = kind === 'console' || kind === 'selected'
       if (failed && !display) refuse('Cell had already failed')
-      const text = ctx.getString(dataHandle)
+      let text = ctx.getString(dataHandle)
+      const implicit = kind === 'selected' && selectedFlushed
+      const cap = implicit ? implicitBytes : limits.messageBytes
       const bytes = new TextEncoder().encode(text).length
-      if (bytes > limits.messageBytes) {
-        const reason = `${display ? 'Selected output' : 'Request'} exceeds the ${limits.messageBytes}-byte bridge message limit`
+      if (bytes > cap) {
+        const reason = `${display ? 'Selected output' : 'Request'} exceeds the ${cap}-byte ${implicit ? 'implicit output' : 'bridge message'} limit`
         const detail = `${reason} (${bytes} serialized bytes). ${display ? 'Select a smaller result.' : 'Reduce the input.'}`
         if (!display) refuse(reason, detail)
         rejectOutput(detail)
       }
-      encode(JSON.parse(text), limits.messageBytes)
+      encode(JSON.parse(text), cap)
       const stack = ctx.getString(stackHandle)
       // Stack strings are diagnostics only, never evidence of admission. A new
       // owner is admitted only after all guest promises and jobs have drained.
@@ -303,8 +309,17 @@ async function initialize(l: RuntimeLimits) {
       if (display) {
         if (kind === 'selected' && !selectedFlushed) manualOutput = true
         outputBytes += Math.max(64, bytes)
-        if (outputBytes > limits.outputBytes) rejectOutput(`Cell output used ${outputBytes} bytes against the ${limits.outputBytes}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
-        send({ type: 'output', cellId: current, kind, text, line, sourceCellId })
+        const totalCap = implicit ? implicitBytes : limits.outputBytes
+        if (outputBytes > totalCap) rejectOutput(`Cell output used ${outputBytes} bytes against the ${totalCap}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
+        if (implicit && bytes > limits.messageBytes) {
+          let last: string | undefined
+          for (const part of textFrames(text, limits.messageBytes)) {
+            if (last) send({ type: 'selection-part', cellId: current, text: last })
+            last = part
+          }
+          text = last!
+        }
+        send({ type: 'output', cellId: current, kind, text, line, sourceCellId, implicit })
         return ctx.undefined
       }
       if (kind === 'shell' && !hasBash) refuse('sh requires a granted Bash tool')
@@ -648,7 +663,7 @@ async function initialize(l: RuntimeLimits) {
       if (emit === undefined || value === undefined) return;
       serializingImplicit = true;
       try {
-        const text = encodeCompletion(value, ${l.messageBytes}, emit);
+        const text = encodeCompletion(value, ${implicitBytes}, emit, false, ${l.messageBytes});
         if (emit && text !== undefined) bridge('selected', text, stack);
       } catch (error) {
         if (!isCompletionOmission(error)) { failWrites(); throw error; }
@@ -681,6 +696,7 @@ scope.onmessage = async ({ data }) => {
   try {
     if (data.type === 'init') {
       queueBytes = data.queueBytes
+      implicitBytes = data.implicitBytes
       await initialize(data.limits)
       send({ type: 'ready' })
       return

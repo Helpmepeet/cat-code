@@ -215,6 +215,49 @@ for (const mode of ['foreground-large-keep', 'foreground-large-omit', 'foregroun
   }, 15000)
 }
 
+for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit-large-copy', 'foreground-implicit-large-oversize', 'background-implicit-large-withheld']) {
+  test(`a retained 2 MiB file reaches the REPL output hook before delivery in ${mode}`, async () => {
+    await execute(mode, evidence => {
+      const response = evidence.inputs.find(input => input.tool_name === 'REPL')!.tool_response
+      if (response.result === undefined) throw new Error(`Missing implicit result. ${String(response.error)}`)
+      const original = response.result as string | { retainedText: string; status: string }
+      const text = typeof original === 'string' ? original : original.retainedText
+      expect(Buffer.byteLength(JSON.stringify(text))).toBe(2 * 1024 * 1024)
+      expect(text).toStartWith('file-head 🐈\né')
+      expect(text).toEndWith('🧪\nfile-tail 🥳')
+      expect(text).toContain(secret)
+      const note = response.uncutOutputNote as string
+      expect(note).toMatch(/uncut-[a-f0-9-]+\.txt$/)
+      expect(evidence.hookPathExisted).toBe('false')
+      const result = finalResult(evidence)
+      expect(result.status).toBe('completed')
+      if (mode.includes('-block-')) expect(JSON.stringify(evidence.transcript)).toContain('Script output hook reported a block.')
+      if (mode.endsWith('-withheld')) {
+        expect(result.output).toContain('withheld by a UserPromptSubmit hook')
+        expect(JSON.stringify([result, evidence.archive, evidence.liveTaskOutputs])).not.toContain('file-head')
+        expect(evidence.selectionFiles).toEqual([])
+        expect(evidence.persistedSelection).toBeNull()
+      } else if (mode.endsWith('-oversize')) {
+        expect(result.output).toContain('safe-console')
+        expect(result.output).not.toContain('file-head')
+        expect(result.output).not.toContain(note)
+        expect(evidence.selectionFiles).toEqual([])
+        expect(evidence.persistedSelection).toBeNull()
+      } else {
+        expect(result.output).toContain(note)
+        expect(result.output).toContain('file-head 🐈')
+        expect(result.output).toContain('file-tail 🥳')
+        expect(result.output).toContain('characters omitted')
+        expect(result.output).toContain('safe-console')
+        expect(evidence.selectionFiles).toHaveLength(1)
+        const selected = typeof original === 'string' ? text.replaceAll(secret, 'reviewed-and-redacted-middle') : JSON.stringify(original)
+        expect(evidence.persistedSelection).toBe(selected + '\nsafe-console')
+      }
+      expect(JSON.stringify([result, evidence.requests, evidence.hookEvents])).not.toContain(secret)
+    })
+  }, 15000)
+}
+
 test('a hook cannot add an uncut reference to an originally short result by making it large', async () => {
   await execute('foreground-short-replacement', evidence => {
     const input = evidence.inputs.find(input => input.tool_name === 'REPL')!.tool_response

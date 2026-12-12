@@ -148,6 +148,40 @@ test('accessors, proxy traps, and cycles are reported without activating guest c
   } finally { h.runtime.dispose() }
 })
 
+test('implicit string and object selections carry complete large Unicode values across frames', async () => {
+  const h = completionHarness()
+  try {
+    const body = '🐈é\u0001'.repeat(120_000)
+    expect((await h.run('const retainedText = "🐈é\\u0001".repeat(120000); return "retained";')).status).toBe('ok')
+    expect((await h.run('return retainedText;', 'retained-string')).status).toBe('ok')
+    expect((await h.run(`
+      return { text: Promise.resolve(retainedText), tail: 'done',
+        toJSON() { return tools.call('guest serializer'); } };
+    `, 'retained-object')).status).toBe('ok')
+    expect(h.selected).toEqual(['retained', body, { text: body, tail: 'done' }])
+    expect(h.requests).toEqual([])
+    expect(h.omissions).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
+test('large implicit output leaves explicit output and the serialized implicit budget bounded', async () => {
+  const h = completionHarness()
+  try {
+    expect((await h.run('output("x".repeat(260000)); "ignored".repeat(100000);')).status).toBe('ok')
+    expect(await h.run('output("x".repeat(300000));', 'explicit-overflow')).toMatchObject({
+      status: 'error', error: expect.stringContaining('262144-byte'),
+    })
+    expect(await h.run('return { text: "\\u0001".repeat(400000) };', 'implicit-overflow')).toMatchObject({
+      status: 'error', error: expect.stringMatching(/limit/i),
+    })
+    expect(await h.run('return Array(270000).fill(null);', 'inspection-overflow')).toMatchObject({
+      status: 'error', error: expect.stringContaining('inspection limit'),
+    })
+    expect((await h.run('return "next cell";', 'after-overflow')).status).toBe('ok')
+    expect(h.selected).toEqual(['x'.repeat(260_000), 'next cell'])
+  } finally { h.runtime.dispose() }
+})
+
 
 test('a rejected selection fences deferred calls after return, respecting finally and recovery', async () => {
   const h = completionHarness()

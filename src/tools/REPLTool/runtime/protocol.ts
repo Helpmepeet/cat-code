@@ -16,8 +16,25 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   outputBytes: 256 * 1024, pendingRequests: 16, totalRequests: 256,
 }
 // A text helper may transfer an exact 2 MiB payload and its ordinary bounded
-// receipt in separate frames. Neither guest requests nor model output grow.
+// receipt in separate frames. The one final selection can make the same
+// trip in reverse for output review. Guest request and model caps stay put.
 export const HELPER_TEXT_BYTES = 2 * 1024 * 1024
+
+export function helperTransferLimit(limits: RuntimeLimits): number {
+  return Math.min(HELPER_TEXT_BYTES + limits.messageBytes, Math.floor(limits.memoryBytes / 8))
+}
+
+/** Keep a surrogate pair together even at a frame boundary. */
+export function* textFrames(text: string, maxBytes: number): Generator<string> {
+  const size = Math.floor(maxBytes / 3)
+  if (size < 64) throw new RuntimeRequestError('The bridge frame is too small to deliver this text.')
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + size, text.length)
+    if (end < text.length && (text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--
+    yield text.slice(start, end)
+    start = end
+  }
+}
 export interface RuntimeRequest { cellId: string; kind: 'tool' | 'discover' | 'shell' | 'file' | 'edit' | 'write'; payload: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutput { cellId: string; kind: 'console' | 'selected'; value: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutcome { cellId: string; status: 'ok' | 'error' | 'cancelled' | 'limit' | 'disposed'; error?: string }

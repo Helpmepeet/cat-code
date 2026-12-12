@@ -1,5 +1,5 @@
 import { activeDeadline } from './activeDeadline'
-import { DEFAULT_LIMITS, HELPER_TEXT_BYTES, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeNamedTool, type RuntimeNamedToolUpdate, type RuntimeOptions, type RuntimeOutcome } from './protocol'
+import { DEFAULT_LIMITS, helperTransferLimit, textFrames, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeNamedTool, type RuntimeNamedToolUpdate, type RuntimeOptions, type RuntimeOutcome } from './protocol'
 export type * from './protocol'
 
 /** One instance per session/worker. Runs serialize; independent instances may run concurrently.
@@ -11,6 +11,12 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     const ceiling = key === 'wallTimeMs' ? 2 * 60 * 60_000 : DEFAULT_LIMITS[key as keyof RuntimeLimits] * 8
     if (!Number.isSafeInteger(value) || value <= 0 || value > ceiling) throw new Error(`Invalid runtime limit: ${key}`)
   }
+  // Keep explicit embedder limits authoritative. An implicit selection
+  // can carry an exact helper read to the normal hook and preview boundary.
+  const implicitBytes = Math.min(
+    options.limits?.messageBytes ?? Math.max(limits.messageBytes, helperTransferLimit(limits)),
+    options.limits?.outputBytes ?? Infinity,
+  )
   // The CLI and sidecar compile the Worker entry as worker.js beside the host
   // at the root of Bun's embedded filesystem.
   const worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url).href)
@@ -34,6 +40,8 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     calls: number
     pending: number
     output: number
+    finalParts: string[]
+    selected: boolean
     waitRevision: number
     waiting: boolean
     requestedWait: boolean
@@ -65,6 +73,10 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     const owner = active
     if (!owner || data.cellId !== owner.cell.cellId) { stop('error', 'Stale runtime message'); return }
     try {
+      if (owner.finalParts.length && data.type !== 'selection-part' &&
+          !(data.type === 'output' && data.implicit && data.kind === 'selected')) {
+        throw new Error('Interrupted implicit output')
+      }
       if (data.type === 'human-wait') {
         if (owner.requestedWait && data.revision === owner.waitRevision && !owner.waiting) {
           if (!owner.deadline.pause()) return
@@ -88,15 +100,32 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
           : { status: 'error' as const, error: boundRuntimeError(data.error || 'Guest exception') }
         owner.finish({ cellId: owner.cell.cellId, ...outcome })
         active = undefined
-      } else if (data.type === 'output' || data.type === 'request') {
-        if (typeof data.text !== 'string' || new TextEncoder().encode(data.text).length > limits.messageBytes) throw new Error('Message byte limit')
-        const payload = JSON.parse(data.text)
-        encode(payload, limits.messageBytes)
+      } else if (data.type === 'output' || data.type === 'request' || data.type === 'selection-part') {
+        if (typeof data.text !== 'string' || Buffer.byteLength(data.text) > limits.messageBytes) throw new Error('Message byte limit')
+        const implicit = data.type === 'selection-part' ||
+          (data.type === 'output' && data.kind === 'selected' && data.implicit === true)
+        if (implicit) {
+          if (owner.selected || owner.failed || owner.pending) throw new Error('Invalid implicit output')
+          const bytes = Buffer.byteLength(data.text)
+          if (data.type === 'selection-part' && bytes < 63) throw new Error('Invalid selection frame')
+          owner.output += owner.finalParts.length ? bytes : Math.max(64, bytes)
+          if (owner.output > implicitBytes) throw new Error('Implicit output byte limit')
+          if (data.type === 'selection-part') {
+            owner.finalParts.push(data.text)
+            return
+          }
+        }
+        const payload = JSON.parse(owner.finalParts.length ? owner.finalParts.join('') + data.text : data.text)
+        owner.finalParts.length = 0
+        encode(payload, implicit ? implicitBytes : limits.messageBytes)
         const line = Number.isSafeInteger(data.line) && data.line > 0 ? data.line : undefined
         const sourceCellId = typeof data.sourceCellId === 'string' && usedCells.has(data.sourceCellId) ? data.sourceCellId : undefined
         if (data.type === 'output') {
-          owner.output += Math.max(64, new TextEncoder().encode(data.text).length)
-          if (owner.output > limits.outputBytes) throw new Error('Output byte limit')
+          if (data.kind === 'selected') owner.selected = true
+          if (!implicit) {
+            owner.output += Math.max(64, Buffer.byteLength(data.text))
+            if (owner.output > limits.outputBytes) throw new Error('Output byte limit')
+          }
           owner.cell.onOutput?.({ cellId: owner.cell.cellId, kind: data.kind, value: payload, line, sourceCellId })
         } else {
           if (owner.failed) throw new Error('Request after cell failure')
@@ -111,20 +140,20 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             )
             if (dead || active !== owner || owner.controller.signal.aborted) return
             const helper = data.kind === 'file' || data.kind === 'shell'
-            const cap = helper ? Math.min(HELPER_TEXT_BYTES + limits.messageBytes, Math.floor(limits.memoryBytes / 8)) : limits.messageBytes
+            const cap = helper ? helperTransferLimit(limits) : limits.messageBytes
             const text = encode(value, cap)
             // The transport is private to this worker. Frame large reads and
             // reassemble once, without compiling their contents as JS source.
-            const size = Math.max(1, Math.floor(limits.messageBytes / 3))
-            let offset = 0
+            response = { text }
             if (helper && Buffer.byteLength(text) > limits.messageBytes) {
-              if (size < 64) throw new RuntimeRequestError('The bridge frame is too small to deliver this text.')
-              for (; offset + size < text.length; offset += size) {
+              let last: string | undefined
+              for (const part of textFrames(text, limits.messageBytes)) {
                 if (dead || active !== owner || owner.controller.signal.aborted) return
-                worker.postMessage({ type: 'response-part', id: data.id, text: text.slice(offset, offset + size) })
+                if (last) worker.postMessage({ type: 'response-part', id: data.id, text: last })
+                last = part
               }
+              response.text = last
             }
-            response = { text: text.slice(offset) }
             if (update) {
               // Revocations must fit even when the public schema uses the
               // whole response budget. Send their own bounded frames first.
@@ -175,7 +204,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
   // Explicit pendingRequests is a hard admission ceiling for embedders. In
   // normal cells bound the in-flight window and queue small bursts behind it.
   const queueBytes = options.limits?.pendingRequests === undefined ? Math.floor(limits.memoryBytes / 16) : 0
-  worker.postMessage({ type: 'init', limits, queueBytes })
+  worker.postMessage({ type: 'init', limits, queueBytes, implicitBytes })
   return {
     async run(cell) {
       if (dead) return { cellId: cell.cellId, status: 'disposed' }
@@ -189,7 +218,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
         const deadline = activeDeadline(limits.wallTimeMs, () => stop('limit', 'Cell wall time limit'))
         const abort = () => stop('cancelled', 'Cell cancelled')
         const owner = {
-          cell, controller: new AbortController(), calls: 0, pending: 0, output: 0,
+          cell, controller: new AbortController(), calls: 0, pending: 0, output: 0, finalParts: [] as string[], selected: false,
           waitRevision: 0, waiting: false, requestedWait: false, failed: false, deadline,
           namedEntries: new Set<string>(), discoveryBytes: limits.messageBytes,
           finish(outcome: RuntimeOutcome) { deadline.dispose(); cell.signal.removeEventListener('abort', abort); resolve(outcome) },

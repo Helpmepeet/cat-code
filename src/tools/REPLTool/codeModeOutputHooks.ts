@@ -7,7 +7,7 @@ import { executePostToolHooks, type HookExecutionMessage } from '../../utils/hoo
 import { lazySchema } from '../../utils/lazySchema.js'
 import { getToolResultPath } from '../../utils/toolResultStorage.js'
 import { REPL_TOOL_NAME } from './constants.js'
-import { boundRuntimeError, type JsonValue } from './runtime/protocol.js'
+import { boundRuntimeError, DEFAULT_LIMITS, helperTransferLimit, type JsonValue } from './runtime/protocol.js'
 import { OUTPUT_FIELD_CHARS, previewCodeModeOutput, type CodeModeOutputDelivery } from './codeModeReceipt.js'
 
 export type { HookExecutionMessage } from '../../utils/hooks.js'
@@ -38,7 +38,8 @@ const selectionFields = ['result', 'stdout', 'stderr'] as const
 const textFields = [...selectionFields, 'error'] as const
 type TextField = typeof textFields[number]
 type OutputText = Record<TextField, string | undefined>
-const MAX_OUTPUT_CHARS = 256 * 1024
+const MAX_REPLACEMENT_CHARS = 256 * 1024
+const MAX_LARGE_REPLACEMENT_BYTES = helperTransferLimit(DEFAULT_LIMITS)
 
 function resultText(value: JsonValue | undefined): string | undefined {
   return value === undefined || value === null ? undefined
@@ -145,13 +146,26 @@ export async function reviewCodeModeOutput(
       removeImages ||= Array.isArray(replacement.data.images) && replacement.data.images.length === 0
       removeDocuments ||= Array.isArray(replacement.data.documents) && replacement.data.documents.length === 0
       const updated: OutputText = {
-        result: replacementText?.slice(0, MAX_OUTPUT_CHARS),
-        stdout: stdout.slice(0, MAX_OUTPUT_CHARS),
-        stderr: stderr.slice(0, MAX_OUTPUT_CHARS),
+        result: replacementText,
+        stdout,
+        stderr,
         error: original.error === undefined ? undefined : error,
       }
       for (const field of textFields) {
-        if (updated[field] === original[field]) continue
+        const value = updated[field]
+        if (value === original[field]) continue
+        // A hook can edit an already-large selection within the implicit
+        // transport budget. A partial edit cannot be persisted as uncut.
+        const oversized = field !== 'error' && value !== undefined && value.length > MAX_REPLACEMENT_CHARS &&
+          (Buffer.byteLength(original[field] ?? '') <= MAX_REPLACEMENT_CHARS ||
+            Buffer.byteLength(value) > MAX_LARGE_REPLACEMENT_BYTES)
+        if (oversized) {
+          hookFailed = true
+          allowUncut = false
+          replacements.set(field, undefined)
+          if (field === 'result') effectiveResult = undefined
+          continue
+        }
         // Hooks run in parallel against the original response. An unchanged
         // copy must not undo redaction, and conflicting edits withhold the field.
         if (replacements.has(field) && replacements.get(field) !== updated[field]) {

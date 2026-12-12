@@ -15,6 +15,7 @@ Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-output-hook-test' } })
 const background = mode.startsWith('background')
 const media = mode.includes('-media-')
 const large = mode.includes('-large-')
+const implicitLarge = mode.includes('-implicit-large-')
 const childHookProbe = mode.includes('-child-')
 const uncaughtMedia = mode === 'foreground-media-uncaught'
 const childPath = media ? 'pixel.png' : 'input.txt'
@@ -29,15 +30,19 @@ const code = childHookProbe || uncaughtMedia ? [
     'await tools.call({name:"Write",input:{file_path:"changed.txt",content:"continued after hook"}});',
   ]),
 ].join('\n') : [
-  'const marker = (await file("input.txt").text()).trim();',
+  ...(implicitLarge ? [
+    'const retainedText = await file("input.txt").text();',
+    'const marker = "fixture-" + "sensitive-marker";',
+  ] : ['const marker = (await file("input.txt").text()).trim();']),
   'await tools.call({name:"Write",input:{file_path:"changed.txt",content:"effect"}});',
   ...(media ? [
     'await tools.call({name:"Read",input:{file_path:"pixel.png"}});',
     'await tools.call({name:"Read",input:{file_path:"page.pdf"}});',
   ] : []),
   'console.log(marker + "-private-console");',
-  large ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
-  large ? 'output({ alpha: "alpha-head" + "a".repeat(43000) + marker + "a".repeat(35000) + "alpha-tail", beta: "beta-head" + "b".repeat(31000) + marker + "b".repeat(20000) + "beta-tail" });'
+  large && !implicitLarge ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
+  implicitLarge ? (mode.endsWith('-copy') ? 'return { retainedText, status: "read" };' : 'return retainedText;')
+    : large ? 'output({ alpha: "alpha-head" + "a".repeat(43000) + marker + "a".repeat(35000) + "alpha-tail", beta: "beta-head" + "b".repeat(31000) + marker + "b".repeat(20000) + "beta-tail" });'
     : mode === 'foreground-structured'
     ? 'output({ payload: marker, retained: [1, 2] });'
     : mode === 'foreground-short-replacement'
@@ -46,7 +51,11 @@ const code = childHookProbe || uncaughtMedia ? [
   ...(mode.endsWith('error') ? ['throw new Error(marker + "-exception");'] : []),
   ...(mode === 'background-execution-stop' ? ['while (true) {}'] : []),
 ].join('\n')
-await writeFile('input.txt', 'fixture-sensitive-marker\n')
+const textHead = 'file-head 🐈\n' + 'é'.repeat(50_000) + 'h'.repeat(800_000)
+const textTail = 'fixture-sensitive-marker' + '🧪'.repeat(140_000) + '\nfile-tail 🥳'
+await writeFile('input.txt', implicitLarge
+  ? textHead + 'z'.repeat(2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(textHead + textTail))) + textTail
+  : 'fixture-sensitive-marker\n')
 if (media) {
   await writeFile('pixel.png', Buffer.from(pixel, 'base64'))
   await writeFile('page.pdf', Buffer.from(document, 'base64'))
@@ -80,6 +89,16 @@ if (mode.startsWith('background-media-')) {
   while (!fs.existsSync(release)) await new Promise(resolve => setTimeout(resolve, 10));
 }
 const original = input.tool_response;
+if (mode.includes('-implicit-large-')) {
+  const updatedToolOutput = {...original, stdout: 'safe-console'};
+  const name = original.uncutOutputNote?.split('saved to: ').at(-1);
+  fs.writeFileSync(${JSON.stringify(join(root, 'hook-path-existed'))}, String(!!name && fs.existsSync(name)));
+  if (mode.endsWith('-keep')) updatedToolOutput.result = original.result.replaceAll('fixture-sensitive-marker', 'reviewed-and-redacted-middle');
+  if (mode.endsWith('-oversize')) updatedToolOutput.result = original.result + 'x'.repeat(300000);
+  const block = mode.includes('-block-') ? {decision: 'block', reason: 'fixture-sensitive-marker hook reason'} : {};
+  console.log(JSON.stringify({...block, hookSpecificOutput: {hookEventName: 'PostToolUse', updatedToolOutput}}));
+  process.exit(0);
+}
 if (mode.includes('-large-')) {
   const updatedToolOutput = {...original};
   const name = original.uncutOutputNote?.split('saved to: ').at(-1);
@@ -217,11 +236,11 @@ const session = createQueryEngineAppSession({
   },
 })
 const controller = createQueryEngineSessionController(session)
-if (mode === 'background-large-withheld') {
+if (mode === 'background-large-withheld' || mode === 'background-implicit-large-withheld') {
   const pollGate = join(root, 'poll-gate.mjs')
   await writeFile(pollGate, `import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-if (input.source === 'poll_event' && input.prompt.includes('fixture-sensitive-marker')) {
+if (input.source === 'poll_event' && input.prompt.includes(${JSON.stringify(implicitLarge ? 'file-head' : 'fixture-sensitive-marker')})) {
   console.log(JSON.stringify({decision:'block'}));
 }`)
   addSessionHook(setAppState, getSessionId(), 'UserPromptSubmit', '', {

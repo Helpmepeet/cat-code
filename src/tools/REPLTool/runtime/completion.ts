@@ -62,15 +62,18 @@ export const completionHelpers = String.raw`
       }
       return fallback;
     };
-    const encodeCompletion = (result, budget, emit = true, probing = false) => {
+    const encodeCompletion = (result, budget, emit = true, probing = false, inspectionBudget = budget) => {
       const ancestors = new CompletionWeakSet();
       const limit = budget;
+      const inspectionLimit = inspectionBudget;
       let omitted;
-      const spend = size => {
+      const spend = (size, inspect = true) => {
+        if (inspect) inspectionBudget -= size;
         budget -= size;
-        if (budget >= 0) return;
+        if (budget >= 0 && inspectionBudget >= 0) return;
         if (!emit) omitCompletion('Result inspection limit');
-        throw new ErrorType('Selected output exceeds the ' + limit + '-byte bridge message limit. Select a smaller result.');
+        if (inspectionBudget < 0 && inspectionLimit < limit) throw new ErrorType('Final result exceeds the inspection limit. Select a smaller result.');
+        throw new ErrorType('Final result exceeds the ' + limit + '-byte implicit output limit. Select a smaller result.');
       };
       const unsupported = reason => { omitted ??= reason; };
       const visit = (value, depth) => {
@@ -83,7 +86,7 @@ export const completionHelpers = String.raw`
         if (value === null || typeof value === 'boolean') return value;
         if (typeof value === 'number') return finite(value) ? value : null;
         if (typeof value === 'bigint') value = asString(value) + 'n';
-        if (typeof value === 'string') { spend(value.length); return value; }
+        if (typeof value === 'string') { spend(value.length, false); return value; }
         if (typeof value !== 'object') return undefined;
         if (apply(completionHas, ancestors, [value])) return unsupported('Cyclic result cannot be displayed');
         apply(completionAdd, ancestors, [value]);
@@ -125,7 +128,8 @@ export const completionHelpers = String.raw`
           if (out && error) {
             const name = completionErrorField(value, 'name', 'Error');
             const message = completionErrorField(value, 'message', '');
-            spend('name'.length + name.length + 'message'.length + message.length);
+            spend('name'.length + 'message'.length);
+            spend(name.length + message.length, false);
             define(out, 'name', completionDescriptor(name));
             define(out, 'message', completionDescriptor(message));
           }
