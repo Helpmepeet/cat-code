@@ -4,6 +4,7 @@ import { RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
 
 export function fileTextInput(payload: Record<string, JsonValue>): { file_path: string } {
   if (typeof payload.path !== 'string') throw new RuntimeRequestError('file() requires a string path.')
+  assertUnambiguousCodeModeFilePath(payload.path)
   return { file_path: payload.path }
 }
 
@@ -12,7 +13,36 @@ export function editInput(payload: Record<string, JsonValue>): { file_path: stri
   if (typeof path !== 'string' || typeof oldString !== 'string' || typeof newString !== 'string') {
     throw new RuntimeRequestError('edit() requires a string path, old text, and new text.')
   }
+  assertUnambiguousCodeModeFilePath(path)
   return { file_path: path, old_string: oldString, new_string: newString }
+}
+
+export function assertUnambiguousCodeModeFilePath(path: string): void {
+  if (!path || path.includes('\0')) {
+    throw new RuntimeRequestError('Provide a nonempty file path without NUL bytes.')
+  }
+  if (path.trim() !== path) {
+    throw new RuntimeRequestError('The file helpers cannot address paths with leading or trailing whitespace. Use a ./ prefix or an absolute path for names that start with whitespace.')
+  }
+  if (!path.isWellFormed()) throw new RuntimeRequestError('Provide a well-formed Unicode file path.')
+  if (path.normalize('NFC') !== path) {
+    throw new RuntimeRequestError('The file helpers cannot address paths changed by Unicode normalization.')
+  }
+  const components = path.split(process.platform === 'win32' ? /[\\/]/ : '/')
+  const last = components.at(-1)
+  if (!last || last === '.' || last === '..') {
+    throw new RuntimeRequestError('Provide a path that ends with a filename.')
+  }
+  // Collapsing a parent segment after a directory lookup can change which
+  // file is named when the preceding component is a symlink.
+  let directorySeen = false
+  for (const component of components.slice(0, -1)) {
+    if (component === '..') {
+      if (directorySeen) throw new RuntimeRequestError('Resolve parent directory segments within the path before using a file helper.')
+    } else if (component && component !== '.') {
+      directorySeen = true
+    }
+  }
 }
 
 export function readCodeModeFileText(requestedPath: string, output: unknown): string {

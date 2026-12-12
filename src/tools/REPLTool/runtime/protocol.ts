@@ -46,6 +46,10 @@ export interface PersistentRuntime {
   dispose(): void
 }
 
+export function isValidRuntimeCellId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value)
+}
+
 /** Only authored messages and effective tool results may cross to the guest. */
 export class RuntimeRequestError extends Error {}
 

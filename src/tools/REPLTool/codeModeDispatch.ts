@@ -19,7 +19,7 @@ import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
 import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
 import { expandPath } from '../../utils/path.js'
-import { readCodeModeFileText } from './codeModeFiles.js'
+import { assertUnambiguousCodeModeFilePath, readCodeModeFileText } from './codeModeFiles.js'
 
 type FileHelper = 'file' | 'edit'
 
@@ -346,6 +346,9 @@ export class CodeModeDispatch {
             const current = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (shellHelper && current !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
             checkFileHelperTool(current)
+            if (fileHelper && typeof finalInput.file_path === 'string') {
+              assertUnambiguousCodeModeFilePath(finalInput.file_path)
+            }
             if (requestedFilePath !== undefined &&
                 (typeof finalInput.file_path !== 'string' || expandPath(finalInput.file_path) !== requestedFilePath)) {
               throw new RuntimeRequestError('Read input changed to a different path before execution.')

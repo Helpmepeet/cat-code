@@ -66,6 +66,7 @@
     "code-excerpt": "^4.0.0",
     "diff": "^8.0.4",
     "env-paths": "^4.0.0",
+    "eslint-scope": "9.1.2",
     "execa": "^9.6.1",
     "fflate": "^0.8.2",
     "figures": "^6.1.0",

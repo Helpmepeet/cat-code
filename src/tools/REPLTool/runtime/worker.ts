@@ -7,6 +7,7 @@ const scope = globalThis as unknown as { postMessage(v: unknown): void; onmessag
 const modulePromise = newQuickJSWASMModule(variant)
 let runtime: ReturnType<Awaited<typeof modulePromise>['newRuntime']>
 let ctx: ReturnType<typeof runtime.newContext>
+let beginCell: QuickJSHandle
 let flushSelected: QuickJSHandle
 let describeError: QuickJSHandle
 let limits: RuntimeLimits
@@ -257,28 +258,44 @@ async function initialize(l: RuntimeLimits) {
       }
       return (typeof message === 'string' && apply(trim, message, [])) || 'Guest exception without a message';
     };
-    const track = names => ({
-      done(index, value) { names[index] = null; return value; },
-      target(index, write) {
-        return { set value(next) { write(next); names[index] = null; } };
-      },
-      fail() {
-        // Close admission here, before the next guest job (including another
-        // reaction in the current QuickJS executePendingJobs batch) can run.
-        failure(false);
-        try {
-          for (let i = 0; i < names.length; i++) {
-            const name = names[i];
-            if (name === null) continue;
-            const enumerable = descriptor(notebook, name)?.enumerable ?? true;
-            define(notebook, name, { configurable: true, enumerable,
-              get() { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); },
-              set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable }); }
-            });
+    // The active cell owns these entries even when it calls a function retained
+    // from a previous cell. Guest code only runs for one owner at a time.
+    const create = Object.create;
+    let pendingWrites = create(null);
+    const beginCell = () => { pendingWrites = create(null); };
+    const track = declarations => {
+      const enterNames = names => {
+        for (let i = 0; i < names.length; i++) pendingWrites[names[i]] = true;
+      };
+      enterNames(declarations);
+      return {
+        enter(...names) { enterNames(names); return names[0]; },
+        done(name, value) { delete pendingWrites[name]; return value; },
+        target(name, write) {
+          return { set value(next) { pendingWrites[name] = true; write(next); delete pendingWrites[name]; } };
+        },
+        *iterations(keys, names, source) {
+          if (keys) {
+            for (const key in source) { enterNames(names); yield key; }
+          } else {
+            for (const value of source) { enterNames(names); yield value; }
           }
-        } catch { failure(true); }
-      }
-    });
+        },
+        fail() {
+          // Fence dispatch before the next guest job, even in this QuickJS batch.
+          failure(false);
+          try {
+            for (const name in pendingWrites) {
+              const enumerable = descriptor(notebook, name)?.enumerable ?? true;
+              define(notebook, name, { configurable: true, enumerable,
+                get() { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); },
+                set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable }); }
+              });
+            }
+          } catch { failure(true); }
+        }
+      };
+    };
     const validate = (value, display = true, ancestors = [], depth = 0, field = 'value') => {
       if (depth > 64) throw new ErrorType('JSON nesting limit');
       if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
@@ -388,9 +405,10 @@ async function initialize(l: RuntimeLimits) {
         serializingImplicit = false;
       }
     };
-    return { flush, describe };
+    return { beginCell, flush, describe };
   })()`)
   const helpers = ctx.unwrapResult(bootstrap)
+  beginCell = ctx.getProp(helpers, 'beginCell')
   flushSelected = ctx.getProp(helpers, 'flush')
   describeError = ctx.getProp(helpers, 'describe')
   helpers.dispose()
@@ -418,6 +436,7 @@ scope.onmessage = async ({ data }) => {
       running = true; settled = false; selectedFlushed = false; failed = false; diagnostic = undefined; requests = 0; outputBytes = 0
       refusals.clear()
       outputLimitReported = false
+      ctx.unwrapResult(ctx.callFunction(beginCell, ctx.undefined)).dispose()
       const result = ctx.evalCode(source, `cell-${current}.js`, { type: 'global' })
       if (result.error) {
         if (performance.now() >= deadline || heapExceeded) {

@@ -31,8 +31,8 @@ function errorText(error: string, limit: number): string {
 export function formatCodeModeReceipt(
   result: CodeModeResult, guestOutput: string, background: boolean,
   permissionFailures: ReadonlyMap<CodeModeCall, string>, refusals: ReadonlyMap<string, number>,
-  omissions: readonly string[],
-): { receipt: string; selected: string } {
+  omissions: readonly string[], hostNotices: readonly string[] = [],
+): { receipt: string; selected: string; backgroundDiagnostics: string } {
   const failed = result.calls.filter(call => call.status !== 'completed')
   const permissionReasons = new Set(permissionFailures.values())
   const reportedError = result.error && !permissionReasons.has(result.error) ? result.error : undefined
@@ -58,14 +58,22 @@ export function formatCodeModeReceipt(
     'omitted' in call.result && call.result.omitted === true).length
   const unknown = result.calls.filter(call => call.outcomeUnknown).length
   const fileList = boundedItems(result.changedFiles.map(file => file.path), 3600, 'additional changed-file path')
+  // Error messages, permission explanations, and unresolved tool names can all
+  // quote guest values. A background receipt may retain them only after review.
+  const diagnostics = [
+    ...(reportedError ? [errorText(reportedError, 2048)] : []),
+    ...boundedItems([...permissionFailures].map(([call, reason]) => `${call.name}: ${errorText(reason, 1024)}`), 2400, 'permission detail'),
+    ...(failed.length ? [`Non-successful calls: ${boundedItems(failed.map(call => `${call.name} (${call.status})`), 900, 'call name').join(', ')}.${background ? '' : ' Earlier effects were not rolled back.'}`] : []),
+  ]
   const receipt = [
     `[Code Mode] ${result.status}; cell ${result.cellId}; generation ${result.generation}.`,
     `${result.calls.length - failed.length} child calls completed; ${failed.length} failed, blocked, or cancelled.`,
+    ...hostNotices,
     ...(refused ? [`${refused} request${refused === 1 ? '' : 's'} refused before dispatch.`,
       ...(!background ? refusalDetails : [])] : []),
-    ...(reportedError ? [errorText(reportedError, 2048)] : []),
-    ...boundedItems([...permissionFailures].map(([call, reason]) => `${call.name}: ${errorText(reason, 1024)}`), 2400, 'permission detail'),
-    ...(failed.length ? [`Non-successful calls: ${boundedItems(failed.map(call => `${call.name} (${call.status})`), 900, 'call name').join(', ')}. Earlier effects were not rolled back.`] : []),
+    ...(!background ? diagnostics : []),
+    ...(background && permissionFailures.size ? [`${permissionFailures.size} child permission decision${permissionFailures.size === 1 ? '' : 's'} refused execution.`] : []),
+    ...(background && failed.length ? ['Earlier effects were not rolled back.'] : []),
     ...(unknown ? [`Effects are unknown for ${unknown} started child call${unknown === 1 ? '' : 's'} without a final receipt.`] : []),
     ...(fileList.length ? [`Structured file-change receipts: ${fileList.join(', ')}. Bash effects are not enumerated here.`] : []),
     ...(!background ? childDetails : []),
@@ -74,7 +82,7 @@ export function formatCodeModeReceipt(
       ? [`${selected.length - SELECTED_OUTPUT_CHARS} selected output characters omitted at cell delivery. Select a smaller excerpt from retained values.`] : []),
     ...(displayOmissions ? [`${displayOmissions} child result${displayOmissions === 1 ? '' : 's'} omitted from the displayed call history at the cumulative display limit. Guest delivery is recorded separately.`] : []),
   ].join('\n')
-  return { receipt, selected: selected.slice(0, SELECTED_OUTPUT_CHARS) }
+  return { receipt, selected: selected.slice(0, SELECTED_OUTPUT_CHARS), backgroundDiagnostics: background ? diagnostics.join('\n') : '' }
 }
 
 export function scriptReceiptForTool(name: string, toolUseId: string, result: unknown): UserMessage['codeModeReceipt'] {

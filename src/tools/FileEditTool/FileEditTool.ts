@@ -466,7 +466,7 @@ export const FileEditTool = buildTool({
       replaceAll: replace_all,
     })
 
-    await writeFileWithSideEffects({
+    const publication = await writeFileWithSideEffects({
       absoluteFilePath,
       originalFileContents,
       updatedFile,
@@ -516,8 +516,14 @@ export const FileEditTool = buildTool({
     // never the whole pre-edit file: `originalFile` held a full copy of every
     // edited file and only ever reached ColorDiff's prefixContent, which the
     // renderer voids (src/native-ts/color-diff/index.ts:868).
+    const publishedPath = publication.publishedIdentity?.canonicalPath ?? prepared.canonicalPath
+    const usePublishedPath = parentMessage.codeMode && (
+      publishedPath !== absoluteFilePath ||
+      file_path.trim() !== file_path ||
+      file_path.normalize('NFC') !== file_path
+    )
     const data = {
-      filePath: file_path,
+      filePath: usePublishedPath ? publishedPath : file_path,
       oldString: actualOldString,
       newString: actualNewString,
       firstLine: firstLineForLanguageDetection(originalFileContents),

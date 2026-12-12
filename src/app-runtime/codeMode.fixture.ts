@@ -51,7 +51,11 @@ const fileHelpers = scenario === 'file-helpers'
 const fileHelpersNoEdit = scenario === 'file-helpers-no-edit'
 const fileHelpersRefused = scenario === 'file-helpers-refused'
 const fileHelpersRewritten = scenario === 'file-helpers-rewritten'
-if (fileHelpers || fileHelpersNoEdit || fileHelpersRefused || fileHelpersRewritten) {
+const fileHelpersWhitespace = scenario === 'file-helpers-whitespace'
+const fileHelpersEditRewritten = scenario === 'file-helpers-edit-rewritten'
+const fileHelpersEditRewriteWhitespace = scenario === 'file-helpers-edit-rewrite-whitespace'
+if (fileHelpers || fileHelpersNoEdit || fileHelpersRefused || fileHelpersRewritten ||
+    fileHelpersEditRewritten || fileHelpersEditRewriteWhitespace) {
   await writeFile('editable.txt', 'before\n')
 }
 if (fileHelpers) {
@@ -72,6 +76,27 @@ if (fileHelpersRewritten) {
   } })
   await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{
     matcher: 'Read', hooks: [{ type: 'command', command: `printf '%s' '${hookOutput}'` }],
+  }] } }))
+}
+if (fileHelpersWhitespace) {
+  await writeFile(' note.txt', 'leading-source\n')
+  await writeFile('note.txt ', 'trailing-source\n')
+  await writeFile('note.txt', 'plain-source\n')
+}
+if (fileHelpersEditRewritten || fileHelpersEditRewriteWhitespace) {
+  await writeFile('substitute.txt', 'substitute-before\n')
+  await writeFile('substitute.txt ', 'suffix-before\n')
+  await symlink('substitute.txt', 'edit-link.txt')
+  const hookOutput = JSON.stringify({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse',
+    updatedInput: {
+      file_path: join(process.cwd(), fileHelpersEditRewritten ? 'edit-link.txt' : 'substitute.txt '),
+      old_string: 'before',
+      new_string: 'after',
+    },
+  } })
+  await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{
+    matcher: 'Edit', hooks: [{ type: 'command', command: `printf '%s' '${hookOutput}'` }],
   }] } }))
 }
 if (patchExample) {
@@ -306,6 +331,18 @@ const scripts = scenario === 'auto-limit' ? [
   `try { await edit('editable.txt', 'before', 'unexpected'); } catch (error) { output(error.message); }`,
 ] : fileHelpersRewritten ? [
   `try { output(await file('editable.txt').text()); } catch (error) { output(error.message); }`,
+] : fileHelpersWhitespace ? [
+  `const refusals = [];
+   for (const path of [" note.txt", "note.txt "]) {
+     try { await file(path).text(); } catch (error) { refusals.push(error.message); }
+     try { await edit(path, "source", "unexpected"); } catch (error) { refusals.push(error.message); }
+   }
+   const text = await file("./ note.txt").text();
+   await edit("./ note.txt", "source", "edited");
+   output({ refusals, text });`,
+] : fileHelpersEditRewritten || fileHelpersEditRewriteWhitespace ? [
+  `try { output((await edit('editable.txt', 'before', 'after')).data.filePath); }
+   catch (error) { output(error.message); }`,
 ] : scenario === 'shell-helper-refusal' ? [
   `const result = await sh\`printf forbidden > forbidden.txt\`;
    output("Declined by the user. " + result.content.trim().slice(0, 1024));`,
@@ -807,6 +844,10 @@ controller.subscribe(event => {
   permissionRequests.push(event.request)
   if (scenario === 'background-approval' || scenario === 'shell-permission-parity') {
     approvalWasAfterTurn = firstTurnEnded
+    controller.respondToPermissionRequest(event.request.requestId, { behavior: 'allow', updatedInput: event.request.request.input })
+    return
+  }
+  if (fileHelpersEditRewriteWhitespace) {
     controller.respondToPermissionRequest(event.request.requestId, { behavior: 'allow', updatedInput: event.request.request.input })
     return
   }

@@ -5,7 +5,7 @@ import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message, AssistantMessage, UserMessage, AttachmentMessage, SystemMessage } from '../../types/message.js'
 import { createRuntime, type JsonValue, type PersistentRuntime } from './runtime/index.js'
-import { RuntimeRequestError } from './runtime/protocol.js'
+import { boundRuntimeError, RuntimeRequestError } from './runtime/protocol.js'
 import { ScriptReviewHistory } from './scriptReviewHistory.js'
 import { CodeModeDispatch, type CodeModeCall } from './codeModeDispatch.js'
 import { deliverCodeModeOutput, formatCodeModeReceipt } from './codeModeReceipt.js'
@@ -63,7 +63,7 @@ export async function retryFailedCodeModePublications(sessionId: string): Promis
     .map(publication => publication.retry()))
 }
 type ContextMessage = AssistantMessage | UserMessage | AttachmentMessage | SystemMessage
-type PendingCompletion = CodeModeHostCompletion & { selectedOutput?: string }
+type PendingCompletion = CodeModeHostCompletion & { selectedOutput?: string; backgroundDiagnostics?: string }
 const sameMemoryContext = (a: MemoryFileInfo, b: MemoryFileInfo) =>
   a.path === b.path && a.type === b.type && a.content === b.content && a.parent === b.parent &&
   JSON.stringify(a.globs ?? []) === JSON.stringify(b.globs ?? [])
@@ -370,29 +370,42 @@ export class CodeModeHost {
     const completion = this.run(input, cellId, detached, canUseTool, policyIsCurrent, true).catch((error): PendingCompletion => ({
       result: {
         kind: 'code-mode' as const, cellId, generation, ...input, status: 'failed' as const,
-        output: `Background script failed before execution: ${error instanceof Error ? error.message : String(error)}`,
+        output: 'Background script failed before execution.',
         calls: [], changedFiles: [],
       } as CodeModeResult,
       messages: [] as Message[],
-    })).finally(releaseToolLane).then(async ({ selectedOutput, ...value }) => {
+      backgroundDiagnostics: boundRuntimeError(error instanceof Error ? error.message : String(error)),
+    })).finally(releaseToolLane).then(async ({ selectedOutput, backgroundDiagnostics, ...value }) => {
       // Settle the gate once, before any receipt, task snapshot, or archive
       // can observe selected text. Publication retries reuse this completion.
       let withheld = false
-      if (selectedOutput) {
+      const reviewText = [backgroundDiagnostics, selectedOutput].filter(Boolean).join('\n')
+      if (reviewText) {
         try {
-          withheld = !await allowCodeModePollOutput(selectedOutput, detached)
+          withheld = !await allowCodeModePollOutput(reviewText, detached)
         } catch (error) {
           logError(error)
           withheld = true
         }
       }
-      const outputStopped = !!selectedOutput && detached.abortController.signal.aborted
+      const outputStopped = !!reviewText && detached.abortController.signal.aborted
       if (outputStopped && (value.result.status === 'completed' || value.result.status === 'yielded')) {
         const status = value.result.status
         value.result.status = 'cancelled'
         value.result.output = value.result.output.replace(`[Code Mode] ${status};`, '[Code Mode] cancelled;')
       }
-      value.result.receipt = value.result.output
+      if (withheld || outputStopped) {
+        // Virtual child messages retain the local audit. The terminal
+        // notification and task snapshot must carry only the approved projection.
+        delete value.result.error
+        const toolNames = new Set(detached.options.tools.map(tool => tool.name))
+        value.result.calls = value.result.calls.map(call => ({
+          toolUseId: call.toolUseId, name: toolNames.has(call.name) ? call.name : 'Unknown tool',
+          input: {}, status: call.status, line: call.line, outcomeUnknown: call.outcomeUnknown,
+        }))
+      }
+      value.result.receipt = (!withheld && !outputStopped && backgroundDiagnostics)
+        ? `${value.result.output}\n${backgroundDiagnostics}` : value.result.output
       value.result.output = await deliverCodeModeOutput(
         outputStopped ? 'Stopped before background Script output was delivered.'
           : withheld ? 'Selected output was withheld by a UserPromptSubmit hook.' : selectedOutput ?? '',
@@ -647,8 +660,10 @@ export class CodeModeHost {
     if (context.abortController.signal.aborted) stop()
     const output: string[] = []
     const omissions: string[] = []
+    const hostNotices: string[] = []
     let uncaughtFailure = false
     let boundedSelectedOutput = ''
+    let backgroundDiagnostics = ''
     const result: CodeModeResult = {
       kind: 'code-mode', cellId, generation: this.generation, ...input,
       status: 'running', output: '', calls: dispatch.calls, changedFiles: [],
@@ -719,7 +734,8 @@ export class CodeModeHost {
       await dispatch.settle()
       if (hostTimedOut || outcome.status === 'limit') {
         result.status = 'failed'
-        result.error = hostTimedOut ? 'Script execution time limit reached' : outcome.error ?? 'Script runtime limit reached'
+        if (hostTimedOut) hostNotices.push('Script execution time limit reached.')
+        else result.error = outcome.error ?? 'Script runtime limit reached'
       } else {
         result.status = uncaughtFailure && !controller.signal.aborted
           ? dispatch.permissionBlocked ? 'blocked' : 'failed'
@@ -733,14 +749,14 @@ export class CodeModeHost {
         this.runtime?.dispose()
         this.runtime = undefined
         this.generation = randomUUID()
-        result.error = `${result.error ?? 'Runtime stopped'}. Interpreter state was reset; prior variables are unavailable.`
+        hostNotices.push('Interpreter state was reset; prior variables are unavailable.')
       }
     } catch (error) {
       stop()
       await dispatch.settle()
       result.status = 'failed'
       logError(error)
-      result.error = 'Script host failed'
+      hostNotices.push('Script host failed. Interpreter state was reset; prior variables are unavailable.')
       this.runtime?.dispose()
       this.runtime = undefined
       this.generation = randomUUID()
@@ -750,9 +766,11 @@ export class CodeModeHost {
       result.calls = structuredClone(dispatch.calls)
       result.changedFiles = [...changedFiles.values()]
       deadline.dispose()
-      const { receipt, selected } = formatCodeModeReceipt(
-        result, output.join('\n'), background, dispatch.permissionFailures, dispatch.refusals, omissions,
+      const { receipt, selected, backgroundDiagnostics: diagnostics } = formatCodeModeReceipt(
+        result, output.join('\n'), background, dispatch.permissionFailures, dispatch.refusals, omissions, hostNotices,
       )
+      if (hostNotices.length) result.error = [result.error, ...hostNotices].filter(Boolean).join(' ')
+      backgroundDiagnostics = diagnostics
       boundedSelectedOutput = selected
       result.receipt = receipt
       result.output = background ? receipt : await deliverCodeModeOutput(selected, receipt, cellId)
@@ -763,6 +781,7 @@ export class CodeModeHost {
     return {
       result,
       ...(background && boundedSelectedOutput ? { selectedOutput: boundedSelectedOutput } : {}),
+      ...(backgroundDiagnostics ? { backgroundDiagnostics } : {}),
       messages: context.onCodeModeAudit ? following : [...audit, ...following],
     }
   }

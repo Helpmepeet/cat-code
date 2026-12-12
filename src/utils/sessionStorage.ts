@@ -40,6 +40,7 @@ import {
 import { builtInCommandNames } from '../commands.js'
 import { COMMAND_NAME_TAG, TICK_TAG } from '../constants/xml.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
+import { isBoundedCodeModeReceiptAttachment } from '../services/compact/codeModeReceipts.js'
 import * as sessionIngress from '../services/api/sessionIngress.js'
 import {
   type AgentId,
@@ -3747,15 +3748,16 @@ export function buildConversationChain(
   const recovered = recoverOrphanedParallelToolResults(messages, transcript, seen, options?.recoverUnresolvedToolSiblings)
   const recoveredIds = new Set(recovered.map(row => row.uuid))
   // A restart immediately after compaction has no newer conversation message
-  // parenting the task snapshot. Retain that snapshot along the selected
+  // parenting the snapshots. Retain those along the selected
   // metadata branch, stopping before any discarded conversation continuation.
   const descendants = collectActiveConversationMetadataDescendants(messages.values(), leafMessage.uuid as UUID, leafMessage.isSidechain)
   for (const row of messages.values()) {
     if (!descendants.has(row.uuid as UUID) || recoveredIds.has(row.uuid) || row.type !== 'attachment' ||
       row.sessionId !== leafMessage.sessionId || row.agentId !== leafMessage.agentId) continue
     const attachment = row.attachment as { type?: unknown; compactState?: { text?: unknown } } | null
-    if ((attachment?.type === 'todo_reminder' || attachment?.type === 'task_reminder') &&
-      typeof attachment.compactState?.text === 'string' && attachment.compactState.text.length <= 3000) recovered.push(row)
+    if (isBoundedCodeModeReceiptAttachment(attachment) ||
+      ((attachment?.type === 'todo_reminder' || attachment?.type === 'task_reminder') &&
+        typeof attachment.compactState?.text === 'string' && attachment.compactState.text.length <= 3000)) recovered.push(row)
   }
   return recovered
 }
@@ -6818,7 +6820,8 @@ export async function loadAllLogsFromSessionFile(
       trailingMessages.sort((a, b) =>
         a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0,
       )
-      chain.push(...trailingMessages)
+      const retainedUuids = new Set(chain.map(message => message.uuid))
+      chain.push(...trailingMessages.filter(message => !retainedUuids.has(message.uuid)))
     }
 
     const firstMessage = chain[0]!

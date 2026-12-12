@@ -64,10 +64,10 @@ export const REPLTool = buildTool({
       bash && SCRIPT_BASH_DIRECTORY_GUIDANCE,
       edit && 'For a single replacement use await edit(path, oldText, newText). Read the relevant text first.',
       patch && 'For patches use await tools.call({name:"apply_patch",input:{input:patch}}) with the patch envelope from describe.',
-      'Await all work. Pending async work can reset the interpreter. Use output(value) for the evidence you need. Without output or console text, a final top-level JSON value can be selected. Break at decisions that require your judgment.',
+      'Await async work you depend on. Detached promise rejections can go unreported, and pending work can reset the interpreter. Use output(value) for the evidence you need. Without output or console text, a final top-level JSON value can be selected. Break at decisions that require your judgment.',
       'One cell runs at a time. Child calls run in submission order. Batching calls can save model turns.',
       searches.length && `Eligible ${searches.join(' and ')} can overlap without relevant hooks or instruction barriers.`,
-      'An uncaught failure, Stop, or a stop requested by a hook blocks new tool work. Completed effects remain. Completed top-level assignments survive ordinary cell failures. Unfinished reassignments fail on use until reassigned. A restart, resume, fork, workspace transition or forced interpreter reset clears state. Earlier cells are never replayed.',
+      'An exception or awaited rejection that escapes the cell body stops new tool work, as does a user or hook stop. Completed effects remain. Completed assignments survive ordinary cell failures. An unfinished assignment can make a persistent name fail on access until reassigned. A restart, resume, fork, workspace transition or forced interpreter reset clears state. Earlier cells are never replayed.',
       'Normal permissions and hooks apply. Contextual Auto reviews the cell once when a child first needs review. Legacy Auto uses its separate admission check. New applicable file instructions arrive on the next model request without stopping the cell.',
       !backgroundTasksDisabled && 'Use run_in_background:true for a task receipt. Final output arrives separately and later cells queue behind the active cell.',
     ].filter(Boolean).join('\n')

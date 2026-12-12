@@ -71,6 +71,47 @@ test('the file helper rejects a rewritten Read path before delivering substitute
   })
 }, 35_000)
 
+test('file helpers preserve the spelling of whitespace-sensitive filenames', async () => {
+  await withFileHelpers('file-helpers-whitespace', async (result, workspace) => {
+    expect(result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      refusals: Array.from({ length: 4 }, () => expect.stringContaining('leading or trailing whitespace')),
+      text: 'leading-source\n',
+    })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['Edit', 'completed'],
+    ])
+    expect(result.changedFiles).toEqual([{ path: './ note.txt' }])
+    expect(await readFile(join(workspace, ' note.txt'), 'utf8')).toBe('leading-edited\n')
+    expect(await readFile(join(workspace, 'note.txt '), 'utf8')).toBe('trailing-source\n')
+    expect(await readFile(join(workspace, 'note.txt'), 'utf8')).toBe('plain-source\n')
+  })
+}, 35_000)
+
+test('a Script Edit receipt names the file published through an authorized hook rewrite', async () => {
+  await withFileHelpers('file-helpers-edit-rewritten', async (result, workspace) => {
+    const actualPath = join(workspace, 'substitute.txt')
+    expect(result.status).toBe('completed')
+    expect(result.output.split('\n\n[Code Mode]')[0]).toBe(actualPath)
+    expect(result.calls).toMatchObject([{ name: 'Edit', status: 'completed' }])
+    expect(result.changedFiles).toEqual([{ path: actualPath }])
+    expect(await readFile(join(workspace, 'editable.txt'), 'utf8')).toBe('before\n')
+    expect(await readFile(actualPath, 'utf8')).toBe('substitute-after\n')
+    expect(await readFile(join(workspace, 'substitute.txt '), 'utf8')).toBe('suffix-before\n')
+  })
+}, 35_000)
+
+test('the edit helper rejects whitespace-sensitive paths introduced by a hook', async () => {
+  await withFileHelpers('file-helpers-edit-rewrite-whitespace', async (result, workspace) => {
+    expect(result.output).toContain('leading or trailing whitespace')
+    expect(result.calls).toMatchObject([{ name: 'Edit', status: 'failed' }])
+    expect(result.changedFiles).toEqual([])
+    expect(await readFile(join(workspace, 'editable.txt'), 'utf8')).toBe('before\n')
+    expect(await readFile(join(workspace, 'substitute.txt'), 'utf8')).toBe('substitute-before\n')
+    expect(await readFile(join(workspace, 'substitute.txt '), 'utf8')).toBe('suffix-before\n')
+  })
+}, 35_000)
+
 test('the edit helper uses the ordinary Edit permission request and honors refusal', async () => {
   await withFileHelpers('file-helpers-refused', async (result, workspace, evidence) => {
     expect(evidence.permissionRequests.map(event => event.request)).toEqual([
@@ -96,6 +137,15 @@ test('an unchanged Read receipt cannot stand in for file text', async () => {
   expect(() => readCodeModeFileText('/workspace/file.txt', {
     type: 'file_unchanged', file: { filePath: '/workspace/file.txt' },
   })).toThrow('unchanged-file receipt without text')
+})
+
+test('file helper validation preserves parent-relative paths and prevents literal path substitutions', async () => {
+  const { fileTextInput } = await import('../tools/REPLTool/codeModeFiles.js')
+  expect(fileTextInput({ path: '../target.txt' })).toEqual({ file_path: '../target.txt' })
+  expect(() => fileTextInput({ path: 'alias/../target.txt' })).toThrow('Resolve parent directory segments')
+  expect(() => fileTextInput({ path: '\uD800.txt' })).toThrow('well-formed Unicode file path')
+  expect(() => fileTextInput({ path: 'cafe\u0301.txt' })).toThrow('Unicode normalization')
+  expect(() => fileTextInput({ path: 'target.txt/' })).toThrow('ends with a filename')
 })
 
 test('strict streamed Read decodes a split UTF-8 character and rejects an incomplete final character', async () => {

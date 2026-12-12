@@ -1,4 +1,6 @@
-import { parse, type Expression, type Identifier, type Pattern } from 'acorn'
+import { parse, tokenizer, type AnyNode, type Expression, type Identifier, type Pattern } from 'acorn'
+import { analyze, type Scope } from 'eslint-scope'
+import type { Program } from 'estree'
 
 const cellBindings = ['tools', 'output', 'console', 'sh', '__cmSelect']
 
@@ -43,33 +45,11 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
   const edits: { start: number; end: number; text: string }[] = []
   const hoisted = new Map<string, string>()
   const varBindings = new Set<string>()
-  const assignments: string[] = []
-  function completed(name: string, expression: string): string {
+  const declarations = new Set<string>()
+  function declared(name: string, expression: string): string {
     if (!persistent(name)) return expression
-    return `__cmWrites.done(${assignments.push(name) - 1},(${expression}))`
-  }
-  function track(pattern: Pattern, expression: string, start: number): string {
-    if (pattern.type === 'Identifier') return completed(pattern.name, expression)
-    // The engine performs native destructuring (defaults, getters and iterator
-    // closing included). Mark each individual destination only after it writes.
-    const pieces: string[] = []
-    let offset = 0
-    for (const { node, shorthand, anonymousDefault } of bindingTargets(pattern)) {
-      if (!persistent(node.name)) continue
-      const id = assignments.push(node.name) - 1
-      const key = shorthand ? `${source.slice(node.start, node.end)}:` : ''
-      pieces.push(expression.slice(offset, node.start - start), `${key}__cmWrites.target(${id},__cmV=>${node.name}=__cmV).value`)
-      offset = node.end - start
-      if (anonymousDefault) {
-        // Native destructuring names an anonymous default after its identifier.
-        // A member target loses that inference; an object property supplies it.
-        const name = JSON.stringify(node.name)
-        pieces.push(expression.slice(offset, anonymousDefault.start - start),
-          `({[${name}]:${source.slice(anonymousDefault.start, anonymousDefault.end)}})[${name}]`)
-        offset = anonymousDefault.end - start
-      }
-    }
-    return pieces.join('') + expression.slice(offset)
+    declarations.add(name)
+    return `__cmWrites.done(${JSON.stringify(name)},(${expression}))`
   }
   let strict = false
   let directiveEnd = 0
@@ -82,13 +62,9 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
         strict ||= node.directive === 'use strict'
       }
       const end = source[node.end - 1] === ';' ? node.end - 1 : node.end
-      let expression = source.slice(node.start, end)
-      if (node.expression.type === 'AssignmentExpression') {
-        const assign = node.expression
-        expression = source.slice(node.start, assign.start) + track(assign.left, source.slice(assign.start, assign.end), assign.start) + source.slice(assign.end, end)
-      } else if (node !== last) continue
-      const text = node === last ? `;__cmSelect((${expression}));` : `;${expression};`
-      edits.push({ start: directive ? node.end : node.start, end: node.end, text })
+      if (node !== last) continue
+      const expression = source.slice(node.start, end)
+      edits.push({ start: directive ? node.end : node.start, end: node.end, text: `;__cmSelect((${expression}));` })
     } else if (node.type === 'VariableDeclaration') {
       const text = ';' + source.slice(node.start, node.declarations[0]!.start).replace(/\S/g, ' ') + node.declarations.map((d, index) => {
         let setup = ''
@@ -98,8 +74,11 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
           // Strict assignment cannot create an implicit global for a new notebook binding.
           setup = initializeNotebookBindings(bindingTargets(d.id).map(({ node }) => node.name)).map(expression => `${expression},`).join('')
         }
-        const expression = node.kind === 'var' && !d.init ? 'void 0'
-          : track(d.id, source.slice(d.start, d.end) + (d.init ? '' : ' = undefined'), d.start)
+        const initialized = node.kind !== 'var' || Boolean(d.init)
+        if (initialized) {
+          for (const { node } of bindingTargets(d.id)) if (persistent(node.name)) declarations.add(node.name)
+        }
+        const expression = initialized ? source.slice(d.start, d.end) + (d.init ? '' : ' = undefined') : 'void 0'
         const next = node.declarations[index + 1]
         const separator = source.slice(d.end, next?.start ?? node.end)
         return `(${setup}${expression})${separator}`
@@ -113,18 +92,136 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
       edits.push({ start: node.start, end: node.end, text: `function ${factory}(){return ${source.slice(node.start, node.end)};}` })
     } else if (node.type === 'ClassDeclaration' && node.id) {
       const expression = `${notebookBinding(node.id.name)} = ${source.slice(node.start, node.end)}`
-      edits.push({ start: node.start, end: node.end, text: completed(node.id.name, expression) + ';' })
+      edits.push({ start: node.start, end: node.end, text: declared(node.id.name, expression) + ';' })
     }
   }
   for (const edit of edits.sort((a, b) => b.start - a.start)) source = source.slice(0, edit.start) + edit.text + source.slice(edit.end)
   // A simple parameter permits a strict directive; initialize the bridge locals
   // and hoisted notebook declarations after the prologue, on the same line.
-  const functions = [...hoisted].map(([name, factory]) => completed(name, `${notebookBinding(name)}=${factory}()`) + ';').join('')
-  const preamble = `;var {${cellBindings.join(',')}}=__cmBindings;var __cmWrites=__cmBindings.track(${JSON.stringify(assignments)});try{`
+  const functions = [...hoisted].map(([name, factory]) => declared(name, `${notebookBinding(name)}=${factory}()`) + ';').join('')
+  const preamble = `;var {${cellBindings.join(',')}}=__cmBindings;var __cmWrites=__cmBindings.track(${JSON.stringify([...declarations])});try{`
     + initializeNotebookBindings(varBindings).map(expression => `${expression};`).join('')
     + functions
   source = source.slice(0, directiveEnd) + preamble + source.slice(directiveEnd)
-  return `(async function(__cmBindings){${source}\n}catch(__cmError){__cmWrites.fail();throw __cmError}})(__cellBindings(${hasBash},${hasRead},${hasEdit}))`
+  const wrapped = `(async function(__cmBindings){${source}\n}catch(__cmError){__cmWrites.fail();throw __cmError}})(__cellBindings(${hasBash},${hasRead},${hasEdit}))`
+  return trackNotebookWrites(wrapped)
+}
+
+// eslint-scope models standard lexical declarations. In sloppy functions the
+// engine also hoists eligible Annex B block functions into the function body.
+function notebookWriteReferences(ast: Program) {
+  const manager = analyze(ast, { ecmaVersion: 2024, optimistic: true })
+  const blockFunctions = new Map<Scope, Set<string>>()
+  for (const block of manager.scopes) {
+    if (block.isStrict || (block.type !== 'block' && block.type !== 'switch')) continue
+    for (const variable of block.variables) {
+      if (!variable.defs.some(def => def.type === 'FunctionName' && !def.node.async && !def.node.generator)) continue
+      let owner = block.upper!
+      while (owner !== block.variableScope) {
+        // A simple catch parameter permits the legacy hoist. Other intervening
+        // lexical declarations prevent it.
+        const simpleCatch = owner.block.type === 'CatchClause' && owner.block.param?.type === 'Identifier'
+        if (owner.set.has(variable.name) && !simpleCatch) break
+        owner = owner.upper!
+      }
+      if (owner !== block.variableScope) continue
+      const names = blockFunctions.get(owner) ?? new Set<string>()
+      names.add(variable.name)
+      blockFunctions.set(owner, names)
+    }
+  }
+  return new Set(manager.globalScope!.through.filter(ref => {
+    if (!ref.isWrite()) return false
+    for (let scope: Scope | null = ref.from; scope; scope = scope.upper) {
+      const fn = scope.block
+      if (blockFunctions.get(scope)?.has(ref.identifier.name) && 'body' in fn
+        && !Array.isArray(fn.body) && fn.body?.range && ref.identifier.range![0] >= fn.body.range[0]) return false
+    }
+    return true
+  }).map(ref => ref.identifier))
+}
+
+// Resolve writes after lowering. At this point persistent identifiers are free
+// global references, and parameters, catch bindings and other locals are native.
+function trackNotebookWrites(source: string): string {
+  const ast = parse(source, { ecmaVersion: 'latest', ranges: true })
+  const writes = notebookWriteReferences(ast as Program)
+  const edits: { at: number; end?: number; text: string }[] = []
+  const insert = (at: number, text: string) => { edits.push({ at, text }) }
+
+  function operatorBetween(start: number, end: number, operator: string): number {
+    const between = source.slice(start, end)
+    for (const token of tokenizer(between, { ecmaVersion: 'latest' })) {
+      if (between.slice(token.start, token.end) === operator) return start + token.start
+    }
+    throw new Error('Missing assignment operator')
+  }
+
+  function visit(node: AnyNode) {
+    let close = ''
+    const afterChildren: { at: number; text: string }[] = []
+    const loop = node.type === 'ForOfStatement' || node.type === 'ForInStatement'
+    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression' || (loop && node.left.type !== 'VariableDeclaration')) {
+      const left = node.type === 'UpdateExpression' ? node.argument : node.left
+      const targets = bindingTargets(left as Pattern).filter(({ node }) => writes.has(node))
+      if (!loop && left.type === 'Identifier' && targets.length) {
+        const name = JSON.stringify(left.name)
+        const enterAndAssign = `__cmWrites.done(__cmWrites.enter(${name}),(`
+        if (node.type === 'AssignmentExpression' && ['&&=', '||=', '??='].includes(node.operator)) {
+          // Keep the native short circuit. Only an evaluated RHS enters a write.
+          // Locate the operator past comments or parentheses around the identifier.
+          const at = operatorBetween(left.end, node.right.start, node.operator) + node.operator.length - 1
+          insert(at, ' ' + enterAndAssign + left.name)
+        } else {
+          insert(node.start, enterAndAssign)
+        }
+        close = '))'
+      } else if (targets.length) {
+        // Native destructuring controls evaluation, including getters, default
+        // values and iterator closing. Each setter acknowledges just its write.
+        const names = targets.map(({ node }) => JSON.stringify(node.name)).join(',')
+        if (loop && left.type !== 'Identifier') {
+          // A pattern is entered per iteration. Creating the iterator or hitting
+          // its end does not start a write. Keep the pattern at its source line.
+          const keys = node.type === 'ForInStatement'
+          if (keys) {
+            const at = operatorBetween(left.end, node.right.start, 'in')
+            edits.push({ at, end: at + 2, text: 'of' })
+          }
+          insert(node.right.start, `__cmWrites.iterations(${keys},[${names}],(`)
+          afterChildren.push({ at: node.right.end, text: '))' })
+        } else if (!loop) {
+          insert(node.start, `(__cmWrites.enter(${names}),`)
+          close = ')'
+        }
+        for (const { node: id, shorthand, anonymousDefault } of targets) {
+          const key = JSON.stringify(id.name)
+          insert(id.start, `${shorthand ? key + ':' : ''}__cmWrites.target(${key},__cmV=>`)
+          insert(id.end, '=__cmV).value')
+          if (anonymousDefault) {
+            insert(anonymousDefault.start, `({[${key}]:`)
+            // Parent wrappers must close after any edits inside the initializer.
+            afterChildren.push({ at: anonymousDefault.end, text: `})[${key}]` })
+          }
+        }
+      }
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child) if (item?.type) visit(item)
+      } else if (child?.type) visit(child)
+    }
+    edits.push(...afterChildren)
+    if (close) insert(node.end, close)
+  }
+  visit(ast)
+  let at = 0
+  const pieces: string[] = []
+  for (const edit of edits.sort((a, b) => a.at - b.at)) {
+    pieces.push(source.slice(at, edit.at), edit.text)
+    at = edit.end ?? edit.at
+  }
+  return pieces.join('') + source.slice(at)
 }
 
 function persistent(name: string): boolean {

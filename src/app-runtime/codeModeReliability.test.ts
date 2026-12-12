@@ -24,6 +24,8 @@ type Evidence = {
   transcript: { type: string; subtype?: string; toolUseResult?: Receipt }[]
   liveMessages: { type: string; subtype?: string; toolUseResult?: Receipt }[]
   permissionRequests: string[]
+  sourcePath: string
+  initialMessages?: { type: string; attachment?: { type: string } }[]
 }
 
 function script(code: string, background = false): Invocation {
@@ -33,31 +35,34 @@ const call = (name: string, input: Record<string, unknown>) => `tools.call(${JSO
 const write = (path: string, content = 'fixture-effect') => call('Write', { file_path: path, content })
 const read = (path: string) => call('Read', { file_path: path })
 
+async function runFixture(root: string, codex?: boolean, resumePath?: string): Promise<Evidence> {
+  const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeModeReliability.fixture.ts', import.meta.url).pathname], {
+    cwd: join(root, 'workspace'), stdout: 'pipe', stderr: 'pipe',
+    env: {
+      PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
+      CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
+      ANTHROPIC_API_KEY: 'script-fixture-anthropic-key', CLAUDE_CODE_USE_OPENAI: codex ? '1' : '0',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', SCRIPT_RELIABILITY_ROOT: root,
+      ...(resumePath && { SCRIPT_RELIABILITY_RESUME_PATH: resumePath }),
+    },
+  })
+  const timer = setTimeout(() => child.kill(), 25_000)
+  try {
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    if (code !== 0) throw new Error(`Script reliability fixture failed (${code}): ${stderr}\n${stdout}`)
+    return JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
+  } finally { clearTimeout(timer) }
+}
+
 async function withScenario(setup: (workspace: string) => Scenario | Promise<Scenario>,
   check: (evidence: Evidence, workspace: string, root: string) => Promise<void>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'script-reliability-')))
   const workspace = join(root, 'workspace')
-  const config = join(root, 'config')
   try {
-    await Promise.all([mkdir(workspace), mkdir(config)])
+    await Promise.all([mkdir(workspace), mkdir(join(root, 'config'))])
     const scenario = await setup(workspace)
     await writeFile(join(root, 'scenario.json'), JSON.stringify(scenario))
-    const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeModeReliability.fixture.ts', import.meta.url).pathname], {
-      cwd: workspace, stdout: 'pipe', stderr: 'pipe',
-      env: {
-        PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
-        CLAUDE_CONFIG_DIR: config, XDG_CONFIG_HOME: config,
-        ANTHROPIC_API_KEY: 'script-fixture-anthropic-key', CLAUDE_CODE_USE_OPENAI: scenario.codex ? '1' : '0',
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', SCRIPT_RELIABILITY_ROOT: root,
-      },
-    })
-    const timer = setTimeout(() => child.kill(), 25_000)
-    try {
-      const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
-      if (code !== 0) throw new Error(`Script reliability fixture failed (${code}): ${stderr}\n${stdout}`)
-    } finally { clearTimeout(timer) }
-    const evidence: Evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
-    await check(evidence, workspace, root)
+    await check(await runFixture(root, scenario.codex), workspace, root)
   } finally { await rm(root, { recursive: true, force: true }) }
 }
 
@@ -180,6 +185,40 @@ test('uncaught failure stops new continuations and unstarted queued writes, and 
   })
 }, TIMEOUT)
 
+test.each([['Anthropic', false], ['Codex', true]] as const)('nested and chained assignment recovery is safe through %s', async (_provider, codex) => {
+  await withScenario(workspace => {
+    const stale = join(workspace, 'stale.txt')
+    const repaired = join(workspace, 'repaired.txt')
+    const skipped = join(workspace, 'skipped.txt')
+    const useRetainedPath = `await tools.call({name:'Write', input:{file_path:retained(),content:'written'}})`
+    return { codex, cells: [
+      script(`let dest = ${JSON.stringify(stale)}, selected = 'old'; const retained = () => dest;`),
+      script('if (true) dest = JSON.parse("broken");'),
+      script(useRetainedPath),
+      script(`dest = ${JSON.stringify(stale)}; selected = dest = await file("missing.txt").text();`),
+      script(`const errors = [];
+        for (const get of [retained, () => selected]) {
+          try { get(); } catch (error) { errors.push(error.message); }
+        }
+        output(errors);`),
+      script(`dest = ${JSON.stringify(repaired)}; await Promise.reject(Error('failed later'));
+        dest = ${JSON.stringify(skipped)};`),
+      script(useRetainedPath),
+    ] }
+  }, async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect(results.map(result => result.status)).toEqual(['completed', 'failed', 'failed', 'failed', 'completed', 'failed', 'completed'])
+    const modelRequests = requests(evidence)
+    expect(resultInRequest(modelRequests[3]!, 'cell_2').text).toContain('Unfinished assignment to dest')
+    const staleNames = resultInRequest(modelRequests[5]!, 'cell_4').text
+    expect(staleNames).toContain('Unfinished assignment to dest')
+    expect(staleNames).toContain('Unfinished assignment to selected')
+    expect(await exists(join(workspace, 'stale.txt'))).toBe(false)
+    expect(await exists(join(workspace, 'skipped.txt'))).toBe(false)
+    expect(await readFile(join(workspace, 'repaired.txt'), 'utf8')).toBe('written')
+  })
+}, TIMEOUT)
+
 test('large foreground failure stays visible to the compaction request', async () => {
   await withScenario(workspace => ({ compact: true, cells: [largeFailure(workspace)] }), async (evidence, workspace) => {
     expect(evidence.liveMessages.some(message => message.subtype === 'compact_boundary')).toBe(true)
@@ -193,6 +232,28 @@ test('large foreground failure stays visible to the compaction request', async (
     expect(postCompact).not.toContain('"type":"tool_use","id":"cell_0"')
     expect(postCompact).not.toContain('x'.repeat(100))
     assertLargeFailure(postCompact, workspace)
+  })
+}, TIMEOUT)
+
+test('a fresh process restores a Script receipt immediately after compaction and through repeated compaction', async () => {
+  await withScenario(workspace => ({
+    compact: true, restartAfterCompact: true, cells: [largeFailure(workspace)],
+  }), async (seed, workspace, root) => {
+    const saved = (await readFile(seed.sourcePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    const savedAttachment = saved.find(row => row.type === 'attachment' && row.attachment?.type === 'script_outcomes')
+    expect(savedAttachment).toBeDefined()
+    assertLargeFailure(savedAttachment.attachment.receipts[0].text, workspace)
+    expect(await readFile(join(workspace, 'partial.txt'), 'utf8')).toBe('fixture-effect')
+    const resumed = await runFixture(root, false, seed.sourcePath)
+    expect(resumed.initialMessages?.filter(row => row.type === 'attachment' && row.attachment?.type === 'script_outcomes')).toHaveLength(1)
+    const resumedRequests = requests(resumed)
+    expect(resumedRequests).toHaveLength(3)
+    for (const request of resumedRequests) {
+      const body = JSON.stringify(request.messages)
+      assertLargeFailure(body, workspace)
+      expect(body.match(/FIXTURE_AFTER_WRITE/g)).toHaveLength(1)
+      expect(body).not.toContain('"type":"tool_use","id":"cell_0"')
+    }
   })
 }, TIMEOUT)
 

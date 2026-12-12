@@ -85,7 +85,7 @@ export function restoreCodeModeHistory(
       calls: [...auditCalls.values()].map(call => call.status === 'running' ? { ...call, status: 'failed', outcomeUnknown: true, error: 'Outcome unknown in this runtime incarnation; effects may have occurred' } : call),
       changedFiles: [...changedFiles.values()],
     }
-    const { receipt } = formatCodeModeReceipt(restored, '', true, new Map(), new Map(), [])
+    const { receipt } = formatCodeModeReceipt(restored, '', true, new Map(), new Map(), [], [UNKNOWN_OUTCOME])
     restored.output = receipt
     restored.receipt = receipt
     additions.push({ ...createUserMessage({

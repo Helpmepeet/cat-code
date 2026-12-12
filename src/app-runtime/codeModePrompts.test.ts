@@ -55,6 +55,8 @@ for (const provider of ['gpt', 'claude']) {
         expect(description).toContain('await file(path).text()')
         expect(description).toContain('Child calls run in submission order')
         expect(description).toContain('host-level stops still reject')
+        expect(description).toContain('awaited rejection that escapes the cell body')
+        expect(description).toContain('Detached promise rejections can go unreported')
         expect(description).toContain('New applicable file instructions arrive on the next model request')
         expect(description).not.toMatch(/bun test|rg -l|Script rejects compound directory changes/)
         expect(description.includes('await sh`command`.text()')).toBe(role !== 'read-script')

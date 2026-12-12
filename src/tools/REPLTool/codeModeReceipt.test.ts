@@ -59,6 +59,20 @@ test('child errors, saved references and omitted file paths leave space for outc
   expect(format(true).selected).toContain('/fixture/output-4')
 })
 
+test('background permission explanations and requested tool names require review, while host decisions survive', () => {
+  const call: CodeModeCall = { toolUseId: 'child', name: 'fixture-private-name', input: {}, status: 'blocked' }
+  const reason = 'Permission decision with fixture-private-detail'
+  const notice = 'Interpreter state was reset; prior variables are unavailable.'
+  const formatted = formatCodeModeReceipt({ ...result, error: reason, calls: [call] }, '', true,
+    new Map([[call, reason]]), new Map(), [], [notice])
+  expect(formatted.receipt).toContain('[Code Mode] failed')
+  expect(formatted.receipt).toContain('1 child permission decision refused execution')
+  expect(formatted.receipt).toContain(notice)
+  expect(formatted.receipt).not.toContain('fixture-private')
+  expect(formatted.backgroundDiagnostics).toContain(reason)
+  expect(formatted.backgroundDiagnostics).toContain(call.name)
+})
+
 test('only selected text is saved, and a storage failure still delivers the receipt', async () => {
   const { receipt } = formatCodeModeReceipt(result, '', false, new Map(), new Map(), [])
   const selected = 'x'.repeat(60_000)

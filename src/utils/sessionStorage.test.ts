@@ -14,7 +14,7 @@ import { registerActiveSubagent, unregisterActiveSubagent } from './cleanupRegis
 import { createAssistantMessage, createCompactBoundaryMessage, createUserMessage, ensureToolResultPairing, normalizeMessagesForAPI } from './messages.js'
 import { assertSessionNotMoving } from './sessionRelocationState.js'
 import { activateTranscriptLease, releaseActiveTranscriptLease } from './transcriptLease.js'
-import { clearSessionMessagesCache, enrichLogs, flushCurrentTranscriptDurably, verifyHandoffTranscriptDurably, flushSessionStorage, getAgentTranscriptPath, getLastSessionLog, getSessionFilesLite, getTranscriptPathForSession, hasCompactedToolReceiptSource, loadDisplayTranscriptFromJsonlPath, loadTranscriptFile, loadTranscriptFromFile, markActiveConversationTip, recordAutoModeObservation, recordCodexSendPath, recordCodexStreamSurface, recordDeferredContinuationResult, recordModelAttemptEnd, recordModelAttemptFirstText, recordModelAttemptStart, recordPostTurnStall, recordPromptCacheBreak, recordRunFacts, recordToolExecutionEnd, recordToolExecutionStart, recordTranscript, removeTranscriptMessage, resetProjectForTesting, resetRunFactsDedupeForTest, setSessionArchived, setSessionFileForTesting } from './sessionStorage.js'
+import { clearSessionMessagesCache, enrichLogs, flushCurrentTranscriptDurably, verifyHandoffTranscriptDurably, flushSessionStorage, getAgentTranscriptPath, getLastSessionLog, getSessionFilesLite, getTranscriptPathForSession, hasCompactedToolReceiptSource, loadAllLogsFromSessionFile, loadDisplayTranscriptFromJsonlPath, loadTranscriptFile, loadTranscriptFromFile, markActiveConversationTip, recordAutoModeObservation, recordCodexSendPath, recordCodexStreamSurface, recordDeferredContinuationResult, recordModelAttemptEnd, recordModelAttemptFirstText, recordModelAttemptStart, recordPostTurnStall, recordPromptCacheBreak, recordRunFacts, recordToolExecutionEnd, recordToolExecutionStart, recordTranscript, removeTranscriptMessage, resetProjectForTesting, resetRunFactsDedupeForTest, setSessionArchived, setSessionFileForTesting } from './sessionStorage.js'
 
 function createRewindContinuationFixture(
   sessionId: string,
@@ -559,6 +559,11 @@ describe('session storage', () => {
     const summary = randomUUID()
     const later = randomUUID()
     const snapshot = randomUUID()
+    const scriptOutcome = randomUUID()
+    const oversized = randomUUID()
+    const invalidCellId = randomUUID()
+    const discardedPrompt = randomUUID()
+    const discardedOutcome = randomUUID()
     const common = {
       isSidechain: false,
       sessionId,
@@ -578,6 +583,12 @@ describe('session storage', () => {
       { ...common, type: 'user', uuid: summary, parentUuid: boundary, timestamp: '2026-09-12T00:00:03.000Z', isCompactSummary: true, message: { role: 'user', content: 'summary' } },
       { ...common, type: 'user', uuid: later, parentUuid: summary, timestamp: '2026-09-12T00:00:04.000Z', message: { role: 'user', content: 'post-compaction' } },
       { ...common, type: 'attachment', uuid: snapshot, parentUuid: later, timestamp: '2026-09-12T00:00:05.000Z', attachment: { type: 'task_reminder', content: [], itemCount: 0, compactState: { scope: sessionId, text: 'Unfinished tracked work at compaction.' } } },
+      { ...common, type: 'attachment', uuid: scriptOutcome, parentUuid: later, timestamp: '2026-09-12T00:00:06.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'retained-cell', text: 'Retained Script outcome.' }], omitted: 0 } },
+      { ...common, type: 'attachment', uuid: oversized, parentUuid: snapshot, timestamp: '2026-09-12T00:00:07.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'oversized-cell', text: 'x'.repeat(16_385) }], omitted: 0 } },
+      { ...common, type: 'attachment', uuid: invalidCellId, parentUuid: snapshot, timestamp: '2026-09-12T00:00:07.500Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'x'.repeat(129), text: 'Outcome with an invalid cell identity.' }], omitted: 0 } },
+      { ...common, type: 'user', uuid: discardedPrompt, parentUuid: scriptOutcome, timestamp: '2026-09-12T00:00:08.000Z', message: { role: 'user', content: 'discarded branch' } },
+      { ...common, type: 'attachment', uuid: discardedOutcome, parentUuid: discardedPrompt, timestamp: '2026-09-12T00:00:09.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'discarded-cell', text: 'Discarded Script outcome.' }], omitted: 0 } },
+      { type: 'active-conversation-tip', sessionId, tipUuid: later },
     ]
     await writeFile(
       getTranscriptPathForSession(sessionId),
@@ -591,7 +602,11 @@ describe('session storage', () => {
       ...(mode === 'summarized' ? [] : [replacement]),
       later,
       snapshot,
+      scriptOutcome,
     ])
+    const logs = await loadAllLogsFromSessionFile(getTranscriptPathForSession(sessionId))
+    const retainedLog = logs.find(log => log.leafUuid === later)
+    expect(retainedLog?.messages.filter(message => message.uuid === scriptOutcome)).toHaveLength(1)
     const display = await loadDisplayTranscriptFromJsonlPath(
       getTranscriptPathForSession(sessionId),
       { maxMessages: 100, maxBytes: 1024 * 1024 },

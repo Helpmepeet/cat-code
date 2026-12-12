@@ -218,3 +218,90 @@ test('background implicit display diagnostics keep guest property names behind t
     if (task?.type === 'code_mode') expect(await readArchivedCodeModeOutput(task)).not.toContain('private-guest-property')
   } finally { await host.close() }
 })
+
+test.each(['block', 'allow'] as const)('background failures honor a content-dependent poll hook (%s)', async decision => {
+  const withhold = decision === 'block'
+  const { BashTool } = await import('../BashTool/BashTool.js')
+  const { FileWriteTool } = await import('../FileWriteTool/FileWriteTool.js')
+  const { TaskOutputTool } = await import('../TaskOutputTool/TaskOutputTool.js')
+  const { compactCodeModeReceipts } = await import('../../services/compact/codeModeReceipts.js')
+  const { createAssistantMessage, normalizeMessagesForAPI } = await import('../../utils/messages.js')
+  const { scriptReceiptForTool } = await import('./codeModeReceipt.js')
+  const host = new CodeModeHost()
+  let app = getDefaultAppState()
+  const setAppState: ToolUseContext['setAppState'] = update => { app = update(app) }
+  const inputLog = join(fixture, `diagnostics-${withhold}.jsonl`)
+  addSessionHook(setAppState, state.getSessionId(), 'UserPromptSubmit', '', {
+    type: 'command', command: `IFS= read -r input; printf '%s\\n' "$input" >> '${inputLog}'; ${withhold ? `case "$input" in *fixture-private-*) printf '%s' '{"decision":"block"}';; esac` : ':'}`,
+  })
+  const accepted: Message[] = []
+  const liveProjections: string[] = []
+  const context = {
+    options: { tools: [BashTool, FileWriteTool], commands: [], mainLoopModel: 'claude-sonnet-4-5', debug: false,
+      agentDefinitions: { activeAgents: [] }, mcpClients: [], mcpResources: {}, isNonInteractiveSession: true },
+    messages: [], getAppState: () => app, setAppState,
+    abortController: new AbortController(), readFileState: createFileStateCacheWithSizeLimit(10),
+    setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
+    interruptedToolRun: {
+      isAttachedToSession: () => true,
+      publish: async (message: Message) => {
+        accepted.push(message)
+        if (message.type === 'user' && message.origin?.kind === 'task-notification') {
+          const task = app.tasks[message.origin.taskId!]
+          if (task?.type === 'code_mode') liveProjections.push(JSON.stringify(projectCodeModeTaskOutput(task)))
+        }
+      },
+    },
+  } as unknown as ToolUseContext
+  const canUse: Parameters<typeof host.run>[3] = async (_tool, input) => ({ behavior: 'allow', updatedInput: input })
+  const cases = [
+    { name: 'shell', code: 'output("progress"); await sh`printf fixture-; printf private-shell; exit 1`.text()', markers: ['fixture-private-shell'] },
+    { name: 'display', code: 'output({["fixture-" + "private-display"]: Promise.resolve(1)})', markers: ['fixture-private-display'] },
+    { name: 'nested', code: 'await sh`printf fixture-; printf private-child; exit 1`; try { await tools.call({name:"fixture-"+"private-name",input:{}}) } catch {} throw Error("fixture-"+"private-top")',
+      markers: ['fixture-private-child', 'fixture-private-name', 'fixture-private-top'] },
+  ]
+  const originalCwd = state.getOriginalCwd()
+  const cwd = state.getCwdState()
+  state.setOriginalCwd(fixture)
+  state.setCwdState(fixture)
+  try {
+    for (const [i, item] of cases.entries()) {
+      const path = join(fixture, `partial-${withhold}-${i}.txt`)
+      const code = `await tools.call({name:'Write',input:{file_path:${JSON.stringify(path)},content:'written'}});\n${item.code}`
+      const running = host.runBackground({ code, description: item.name }, randomUUID(), context, canUse, () => true, randomUUID())
+      await host.whenBackgroundDelivered()
+      const task = app.tasks[running.taskId!]
+      if (task?.type !== 'code_mode') throw Error('Missing fixture task')
+      expect(task.status).toBe('failed')
+      expect(readFileSync(path, 'utf8')).toBe('written')
+      const notification = accepted.find(message => message.type === 'user' && message.origin?.kind === 'task-notification' && message.origin.taskId === task.id)
+      if (notification?.type !== 'user') throw Error('Missing terminal notification')
+      const poll = await TaskOutputTool.call({ task_id: task.id, block: false, timeout: 100 }, context, canUse, createAssistantMessage({ content: 'poll' }))
+      const projected = TaskOutputTool.mapToolResultToToolResultBlockParam(poll.data, 'poll')
+      const retained = scriptReceiptForTool('TaskOutput', 'poll', poll.data)
+      expect(retained?.text).toBe(notification.codeModeReceipt?.text!)
+      const attachments = compactCodeModeReceipts(accepted, [])
+      const retainedText = attachments[0]?.receipts.find(receipt => receipt.cellId === running.cellId)?.text
+      expect(retainedText).toBe(retained?.text!)
+      const projections = [JSON.stringify(notification), JSON.stringify(normalizeMessagesForAPI(accepted).map(message => message.message.content)),
+        liveProjections[i]!, (await readArchivedCodeModeOutput(task))!, String(projected.content)]
+      const input = readFileSync(inputLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      expect(input).toHaveLength(i + 1)
+      for (const marker of item.markers) {
+        expect(input[i].prompt).toContain(marker)
+        for (const projection of projections) {
+          expect(projection).toContain('[Code Mode] failed')
+          expect(projection).toContain('child calls completed')
+          expect(projection).toContain(path)
+          expect(projection.includes(marker)).toBe(!withhold)
+        }
+        if (withhold) expect(retainedText).not.toContain(marker)
+      }
+      if (withhold) expect(notification.message.content).toContain('Selected output was withheld')
+    }
+  } finally {
+    await host.close()
+    state.setCwdState(cwd)
+    state.setOriginalCwd(originalCwd)
+  }
+}, 30_000)

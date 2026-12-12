@@ -1,5 +1,5 @@
 import { activeDeadline } from './activeDeadline'
-import { DEFAULT_LIMITS, RuntimeRequestError, boundRuntimeError, encode, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeOptions, type RuntimeOutcome } from './protocol'
+import { DEFAULT_LIMITS, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeOptions, type RuntimeOutcome } from './protocol'
 export type * from './protocol'
 
 /** One instance per session/worker. Runs serialize; independent instances may run concurrently.
@@ -107,7 +107,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
       if (dead) return { cellId: cell.cellId, status: 'disposed' }
       if (active) return { cellId: cell.cellId, status: 'error', error: 'Runtime is busy' }
       if (usedCells.has(cell.cellId)) return { cellId: cell.cellId, status: 'error', error: 'Cell ID already used' }
-      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cell.cellId) || new TextEncoder().encode(cell.source).length > limits.sourceBytes) return { cellId: cell.cellId, status: 'limit', error: 'Invalid cell ID or source byte limit' }
+      if (!isValidRuntimeCellId(cell.cellId) || new TextEncoder().encode(cell.source).length > limits.sourceBytes) return { cellId: cell.cellId, status: 'limit', error: 'Invalid cell ID or source byte limit' }
       if (cell.signal.aborted) return { cellId: cell.cellId, status: 'cancelled' }
       if (usedCells.size >= 10_000) { stop('limit', 'Runtime cell count limit'); return { cellId: cell.cellId, status: 'limit', error: 'Runtime cell count limit' } }
       usedCells.add(cell.cellId)

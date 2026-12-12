@@ -6,7 +6,8 @@ function harness(limits = {}) {
   const runtime = createRuntime({ limits })
   const outputs: RuntimeOutput[] = []
   const requests: RuntimeRequest[] = []
-  const run = (source: string, cellId = 'a', signal = new AbortController().signal) => runtime.run({
+  let sequence = 0
+  const run = (source: string, cellId = `cell-${++sequence}`, signal = new AbortController().signal) => runtime.run({
     source, cellId, signal, onOutput: value => outputs.push(value),
     dispatch: async request => { requests.push(request); return { answer: 42 } },
   })
@@ -17,7 +18,7 @@ test('persistent declarations, top-level await, output and retained helper ident
   try {
     expect((await h.run('const x = 10; function helper(){ return tools.call({x}); }\nconst result = await helper(); output(result);')).status).toBe('ok')
     expect((await h.run('x += 1; output(await helper());', 'b')).status).toBe('ok')
-    expect(h.requests.map(r => r.cellId)).toEqual(['a', 'b'])
+    expect(h.requests.map(r => r.cellId)).toEqual(['cell-1', 'b'])
     expect(h.requests.map(r => r.payload)).toEqual([{ x: 10 }, { x: 11 }])
     expect(h.outputs[0]?.value).toEqual({ answer: 42 })
     expect(h.outputs[0]?.line).toBe(2)
@@ -118,6 +119,115 @@ test('partial nested destructuring keeps writes (including undefined) and invali
     expect((await h.run('({ later = 1, ...rest } = { extra: 2 }); output([later, rest.extra])', 'shorthand')).status).toBe('ok')
     expect((await h.run('const { cb = (() => 0), object: Thing = class { static label = this.name } } = {}; output([cb.name, Thing.label]);', 'anonymous-default')).status).toBe('ok')
     expect(h.outputs.map(output => output.value)).toEqual([['new', true], [1, 2], ['cb', 'Thing']])
+  } finally { h.runtime.dispose() }
+})
+test('a failed conditional or chained write fences retained readers at the point of access', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('let dest = "old", selected = "old"; const get = () => dest;')).status).toBe('ok')
+    for (const source of [
+      'if (true) dest = JSON.parse("broken")',
+      'false || (selected = dest = await Promise.reject(Error("read failed")))',
+    ]) {
+      expect((await h.run(source)).status).toBe('error')
+      expect((await h.run('await tools.call(get())')).error).toContain('Unfinished assignment to dest')
+      if (source.includes('selected')) {
+        expect((await h.run('output(selected)')).error).toContain('Unfinished assignment to selected')
+      }
+      expect((await h.run('dest = "repaired"')).status).toBe('ok')
+    }
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+test('only entered writes are unfinished, and a completed replacement survives skipped assignments', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('let dest = "old", skipped = "unchanged", late = 0')).status).toBe('ok')
+    expect((await h.run(`if (false) skipped = 1
+dest = "new"
+dest += ".txt"
+skipped &&= "updated"
+dest ||= JSON.parse("broken")
+await Promise.reject(Error("stop"))
+dest = "never"
+skipped = "never"
+let late = 1`)).status).toBe('error')
+    expect((await h.run('output([dest, skipped])')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['new.txt', 'updated'])
+    expect((await h.run('output(late)')).error).toContain('Unfinished assignment to late')
+    expect((await h.run('let count = 1; output([count++, ++count, count += 4, (count, count *= 2)])')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual([1, 3, 7, 14])
+  } finally { h.runtime.dispose() }
+})
+test('retained writers operate on the calling cell, including caught failures and repairs', async () => {
+  const h = harness()
+  try {
+    expect((await h.run(`let dest = "original"
+const replace = fn => dest = fn()
+const broken = () => { throw Error("bad replacement") }`)).status).toBe('ok')
+    expect((await h.run('try { replace(broken) } catch {} output(dest)')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe('original')
+    // No pending write from that successful cell leaks into this one.
+    expect((await h.run('throw Error("other")')).status).toBe('error')
+    expect((await h.run('output(dest)')).status).toBe('ok')
+    expect((await h.run('try { replace(broken) } catch {} dest ??= "skipped"; throw Error("other")')).status).toBe('error')
+    expect((await h.run('output(dest)')).error).toContain('Unfinished assignment to dest')
+    expect((await h.run('try { replace(broken) } catch {} replace(() => "new"); throw Error("other")')).status).toBe('error')
+    expect((await h.run('output(dest)')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe('new')
+  } finally { h.runtime.dispose() }
+})
+test('parameters, nested declarations, catch bindings and loop locals cannot invalidate a notebook name', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('let dest = "notebook"; const broken = () => { throw Error("local") };')).status).toBe('ok')
+    for (const source of [
+      '((dest) => dest = broken())(0)',
+      '(() => { dest = broken(); var dest })()',
+      '(() => { if (true) { function dest() {} } dest = broken() })()',
+      '{ dest = broken(); let dest }',
+      'try { throw 0 } catch (dest) { dest = broken() }',
+      'for (let dest of [0]) { [dest] = broken() }',
+      'class Example { static { let dest; dest = broken() } }',
+    ]) {
+      expect((await h.run(source)).status).toBe('error')
+      expect((await h.run('output(dest)')).status).toBe('ok')
+      expect(h.outputs.at(-1)?.value).toBe('notebook')
+    }
+  } finally { h.runtime.dispose() }
+})
+test('nested destructuring retains completed global and local writes and preserves default function names', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('let dest = "old", late = 1, untouched = 2, cb;')).status).toBe('ok')
+    expect((await h.run(`{
+  let untouched
+  if (true) ({ dest, untouched, late = JSON.parse("bad") } = { dest: "new", untouched: 3 })
+}`)).status).toBe('error')
+    expect((await h.run('output([dest, untouched])')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['new', 2])
+    expect((await h.run('output(late)')).error).toContain('Unfinished assignment to late')
+    expect((await h.run('({ cb = () => dest = "called" } = {}); output([cb.name, cb(), dest]);')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['cb', 'called', 'called'])
+    expect((await h.run('if (true) (dest = "completed", late = JSON.parse("bad"), dest = "never")')).status).toBe('error')
+    expect((await h.run('output(dest)')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe('completed')
+  } finally { h.runtime.dispose() }
+})
+test('loop writes start per yielded value and close the iterator on a partial assignment', async () => {
+  const h = harness()
+  try {
+    expect((await h.run(`let dest = "old", late = "old", closed = false
+function* rows() { try { yield ["one", "two"]; yield ["last"] } finally { closed = true } }`)).status).toBe('ok')
+    expect((await h.run('for ([dest, late = JSON.parse("bad")] of rows()) {}')).status).toBe('error')
+    expect((await h.run('output([dest, closed])')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['last', true])
+    expect((await h.run('output(late)')).error).toContain('Unfinished assignment to late')
+    expect((await h.run('for (late of ["repaired"]) {} for ([dest,late] of []) {} throw Error("stop")')).status).toBe('error')
+    expect((await h.run('output([dest,late])')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['last', 'repaired'])
+    expect((await h.run('for ([dest, late] /* in */ in {ab: 0}) {} output([dest, late])')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['a', 'b'])
   } finally { h.runtime.dispose() }
 })
 test('empty or non-Error throws report bounded useful diagnostics independently of status', async () => {
@@ -270,7 +380,7 @@ test('unawaited requests drain before next admission', async () => {
   const h = harness()
   try {
     expect((await h.run('tools.call({first: true}).then(() => tools.call({second: true}));')).status).toBe('ok')
-    expect(h.requests.map(r => r.cellId)).toEqual(['a', 'a'])
+    expect(h.requests.map(r => r.cellId)).toEqual(['cell-1', 'cell-1'])
     expect((await h.run('output(1)', 'b')).status).toBe('ok')
   } finally { h.runtime.dispose() }
 })

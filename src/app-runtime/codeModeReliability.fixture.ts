@@ -1,5 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { TaskState } from '../tasks/types.js'
 import type { Message } from '../types/message.js'
 
@@ -9,6 +9,7 @@ export type Scenario = {
   workerCells?: Invocation[]
   codex?: boolean
   compact?: boolean
+  restartAfterCompact?: boolean
   compactBeforeBackground?: boolean
   denyRead?: boolean
 }
@@ -17,6 +18,7 @@ const root = process.env.SCRIPT_RELIABILITY_ROOT
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace') ||
     process.env.CLAUDE_CONFIG_DIR !== join(root, 'config')) throw new Error('Isolated Script fixture required')
 const scenario: Scenario = JSON.parse(await readFile(join(root, 'scenario.json'), 'utf8'))
+const resumePath = process.env.SCRIPT_RELIABILITY_RESUME_PATH
 Object.assign(globalThis, { MACRO: { VERSION: 'script-reliability-test' } })
 const { currentCodexRelease } = await import('../utils/model/configs.js')
 const model = scenario.codex ? currentCodexRelease('astra').id : 'claude-sonnet-4-5'
@@ -76,17 +78,17 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   const worker = Boolean(scenario.workerCells && body.messages?.some((message: { role: string; content: unknown }) =>
     message.role === 'user' && JSON.stringify(message.content).includes(workerPrompt)))
   const index = worker ? workerIndex++ : mainIndex++
-  const id = `${worker ? 'worker' : 'cell'}_${index}`
+  const id = `${worker ? 'worker' : resumePath ? 'resumed' : 'cell'}_${index}`
   requests.push({ worker, body })
   if (requests.length > scenario.cells.length + (scenario.workerCells?.length ?? 0) + 6) {
     return rejectTransport('Too many model requests')
   }
-  const tool = (worker ? scenario.workerCells : scenario.cells)?.[index]
+  const tool = resumePath ? undefined : (worker ? scenario.workerCells : scenario.cells)?.[index]
   return scenario.codex ? codexReply(id, tool) : anthropicReply(id, tool, scenario.compact === true)
 }, { preconnect: () => rejectTransport('preconnect') })
 
 const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
-const { switchSession } = await import('../bootstrap/state.js')
+const { getSessionId, switchSession } = await import('../bootstrap/state.js')
 const { asSessionId } = await import('../types/ids.js')
 const { QueryEngine } = await import('../QueryEngine.js')
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
@@ -100,10 +102,20 @@ const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
+const storage = await import('../utils/sessionStorage.js')
 const compactCommand = (await import('../commands/compact/index.js')).default
 
 enableConfigs()
-switchSession(asSessionId(crypto.randomUUID()), null, { fresh: true })
+let initialMessages: Message[] | undefined
+if (resumePath) {
+  const { loadConversationForResume } = await import('../utils/conversationRecovery.js')
+  const restored = await loadConversationForResume(undefined, resumePath, { interruptedTurn: 'defer', mutable: false })
+  if (!restored?.sessionId) throw new Error('Could not restore the isolated session')
+  initialMessages = restored.messages
+  switchSession(asSessionId(restored.sessionId), dirname(resumePath))
+} else {
+  switchSession(asSessionId(crypto.randomUUID()), null, { fresh: true })
+}
 if (scenario.codex) {
   const { _setWebSocketFactoryForTest } = await import('../services/api/codex-websocket-transport.js')
   _setWebSocketFactoryForTest(() => rejectTransport('WebSocket'))
@@ -124,7 +136,9 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext,
 let engine: InstanceType<typeof QueryEngine>
 let transcript: Message[] = []
 const lateFrames: unknown[] = []
+const restoredBeforeTurn = initialMessages?.slice()
 const session = createQueryEngineAppSession({
+  initialMessages,
   createEngine: config => (engine = new QueryEngine(config)),
   cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, FileEditTool, AgentTool],
   agents: scenario.workerCells ? [{ ...EXPLORE_AGENT, model: 'inherit', tools: ['REPL', 'Read'] }] : [],
@@ -144,7 +158,7 @@ const session = createQueryEngineAppSession({
   onInterruptedToolsSettled: () => controller.notifyToolReceiptSettlement(),
   recordTranscript: async (...args) => {
     transcript = structuredClone(args[0])
-    return (await import('../utils/sessionStorage.js')).recordTranscript(...args)
+    return storage.recordTranscript(...args)
   },
 })
 const controller = createQueryEngineSessionController(session)
@@ -156,22 +170,31 @@ controller.subscribe(event => {
     behavior: 'deny', message: 'Fixture denied read permission.', decisionClassification: 'user_reject',
   })
 })
-await controller.submit('Run the isolated Script reliability scenario.')
-if (scenario.compactBeforeBackground) await controller.submit('/compact Summarize the isolated work.')
-if (scenario.cells.some(cell => cell.input.run_in_background)) {
-  await writeFile('release-background.txt', 'continue')
-  await backgroundDelivery.promise
+if (resumePath) {
   await controller.submit(followUp)
-}
-if (scenario.compact && !scenario.compactBeforeBackground) {
   await controller.submit('/compact Summarize the isolated work.')
   await controller.submit(followUp)
+} else {
+  await controller.submit('Run the isolated Script reliability scenario.')
+  if (scenario.compactBeforeBackground) await controller.submit('/compact Summarize the isolated work.')
+  if (scenario.cells.some(cell => cell.input.run_in_background)) {
+    await writeFile('release-background.txt', 'continue')
+    await backgroundDelivery.promise
+    await controller.submit(followUp)
+  }
+  if (scenario.compact && !scenario.compactBeforeBackground) {
+    await controller.submit('/compact Summarize the isolated work.')
+    if (!scenario.restartAfterCompact) await controller.submit(followUp)
+  }
 }
-if (unexpected.length || mainIndex < scenario.cells.length + 1 ||
+if (unexpected.length || mainIndex < (resumePath ? 3 : scenario.cells.length + 1) ||
     (scenario.workerCells && workerIndex < scenario.workerCells.length + 1)) {
   throw new Error(JSON.stringify({ unexpected, mainIndex, workerIndex }))
 }
-await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, transcript, lateFrames,
-  permissionRequests, liveMessages: engine!.getMessages(), tasks: state.tasks }))
+const sourcePath = storage.getTranscriptPathForSession(getSessionId())
+if (scenario.restartAfterCompact) await storage.flushCurrentTranscriptDurably()
+await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, transcript, lateFrames, sourcePath,
+  initialMessages: restoredBeforeTurn, permissionRequests, liveMessages: engine!.getMessages(), tasks: state.tasks }))
 controller.dispose()
+if (scenario.restartAfterCompact) await (await import('../utils/transcriptLease.js')).releaseActiveTranscriptLease()
 process.exit(0)
