@@ -51,7 +51,7 @@ import {
 import { isAppReadyFrame } from './connectionState.js'
 import { parseInlineCommandResult, type InlineCommandRequest, type InlineCommandRun } from '../../shared/inlineCommand.js'
 import { observeRetryWait } from './retryClock.js'
-import { codeModeInput, codeModeInputWasOmitted, parseCodeMode, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
+import { codeModeInput, codeModeInputWasOmitted, codeModeRecoveryReceipt, parseCodeMode, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
 
 type FrameRowSource = {
   /** Stable React/projector identity derived only from producer identifiers. */
@@ -871,7 +871,7 @@ export function selectTranscriptRows(
     const cellStatus = result?.codeMode?.status
     const status: ToolCardStatus = cellStatus === 'running'
       ? 'pending'
-      : cellStatus === 'yielded' ? 'success'
+      : cellStatus === 'yielded' || cellStatus === 'unknown' ? 'success'
       : cellStatus === 'cancelled' ? 'cancelled'
       : cellStatus === 'failed' || cellStatus === 'blocked' ? 'error'
       : result
@@ -1447,8 +1447,8 @@ const auditedCallRows = new WeakMap<CodeModeCall, NestedToolUseRow>()
 export function projectCodeModeCall(parent: NestedToolUseRow, call: CodeModeCall): NestedToolUseRow {
   const cached = auditedCallRows.get(call)
   if (cached && cached.sessionId === parent.sessionId && cached.parentToolUseId === parent.toolUseId) return cached
-  const failed = !!call.error || call.status === 'failed' || call.status === 'blocked'
-  const cancelled = call.status === 'cancelled'
+  const cancelled = call.status === 'cancelled' || call.status === 'skipped'
+  const failed = !call.outcomeUnknown && !cancelled && (!!call.error || call.status === 'failed' || call.status === 'blocked')
   const pending = call.status === 'running' || call.status === 'pending'
   const receipt = isRecord(call.result) ? call.result : null
   const result = pending ? null : projectToolResultBlock({
@@ -2324,15 +2324,17 @@ function foldToolResultBlocks(
 /** The host sends a background ledger on a synthetic task notification, not a tool_result block. */
 function foldBackgroundCodeModeCompletion(draft: SessionDraft, message: Extract<SDKMessage, { type: 'user' }>): boolean {
   if (!nonEmptyString(message.uuid) || message.isSynthetic !== true || message.origin?.kind !== 'task-notification') return false
-  const receipt = parseCodeMode(message.tool_use_result)
+  const audit = parseCodeMode(message.tool_use_result)
   const toolUseId = nonEmptyString(message.origin.toolUseId)
-  if (!receipt || !receipt.taskId || receipt.status === 'running' || receipt.status === 'unknown' || !toolUseId || receipt.cellId !== toolUseId) return false
+  if (!audit || !audit.taskId || audit.status === 'running' || !toolUseId || audit.cellId !== toolUseId) return false
+  const receipt = codeModeRecoveryReceipt(audit, message.origin.summary)
   const existing = draft.session.toolResultsByUseId[toolUseId]
   const completions = existing?.codeModeCompletions ?? []
-  if (completions.some(value => value.cellId === receipt.cellId && value.generation === receipt.generation && value.taskId === receipt.taskId)) return false
+  const matching = completions.find(value => value.cellId === receipt.cellId && value.generation === receipt.generation && value.taskId === receipt.taskId)
+  if (matching && (matching.status !== 'unknown' || receipt.status === 'unknown')) return false
   // Bound unmatched historical candidates; eviction can leave a card pending,
   // but can never promote a receipt that did not match its initial ledger.
-  const next = [...completions.slice(-63), receipt]
+  const next = [...completions.filter(value => value !== matching).slice(-63), receipt]
   ensureOwnedToolResults(draft)
   draft.session.toolResultsByUseId[toolUseId] = existing
     ? { ...existing, codeModeCompletions: next }

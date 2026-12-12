@@ -1,5 +1,13 @@
 import type { CodeModeEnvelope } from './codeMode.js'
 
+/** Keep otherwise empty completed cards useful without opening a separate output view. */
+export function codeModeEmptyResult(cell: CodeModeEnvelope): string {
+  const selected = codeModeDisplayOutput(cell, new Set()).trim()
+  if (!selected) return 'No child calls ran.'
+  const preview = selected.slice(0, 320).replace(/[\uD800-\uDBFF]$/, '').split('\n', 4).join('\n').trimEnd()
+  return preview.length < selected.length ? preview + '…' : preview
+}
+
 /** Older Script rows store selected text and the model's receipt together. */
 export function codeModeDisplayOutput(cell: CodeModeEnvelope, visibleReasons: ReadonlySet<string>): string {
   const { output, calls, changedFiles } = cell

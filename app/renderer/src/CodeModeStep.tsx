@@ -59,25 +59,25 @@ export function CodeModeStepHeader({ className, expanded, onToggle, family, labe
       {digest ? <span className="code-mode-member-digest">{digest}</span> : null}
     </Head>
     {review}
-    {status === 'not-run' ? <span className="code-mode-not-run-note">Not run</span>
+    {status === 'not-run' || status === 'skipped' ? <span className="code-mode-not-run-note">{status === 'skipped' ? 'Skipped' : 'Not run'}</span>
       : phase ? <span className="code-mode-member-status">{phase}</span> : null}
     {fileOpen}
-    {status !== 'not-run' && !hideStatusDot ? <CodeModeDot status={status} pulse={pulse} /> : null}
+    {status !== 'not-run' && status !== 'skipped' && !hideStatusDot ? <CodeModeDot status={status} pulse={pulse} /> : null}
   </div>
 }
 
-export function CodeModeNotRunMember({ row, file, cwd }: {
-  row: NestedToolUseRow; file: string | null; cwd: string | null
+export function CodeModeNotRunMember({ row, file, cwd, skipped }: {
+  row: NestedToolUseRow; file: string | null; cwd: string | null; skipped?: boolean
 }) {
   const [open, setOpen] = useToolCardExpanded(row.toolUseId, false)
   return <>
     {row.codeModeInputOmitted ? <div className="code-mode-input-note">Final input is too large to display</div> : null}
     <CodeModeStepHeader className="code-mode-single" expanded={open} onToggle={() => setOpen(!open)}
-      family={row.toolFamily} status="not-run"
+      family={row.toolFamily} status={skipped ? 'skipped' : 'not-run'}
       label={file ? <CodeModePath path={file} cwd={cwd} sessionId={row.sessionId} />
         : <span className="code-mode-member-main">{deriveTarget(row, cwd)}</span>} />
     {open ? <div className="code-mode-member-body">
-      <div className="code-mode-not-run-explanation">The script stopped before this {row.toolFamily === 'bash' ? 'command' : 'step'} could run.</div>
+      <div className="code-mode-not-run-explanation">{skipped ? 'You skipped this call.' : <>The script stopped before this {row.toolFamily === 'bash' ? 'command' : 'step'} could run.</>}</div>
     </div> : null}
   </>
 }

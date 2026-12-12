@@ -50,6 +50,7 @@ export function codeModeStepAutoDenied(call: CodeModeCall, child?: NestedToolUse
 }
 
 export function codeModeStepStatus(call: CodeModeCall, child?: NestedToolUseRow): string | undefined {
+  if (call.outcomeUnknown) return 'unknown'
   if (call.status === 'blocked' && call.error === COVERING_APPROVAL_REFUSAL &&
       call.result === undefined && !child) return 'not-run'
   const settled = call.error || child?.result?.isError ? 'failed' : undefined
@@ -155,6 +156,6 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
 }
 
 function isDenialStep(member: Member): boolean {
-  return member.status === 'not-run' ||
+  return member.status === 'not-run' || member.status === 'skipped' ||
     (member.status === 'blocked' && codeModeStepAutoDenied(member.call, member.child))
 }

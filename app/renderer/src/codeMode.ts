@@ -1,5 +1,5 @@
 export type CodeModeStatus = 'completed' | 'failed' | 'cancelled' | 'blocked' | 'yielded' | 'running' | 'unknown'
-export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; line?: number; result?: unknown; error?: string; savedOutput?: { path: string; bytes?: number } }
+export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; line?: number; result?: unknown; error?: string; outcomeUnknown?: true; savedOutput?: { path: string; bytes?: number } }
 export type CodeModeEnvelope = {
   kind: 'code-mode'; cellId: string; generation: string; description: string; code: string
   taskId?: string
@@ -14,7 +14,15 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 const line = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) > 0)
 const count = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0)
 const statuses = new Set(['completed', 'failed', 'cancelled', 'blocked', 'yielded', 'running', 'unknown'])
-const callStatuses = new Set(['completed', 'failed', 'cancelled', 'blocked', 'running'])
+const callStatuses = new Set(['completed', 'failed', 'cancelled', 'blocked', 'running', 'skipped'])
+// TWIN: UNKNOWN_SCRIPT_OUTCOME in codeModeRecoveryEvidence.ts. Persisted
+// recovery receipts use the failure wire status with this exact diagnostic.
+const UNKNOWN_SCRIPT_OUTCOME = 'This runtime incarnation does not own or continue the prior background execution, which has no terminal receipt here. Its final outcome is unknown; recorded completed effects remain valid. No continuation was resumed or replayed.'
+export function codeModeRecoveryReceipt(cell: CodeModeEnvelope, summary: unknown): CodeModeEnvelope {
+  return cell.status === 'failed' && summary === 'Background Script outcome unknown' && cell.error === UNKNOWN_SCRIPT_OUTCOME
+    ? { ...cell, status: 'unknown' } : cell
+}
+
 function validInputOmission(value: unknown): value is { bytes: number } {
   return object(value) && Object.keys(value).length === 1 && Object.hasOwn(value, 'bytes') &&
     Number.isSafeInteger(value.bytes) && Number(value.bytes) >= 0
@@ -40,6 +48,7 @@ export function parseCodeMode(value: unknown): CodeModeEnvelope | null {
   if (!value.calls.every(call => object(call) && typeof call.toolUseId === 'string' && !!call.toolUseId &&
     typeof call.name === 'string' && 'input' in call && typeof call.status === 'string' && callStatuses.has(call.status) && line(call.line) &&
     (call.error === undefined || typeof call.error === 'string') &&
+    (call.outcomeUnknown === undefined || call.outcomeUnknown === true) &&
     (call.savedOutput === undefined || (call.name === 'Bash' && object(call.savedOutput) &&
       typeof call.savedOutput.path === 'string' && !!call.savedOutput.path &&
       count(call.savedOutput.bytes))) &&
@@ -59,7 +68,7 @@ export function codeModeInputWasOmitted(call: CodeModeCall): boolean {
 }
 const digestCache = new WeakMap<CodeModeEnvelope, string>()
 export function codeModeCallCompleted(call: CodeModeCall): boolean {
-  return (call.status === 'completed' || call.status === 'success') && !call.error &&
+  return (call.status === 'completed' || call.status === 'success') && !call.error && !call.outcomeUnknown &&
     !(object(call.result) && call.result.isError === true)
 }
 export function codeModeStepDigest(calls: readonly CodeModeCall[]): string | null {
@@ -86,9 +95,11 @@ export function codeModeStepDigest(calls: readonly CodeModeCall[]): string | nul
 export function codeModeDigest(cell: CodeModeEnvelope): string {
   const cached = digestCache.get(cell)
   if (cached !== undefined) return cached
-  let errors = 0, blocked = 0, stopped = 0
+  let errors = 0, blocked = 0, stopped = 0, unknown = 0, skipped = 0
   for (const call of cell.calls) {
-    if (call.status === 'blocked') blocked++
+    if (call.outcomeUnknown) unknown++
+    else if (call.status === 'skipped') skipped++
+    else if (call.status === 'blocked') blocked++
     else if (call.status === 'cancelled') stopped++
     else if (call.error || call.status === 'failed' || call.status === 'error') errors++
   }
@@ -99,6 +110,8 @@ export function codeModeDigest(cell: CodeModeEnvelope): string {
   if (errors) parts.push(`${errors} ${errors === 1 ? 'error' : 'errors'}`)
   if (blocked) parts.push(`${blocked} blocked`)
   if (stopped) parts.push(`${stopped} stopped`)
+  if (skipped) parts.push(`${skipped} skipped`)
+  if (unknown) parts.push(`${unknown} with unknown outcome`)
   const result = parts.join(' · ')
   digestCache.set(cell, result)
   return result

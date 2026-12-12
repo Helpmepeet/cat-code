@@ -188,7 +188,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
           scriptAutoDenied ||= codeModeStepAutoDenied(call, child)
         }
         else if (status === 'cancelled') innerStopped++
-        else if (call.error || status === 'failed') innerErrors++
+        else if (status !== 'unknown' && status !== 'skipped' && (call.error || status === 'failed')) innerErrors++
         if (!codeModeCallCompleted(call)) continue
         const input = codeModeInput(call)
         const path = input.file_path ?? input.path
