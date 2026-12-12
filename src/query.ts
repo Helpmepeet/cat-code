@@ -473,11 +473,12 @@ async function* queryLoop(
       querySource,
       { queuedOnly },
     )) {
+      const data = attachment.attachment as Attachment
       if (
         maxTurns &&
         nextTurnCount > maxTurns &&
-        attachment.attachment.type === 'queued_command' &&
-        attachment.attachment.commandMode === 'local-agent-message'
+        data.type === 'queued_command' &&
+        data.commandMode === 'local-agent-message'
       ) {
         continue
       }
@@ -488,19 +489,19 @@ async function* queryLoop(
     // work. A send-now interruption during that window still owns the queued
     // prompt: leave it queued for the sidecar's between-turn submission, and
     // do not publish a transcript attachment that was never sent to a model.
-    const acceptedQueuedAttachments = new Map<string, { timestamp?: string; data: Record<string, unknown> }>()
+    const acceptedQueuedAttachments = new Map<string, {
+      timestamp?: string
+      data: Extract<Attachment, { type: 'queued_command' }>
+    }>()
     for (const attachment of preparedQueuedAttachments) {
       if (context.abortController.signal.aborted) break
-      const data = attachment.attachment
+      const data = attachment.attachment as Attachment
       if (data.type === 'queued_command' && data.source_uuid &&
         !getCommandQueueSnapshot().some(cmd => cmd.uuid === data.source_uuid)) continue
       yield attachment
       results.push(attachment)
-      if (typeof attachment.attachment === 'object' && attachment.attachment !== null) {
-        const data = attachment.attachment as Record<string, unknown>
-        if (data.type === 'queued_command' && typeof data.source_uuid === 'string' && data.source_uuid) {
-          acceptedQueuedAttachments.set(data.source_uuid, { timestamp: attachment.timestamp, data })
-        }
+      if (data.type === 'queued_command' && data.source_uuid) {
+        acceptedQueuedAttachments.set(data.source_uuid, { timestamp: attachment.timestamp, data })
       }
     }
 
@@ -1212,7 +1213,7 @@ async function* queryLoop(
             const presentIds = new Set<string>(messagesForQuery.flatMap(message => {
               if (message.type === 'attachment') {
                 const attachment = message.attachment as Attachment
-                if (attachment.type === 'queued_command') return [attachment.source_uuid]
+                if (attachment.type === 'queued_command' && attachment.source_uuid) return [attachment.source_uuid]
               }
               return message.type === 'user' ? [message.uuid] : []
             }))
