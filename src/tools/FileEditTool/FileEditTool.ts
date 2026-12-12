@@ -15,6 +15,7 @@ import {
   boundPatchLinesForPersistence,
   countLinesChanged,
   firstLineForLanguageDetection,
+  getPatchFromContents,
 } from '../../utils/diff.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import {
@@ -37,6 +38,12 @@ import {
 import { validateInputForSettingsFileEdit } from '../../utils/settings/validateEditTool.js'
 import { NOTEBOOK_EDIT_TOOL_NAME } from '../NotebookEditTool/constants.js'
 import { FILE_EDIT_TOOL_NAME } from './constants.js'
+import {
+  applyExactCodeModeEdit,
+  getCodeModeEditGuard,
+  recordCodeModeEditReplacements,
+  verifyCodeModeEditSnapshot,
+} from './codeModeEditGuard.js'
 import { getEditToolDescription } from './prompt.js'
 import {
   backfillObservableFilePath,
@@ -196,7 +203,8 @@ export const FileEditTool = buildTool({
     if (secretValidation) {
       return secretValidation
     }
-    if (old_string === new_string) {
+    const scriptEdit = getCodeModeEditGuard(toolUseContext.toolUseId)
+    if (old_string === new_string && !scriptEdit) {
       return {
         result: false,
         behavior: 'ask',
@@ -233,6 +241,9 @@ export const FileEditTool = buildTool({
       return sizeValidation
     }
 
+    if (scriptEdit && !fullFilePath.endsWith('.ipynb')) {
+      return { result: true, meta: { actualOldString: old_string } }
+    }
     const fileContent = prepared.existing
       ? await readFileContentForValidation(prepared.existing)
       : null
@@ -290,7 +301,6 @@ export const FileEditTool = buildTool({
     }
 
     const file = fileContent
-
     const resolved = resolveEditStrings(file, old_string, new_string)
     if (!resolved) {
       return {
@@ -383,6 +393,8 @@ export const FileEditTool = buildTool({
     }
     const { file_path, old_string, new_string, replace_all = false } = input
 
+    const scriptEdit = getCodeModeEditGuard(context.toolUseId)
+    const batchGuard = scriptEdit && scriptEdit !== true ? scriptEdit : undefined
     const absoluteFilePath = expandPath(file_path)
     const materializedUnc =
       prepared.pathnameLimited && process.platform === 'win32'
@@ -429,53 +441,103 @@ export const FileEditTool = buildTool({
       throw error
     }
     try {
-      await prepareFileMutation(
-        prepared.canonicalPath,
-        updateFileHistoryState,
-        parentMessage.uuid as never,
-        prepared,
-      )
+      if (!scriptEdit) {
+        await prepareFileMutation(prepared.canonicalPath, updateFileHistoryState, parentMessage.uuid as never, prepared)
+      }
 
     // Match against the execution snapshot; publication verifies its identity.
     const {
       content: originalFileContents,
+      rawContent,
       fileExists,
       encoding,
       lineEndings: endings,
         identity,
-    } = await readFileForEdit(absoluteFilePath, prepared)
+    } = await readFileForEdit(
+      absoluteFilePath, prepared, Boolean(scriptEdit), batchGuard?.snapshot.identity,
+    )
 
-    const resolved = resolveEditStrings(originalFileContents, old_string, new_string)
-    if (!resolved) {
-      throw new Error('String to replace not found in file, ambiguous, or cannot be replaced with one consistent indentation adjustment. Use exact source text and preserve relative indentation.')
-    }
-    const { actualOldString, actualNewString, indentationAdjustment } = resolved
-    if (old_string !== '' && !replace_all) {
-      const matches = originalFileContents.split(actualOldString).length - 1
-      if (matches !== 1) {
-        throw new Error(`Found ${matches} matches of the string to replace. Provide more context to identify one occurrence.`)
+    let actualOldString: string
+    let actualNewString: string
+    let indentationAdjustment: FileEditOutput['indentationAdjustment']
+    let replacements = 0
+    let patch: ReturnType<typeof getPatchFromContents>
+    let updatedFile: string
+    const exactText = fileExists ? rawContent : ''
+    if (scriptEdit) {
+      if (absoluteFilePath.endsWith('.ipynb')) throw new Error(`Use ${NOTEBOOK_EDIT_TOOL_NAME} to edit this notebook.`)
+      if (exactText === undefined) throw new Error('Edit could not verify the exact file text.')
+      if (batchGuard) {
+        if (old_string !== batchGuard.input.old_string || new_string !== batchGuard.input.new_string ||
+            replace_all !== (batchGuard.input.replace_all ?? false)) {
+          throw new Error('Edit input changed after batch preflight.')
+        }
+        verifyCodeModeEditSnapshot(batchGuard, exactText, identity)
       }
+      const edit = applyExactCodeModeEdit(exactText, old_string, new_string, replace_all, Boolean(batchGuard), encoding)
+      if (batchGuard && edit.replacements !== batchGuard.replacements) throw new Error('Batch edit count changed after preflight.')
+      if (edit.replacements) {
+        const settingsValidation = validateInputForSettingsFileEdit(absoluteFilePath, exactText, () => edit.text)
+        if (settingsValidation && !settingsValidation.result) throw new Error(settingsValidation.message)
+      }
+      updatedFile = edit.text
+      replacements = edit.replacements
+      actualOldString = old_string
+      actualNewString = new_string
+      patch = replacements ? getPatchFromContents({ filePath: absoluteFilePath, oldContent: exactText, newContent: updatedFile }) : []
+    } else {
+      const resolved = resolveEditStrings(originalFileContents, old_string, new_string)
+      if (!resolved) {
+        throw new Error('String to replace not found in file, ambiguous, or cannot be replaced with one consistent indentation adjustment. Use exact source text and preserve relative indentation.')
+      }
+      actualOldString = resolved.actualOldString
+      actualNewString = resolved.actualNewString
+      indentationAdjustment = resolved.indentationAdjustment
+      if (old_string !== '' && !replace_all) {
+        const matches = originalFileContents.split(actualOldString).length - 1
+        if (matches !== 1) {
+          throw new Error(`Found ${matches} matches of the string to replace. Provide more context to identify one occurrence.`)
+        }
+      }
+      const edit = getPatchForEdit({
+        filePath: absoluteFilePath,
+        fileContents: originalFileContents,
+        oldString: actualOldString,
+        newString: actualNewString,
+        replaceAll: replace_all,
+      })
+      patch = edit.patch
+      updatedFile = edit.updatedFile
     }
 
-    // 4. Generate patch
-    const { patch, updatedFile } = getPatchForEdit({
-      filePath: absoluteFilePath,
-      fileContents: originalFileContents,
-      oldString: actualOldString,
-      newString: actualNewString,
-      replaceAll: replace_all,
-    })
-
+    if (scriptEdit && replacements === 0) {
+      const data: FileEditOutput = {
+        filePath: prepared.canonicalPath === absoluteFilePath ? file_path : prepared.canonicalPath,
+        oldString: actualOldString,
+        newString: actualNewString,
+        firstLine: firstLineForLanguageDetection(exactText!),
+        structuredPatch: [],
+        userModified: userModified ?? false,
+        replaceAll: replace_all,
+        noChange: true,
+      }
+      recordCodeModeEditReplacements(data, 0)
+      return { data }
+    }
+    if (scriptEdit) {
+      await prepareFileMutation(prepared.canonicalPath, updateFileHistoryState, parentMessage.uuid as never, prepared)
+    }
     const publication = await writeFileWithSideEffects({
       absoluteFilePath,
-      originalFileContents,
+      originalFileContents: scriptEdit ? (fileExists ? exactText! : null) : originalFileContents,
       updatedFile,
       encoding,
-      lineEndings: endings,
+      lineEndings: scriptEdit ? 'LF' : endings,
       readFileState,
       expectedIdentity: fileExists ? identity : undefined,
       preparedMutation: prepared.parent === undefined ? undefined : prepared,
     })
+    if (batchGuard && publication.publishedIdentity) batchGuard.snapshot.identity = publication.publishedIdentity
 
     // 7. Log events
     if (absoluteFilePath.endsWith(`${sep}CLAUDE.md`)) {
@@ -533,6 +595,7 @@ export const FileEditTool = buildTool({
       ...(indentationAdjustment ? { indentationAdjustment } : {}),
       ...(gitDiff && { gitDiff }),
     }
+    if (scriptEdit) recordCodeModeEditReplacements(data, replacements)
     return {
       data,
       }
@@ -546,6 +609,7 @@ export const FileEditTool = buildTool({
   },
   mapToolResultToToolResultBlockParam(data: FileEditOutput, toolUseID) {
     const { filePath, userModified, replaceAll } = data
+    if (data.noChange) return { tool_use_id: toolUseID, type: 'tool_result', content: `No changes needed in ${filePath}.` }
     const modifiedNote = userModified
       ? '.  The user modified your proposed changes before accepting them. '
       : ''

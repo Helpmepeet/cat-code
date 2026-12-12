@@ -6,8 +6,10 @@ import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import type { TaskState } from './types.js'
+import { createCodeModeTaskSettlement } from './codeModeTaskWait.js'
 
 export type CodeModeOwner = Readonly<{ sessionId: string; agentId?: string; workerRunId?: string }>
+export type CodeModeExecutionPhase = 'queued' | 'executing' | 'settled' | 'unknown'
 export type CodeModeTaskState = TaskStateBase & {
   type: 'code_mode'
   readonly owner: CodeModeOwner
@@ -20,6 +22,7 @@ export type CodeModeTaskState = TaskStateBase & {
   archiveIntegrity?: Readonly<{ sha256: string; bytes: number }>
   cancellationRequested: boolean
   settled: boolean
+  executionPhase?: 'queued' | 'executing'
   delivery: 'pending' | 'delivering' | 'delivered' | 'failed'
   deliveryError?: string
   error?: string
@@ -54,6 +57,11 @@ export function assertCodeModeBackgroundAdmission(sessionId: string): void {
   if (conversationChanges.has(sessionId)) throw new Error('Wait for the conversation change before starting a background Script.')
 }
 
+export function getCodeModeExecutionPhase(task: CodeModeTaskState): CodeModeExecutionPhase {
+  if (task.settled) return 'settled'
+  return task.executionPhase ?? 'unknown'
+}
+
 /** Shared allowlist for live TaskOutput and its disk-backed terminal projection. */
 export function projectCodeModeTaskOutput(task: CodeModeTaskState) {
   const receipt = task.receipt
@@ -61,6 +69,7 @@ export function projectCodeModeTaskOutput(task: CodeModeTaskState) {
     cellId: task.cellId,
     generation: task.generation,
     status: receipt?.status ?? task.status,
+    executionPhase: getCodeModeExecutionPhase(task),
     output: receipt?.output ?? '',
     ...(receipt?.receipt ? { receipt: receipt.receipt } : {}),
     partial: !task.settled || receipt?.status !== 'completed',
@@ -115,16 +124,29 @@ async function archiveSelectedOutput(path: string, output: string): Promise<NonN
 export function sameCodeModeOwner(a: CodeModeOwner, b: CodeModeOwner): boolean {
   return a.sessionId === b.sessionId && a.agentId === b.agentId && a.workerRunId === b.workerRunId
 }
-export function assertCodeModeTaskAccess(task: TaskStateBase, sessionId: string, agentId?: string): void {
+export function assertCodeModeTaskAccess(task: TaskStateBase, sessionId: string, agentId?: string, workerRunId?: string): void {
   if (task.type !== 'code_mode') return
   const owner = (task as CodeModeTaskState).owner
-  if (owner.sessionId !== sessionId || (agentId !== undefined && owner.agentId !== agentId)) {
+  if (owner.sessionId !== sessionId || (agentId !== undefined &&
+      (owner.agentId !== agentId || (workerRunId !== undefined && owner.workerRunId !== workerRunId)))) {
     throw new Error('Code Mode task belongs to another owner')
   }
 }
 
-type OwnedRun = { owner: CodeModeOwner; cellId: string; generation: string; cancel: () => void | Promise<void>; done: Promise<void>; deliver: (sink: (outcome: CodeModeCompletion<unknown>) => Promise<void>, failure?: (error: unknown) => Promise<void>) => Promise<void> }
+type OwnedRun = { owner: CodeModeOwner; cellId: string; generation: string; settlement: ReturnType<typeof createCodeModeTaskSettlement>; cancel: () => void | Promise<void>; done: Promise<void>; deliver: (sink: (outcome: CodeModeCompletion<unknown>) => Promise<void>, failure?: (error: unknown) => Promise<void>) => Promise<void> }
 const runs = new Map<string, OwnedRun>()
+export async function waitForCodeModeTaskSettlement(
+  task: CodeModeTaskState, sessionId: string, agentId: string | undefined, workerRunId: string | undefined,
+  timeoutMs: number, signal: AbortSignal,
+): Promise<void> {
+  assertCodeModeTaskAccess(task, sessionId, agentId, workerRunId)
+  const run = runs.get(task.id)
+  if (run && sameCodeModeOwner(run.owner, task.owner) &&
+      run.cellId === task.cellId && run.generation === task.generation) {
+    await run.settlement.wait(timeoutMs, signal)
+  }
+}
+
 const closedOwners = new Set<string>()
 const ownerKey = (owner: CodeModeOwner) => JSON.stringify([owner.sessionId, owner.agentId ?? null, owner.workerRunId ?? null])
 export function closeCodeModeOwner(owner: CodeModeOwner): void {
@@ -159,8 +181,8 @@ export function registerCodeModeTask<T>(options: {
   let delivered = false
   let deliveryAccepted = false
   const update = (f: (state: CodeModeTaskState) => CodeModeTaskState) => updateTaskState(id, setAppState, f)
-  const initialTask: CodeModeTaskState = { ...createTaskStateBase(id, 'code_mode', description, toolUseId), type: 'code_mode', status: 'running', owner, cellId, generation, cancellationRequested: false, settled: false, delivery: 'pending' }
-  registerTask(initialTask, setAppState)
+  const settlement = createCodeModeTaskSettlement()
+  const initialTask: CodeModeTaskState = { ...createTaskStateBase(id, 'code_mode', description, toolUseId), type: 'code_mode', status: 'running', owner, cellId, generation, cancellationRequested: false, settled: false, executionPhase: 'queued', delivery: 'pending' }
   const done = completion.then(value => {
     if (value.result.cellId !== cellId || value.result.generation !== generation) throw new Error('Code Mode completion identity mismatch')
     if (value.result.status === 'running') throw new Error('Host completion must be settled')
@@ -172,6 +194,7 @@ export function registerCodeModeTask<T>(options: {
     update(state => ({ ...state, settled: true, status: 'failed', endTime: Date.now(), error: String(error) }))
   }).finally(() => {
     settled = true
+    settlement.settle()
   })
   const cancel = async () => {
     if (settled) return
@@ -184,6 +207,12 @@ export function registerCodeModeTask<T>(options: {
   const handle = {
     taskId: id,
     settled: done,
+    markExecuting() {
+      if (settled || cancellationRequested) return
+      update(state => state.executionPhase === 'queued' && !state.settled
+        ? { ...state, executionPhase: 'executing' }
+        : state)
+    },
     updateReceipt(receipt: CodeModeResult) {
       if (receipt.cellId !== cellId || receipt.generation !== generation) throw new Error('Code Mode receipt identity mismatch')
       if (settled) return
@@ -230,7 +259,13 @@ export function registerCodeModeTask<T>(options: {
       return delivery
     },
   }
-  runs.set(id, { owner, cellId, generation, cancel, done, deliver: (sink, failureSink) => handle.deliver(sink, failureSink) })
+  runs.set(id, { owner, cellId, generation, settlement, cancel, done, deliver: (sink, failureSink) => handle.deliver(sink, failureSink) })
+  try {
+    registerTask(initialTask, setAppState)
+  } catch (error) {
+    runs.delete(id)
+    throw error
+  }
   return handle
 }
 

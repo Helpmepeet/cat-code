@@ -126,6 +126,7 @@ function createAppStateHarness() {
 
 function createParentContext(harness: ReturnType<typeof createAppStateHarness>) {
   return {
+    messages: [],
     options: {
       commands: [],
       debug: false,

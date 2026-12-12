@@ -68,11 +68,13 @@ for (const [status, block] of [['running', false], ['completed', false], ['compl
     expect(result.data.retrieval_status).toBe(status === 'running' ? 'not_ready' : 'success');
     expect(JSON.parse(result.data.task!.output)).toEqual({
       cellId: task.cellId, generation: task.generation, status,
+      executionPhase: status === 'completed' ? 'settled' : 'unknown',
       output: 'Selected summary only.', partial: status === 'running',
       changedFiles: [{ path: 'summary.txt', additions: 2, deletions: 1 }],
       settled: status === 'completed', cancellationRequested: false, delivery: 'failed',
     });
     const mapped = TaskOutputTool.mapToolResultToToolResultBlockParam(result.data, 'collect-cell');
+    expect(mapped.content).toContain(`<execution_phase>${status === 'completed' ? 'settled' : 'unknown'}</execution_phase>`);
     expect(mapped.content).toContain('Selected summary only.');
     expect(mapped.content).toContain('summary.txt');
     expect(JSON.stringify(result.data)).not.toContain('PRIVATE_');

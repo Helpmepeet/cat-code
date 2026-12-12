@@ -1,5 +1,5 @@
 import { activeDeadline } from './activeDeadline'
-import { DEFAULT_LIMITS, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeOptions, type RuntimeOutcome } from './protocol'
+import { DEFAULT_LIMITS, HELPER_TEXT_BYTES, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeNamedTool, type RuntimeNamedToolUpdate, type RuntimeOptions, type RuntimeOutcome } from './protocol'
 export type * from './protocol'
 
 /** One instance per session/worker. Runs serialize; independent instances may run concurrently.
@@ -16,6 +16,17 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
   const worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url).href)
   let dead = false
   const usedCells = new Set<string>()
+  // Give retained MCP functions a stable binding without sending server
+  // configuration or its digest to the guest. Revocation retires that binding.
+  let mcpBindings = new Map<string, { principal: string; id: number }>()
+  let nextBindingId = 0
+  function encodeNamedTool({ name, mcp, principal }: RuntimeNamedTool) {
+    const previous = mcpBindings.get(name)
+    const binding = mcp && principal
+      ? previous?.principal === principal ? previous : { principal, id: ++nextBindingId }
+      : undefined
+    return { row: JSON.stringify({ name, mcp, binding: binding?.id }), binding }
+  }
   let active: {
     cell: RuntimeCell
     finish: (outcome: RuntimeOutcome) => void
@@ -27,6 +38,8 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     waiting: boolean
     requestedWait: boolean
     failed: boolean
+    namedEntries: Set<string>
+    discoveryBytes: number
     deadline: ReturnType<typeof activeDeadline>
   } | undefined
   let readyResolve: () => void
@@ -88,10 +101,68 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
         } else {
           if (owner.failed) throw new Error('Request after cell failure')
           if (++owner.calls > limits.totalRequests || ++owner.pending > limits.pendingRequests) throw new Error('Request limit')
-          let response: { text?: string; error?: string }
+          let response: { text?: string; error?: string; names?: string }
           try {
-            const value = await owner.cell.dispatch({ cellId: owner.cell.cellId, kind: data.kind, payload, line, sourceCellId }, owner.controller.signal)
-            response = { text: encode(value, limits.messageBytes) }
+            let update: RuntimeNamedToolUpdate | undefined
+            const value = await owner.cell.dispatch(
+              { cellId: owner.cell.cellId, kind: data.kind, payload, line, sourceCellId },
+              owner.controller.signal,
+              names => { if (data.kind === 'discover') update = names },
+            )
+            if (dead || active !== owner || owner.controller.signal.aborted) return
+            const helper = data.kind === 'file' || data.kind === 'shell'
+            const cap = helper ? Math.min(HELPER_TEXT_BYTES + limits.messageBytes, Math.floor(limits.memoryBytes / 8)) : limits.messageBytes
+            const text = encode(value, cap)
+            // The transport is private to this worker. Frame large reads and
+            // reassemble once, without compiling their contents as JS source.
+            const size = Math.max(1, Math.floor(limits.messageBytes / 3))
+            let offset = 0
+            if (helper && Buffer.byteLength(text) > limits.messageBytes) {
+              if (size < 64) throw new RuntimeRequestError('The bridge frame is too small to deliver this text.')
+              for (; offset + size < text.length; offset += size) {
+                if (dead || active !== owner || owner.controller.signal.aborted) return
+                worker.postMessage({ type: 'response-part', id: data.id, text: text.slice(offset, offset + size) })
+              }
+            }
+            response = { text: text.slice(offset) }
+            if (update) {
+              // Revocations must fit even when the public schema uses the
+              // whole response budget. Send their own bounded frames first.
+              let removals: string[] = []
+              let removalBytes = 2
+              const flushRemovals = () => {
+                if (!removals.length) return
+                worker.postMessage({ type: 'named-removals', id: data.id, names: '[' + removals.join(',') + ']' })
+                removals = []
+                removalBytes = 2
+              }
+              for (const name of update.remove) {
+                mcpBindings.delete(name)
+                if (!owner.namedEntries.delete(name)) continue
+                const row = JSON.stringify(name)
+                const bytes = Buffer.byteLength(row) + 1
+                if (removalBytes + bytes > limits.messageBytes) flushRemovals()
+                removals.push(row)
+                removalBytes += bytes
+              }
+              flushRemovals()
+              const added: string[] = []
+              let available = limits.messageBytes - Buffer.byteLength(text) - 2
+              let omitted = false
+              for (const entry of update.add) {
+                if (owner.namedEntries.has(entry.name)) continue
+                const { row, binding } = encodeNamedTool(entry)
+                const bytes = Buffer.byteLength(row) + 1
+                if (bytes > Math.min(available, owner.discoveryBytes)) { omitted = true; continue }
+                owner.discoveryBytes -= bytes
+                available -= bytes
+                owner.namedEntries.add(entry.name)
+                if (binding) mcpBindings.set(entry.name, binding)
+                added.push(row)
+              }
+              if (omitted) owner.cell.onOmission?.('Some tool shortcuts exceed the discovery bridge limit. Use tools.call with their names.')
+              if (added.length) response.names = '[' + added.join(',') + ']'
+            }
           } catch (error) {
             response = { error: error instanceof RuntimeRequestError ? boundRuntimeError(error.message) : 'Host request failed' }
           }
@@ -101,7 +172,10 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
       } else throw new Error('Unknown runtime message')
     } catch (e) { stop('limit', String(e).slice(0, 2048)) }
   }
-  worker.postMessage({ type: 'init', limits })
+  // Explicit pendingRequests is a hard admission ceiling for embedders. In
+  // normal cells bound the in-flight window and queue small bursts behind it.
+  const queueBytes = options.limits?.pendingRequests === undefined ? Math.floor(limits.memoryBytes / 16) : 0
+  worker.postMessage({ type: 'init', limits, queueBytes })
   return {
     async run(cell) {
       if (dead) return { cellId: cell.cellId, status: 'disposed' }
@@ -117,15 +191,36 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
         const owner = {
           cell, controller: new AbortController(), calls: 0, pending: 0, output: 0,
           waitRevision: 0, waiting: false, requestedWait: false, failed: false, deadline,
+          namedEntries: new Set<string>(), discoveryBytes: limits.messageBytes,
           finish(outcome: RuntimeOutcome) { deadline.dispose(); cell.signal.removeEventListener('abort', abort); resolve(outcome) },
         }
         active = owner
         deadline.resume()
         cell.signal.addEventListener('abort', abort, { once: true })
         void ready.then(() => {
+          if (dead || active !== owner) return
+          // Declarations only. The engine resolves every call again under the
+          // live grants. Leave room to use discovery even with a huge MCP pool.
+          const names: string[] = []
+          let available = limits.messageBytes - 2
+          const current = new Map<string, { principal: string; id: number }>()
+          for (const entry of cell.namedTools ?? []) {
+            const { name } = entry
+            const { row, binding } = encodeNamedTool(entry)
+            available -= Buffer.byteLength(row) + 1
+            if (available < 0) {
+              cell.onOmission?.('The granted tool list exceeds one bridge frame. Use searchTools to find additional tools.')
+              break
+            }
+            if (binding) current.set(name, binding)
+            owner.namedEntries.add(name)
+            names.push(row)
+          }
+          mcpBindings = current
           if (!dead && active === owner) worker.postMessage({
             type: 'run', cellId: cell.cellId, source: cell.source,
-            hasBash: cell.hasBash === true, hasRead: cell.hasRead === true, hasEdit: cell.hasEdit === true,
+            names: '[' + names.join(',') + ']',
+            hasBash: cell.hasBash === true, hasRead: cell.hasRead === true, hasEdit: cell.hasEdit === true, hasWrite: cell.hasWrite === true,
           })
         }).catch(() => stop('error', 'Runtime unavailable'))
       })

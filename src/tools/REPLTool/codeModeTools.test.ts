@@ -1,29 +1,34 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { BashTool } from '../BashTool/BashTool.js'
 import { AskParentSessionTool } from '../AskParentSessionTool/AskParentSessionTool.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
 import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
-import { codeModeExclusion, describeCodeModeTool, isScriptFirstMcpToolEligible, resolveCodeModeTool, searchCodeModeTools } from './codeModeTools.js'
-import type { Tool, ToolUseContext } from '../../Tool.js'
+import { codeModeExclusion, describeCodeModeNamedTool, describeCodeModeTool, isScriptFirstMcpToolEligible, resolveCodeModeTool, searchCodeModeNamedTools, searchCodeModeTools } from './codeModeTools.js'
+import { getEmptyToolPermissionContext, type Tool, type ToolUseContext } from '../../Tool.js'
 
 test('ToolSearch recovery text names the actual guest discovery API', () => {
   const reason = codeModeExclusion({ ...BashTool, name: 'ToolSearch' } as Tool)
+  expect(reason).toContain('searchTools(')
+  expect(reason).toContain('describeTool(')
   expect(reason).toContain('tools.discover({op:"search",query:"..."})')
   expect(reason).toContain('tools.discover({op:"describe",name:"..."})')
 })
 
-test('Bash discovery describes interpolation, working directories, serial execution, and text delivery', async () => {
+test('Bash discovery distinguishes scoped directories, eligible reads and receipt versus full-text access', async () => {
   const context = { options: {
     tools: [BashTool], mcpClients: [],
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
-  }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
+  }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }) } as unknown as ToolUseContext
   const discovered = await describeCodeModeTool(context, BashTool.name)
   const description = 'description' in discovered ? discovered.description : undefined
   expect(description).toContain('cd <directory> && <command>')
   expect(description).toContain('In workers, `cd` lasts only for that command.')
-  expect(description).toContain('Main-session foreground commands can update the cwd for later tools.')
-  expect(description).toContain('Script runs Bash calls in submission order.')
+  expect(description).toContain('main-session foreground commands can update the cwd for later tools.')
+  for (const method of ['.timeout(', '.cwd(', '.env(', '.nothrow()', 'Promise.all', 'whole', 'exitCode', '$.ShellError']) {
+    expect(description).toContain(method)
+  }
+  expect(description).not.toContain('Script runs Bash calls in submission order.')
   expect(description).toContain('await sh`command`.text() returns complete inline text, including merged stdout and stderr.')
   expect(description).toContain('savedOutput:{path,bytes}')
   expect(description).toContain('separate arguments outside quotes after a literal command, as in sh`cat ${path}`')
@@ -37,17 +42,38 @@ test('discovered file tools include the exact Script helper or patch syntax', as
   const context = { options: {
     tools: [FileReadTool, FileEditTool, FilePatchTool], mcpClients: [],
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
-  }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
+  }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }) } as unknown as ToolUseContext
   const [read, edit, patch] = await Promise.all([FileReadTool, FileEditTool, FilePatchTool]
     .map(async tool => {
       const discovered = await describeCodeModeTool(context, tool.name)
       return 'description' in discovered ? discovered.description : undefined
     }))
+  expect(await searchCodeModeNamedTools(context, '  ')).toEqual({ error: expect.any(String) })
+  expect(await searchCodeModeNamedTools(context, 'Read', 1)).toEqual([
+    expect.objectContaining({ name: 'Read', about: expect.stringContaining('await file(path).text()'), input: expect.stringContaining('file_path: string') }),
+  ])
   expect(read).toContain('await file(path).text()')
   expect(edit).toContain('await edit(path, oldText, newText)')
   expect(patch).toContain('await tools.call({name:"apply_patch",input:{input:patch}})')
   expect(patch).toContain('double each literal backslash')
   expect(patch).not.toContain('await edit(')
+})
+
+test('Read discovery keeps its Script syntax when the primary prompt fails', async () => {
+  const policy = getEmptyToolPermissionContext()
+  const context = { options: {
+    tools: [FileReadTool], mcpClients: [], agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
+  }, getAppState: () => ({ toolPermissionContext: policy }) } as unknown as ToolUseContext
+  const prompt = spyOn(FileReadTool, 'prompt').mockRejectedValue(new Error('Fixture private prompt diagnostic'))
+  try {
+    const legacy = await describeCodeModeTool(context, 'Read')
+    const named = await describeCodeModeNamedTool(context, 'Read')
+    expect(legacy).toMatchObject({ descriptionComplete: false, description: expect.stringContaining('await file(path).text()') })
+    expect(named).toMatchObject({ descriptionComplete: false, description: expect.stringContaining('await file(path).text()'), inputSchema: expect.any(Object) })
+    expect(JSON.stringify([legacy, named])).not.toContain('Fixture private prompt diagnostic')
+  } finally {
+    prompt.mockRestore()
+  }
 })
 
 test('computer compatibility uses current MCP identity even with unprefixed names and aliases', () => {
@@ -65,7 +91,7 @@ test('the canonical computer-driver connector stays direct-only through Script d
   const context = { options: {
     tools: [tool], mcpClients: [{ name: 'renamed-driver', type: 'pending', config: { command: '/fixture/cua-driver', args: [] } }],
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
-  }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
+  }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }) } as unknown as ToolUseContext
   expect((await searchCodeModeTools(context, 'inspect_window')).matches).toEqual([])
   expect(await describeCodeModeTool(context, 'view')).toMatchObject({ directOnly: true })
   expect(() => resolveCodeModeTool(context, 'view')).toThrow('direct-only')
@@ -89,7 +115,7 @@ function routingFixture(inputJSONSchema: Tool['inputJSONSchema'] = { type: 'obje
   const context = { options: {
     tools: [tool], mcpClients: [connection],
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
-  }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
+  }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }) } as unknown as ToolUseContext
   return { tool, connection, context }
 }
 

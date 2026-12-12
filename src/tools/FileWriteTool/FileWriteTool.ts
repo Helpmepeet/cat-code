@@ -105,6 +105,12 @@ type OutputSchema = ReturnType<typeof outputSchema>
 export type Output = z.infer<OutputSchema>
 export type FileWriteToolInput = InputSchema
 
+const codeModeWriteBytes = new WeakMap<object, number>()
+
+export function getCodeModeWriteBytes(receipt: object): number | undefined {
+  return codeModeWriteBytes.get(receipt)
+}
+
 export const FileWriteTool = buildTool({
   name: FILE_WRITE_TOOL_NAME,
   searchHint: 'create or overwrite files',
@@ -393,6 +399,7 @@ export const FileWriteTool = buildTool({
       preparedMutation: prepared.parent === undefined ? undefined : prepared,
     })
     const publishedPath = publication.publishedIdentity?.canonicalPath ?? prepared.canonicalPath
+    const bytesWritten = publication.publishedIdentity?.size ?? Buffer.byteLength(content, enc)
     const resultPath = parentMessage.codeMode && publishedPath !== fullFilePath ? publishedPath : file_path
 
     // Log when writing to CLAUDE.md
@@ -449,6 +456,7 @@ export const FileWriteTool = buildTool({
         type: 'update',
       })
 
+      if (parentMessage.codeMode) codeModeWriteBytes.set(data, bytesWritten)
       return {
         data,
       }
@@ -472,6 +480,7 @@ export const FileWriteTool = buildTool({
       type: 'create',
     })
 
+    if (parentMessage.codeMode) codeModeWriteBytes.set(data, bytesWritten)
     return {
       data,
     }

@@ -2,19 +2,34 @@ import { newQuickJSWASMModule, type QuickJSDeferredPromise, type QuickJSHandle }
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
 import { boundRuntimeError, encode, type RuntimeLimits } from './protocol'
 import { transform } from './transform'
+import { completionHelpers } from './completion'
+import { asyncIteration } from './asyncIteration'
+import { fileHelpers } from './fileHelpers'
+import { shellHelpers } from './shellHelpers'
+import { guestOutput } from './guestOutput'
+import { namedToolHelpers } from './namedTools'
+import { guestTimers, installGuestTimers } from './guestTimers'
 
 const scope = globalThis as unknown as { postMessage(v: unknown): void; onmessage: (e: MessageEvent) => void }
 const modulePromise = newQuickJSWASMModule(variant)
 let runtime: ReturnType<Awaited<typeof modulePromise>['newRuntime']>
 let ctx: ReturnType<typeof runtime.newContext>
+let timers: ReturnType<typeof installGuestTimers>
 let beginCell: QuickJSHandle
+let mergeNamedTools: QuickJSHandle
+let failTimerWrites: QuickJSHandle
 let flushSelected: QuickJSHandle
+let observeSelection: QuickJSHandle
+let selectReturned: QuickJSHandle
+let parseResponse: QuickJSHandle
 let describeError: QuickJSHandle
 let limits: RuntimeLimits
 let current: string | undefined
 let hasBash = false
 let hasRead = false
 let hasEdit = false
+let hasWrite = false
+let manualOutput = false
 let deadline = 0
 let waitRevision: number | undefined
 let waitStarted: number | undefined
@@ -22,6 +37,14 @@ let nextRequest = 0
 let requests = 0
 let outputBytes = 0
 const pending = new Map<number, QuickJSDeferredPromise>()
+type Submission = {
+  type: 'request'; id: number; cellId: string; kind: string; text: string
+  line?: number; sourceCellId?: string
+}
+const queued: { message: Submission; promise: QuickJSDeferredPromise; bytes: number }[] = []
+let queueBytes = 0
+let queuedBytes = 0
+const responseParts = new Map<number, string[]>()
 let running = false
 let settled = false
 let selectedFlushed = false
@@ -55,6 +78,7 @@ function send(v: unknown) { scope.postMessage(v) }
 function closeAfterFailure() {
   if (failed) return
   failed = true
+  timers.disposeCell()
   send({ type: 'failure', cellId: current })
 }
 function recordError(error: QuickJSHandle) {
@@ -79,7 +103,27 @@ function flushRefusals() {
   for (const [reason, count] of refusals) send({ type: 'refusal', cellId: current, reason, count })
   refusals.clear()
 }
+// Run only after guest jobs have drained. A rejection can revoke the entire
+// queue in the same turn that frees a slot.
+function fillDispatchWindow(): void {
+  while (queued.length && (failed || pending.size < limits.pendingRequests)) {
+    const { message, promise, bytes } = queued.shift()!
+    queuedBytes -= bytes
+    if (failed) {
+      const reason = 'Cell failed before this request was dispatched'
+      countRefusal(reason)
+      const error = ctx.newError(reason)
+      promise.reject(error)
+      error.dispose()
+      promise.dispose()
+    } else {
+      pending.set(message.id, promise)
+      send(message)
+    }
+  }
+}
 function fatal(error: string) {
+  timers?.disposeCell()
   flushRefusals()
   send({ type: 'fatal', error })
 }
@@ -94,6 +138,20 @@ function rejectOutput(detail: string): never {
   }
   throw new Error(detail)
 }
+function recordTimerError(error: QuickJSHandle) {
+  ctx.unwrapResult(ctx.callFunction(failTimerWrites, ctx.undefined)).dispose()
+  recordError(error)
+  if (!settled || unresolvedContinuations()) {
+    throw new Error(diagnostic ?? 'Timer callback failed before the cell settled')
+  }
+}
+function runReadyTimer(): boolean {
+  const timer = timers.runReady()
+  if (!timer) return false
+  if (timer.error) recordTimerError(timer.error)
+  pump()
+  return true
+}
 function pump() {
   if (pumpScheduled) return
   pumpScheduled = true
@@ -101,22 +159,46 @@ function pump() {
     pumpScheduled = false
     if (!running || waitStarted !== undefined) return
     try {
-      const result = runtime.executePendingJobs(64)
-      if (result.error) { result.error.dispose(); throw new Error('Guest microtask failed') }
+      let executed = 0
+      while (executed < 64) {
+        // A timer's async callback can reject in any guest job. Fence at the
+        // first observed rejection before the next job can issue a request.
+        const step = timers.hasRunningCallbacks() ? 1 : 64 - executed
+        const result = runtime.executePendingJobs(step)
+        if (result.error) { result.error.dispose(); throw new Error('Guest microtask failed') }
+        const timerError = timers.pollCallbackError()
+        if (timerError) recordTimerError(timerError)
+        const jobs = result.unwrap()
+        if (jobs === 0) break
+        executed += jobs
+        if (!runtime.hasPendingJob()) break
+      }
       if (heapOverLimit()) throw new Error('Retained heap limit')
       if (performance.now() >= deadline) throw new Error('Cell computation limit')
       if (runtime.hasPendingJob()) { pump(); return }
+      if (queued.length) {
+        if (!failed) ctx.unwrapResult(ctx.callFunction(observeSelection, ctx.undefined)).dispose()
+        fillDispatchWindow()
+        if (runtime.hasPendingJob()) { pump(); return }
+      }
       if (waitRevision !== undefined && pending.size > 0) {
         waitStarted = performance.now()
         send({ type: 'human-wait', cellId: current, revision: waitRevision })
         return
       }
+      // The host callback observing the cell promise runs in a microtask after
+      // this batch. It must see a completed cell before a detached timer can run.
+      if (!settled && timers.hasPending() && executed > 0) { pump(); return }
       if (settled && pending.size === 0) {
         if (!selectedFlushed) {
-          if (unresolvedContinuations()) throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
+          if (unresolvedContinuations() || timers.hasRunningCallbacks()) {
+            if (runReadyTimer() || timers.hasPending()) return
+            throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
+          }
+          timers.disposeCell()
           selectedFlushed = true
           const result = ctx.callFunction(flushSelected, ctx.undefined,
-            !failed && outputBytes === 0 ? ctx.true : ctx.false)
+            failed ? ctx.undefined : manualOutput ? ctx.false : ctx.true)
           if (result.error) {
             recordError(result.error)
           } else ctx.unwrapResult(result).dispose()
@@ -132,7 +214,12 @@ function pump() {
         flushRefusals()
         send({ type: 'done', cellId: current, status: failed ? 'error' : 'ok', error: diagnostic })
         current = undefined
+        return
       }
+      // Outstanding bridge requests still drain after the body ends. They
+      // cannot keep unrelated timers alive without a watched continuation.
+      if (settled && !unresolvedContinuations() && !timers.hasRunningCallbacks()) timers.disposeCell()
+      runReadyTimer()
     } catch (e) { fatal(String(e).slice(0, 2048)) }
   }, 0)
 }
@@ -147,6 +234,7 @@ async function initialize(l: RuntimeLimits) {
   runtime.setInterruptHandler(() => running && (performance.now() >= deadline || heapOverLimit()))
   runtime.removeModuleLoader()
   ctx = runtime.newContext()
+  timers = installGuestTimers(ctx, pump)
   const watch = ctx.newFunction('__cmWatch', value => {
     const state = ctx.getPromiseState(value)
     if (state.type === 'fulfilled') {
@@ -161,6 +249,25 @@ async function initialize(l: RuntimeLimits) {
     return value.dup()
   })
   ctx.setProp(ctx.global, '__cmWatch', watch); watch.dispose()
+  // Never invoke a guest-supplied then/constructor to inspect returned data.
+  const promiseState = ctx.newFunction('__cmPromiseState', value => {
+    const state = ctx.getPromiseState(value)
+    if (state.type === 'fulfilled' && state.notAPromise) {
+      state.value.dispose()
+      return ctx.undefined
+    }
+    const record = ctx.newObject(ctx.null)
+    const status = ctx.newNumber(state.type === 'pending' ? 0 : state.type === 'fulfilled' ? 1 : 2)
+    ctx.setProp(record, '0', status)
+    status.dispose()
+    if (state.type !== 'pending') {
+      const result = state.type === 'fulfilled' ? state.value : state.error
+      ctx.setProp(record, '1', result)
+      result.dispose()
+    }
+    return record
+  })
+  ctx.setProp(ctx.global, '__cmPromiseState', promiseState); promiseState.dispose()
   const notifyFailure = ctx.newFunction('__cmFailure', discard => {
     closeAfterFailure()
     if (ctx.eq(discard, ctx.true)) fatal('Could not invalidate an unfinished assignment. Retained state discarded.')
@@ -194,6 +301,7 @@ async function initialize(l: RuntimeLimits) {
       const line = match ? Number(match[2]) : undefined
       const sourceCellId = match?.[1]
       if (display) {
+        if (kind === 'selected' && !selectedFlushed) manualOutput = true
         outputBytes += Math.max(64, bytes)
         if (outputBytes > limits.outputBytes) rejectOutput(`Cell output used ${outputBytes} bytes against the ${limits.outputBytes}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
         send({ type: 'output', cellId: current, kind, text, line, sourceCellId })
@@ -202,14 +310,25 @@ async function initialize(l: RuntimeLimits) {
       if (kind === 'shell' && !hasBash) refuse('sh requires a granted Bash tool')
       if (kind === 'file' && !hasRead) refuse('file requires a granted Read tool')
       if (kind === 'edit' && !hasEdit) refuse('edit requires a granted Edit tool')
-      if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell' && kind !== 'file' && kind !== 'edit') throw new Error('Unknown bridge request')
+      if (kind === 'write' && !hasWrite) refuse('write requires a granted Write tool')
+      if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell' && kind !== 'file' && kind !== 'edit' && kind !== 'write') throw new Error('Unknown bridge request')
       if (selectedFlushed) throw new Error('No tool calls after cell completion')
       if (++requests > limits.totalRequests) refuse(`Cell limit of ${limits.totalRequests} request attempts reached`)
-      if (pending.size >= limits.pendingRequests) refuse(`Cell limit of ${limits.pendingRequests} pending requests reached`)
+      const enqueue = queued.length > 0 || pending.size >= limits.pendingRequests
+      if (enqueue && queuedBytes + bytes > queueBytes) {
+        refuse(queueBytes ? 'The cell request queue is full. Submit smaller inputs or await an earlier result.'
+          : `Cell limit of ${limits.pendingRequests} pending requests reached`)
+      }
       const id = ++nextRequest
       const promise = ctx.newPromise()
-      pending.set(id, promise)
-      send({ type: 'request', id, cellId: current, kind, text, line, sourceCellId })
+      const message: Submission = { type: 'request', id, cellId: current, kind, text, line, sourceCellId }
+      if (enqueue) {
+        queuedBytes += bytes
+        queued.push({ message, promise, bytes })
+      } else {
+        pending.set(id, promise)
+        send(message)
+      }
       return promise.handle
     } catch (e) { return { error: ctx.newError(String(e).slice(0, 2048)) } }
   })
@@ -226,6 +345,7 @@ async function initialize(l: RuntimeLimits) {
     delete globalThis.__cmWatch;
     const adopt = value => watch(NativePromise.resolve(value));
     define(globalThis, '__cmAdopt', { value: adopt });
+    ${asyncIteration}
     const TrackedPromise = function Promise(executor) {
       if (!new.target) throw new TypeError('Promise requires new');
       return watch(new NativePromise(executor));
@@ -248,11 +368,16 @@ async function initialize(l: RuntimeLimits) {
     const getPrototype = Object.getPrototypeOf, plainPrototype = Object.prototype;
     const isArray = Array.isArray, finite = Number.isFinite;
     const trim = String.prototype.trim, asString = String;
+    const promiseState = __cmPromiseState;
+    delete globalThis.__cmPromiseState;
+    ${completionHelpers}
     const describe = value => {
+      if (isCompletionProxy(value)) return 'Script threw a proxy value';
       if (value === null) return 'Script threw null';
       let message = value;
       if (typeof value === 'object' || typeof value === 'function') {
-        message = descriptor(value, 'message')?.value;
+        const field = descriptor(value, 'message');
+        message = field && completionHasOwn(field, 'value') ? field.value : undefined;
       } else if (typeof value !== 'string') {
         return 'Script threw ' + asString(value);
       }
@@ -261,14 +386,82 @@ async function initialize(l: RuntimeLimits) {
     // The active cell owns these entries even when it calls a function retained
     // from a previous cell. Guest code only runs for one owner at a time.
     const create = Object.create, box = Object, get = Reflect.get, set = Reflect.set, TypeErrorType = TypeError;
-    let pendingWrites = create(null);
-    const beginCell = () => { pendingWrites = create(null); };
+    const invalidatedBindings = create(null);
+    let pendingWrites = create(null), failWrites;
+    let invalidatedDetail = '';
+    const isUnset = (name, field = descriptor(notebook, name)) => field && completionHasOwn(field, 'get') &&
+      field.get !== undefined && field.get === invalidatedBindings[name]?.getUnset;
+    const arrayProto = Array.prototype, iteratorKey = Symbol.iterator;
+    const arrayIterator = arrayProto[iteratorKey], arrayIncludes = arrayProto.includes;
+    const arrayIteratorProto = getPrototype(apply(arrayIterator, [], []));
+    const arrayIteratorNext = arrayIteratorProto.next;
+    const unchanged = (receiver, key, expected) => {
+      const field = descriptor(receiver, key);
+      return field && completionHasOwn(field, 'value') && field.value === expected;
+    };
+    const canPreflightAcrossBridge = () => getPrototype(arrayProto) === plainPrototype &&
+      unchanged(arrayProto, iteratorKey, arrayIterator) && unchanged(arrayProto, 'includes', arrayIncludes) &&
+      unchanged(arrayIteratorProto, 'next', arrayIteratorNext) &&
+      !descriptor(plainPrototype, 'toJSON') && !descriptor(arrayProto, 'toJSON') &&
+      !descriptor(plainPrototype, 'then') && !descriptor(arrayProto, 'then');
+    const canPreflightAcrossWrite = name => {
+      if (!unchanged(notebook, 'globalThis', notebook)) return false;
+      let receiver = notebook;
+      for (let depth = 0; receiver !== null && depth <= 64; depth++) {
+        if (isCompletionProxy(receiver)) return false;
+        const field = descriptor(receiver, name);
+        if (field) return completionHasOwn(field, 'value') ? field.writable
+          : receiver === notebook && isUnset(name, field) && field.set === invalidatedBindings[name]?.setUnset;
+        receiver = getPrototype(receiver);
+      }
+      return receiver === null;
+    };
+    const preflight = names => {
+      for (let i = 0; i < names.length; i++) {
+        const operation = names[i];
+        if (operation === null) {
+          if (!canPreflightAcrossBridge()) return;
+          continue;
+        }
+        let name = operation;
+        if (typeof operation !== 'string') {
+          const kind = operation[0];
+          name = operation[1];
+          if (kind === 'tool') {
+            if (!descriptor(activeNamedTools, name) || !canPreflightAcrossBridge()) return;
+            continue;
+          }
+          if (kind === 'shortcut') {
+            const field = descriptor(notebook, name);
+            if (!canWrite || !field || !completionHasOwn(field, 'get') || field.get !== writeShortcut) return;
+            continue;
+          }
+          if (kind === 'write') {
+            if (!canPreflightAcrossWrite(name)) return;
+            continue;
+          }
+          if (!unchanged(notebook, 'globalThis', notebook)) return;
+        }
+        const field = descriptor(notebook, name);
+        if (isUnset(name, field)) {
+          throw new ErrorType('Unfinished assignment to ' + name + '. Nothing in this script ran. Assign a new value before reading it.');
+        }
+        // A getter can repair a later name, and an absent global can abort
+        // execution before the later read. Leave both to normal evaluation.
+        if (!field || !completionHasOwn(field, 'value')) return;
+      }
+    };
+    const typeofName = (name, read) => isUnset(name) ? 'undefined' : read();
+    const describeFailure = error => describe(error) + invalidatedDetail;
+    const beginCell = names => {
+      pendingWrites = create(null); invalidatedDetail = ''; setNamedTools(parseNamed(names));
+    };
     const track = declarations => {
       const enterNames = names => {
         for (let i = 0; i < names.length; i++) pendingWrites[names[i]] = true;
       };
       enterNames(declarations);
-      return {
+      const writes = {
         enter(...names) { enterNames(names); return names[0]; },
         done(name, value) { delete pendingWrites[name]; return value; },
         target(name, write) {
@@ -315,21 +508,34 @@ async function initialize(l: RuntimeLimits) {
           // Fence dispatch before the next guest job, even in this QuickJS batch.
           failure(false);
           try {
+            let listed = '', remaining = 0;
             for (const name in pendingWrites) {
               const enumerable = descriptor(notebook, name)?.enumerable ?? true;
-              define(notebook, name, { configurable: true, enumerable,
-                get() { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); },
-                set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable }); }
-              });
+              const getUnset = () => { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); };
+              const setUnset = value => {
+                define(notebook, name, completionDescriptor(value, enumerable));
+                delete invalidatedBindings[name];
+              };
+              const field = create(null);
+              field.get = getUnset; field.set = setUnset;
+              field.configurable = true; field.enumerable = enumerable;
+              define(notebook, name, field);
+              invalidatedBindings[name] = { getUnset, setUnset };
+              if (listed.length + name.length < 512) listed += (listed ? ', ' : '') + name;
+              else remaining++;
             }
+            if (listed || remaining) invalidatedDetail = '\\nNot set by this script: ' + listed +
+              (remaining ? (listed ? ', and ' : '') + remaining + ' more' : '') + '.';
           } catch { failure(true); }
         }
       };
+      failWrites = writes.fail;
+      return writes;
     };
-    const validate = (value, display = true, ancestors = [], depth = 0, field = 'value') => {
+    const validate = (value, display = true, ancestors = [], depth = 0, field = 'value', copy = false) => {
       if (depth > 64) throw new ErrorType('JSON nesting limit');
-      if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
-      if (typeof value === 'number' && finite(value)) return;
+      if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+      if (typeof value === 'number' && finite(value)) return value;
       if (typeof value !== 'object' || ancestors.includes(value)) throw new ErrorType('Non-JSON data at ' + field);
       const array = isArray(value), proto = getPrototype(value);
       if (!array && proto !== plainPrototype && proto !== null) {
@@ -337,122 +543,156 @@ async function initialize(l: RuntimeLimits) {
         throw new ErrorType('Non-plain data at ' + field);
       }
       const next = [...ancestors, value];
+      const out = copy ? (array ? completionArray() : create(null)) : undefined;
+      if (copy && array) {
+        const length = descriptor(value, 'length').value;
+        if (length > ${l.messageBytes}) throw new ErrorType('Array exceeds the request limit');
+        out.length = length;
+      }
       for (const key of keys(value)) {
         if (array && key === 'length') continue;
         if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') throw new ErrorType('Unsafe JSON key at ' + field + ': ' + asString(key));
         const d = descriptor(value, key);
-        if (!('value' in d) || !d.enumerable) throw new ErrorType('Non-data property at ' + key);
+        if (shellMethod(value, key, d)) continue;
+        if (!completionHasOwn(d, 'value') || !d.enumerable) throw new ErrorType('Non-data property at ' + key);
         if (display && !array && d.value === undefined) continue;
-        validate(d.value, display, next, depth + 1, key);
+        const item = validate(d.value, display, next, depth + 1, key, copy);
+        if (copy) define(out, key, completionDescriptor(item));
       }
+      return out;
     };
     delete globalThis.__bridge;
     let selected, selectedStack, serializingImplicit = false;
-    const call = (kind, value) => {
+    const call = (kind, value, stack) => {
       if (serializingImplicit) throw new ErrorType('Tool and output calls are not available while selecting an implicit result');
       const display = kind === 'selected' || kind === 'console';
+      if (!display) { checkSelection(); flushShell(); }
       let text;
       try { validate(value, display); text = stringify(value); } catch (error) {
         if (!display) invalidInput();
         throw error;
       }
-      return bridge(kind, text, new ErrorType().stack);
+      return bridge(kind, text, stack ?? new ErrorType().stack);
     };
-    const runShell = async (strings, values) => {
-      let request;
-      try {
-        request = { literals: strings?.raw, values };
-        validate(request, false);
-      } catch {
-        invalidInput();
-        return { isError: true, content: 'Use sh as a tagged template with strings, finite numbers, or nonempty arrays of those values.' };
-      }
-      try { return await call('shell', request); } catch (error) {
-        return { isError: true, content: typeof error?.message === 'string' ? error.message : 'Shell request failed' };
-      }
-    };
-    const shellTag = (strings, ...values) => {
-      let text, unavailable;
-      const result = watch((async () => {
-        const response = await runShell(strings, values);
-        // Capture the delivery verdict before exposing the mutable full result.
-        if (response.isError === false && response.dataComplete === true && typeof response.data?.stdout === 'string') {
-          text = response.data.stdout;
-        } else {
-          unavailable = response.textUnavailable ||
-            (typeof response.content === 'string' && apply(trim, response.content, []) ? response.content : 'Complete shell output is unavailable.');
-        }
-        return response;
-      })());
-      define(result, 'text', { value: () => watch((async () => {
-        await result;
-        if (unavailable !== undefined) throw new ErrorType(unavailable);
-        return text;
-      })()) });
-      return result;
-    };
-    const readFile = path => ({ text: () => call('file', { path }) });
-    const editFile = (path, oldString, newString) => call('edit', { path, oldString, newString });
-    let canRead = false, canEdit = false;
+    ${shellHelpers}
+    ${fileHelpers}
+    let canRead = false, canEdit = false, canWrite = false, canBash = false;
     // A guest assignment still creates an ordinary persistent notebook name.
     const shortcut = (name, get) => define(notebook, name, {
       configurable: true, get,
       set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable: true }); },
     });
+    ${guestOutput}
+    ${guestTimers}
+    ${namedToolHelpers}
+    shortcut('searchTools', () => searchTools);
+    shortcut('describeTool', () => describeTool);
+    shortcut('$', () => canBash ? dollarTag : undefined);
+    shortcut('sh', () => canBash ? shellTag : undefined);
+    shortcut('tools', () => activeNamedTools);
+    const output = value => call('selected', value);
+    shortcut('output', () => output);
     shortcut('file', () => canRead ? readFile : undefined);
     shortcut('edit', () => canEdit ? editFile : undefined);
-    define(globalThis, '__cellBindings', { value: (hasBash, hasRead, hasEdit) => {
+    const writeShortcut = () => canWrite ? writeFile : undefined;
+    shortcut('write', writeShortcut);
+    const completions = new WeakMap(), put = WeakMap.prototype.set, lookup = WeakMap.prototype.get;
+    // Inspect the actual settled envelope (including finally overrides)
+    // before another guest job can dispatch work after a selected rejection.
+    let bodyPromise, rejectedSelection;
+    const checkSelection = promise => {
+      if (promise !== undefined) { bodyPromise = promise; return; }
+      if (!bodyPromise || rejectedSelection) return;
+      const state = promiseState(bodyPromise);
+      if (state[0] !== 1) return;
+      const record = apply(lookup, completions, [state[1]]);
+      if (!record) return;
+      try { encodeCompletion(record.value, ${l.messageBytes}, false, true); }
+      catch (error) {
+        if (isCompletionOmission(error)) return;
+        rejectedSelection = { error };
+        failure(false);
+      }
+    };
+    const selectReturned = envelope => {
+      const record = apply(lookup, completions, [envelope]);
+      selected = record?.value;
+      selectedStack = record?.stack;
+    };
+    define(globalThis, '__cellBindings', { value: (hasBash, hasRead, hasEdit, hasWrite) => {
+      canBash = hasBash;
       canRead = hasRead;
       canEdit = hasEdit;
+      canWrite = hasWrite;
       return {
-        track, sh: hasBash ? shellTag : undefined,
-        tools: Object.freeze({ call: value => call('tool', value), discover: value => call('discover', value) }),
-        output: value => call('selected', value),
-        console: Object.freeze({ log: (...args) => call('console', args), warn: (...args) => call('console', args), error: (...args) => call('console', args) }),
-        __cmSelect: value => { selected = value; selectedStack = value === undefined ? undefined : new ErrorType().stack; }
+        track, preflight, typeofName, sh: hasBash ? shellTag : undefined, $: hasBash ? dollarTag : undefined,
+        tools: activeNamedTools,
+        output,
+        console: debugConsole,
+        __cmSelect: value => {
+          const envelope = create(null);
+          apply(put, completions, [envelope, { value, stack: new ErrorType().stack }]);
+          return envelope;
+        }
       };
     } });
     const flush = emit => {
       const value = selected, stack = selectedStack;
-      selected = selectedStack = undefined;
-      if (!emit || value === undefined) return;
-      // A completion is optional: promises and other non-JSON values
-      // were previously ignored and must not turn into cell failures.
-      // Proxy traps and toJSON can run during serialization. Selecting a
-      // result must not cause a new bridge call from that guest code.
+      bodyPromise = selected = selectedStack = undefined;
+      if (rejectedSelection) {
+        const error = rejectedSelection.error;
+        rejectedSelection = undefined;
+        failWrites();
+        throw error;
+      }
+      if (emit === undefined || value === undefined) return;
       serializingImplicit = true;
       try {
-        let text;
-        try { validate(value); text = stringify(value); } catch (error) {
-          let reason = 'Value could not be displayed';
-          try { reason = describe(error); } catch {}
-          omitted('Final result omitted: ' + reason);
-          return;
-        }
-        if (text !== undefined) return bridge('selected', text, stack);
-        omitted('Final result omitted: value serialized to undefined.');
+        const text = encodeCompletion(value, ${l.messageBytes}, emit);
+        if (emit && text !== undefined) bridge('selected', text, stack);
+      } catch (error) {
+        if (!isCompletionOmission(error)) { failWrites(); throw error; }
+        if (emit) omitted('Final result omitted: ' + describe(error));
       } finally {
         serializingImplicit = false;
       }
     };
-    return { beginCell, flush, describe };
+    return { beginCell, mergeNamedTools, failTimerWrites, flush, checkSelection, selectReturned, describe: describeFailure, parseResponse: JSON.parse };
   })()`)
   const helpers = ctx.unwrapResult(bootstrap)
   beginCell = ctx.getProp(helpers, 'beginCell')
+  mergeNamedTools = ctx.getProp(helpers, 'mergeNamedTools')
+  failTimerWrites = ctx.getProp(helpers, 'failTimerWrites')
   flushSelected = ctx.getProp(helpers, 'flush')
+  observeSelection = ctx.getProp(helpers, 'checkSelection')
+  selectReturned = ctx.getProp(helpers, 'selectReturned')
+  parseResponse = ctx.getProp(helpers, 'parseResponse')
   describeError = ctx.getProp(helpers, 'describe')
   helpers.dispose()
 }
+function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
+  const names = ctx.newString(remove ? '{"add":[],"remove":' + namesJson + '}' : '{"add":' + namesJson + ',"remove":[]}')
+  const update = ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, names))
+  names.dispose()
+  ctx.unwrapResult(ctx.callFunction(mergeNamedTools, ctx.undefined, update)).dispose()
+  update.dispose()
+}
 scope.onmessage = async ({ data }) => {
   try {
-    if (data.type === 'init') { await initialize(data.limits); send({ type: 'ready' }); return }
+    if (data.type === 'init') {
+      queueBytes = data.queueBytes
+      await initialize(data.limits)
+      send({ type: 'ready' })
+      return
+    }
     if (data.type === 'run') {
       let source: string
       try {
         hasBash = data.hasBash === true
         hasRead = data.hasRead === true
         hasEdit = data.hasEdit === true
-        source = transform(data.source, hasBash, hasRead, hasEdit)
+        hasWrite = data.hasWrite === true
+        source = transform(data.source, hasBash, hasRead, hasEdit, hasWrite)
       } catch (error) {
         // Parsing and profile validation run before guest state can change.
         send({ type: 'failure', cellId: data.cellId })
@@ -463,10 +703,14 @@ scope.onmessage = async ({ data }) => {
       deadline = performance.now() + limits.wallTimeMs
       waitRevision = undefined
       waitStarted = undefined
+      manualOutput = false
       running = true; settled = false; selectedFlushed = false; failed = false; diagnostic = undefined; requests = 0; outputBytes = 0
       refusals.clear()
       outputLimitReported = false
-      ctx.unwrapResult(ctx.callFunction(beginCell, ctx.undefined)).dispose()
+      timers.beginCell()
+      const names = ctx.newString(data.names)
+      try { ctx.unwrapResult(ctx.callFunction(beginCell, ctx.undefined, names)).dispose() }
+      finally { names.dispose() }
       const result = ctx.evalCode(source, `cell-${current}.js`, { type: 'global' })
       if (result.error) {
         if (performance.now() >= deadline || heapExceeded) {
@@ -477,9 +721,16 @@ scope.onmessage = async ({ data }) => {
         recordError(result.error); settled = true
       } else {
         const handle = ctx.unwrapResult(result)
+        ctx.unwrapResult(ctx.callFunction(observeSelection, ctx.undefined, handle)).dispose()
         void ctx.resolvePromise(handle).then(resolved => {
           if (resolved.error) recordError(resolved.error)
-          else ctx.unwrapResult(resolved).dispose()
+          else {
+            const value = ctx.unwrapResult(resolved)
+            const selected = ctx.callFunction(selectReturned, ctx.undefined, value)
+            value.dispose()
+            if (selected.error) recordError(selected.error)
+            else ctx.unwrapResult(selected).dispose()
+          }
           settled = true; pump()
         })
         handle.dispose()
@@ -495,12 +746,25 @@ scope.onmessage = async ({ data }) => {
         waitStarted = undefined
       }
       pump()
+    } else if (data.type === 'response-part') {
+      if (!pending.has(data.id)) throw new Error('Unexpected response fragment')
+      const parts = responseParts.get(data.id) ?? []
+      parts.push(data.text)
+      responseParts.set(data.id, parts)
+    } else if (data.type === 'named-removals') {
+      if (!pending.has(data.id) || typeof data.names !== 'string') throw new Error('Unexpected tool declaration removal')
+      applyNamedToolUpdate(data.names, true)
     } else if (data.type === 'response') {
       const promise = pending.get(data.id)
       if (!promise) return
       pending.delete(data.id)
       const rejected = typeof data.error === 'string'
-      const value = rejected ? ctx.newError(data.error) : ctx.unwrapResult(ctx.evalCode(`JSON.parse(${JSON.stringify(data.text)})`))
+      const parts = responseParts.get(data.id)
+      responseParts.delete(data.id)
+      if (!rejected && typeof data.names === 'string') applyNamedToolUpdate(data.names, false)
+      const text = rejected ? undefined : ctx.newString(parts ? parts.join('') + data.text : data.text)
+      const value = text ? ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, text)) : ctx.newError(data.error)
+      text?.dispose()
       if (rejected) promise.reject(value)
       else promise.resolve(value)
       value.dispose(); promise.dispose(); pump()

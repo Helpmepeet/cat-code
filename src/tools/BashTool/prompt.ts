@@ -196,7 +196,7 @@ function getSimpleSandboxSection(): string {
 }
 
 export const SCRIPT_BASH_DIRECTORY_GUIDANCE =
-  'Use `cd <directory> && <command>` when a command needs another directory. Main-session foreground commands can update the cwd for later tools. In workers, `cd` lasts only for that command.'
+  'Use .cwd(dir) to scope one command. With a literal `cd <directory> && <command>`, main-session foreground commands can update the cwd for later tools. In workers, `cd` lasts only for that command.'
 
 export function getBashPrompt(
   provider: APIProvider = getAPIProvider(),
@@ -224,12 +224,12 @@ export function getBashPrompt(
       ? 'Always quote literal file paths that contain spaces. Prefer explicit file tools when nested project instructions may apply to dynamically constructed paths.'
       : 'Always quote file paths that contain spaces. Relative paths are fine from the current working directory; prefer absolute paths for locations outside it. Do not `cd` to the directory you are already in. When a command needs a different working directory, use `cd <directory> && <command>`.',
     scope === 'script'
-      ? 'Use the tagged shell result or catch the text helper error to distinguish a failed command from empty output. For shell options such as timeout, use tools.call with Bash.'
+      ? 'Use $`command`.timeout(ms) to set a timeout. For expected failures, inspect exitCode, note, running and error on the result of await $`command`.nothrow().'
       : 'If a command fails or returns no output, do not assume success: check the exit status and stderr, then retry with a corrected command or report the failure with its output. Empty output is a result to interpret, not a completion signal.',
     `You may specify an optional foreground timeout in milliseconds (up to ${getMaxTimeoutMs()}ms / ${getMaxTimeoutMs() / 60000} minutes; default ${getDefaultTimeoutMs()}ms). At that limit, foreground execution stops or the command moves to the background when auto-backgrounding is enabled. Background commands have no duration timeout, including services; stop them explicitly when no longer needed.`,
     ...(backgroundNote !== null ? [backgroundNote] : []),
     scope === 'script'
-      ? 'Script runs Bash calls in submission order. Group independent commands in one cell to save model turns and await each result before using it.'
+      ? 'Keep independent operations in separate calls within one cell. Promise.all can overlap eligible reads. Await dependencies and sequence mutations.'
       : `Send independent commands as parallel ${BASH_TOOL_NAME} calls in one message; chain dependent ones with \`&&\`.`,
     ...sleepItems,
     ...(embedded

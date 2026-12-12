@@ -106,6 +106,18 @@ const COMMAND_SEMANTICS: Map<string, CommandSemantic> = new Map([
   // so we use default semantics
 ])
 
+const SCRIPT_COMMAND_SEMANTICS: ReadonlyMap<string, CommandSemantic> = new Map([
+  ['egrep', COMMAND_SEMANTICS.get('grep')!],
+  ['fgrep', COMMAND_SEMANTICS.get('grep')!],
+  ['git grep', COMMAND_SEMANTICS.get('grep')!],
+  ['git diff', COMMAND_SEMANTICS.get('diff')!],
+])
+
+export const SCRIPT_SEMANTIC_COMMAND_NAMES: ReadonlySet<string> = new Set([
+  ...COMMAND_SEMANTICS.keys(),
+  ...SCRIPT_COMMAND_SEMANTICS.keys(),
+])
+
 export const SEMANTIC_COMMAND_NAMES: ReadonlySet<string> = new Set(
   COMMAND_SEMANTICS.keys(),
 )
@@ -123,6 +135,7 @@ export function interpretCommandResult(
   stdout: string,
   stderr: string,
   attribution: CommandAttribution | null,
+  scriptShell = false,
 ): {
   isError: boolean
   message?: string
@@ -136,6 +149,8 @@ export function interpretCommandResult(
     return DEFAULT_SEMANTIC(exitCode, stdout, stderr)
   }
   const semantic =
-    COMMAND_SEMANTICS.get(attribution.semanticCommand) ?? DEFAULT_SEMANTIC
+    COMMAND_SEMANTICS.get(attribution.semanticCommand) ??
+    (scriptShell ? SCRIPT_COMMAND_SEMANTICS.get(attribution.semanticCommand) : undefined) ??
+    DEFAULT_SEMANTIC
   return semantic(exitCode, stdout, stderr)
 }

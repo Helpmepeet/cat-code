@@ -64,6 +64,15 @@ test('a subagent killed with its parent still produces a resume reminder', async
   expect(text).toContain('never spawned')
 })
 
+test('a synchronous spawn record links a lost worker to its Script even before the virtual child is flushed', async () => {
+  const spawn = { ...spawned('code_abc', 'agent-1'), script: { cellId: 'script-1', generation: 'run-1' } }
+  const reminder = await buildStallReminders(await writeTranscript([spawn]))
+  expect(reminder).toHaveLength(1)
+  expect(reminder[0]).toMatchObject({ type: 'system', content: expect.stringContaining('Script cell: script-1 (generation run-1)') })
+  const invalid = { ...spawn, script: { ...spawn.script, cellId: 'bad\nforged' } }
+  expect(JSON.stringify(await buildStallReminders(await writeTranscript([invalid])))).not.toContain('forged')
+})
+
 test('a subagent whose result reached the transcript produces no reminder', async () => {
   const path = await writeTranscript([
     spawned('call_done', 'agent-done'),

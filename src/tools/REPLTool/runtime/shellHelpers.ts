@@ -1,0 +1,168 @@
+// Runs inside the isolate. Capture values and source location at the tag.
+// Defer dispatch for one microtask to collect chained options. A subsequent
+// tool invocation flushes the previous tag first, preserving submission order.
+export const shellHelpers = String.raw`
+    const shellParse = JSON.parse, shellSplit = String.prototype.split;
+    const shellReplace = String.prototype.replaceAll;
+    const shellResults = new CompletionWeakSet();
+    const shellMethod = (value, key, d) => !d.enumerable &&
+      (key === 'text' || key === 'lines' || key === 'json' || key === 'toString') &&
+      apply(completionHas, shellResults, [value]);
+    let pendingShell;
+    const flushShell = () => { if (pendingShell) pendingShell(); };
+    const shellEscape = value => {
+      if (typeof value !== 'string') throw new TypeErrorType('$.escape expects a string.');
+      return "'" + apply(shellReplace, value, ["'", "'\\''"]) + "'";
+    };
+    const renderShell = out => {
+      let text = out.stdout;
+      if (out.stderr) text += (text ? '\n' : '') + '[stderr] ' + out.stderr;
+      if (out.error && out.error !== out.stderr) text += (text ? '\n' : '') + '[error] ' + out.error;
+      if (out.exitCode) text += (text ? '\n' : '') + '[exit ' + out.exitCode + ']';
+      return text;
+    };
+    class ShellError extends ErrorType {
+      constructor(out, message) {
+        super(message || out.error || (out.running ? 'Bash is still running with task ID ' + out.running.taskId + '.'
+          : out.output || renderShell(out) || 'Shell command failed.'));
+        this.name = 'ShellError';
+        this.stdout = out.stdout;
+        this.stderr = out.stderr;
+        this.exitCode = out.exitCode;
+        this.truncated = out.truncated;
+        if (out.running) this.running = out.running;
+        if (out.unsandboxedRetry) this.unsandboxedRetry = out.unsandboxedRetry;
+      }
+    }
+    const readShell = (text, type) => type === 'lines' ? apply(shellSplit, text, [/\r?\n/])
+      : type === 'json' ? shellParse(text) : text;
+    const shellErrorText = error => typeof error?.message === 'string' ? error.message : 'Shell request failed.';
+    // Copy only authored data. Inherited toJSON, option names and shell
+    // fields must not alter a future command or its success classification.
+    const shellSnapshot = value => validate(value, false, [], 0, 'value', true);
+    const shell = (dollar, strings, values) => {
+      flushShell();
+      const stack = new ErrorType().stack;
+      let request, problem, started = false, reader = false, throwing = dollar, allowFailureText = false;
+      let response, exact, delivered, unavailable, whole;
+      try {
+        if (dollar && typeof strings === 'string') {
+          if (values.length > 1) throw new TypeErrorType('Use $(command, timeoutMs?) for a plain command string.');
+          request = { __proto__: null, dollar, command: strings };
+          if (values.length && values[0] !== undefined) request.timeout = shellSnapshot(values[0]);
+        } else {
+          request = shellSnapshot({ literals: strings?.raw, values });
+          if (dollar) request.dollar = true;
+        }
+      } catch (error) {
+        invalidInput();
+        problem = dollar ? 'Use a shell template with arguments or $(command, timeoutMs?). Do not interpolate null or undefined.'
+          : 'Use sh as a tagged template with strings, finite numbers, or nonempty arrays of those values.';
+      }
+      const start = () => {
+        if (started) return;
+        started = true;
+        pendingShell = undefined;
+        if (problem) return;
+        if (reader && dollar) request.readFull = true;
+        try { response = call('shell', request, stack); }
+        catch (error) { problem = shellErrorText(error); }
+      };
+      pendingShell = start;
+      const result = watch((async () => {
+        await 0;
+        start();
+        let receipt;
+        if (!problem) {
+          try { receipt = await response; }
+          catch (error) { problem = shellErrorText(error); }
+        }
+        if (problem) {
+          receipt = dollar ? { error: problem, exitCode: null, stdout: '', stderr: problem, truncated: false, whole: false }
+            : { isError: true, content: problem };
+        }
+        if (problem && !dollar && !throwing) {
+          unavailable = problem;
+          whole = false;
+          delivered = { stdout: '', stderr: problem, exitCode: null, error: problem };
+          return receipt;
+        }
+        receipt = { __proto__: null, ...receipt };
+        const stdout = receipt.stdout ?? (receipt.data && descriptor(receipt.data, 'stdout')?.value) ?? '';
+        const stderr = receipt.stderr ?? (receipt.data && descriptor(receipt.data, 'stderr')?.value) ?? '';
+        const exitCode = receipt.exitCode === undefined ? (receipt.isError ? null : 0) : receipt.exitCode;
+        const failed = dollar ? !!receipt.error || (!!exitCode && !receipt.note) : receipt.isError;
+        whole = receipt.whole ?? (!failed && receipt.dataComplete === true);
+        const out = dollar ? receipt : { __proto__: null, ...receipt, stdout, stderr, exitCode, whole, truncated: receipt.truncated ?? !whole };
+        if (dollar) {
+          exact = receipt.fullText ?? stdout;
+          delete out.fullText;
+          // The promise's eager reader may have retrieved the entire file.
+          // The synchronous readers on the resolved object see its preview.
+          out.whole = whole && !out.truncated;
+          unavailable = receipt.error;
+        } else if (!failed && whole && receipt.data && typeof descriptor(receipt.data, 'stdout')?.value === 'string') {
+          exact = receipt.data.stdout;
+        } else if (failed && allowFailureText && exitCode !== null && !receipt.running && !receipt.withheld) {
+          exact = stdout;
+        } else {
+          unavailable = receipt.textUnavailable ||
+            (typeof receipt.content === 'string' && apply(trim, receipt.content, []) ? receipt.content : 'Complete shell output is unavailable.');
+        }
+        out.output = renderShell(out);
+        delivered = { __proto__: null, stdout, stderr, exitCode, truncated: out.truncated, output: out.output,
+          running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
+        if (throwing && failed && !out.running) throw new ShellError(delivered, unavailable);
+        apply(completionAdd, shellResults, [out]);
+        define(out, 'toString', { value: () => delivered.output });
+        for (const type of ['text', 'json', 'lines']) define(out, type, { value: () => {
+          if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
+          return readShell(stdout, type);
+        }});
+        return out;
+      })());
+      define(result, 'whole', { get: () => whole });
+      for (const type of ['text', 'json', 'lines']) define(result, type, { value: () => {
+        reader = true;
+        return watch((async () => {
+          await result;
+          if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
+          return readShell(exact, type);
+        })());
+      }});
+      const option = (key, value) => {
+        if (started) throw new TypeErrorType('Set shell options before awaiting the command.');
+        if (!problem) {
+          try {
+            const snapshot = shellSnapshot(value);
+            request[key] = key === 'env' && request[key] && snapshot && !isArray(snapshot) && typeof snapshot === 'object'
+              ? { __proto__: null, ...request[key], ...snapshot } : snapshot;
+          } catch {
+            invalidInput();
+            problem = 'Invalid .' + key + '() value. Use JSON data.';
+          }
+        }
+        return result;
+      };
+      const setThrows = on => {
+        if (started) throw new TypeErrorType('Set shell options before awaiting the command.');
+        if (typeof on !== 'boolean') {
+          problem = '.throws() expects a boolean.';
+          invalidInput();
+        } else { throwing = on; allowFailureText = !on; }
+        return result;
+      };
+      define(result, 'nothrow', { value: () => setThrows(false) });
+      define(result, 'throws', { value: setThrows });
+      // Script never echoes a command implicitly to the model.
+      define(result, 'quiet', { value: () => result });
+      for (const key of ['timeout', 'env', 'cwd']) define(result, key, { value: value => option(key, value) });
+      return result;
+    };
+    const shellTag = (strings, ...values) => shell(false, strings, values);
+    const dollarTag = (strings, ...values) => shell(true, strings, values);
+    for (const tag of [shellTag, dollarTag]) {
+      define(tag, 'escape', { value: shellEscape });
+      define(tag, 'ShellError', { value: ShellError });
+    }
+`

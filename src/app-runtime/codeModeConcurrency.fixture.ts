@@ -1,0 +1,209 @@
+import { mock, spyOn } from 'bun:test'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+const root = process.env.CODE_MODE_TEST_ROOT!
+const mode = process.env.CODE_MODE_TEST_SCENARIO
+const detached = mode === 'detached'
+if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
+  throw new Error('Isolated fixture required')
+}
+function refuseNetwork(): never { throw new Error('Network forbidden') }
+globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
+Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-concurrency-test' } })
+
+await mkdir('src')
+await mkdir('test')
+await writeFile('src/one.txt', 'first-marker\n')
+await writeFile('test/two.txt', 'second-marker\n')
+const instruction = 'SHELL-SEARCH-NESTED-INSTRUCTION: Keep the wording exact.'
+const unrelatedInstruction = 'THE-SEARCH-PATTERN-IS-NOT-A-PATH'
+if (mode === 'instructions') {
+  await writeFile('src/CLAUDE.md', instruction)
+  await mkdir('first-marker')
+  await writeFile('first-marker/CLAUDE.md', unrelatedInstruction)
+}
+
+const trace: string[] = []
+const searchTrace = join(root, 'shell-trace')
+const rg = Bun.which('rg')
+if (!rg) throw new Error('The installed rg binary is required')
+const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+await mkdir(join(root, 'bin'))
+const wrapper = join(root, 'bin', 'rg')
+await writeFile(wrapper, `#!/bin/sh
+set -eu
+marker="$2"
+printf 'start:%s\\n' "$marker" >> ${quote(searchTrace)}
+${mode === 'bash' || detached ? `
+case "$marker" in
+  first-marker|second-marker)
+    ${detached ? `
+    for attempt in $(seq 1 200); do
+      if test -f ${quote(join(root, 'launch-released'))}; then break; fi
+      sleep 0.01
+    done
+    test -f ${quote(join(root, 'launch-released'))} || exit 72
+    ` : ''}
+    touch "${root}/$marker"
+    for attempt in $(seq 1 200); do
+      if test -f ${quote(join(root, 'first-marker'))} && test -f ${quote(join(root, 'second-marker'))}; then break; fi
+      sleep 0.01
+    done
+    test -f ${quote(join(root, 'first-marker'))} && test -f ${quote(join(root, 'second-marker'))} || exit 70
+    test ! -f created.txt || exit 71
+    ;;
+esac
+` : ''}
+${quote(rg)} "$@"
+printf 'end:%s\\n' "$marker" >> ${quote(searchTrace)}
+`)
+await chmod(wrapper, 0o755)
+process.env.PATH = `${join(root, 'bin')}:${process.env.PATH}`
+
+const workerMode = mode === 'worker'
+const workerPrompt = 'Read-only Script concurrency worker fixture.'
+const code = mode === 'named' ? `
+const found = await searchTools('Read', 1);
+const described = await describeTool('Read');
+const denied = await describeTool('Write');
+const [bare, scoped, invalid] = await Promise.all([
+  Read({ file_path: 'src/one.txt' }),
+  tools.Read({ file_path: 'test/two.txt' }),
+  Read(),
+]);
+const refused = await tools.call({name:'Write', input:{file_path:'forbidden.txt',content:'denied'}, nothrow:true})
+  .catch(error => ({isError:true, content:error.message}));
+output({ names: tools.list(), found, described: described.inputSchema.required, denied, write: typeof write,
+  values: [bare.file.content, scoped.file.content], invalid, refused: refused.isError });
+` : mode === 'read' || workerMode ? `
+const both = await Promise.all([file("src/one.txt").text(), file("test/two.txt").text()]);
+output(${workerMode ? '{ reads: both, shell: typeof sh }' : 'both'});
+` : mode === 'instructions' ? `
+output((await sh\`rg -l --color never first-marker src\`).data.stdout);
+` : `
+const [a, b, , c] = await Promise.all([
+  sh\`rg -l first-marker src\`,
+  sh\`rg -lF second-marker src test\`,
+  tools.call({name:'Write', input:{file_path:'created.txt',content:'after-write-marker'}}),
+  sh\`rg -l after-write-marker created.txt\`,
+]);
+output([a.data.stdout, b.data.stdout, c.data.stdout]);
+`
+
+const requests: unknown[] = []
+const workerRequests: unknown[] = []
+mock.module('../services/api/client.js', () => ({
+  CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
+  resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
+  getAnthropicClient: async () => ({ beta: { messages: { create: (body: { messages: { role: string; content: unknown }[] }) => {
+    const worker = workerMode && body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes(workerPrompt))
+    const target = worker ? workerRequests : requests
+    const index = target.length
+    target.push(body.messages)
+    if (index > 1) throw new Error('Unexpected provider request')
+    const name = workerMode && !worker ? 'Agent' : 'REPL'
+    const input = name === 'Agent' ? { subagent_type: 'Explore', description: 'Run read-only Script worker', prompt: workerPrompt }
+      : { code, description: 'Read isolated files', ...(detached ? { run_in_background: true } : {}) }
+    const stream = Object.assign((async function* () {
+      yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
+      yield { type: 'content_block_start', index: 0, content_block: index === 0 ? { type: 'tool_use', id: worker ? 'worker-cell' : 'cell', name, input: {} } : { type: 'text', text: '' } }
+      yield { type: 'content_block_delta', index: 0, delta: index === 0 ? { type: 'input_json_delta', partial_json: JSON.stringify(input) } : { type: 'text_delta', text: 'Finished.' } }
+      yield { type: 'content_block_stop', index: 0 }
+      yield { type: 'message_delta', delta: { stop_reason: index === 0 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 12 } }
+      yield { type: 'message_stop' }
+    })(), { controller: new AbortController() })
+    return { withResponse: async () => ({ data: stream, request_id: `request-${index}`, response: new Response('', { status: 200 }) }) }
+  } } } }),
+}))
+
+const { enableConfigs } = await import('../utils/config.js')
+enableConfigs()
+const { getDefaultAppState } = await import('../state/AppStateStore.js')
+const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
+const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
+const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
+const { BashTool } = await import('../tools/BashTool/BashTool.js')
+const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
+const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
+const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
+const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
+const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
+const { getSessionId, setSessionTrustAccepted } = await import('../bootstrap/state.js')
+const { addSessionHook } = await import('../utils/hooks/sessionHooks.js')
+const { recordTranscript } = await import('../utils/sessionStorage.js')
+
+if (mode === 'read' || workerMode) {
+  const read = FileReadTool.call.bind(FileReadTool)
+  const entered = Promise.withResolvers<void>()
+  let active = 0
+  spyOn(FileReadTool, 'call').mockImplementation(async (...args) => {
+    const label = args[0].file_path.split('/').at(-1)
+    trace.push(`start:${label}`)
+    if (++active === 2) entered.resolve()
+    const timer = setTimeout(() => entered.reject(new Error('Read calls did not overlap')), 3000)
+    try {
+      await entered.promise
+      return await read(...args)
+    } finally {
+      clearTimeout(timer)
+      active--
+      trace.push(`end:${label}`)
+    }
+  })
+}
+
+let transcript: unknown[] = []
+const backgroundResult = Promise.withResolvers<unknown>()
+let state = getDefaultAppState()
+state = {
+  ...state,
+  toolPermissionContext: {
+    ...state.toolPermissionContext, mode: 'acceptEdits', alwaysAllowRules: { session: ['Agent'] },
+    ...(mode === 'named' ? { alwaysDenyRules: { session: ['Write'] } } : {}),
+  },
+}
+const setAppState: Parameters<typeof addSessionHook>[0] = update => { state = update(state) }
+const session = createQueryEngineAppSession({
+  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, AgentTool], commands: [], mcpClients: [],
+  agents: workerMode ? [{ ...EXPLORE_AGENT, model: 'inherit', tools: ['REPL', 'Read'] }] : [],
+  getAppState: () => state, setAppState,
+  readFileCache: createFileStateCacheWithSizeLimit(20), customSystemPrompt: 'Run the requested isolated script.',
+  userSpecifiedModel: 'claude-sonnet-4-5',
+  recordTranscript: async messages => {
+    transcript = JSON.parse(JSON.stringify(messages))
+    return detached ? recordTranscript(messages) : null
+  },
+  publishLateToolMessage: async frame => {
+    if (frame.type !== 'user') return
+    const result = frame.tool_use_result as { kind?: string; status?: string } | undefined
+    if (result?.kind === 'code-mode' && result.status !== 'running') backgroundResult.resolve(result)
+  },
+})
+const controller = createQueryEngineSessionController(session)
+setSessionTrustAccepted(true)
+if (mode === 'bash' || mode === 'hook' || detached) {
+  const tool = mode === 'hook' ? 'Bash' : 'Write'
+  addSessionHook(setAppState, getSessionId(), 'PreToolUse', `^${tool}$`, {
+    type: 'command', command: `printf 'hook:${tool}\\n' >> ${quote(searchTrace)}`,
+  })
+}
+if (workerMode) {
+  addSessionHook(setAppState, getSessionId(), 'PreToolUse', '*', { type: 'command', command: 'true' })
+}
+await controller.submit('Run the isolated read fixture.')
+let completed: unknown
+if (detached) {
+  await writeFile(join(root, 'launch-released'), '')
+  const failed = setTimeout(() => backgroundResult.reject(new Error(JSON.stringify({
+    tasks: state.tasks,
+    transcript,
+  }))), 8_000)
+  try { completed = await backgroundResult.promise }
+  finally { clearTimeout(failed) }
+}
+if (mode === 'bash' || mode === 'hook' || mode === 'instructions' || detached) {
+  trace.push(...(await readFile(searchTrace, 'utf8').catch(() => '')).trim().split('\n'))
+}
+await writeFile(join(root, 'evidence.json'), JSON.stringify({ trace, transcript, requests, workerRequests, instruction, unrelatedInstruction, completed }))
+process.exit(0)

@@ -78,7 +78,8 @@ export function renderToolResultMessage({
   filePath,
   structuredPatch,
   firstLine,
-  originalFile
+  originalFile,
+  noChange
 }: FileEditOutput, _progressMessagesForMessage: ProgressMessage[], {
   style,
   verbose
@@ -86,6 +87,7 @@ export function renderToolResultMessage({
   style?: 'condensed';
   verbose: boolean;
 }): React.ReactNode {
+  if (noChange) return <MessageResponse><Text dimColor>No changes needed</Text></MessageResponse>;
   // For plan files, show /plan hint above the diff
   const isPlanFile = filePath.startsWith(getPlansDirectory());
   // originalFile is the pre-2026-08 transcript shape; bounding it here keeps a

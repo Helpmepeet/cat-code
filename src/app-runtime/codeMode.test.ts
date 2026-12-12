@@ -437,6 +437,26 @@ for (const command of ["echo hi\nrm nested/note.txt", "printf 'x'\ncat nested/no
   }, 35_000)
 }
 
+for (const [scenario, rule, expectedOutput] of [
+  ['instructions-scoped-shell', 'AUTHORED', "env-only/author's value\nnote-AUTHORED"],
+  ['instructions-scoped-shell-hook', 'EFFECTIVE', "hook's value\nnote-EFFECTIVE"],
+  ['instructions-scoped-shell-dynamic', null, 'note-ROOT'],
+  ['instructions-scoped-shell-subshell', null, 'note-ROOT'],
+  ['instructions-scoped-shell-inner-shell', null, 'note-ROOT'],
+] as const) {
+  test(`Script shell instruction preflight uses the effective literal cwd for ${scenario}`, async () => {
+    await withCodingEvidence(scenario, async evidence => {
+      const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
+      expect(result).toContain(expectedOutput)
+      const body = JSON.stringify(evidence.modelBodies[1].messages)
+      for (const candidate of ['AUTHORED', 'EFFECTIVE', 'ROOT']) {
+        expect(body.includes(`SCOPED-SHELL-${candidate}-RULE`)).toBe(candidate === rule)
+      }
+      expect(body).not.toContain('SCOPED-SHELL-ENV-IS-DATA')
+    })
+  }, 35_000)
+}
+
 const preflightCases = [
   ['if', 'echo start\nif true\nthen\n  cat nested/note.txt\nfi', true],
   ['for', 'echo start\nfor i in 1\ndo\n  cat nested/note.txt\ndone', true],

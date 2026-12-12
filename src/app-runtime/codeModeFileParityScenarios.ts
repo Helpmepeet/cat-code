@@ -1,0 +1,169 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export const fileParityScenarios: Record<string, string[]> = {
+  'file-parity-reads': [`
+const doc = file('exact.txt');
+const before = await doc.text();
+await write('exact.txt', 'new\\n');
+output({name:doc.name,before,after:await doc.text(),lines:await file('lines.txt').lines(),
+  slice:await file('lines.txt').slice(2,1),zero:await doc.slice(1,0),
+  exists:await doc.exists(),binary:await file('fixture.exe').exists(),missing:await file('missing.txt').exists(),
+  data:await file('author.json').json(),large:await file('large.txt').slice(4002,1),
+  max: (await file('million.txt').text()).length});
+`],
+  'file-parity-mutations': [`
+const written = await write('new/deep.txt', 'hé🙂\\n');
+const utf16 = await write('encoded.txt', 'é\\n');
+const once = await edit('unread.txt', 'before', 'after');
+const duplicates = await edit('duplicate.txt', 'before', 'after', {all:true});
+const all = await edit('batch.txt', [['old\\r\\n', 'next\\r\\n'], ['next', 'final']], {all:true});
+const soft = await edit('batch.txt', [['final', 'would-change'], ['absent', 'x']], {all:true,soft:true});
+output({written,utf16,once:{ok:once.ok,replacements:once.replacements},duplicates:duplicates.replacements,
+  all:{ok:all.ok,replacements:all.replacements},soft});
+`],
+  'file-parity-exact': [`
+const unchanged = await edit('no-op.txt', 'same', 'same');
+const missing = await edit('literal.txt', 'const phrase = "quoted"', 'bad', {soft:true});
+const literal = await edit('literal.txt', 'needle', '$&', {all:true});
+const deleteExact = await edit('literal.txt', 'DELETE', '');
+output({unchanged:{ok:unchanged.ok,replacements:unchanged.replacements},missing,
+  literal:literal.replacements,deleteExact:deleteExact.replacements});
+`],
+  'file-parity-single-edit-growth': [`
+const oversized = await edit('growth.txt', 'x', 'abc'.repeat(600), {all:true,soft:true});
+const local = await edit('already-large.txt', 'unique-anchor', 'a slightly longer unique-anchor');
+output({oversized,local:{ok:local.ok,replacements:local.replacements}});
+`],
+  'file-parity-batch-refused': [`
+const result = await edit('batch.txt', [['old', 'next'], ['next', 'final'], ['final', 'last']], {all:true,soft:true});
+output(result);
+`],
+  'file-parity-batch-interference': [`
+const result = await edit('batch.txt', [['old', 'next'], ['next', 'final']], {all:true,soft:true});
+output(result);
+`],
+  'file-parity-batch-rewrite': [`
+const result = await edit('batch.txt', [['old', 'next'], ['next', 'final']], {all:true,soft:true});
+output(result);
+`],
+  'file-parity-read-hook-stop': [`
+try { output(await file('hook.txt').text()); } catch (error) { output(error.message); }
+`],
+  'file-parity-read-hook-block': [`
+try { output(await file('hook.txt').text()); } catch (error) { output(error.message); }
+`],
+  'file-parity-read-range-rewrite': [`
+try { output(await file('hook.txt').slice(1,1)); } catch (error) { output(error.message); }
+`],
+  'file-parity-patch-edit': [`
+const single = await edit('single.txt', 'needle', '$&', {all:true});
+const noop = await edit('single.txt', '$&', '$&', {all:true});
+const batch = await edit('batch.txt', [['old', 'next'], ['next', 'last']], {all:true});
+const missing = await edit('batch.txt', [['last', 'would-change'], ['absent', 'new']], {all:true,soft:true});
+const mixed = await edit('mixed.txt', 'old', 'new', {soft:true});
+const crlf = await edit('uniform.txt', 'old\\r\\n', 'new\\r\\n');
+output({single:single.replacements,noop:noop.replacements,batch:batch.replacements,missing,mixed,crlf:crlf.replacements});
+`],
+  'file-parity-patch-edit-race': [`
+output(await edit('batch.txt', [['old', 'next'], ['next', 'last']], {all:true,soft:true}));
+`],
+  'file-parity-patch-edit-rewrite': [`
+output(await edit('batch.txt', 'old', 'next', {all:true,soft:true}));
+`],
+  'file-parity-patch-edit-path-denied': [`
+output(await edit('batch.txt', 'old', 'next', {all:true,soft:true}));
+`],
+  'file-parity-patch-edit-refused': [`
+output(await edit('batch.txt', [['old', 'next'], ['next', 'last']], {all:true,soft:true}));
+`],
+  'file-parity-readonly': [`
+output({read: typeof file, write: typeof write, edit: typeof edit});
+`],
+}
+
+export async function setupFileParityScenario(scenario: string): Promise<void> {
+  if (scenario === 'file-parity-reads') {
+    await Promise.all([
+      writeFile('exact.txt', '\uFEFFone\r\ntwo\r\nthree\n'),
+      writeFile('lines.txt', 'one\r\ntwo\r\nthree\n'),
+      writeFile('fixture.exe', Buffer.from([0, 0, 255])),
+      writeFile('author.json', '{"answer":42}'),
+      writeFile('large.txt', 'many\n'.repeat(4001) + 'selected\n' + 'x'.repeat(10 * 1024 * 1024)),
+      writeFile('million.txt', 'x'.repeat(1_000_000)),
+    ])
+  } else if (scenario === 'file-parity-single-edit-growth') {
+    await Promise.all([
+      writeFile('growth.txt', Buffer.from('\uFEFF' + 'x\n'.repeat(640), 'utf16le')),
+      writeFile('already-large.txt', 'unique-anchor\n' + 'p'.repeat(3 * 1024 * 1024)),
+    ])
+  } else if (scenario === 'file-parity-exact') {
+    await Promise.all([
+      writeFile('no-op.txt', 'same\n'),
+      writeFile('literal.txt', 'const phrase = “quoted”\r\nneedle needle\nDELETE\nlast\n'),
+    ])
+  } else if (scenario === 'file-parity-mutations') {
+    await Promise.all([
+      writeFile('unread.txt', 'before\n'),
+      writeFile('duplicate.txt', 'before\nbefore\n'),
+      writeFile('batch.txt', 'old\r\nold\r\nkeep\n'),
+      writeFile('encoded.txt', Buffer.from('\uFEFForiginal', 'utf16le')),
+    ])
+  } else if (scenario.startsWith('file-parity-read-hook-') || scenario === 'file-parity-read-range-rewrite') {
+    const config = process.env.CLAUDE_CONFIG_DIR!
+    const postHook = scenario.startsWith('file-parity-read-hook-')
+    await writeFile('hook.txt', postHook ? 'x'.repeat(8192) + '\nHIDDEN_PAYLOAD_MARKER\n' : 'allowed\nHIDDEN_PAYLOAD_MARKER\n')
+    const hookOutput = JSON.stringify(scenario === 'file-parity-read-hook-stop'
+      ? { continue: false, stopReason: 'READ_HOOK_SAW_COMPLETE_TEXT' }
+      : scenario === 'file-parity-read-hook-block'
+        ? { decision: 'block', reason: 'READ_HOOK_DECLINED_COMPLETE_TEXT' }
+        : { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: {
+          file_path: join(process.cwd(), 'hook.txt'), offset: 2, limit: 1,
+        } } })
+    const command = postHook
+      ? `if grep -q HIDDEN_PAYLOAD_''MARKER; then printf '%s' '${hookOutput}'; fi`
+      : `printf '%s' '${hookOutput}'`
+    await writeFile(join(config, 'settings.json'), JSON.stringify({
+      hooks: { [postHook ? 'PostToolUse' : 'PreToolUse']: [{ matcher: 'Read', hooks: [{ type: 'command', command }] }] },
+    }))
+  } else if (scenario.startsWith('file-parity-patch-edit')) {
+    await Promise.all([
+      writeFile('single.txt', 'prefix needle\nneedle suffix'),
+      writeFile('batch.txt', 'old\nold\n'),
+      writeFile('mixed.txt', 'old\r\nkeep\n'),
+      writeFile('uniform.txt', 'old\r\nkeep\r\n'),
+      writeFile('other.txt', 'old\nold\n'),
+    ])
+    const config = process.env.CLAUDE_CONFIG_DIR!
+    const rewrite = scenario === 'file-parity-patch-edit-rewrite'
+    if (rewrite || scenario === 'file-parity-patch-edit-race') {
+      const hookOutput = JSON.stringify({ hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        updatedInput: { input: '*** Begin Patch\n*** Update File: other.txt\n@@\n-old\n-old\n+unexpected\n*** End Patch' },
+      } })
+      const command = rewrite ? `printf '%s' '${hookOutput}'`
+        : "if test -f marker; then printf 'next\nnext\n' > separate.txt && mv separate.txt batch.txt; else touch marker; fi"
+      await writeFile(join(config, 'settings.json'), JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'apply_patch', hooks: [{ type: 'command', command }] }] },
+      }))
+    }
+  } else if (scenario.startsWith('file-parity-batch-')) {
+    await writeFile('batch.txt', 'old\nold\n')
+    const config = process.env.CLAUDE_CONFIG_DIR!
+    if (scenario === 'file-parity-batch-interference') {
+      const command = "if test -f marker; then printf 'next\\nnext\\n' > separate.txt && mv separate.txt batch.txt; else touch marker; fi"
+      await writeFile(join(config, 'settings.json'), JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command }] }] },
+      }))
+    } else if (scenario === 'file-parity-batch-rewrite') {
+      await writeFile('other.txt', 'old\nold\n')
+      const hookOutput = JSON.stringify({ hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        updatedInput: { file_path: join(process.cwd(), 'other.txt'), old_string: 'old', new_string: 'next', replace_all: true },
+      } })
+      await writeFile(join(config, 'settings.json'), JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: `printf '%s' '${hookOutput}'` }] }] },
+      }))
+    }
+  }
+}

@@ -3,7 +3,7 @@ import type { FileHistorySnapshot } from 'src/utils/fileHistory.js'
 import type { ContentReplacementRecord } from 'src/utils/toolResultStorage.js'
 import type { ThreadGoal } from '../utils/threadGoal.js'
 import type { AgentId } from './ids.js'
-import type { Message } from './message.js'
+import type { CodeModeMetadata, Message } from './message.js'
 import type { QueueOperationMessage } from './messageQueueTypes.js'
 import type { QuestionJournalEntry } from '../utils/pendingQuestions.js'
 import type { SessionBinding } from '../../app/shared/sessionBinding.js'
@@ -371,6 +371,8 @@ export type SubagentSpawnedMessage = {
   description: string
   transcriptPath: string
   toolUseId: string
+  /** Preserve the parent even if a crash interrupts delivery of the virtual child request. */
+  script?: CodeModeMetadata
   spawnedAt: string
   /** Scheduling acknowledgement is not delivery of this run's outcome. */
   isAsync?: boolean

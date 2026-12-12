@@ -1,0 +1,118 @@
+import { expect, test } from 'bun:test'
+import type { ToolUseContext } from '../../Tool.js'
+import type { CodeModeOwner, CodeModeTaskState } from '../../tasks/CodeModeTask.js'
+import type { TaskState } from '../../tasks/types.js'
+import { createSignal } from '../../utils/signal.js'
+import { POLL_TOOL_NAME } from './constants.js'
+import { PollTool, pollCodeMode } from './PollTool.js'
+
+function testContext(agentId?: string) {
+  const output = createSignal()
+  const abortController = new AbortController()
+  let owner: CodeModeOwner | undefined = { sessionId: 'app-session', workerRunId: 'current-run', agentId }
+  const tasks: Record<string, TaskState> = {}
+  let ready: CodeModeOwner | undefined
+  let event: 'input' | 'notification' | undefined
+  let subscribers = 0
+  const context = {
+    abortController,
+    getAppState: () => ({ tasks }),
+    codeModePoll: { getQueuedEvent: () => event },
+    codeModeHost: {
+      getPollOwner: () => owner,
+      hasPendingBackgroundModelOutput: (caller: CodeModeOwner) => ready === caller,
+      subscribeBackgroundModelOutput(listener: () => void) {
+        subscribers++
+        const unsubscribe = output.subscribe(listener)
+        return () => { subscribers--; unsubscribe() }
+      },
+    },
+  } as unknown as ToolUseContext
+
+  const scriptTask = (id: string, taskOwner = owner!, patch: Partial<CodeModeTaskState> = {}) => {
+    const row: CodeModeTaskState = {
+      id, owner: taskOwner, cellId: 'cell', generation: 'generation', type: 'code_mode',
+      description: 'private description', startTime: 0, outputFile: 'private file', outputOffset: 0,
+      status: 'running', notified: false, settled: false, executionPhase: 'queued',
+      delivery: 'pending', cancellationRequested: false, ...patch,
+    }
+    tasks[id] = row
+    return row
+  }
+  return {
+    context, tasks, scriptTask, subscribers: () => subscribers,
+    ready(taskOwner = owner!) { ready = taskOwner; output.emit() },
+    rotate() { owner = { ...owner!, workerRunId: 'new-run' }; output.emit() },
+    event(next: typeof event) { event = next; output.emit() },
+  }
+}
+
+test('Poll takes an empty object and stays idle without owned work or a deliverable event', async () => {
+  expect(PollTool.name).toBe(POLL_TOOL_NAME)
+  expect(PollTool.inputSchema.safeParse({}).success).toBe(true)
+  expect(PollTool.inputSchema.safeParse({ timeout_ms: 1 }).success).toBe(false)
+  const f = testContext()
+  f.scriptTask('foreign-session', { sessionId: 'foreign' })
+  f.scriptTask('old-host', { sessionId: 'app-session', workerRunId: 'old' })
+  f.scriptTask('worker-private', { sessionId: 'app-session', agentId: 'worker', workerRunId: 'current-run' })
+  f.ready({ sessionId: 'app-session', workerRunId: 'old' })
+  expect(await pollCodeMode(f.context)).toEqual({ reason: 'idle', pending: [] })
+  expect(f.subscribers()).toBe(0)
+})
+
+test('Poll waits through output review and reports only owner-matched pending status', async () => {
+  const f = testContext()
+  f.scriptTask('settling', undefined, { status: 'completed', settled: true, delivery: 'pending' })
+  f.scriptTask('next', undefined, { cancellationRequested: true })
+  f.scriptTask('sibling', { sessionId: 'app-session', agentId: 'worker', workerRunId: 'current-run' })
+  const pending = pollCodeMode(f.context, 1000)
+  expect(f.subscribers()).toBe(1)
+  f.ready({ sessionId: 'app-session', workerRunId: 'stale' })
+  expect(f.subscribers()).toBe(1)
+  f.ready()
+  expect(await pending).toEqual({
+    reason: 'script_completed', pending: [{ task_id: 'next', phase: 'queued', cancellation_requested: true }],
+  })
+  expect(f.subscribers()).toBe(0)
+})
+
+test.each(['input', 'notification'] as const)('Poll wakes for %s with an ordinary background task and leaves the event to query', async reason => {
+  const f = testContext()
+  f.tasks['ordinary-job'] = {
+    id: 'ordinary-job', type: 'local_bash', isBackgrounded: true, notified: false, status: 'running',
+  } as TaskState
+  const pending = pollCodeMode(f.context, 1000)
+  expect(f.subscribers()).toBe(1)
+  f.event(reason)
+  expect(f.subscribers()).toBe(0)
+  expect(await pending).toEqual({ reason, pending: [] })
+  expect(f.context.codeModePoll?.getQueuedEvent()).toBe(reason)
+  expect(f.subscribers()).toBe(0)
+})
+
+test('a worker waits for its own notification and ignores other incarnations', async () => {
+  const f = testContext('worker')
+  f.scriptTask('active-worker-task')
+  f.scriptTask('old-worker-task', { sessionId: 'app-session', agentId: 'worker', workerRunId: 'old' })
+  const pending = pollCodeMode(f.context, 1000)
+  f.event('notification')
+  expect(await pending).toEqual({
+    reason: 'notification', pending: [{ task_id: 'active-worker-task', phase: 'queued', cancellation_requested: false }],
+  })
+})
+
+test('Poll timeout, abort and owner rotation release subscriptions', async () => {
+  const f = testContext()
+  f.scriptTask('work')
+  expect((await pollCodeMode(f.context, 1)).reason).toBe('timeout')
+  expect(f.subscribers()).toBe(0)
+  const pending = pollCodeMode(f.context)
+  f.rotate()
+  await expect(pending).rejects.toThrow('conversation changed')
+  expect(f.subscribers()).toBe(0)
+  f.scriptTask('new-work')
+  const abort = pollCodeMode(f.context)
+  f.context.abortController.abort()
+  await expect(abort).rejects.toThrow()
+  expect(f.subscribers()).toBe(0)
+})

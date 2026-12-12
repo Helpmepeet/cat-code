@@ -1,17 +1,14 @@
 import { z } from 'zod/v4'
 import { buildTool, findToolByName, type Tool, type ToolDef, type ToolResult } from '../../Tool.js'
 import { getDenyRuleForTool } from '../../utils/permissions/permissions.js'
-import { BashTool } from '../BashTool/BashTool.js'
-import { FileEditTool } from '../FileEditTool/FileEditTool.js'
-import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
-import { FileReadTool } from '../FileReadTool/FileReadTool.js'
-import { GlobTool } from '../GlobTool/GlobTool.js'
-import { GrepTool } from '../GrepTool/GrepTool.js'
+import { codeModeCapabilities } from './codeModeCapabilities.js'
+import { isScriptCodingTool } from './codeModeModelTools.js'
+import { describeScript } from './codeModePrompt.js'
+import { scriptToolInputType } from './codeModeTools.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { lazySchema } from '../../utils/lazySchema.js'
-import { SCRIPT_BASH_DIRECTORY_GUIDANCE } from '../BashTool/prompt.js'
 import { consumeCodeModeWrapperApproval } from './codeModeAdmission.js'
-import { isReplModeEnabled, REPL_TOOL_NAME, SCRIPT_SH_INTERPOLATION_GUIDANCE } from './constants.js'
+import { isReplModeEnabled, REPL_TOOL_NAME } from './constants.js'
 import type { CodeModeResult } from './codeModeHost.js'
 
 const MAX_LEGACY_AUTO_SCRIPT_REVIEW_CHARS = 32_000
@@ -46,32 +43,12 @@ export const REPLTool = buildTool({
   async description() { return 'Run JavaScript with granted tools and select the output' },
   async prompt(options?: Parameters<Tool['prompt']>[0]) {
     const policy = await options?.getToolPermissionContext()
-    const has = (tool: Tool) => Boolean(options && policy &&
-      findToolByName(options.tools, tool.name) === tool && !getDenyRuleForTool(policy, tool))
-    const bash = has(BashTool)
-    const read = has(FileReadTool)
-    const edit = has(FileEditTool)
-    const patch = has(FilePatchTool)
-    const searches = [has(GlobTool) && 'filename-only Glob patterns', has(GrepTool) && 'cwd-root Grep searches'].filter(Boolean)
-    return [
-      'Run JavaScript in an isolated cell. Use granted tools for filesystem, network and shell access.',
-      'Use await tools.discover({op:"search",query:"..."}) to find tools and await tools.discover({op:"describe",name:"..."}) for syntax and schema. Check completeness before trusting discovery or tool output.',
-      'Invoke with await tools.call({name,input}). A failed tool receipt throws unless you pass nothrow:true and check isError. Invalid bridge requests, unavailable tools and host-level stops still reject.',
-      read
-        ? 'Read a whole text file with await file(path).text(). For example, use output((await file("/absolute/path").text()).slice(0, 2000)).'
-        : bash ? 'For example, use output(await sh`pwd`.text()).' : '',
-      bash && 'Use await sh`command`.text() for complete inline text (stdout and stderr merged). It throws if the command fails or full text is unavailable inline. For richer status or saved-output references, inspect the result of await sh`command`.',
-      bash && SCRIPT_SH_INTERPOLATION_GUIDANCE,
-      bash && SCRIPT_BASH_DIRECTORY_GUIDANCE,
-      edit && 'For a single replacement use await edit(path, oldText, newText). Read the relevant text first.',
-      patch && 'For patches use await tools.call({name:"apply_patch",input:{input:patch}}) with the patch envelope from describe.',
-      'Await async work you depend on. Detached promise rejections can go unreported, and pending work can reset the interpreter. Use output(value) for the evidence you need. Without output or console text, a final top-level JSON value can be selected. Break at decisions that require your judgment.',
-      'One cell runs at a time. Child calls run in submission order. Batching calls can save model turns.',
-      searches.length && `Eligible ${searches.join(' and ')} can overlap without relevant hooks or instruction barriers.`,
-      'An exception or awaited rejection that escapes the cell body stops new tool work, as does a user or hook stop. Completed effects remain. Completed assignments survive ordinary cell failures. An unfinished assignment can make a persistent name fail on access until reassigned. A restart, resume, fork, workspace transition or forced interpreter reset clears state. Earlier cells are never replayed.',
-      'Normal permissions and hooks apply. Contextual Auto reviews the cell once when a child first needs review. Legacy Auto uses its separate admission check. New applicable file instructions arrive on the next model request without stopping the cell.',
-      !backgroundTasksDisabled && 'Use run_in_background:true for a task receipt. Final output arrives separately and later cells queue behind the active cell.',
-    ].filter(Boolean).join('\n')
+    const tools = options?.tools ?? []
+    const grants = codeModeCapabilities(tools, policy)
+    const signatures = tools.filter(tool => isScriptCodingTool(tool) &&
+      findToolByName(tools, tool.name) === tool && policy && !getDenyRuleForTool(policy, tool))
+      .map(tool => `${tool.name}(input: ${scriptToolInputType(tool)})`)
+    return describeScript(grants, signatures, !backgroundTasksDisabled)
   },
   async validateInput(input, context) {
     if (Buffer.byteLength(input.code) > 128 * 1024) return {

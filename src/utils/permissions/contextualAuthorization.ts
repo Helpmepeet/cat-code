@@ -81,7 +81,8 @@ function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
     // Descriptions describe the agent's intent. Execution flags are engine data.
     const { description: _description, ...bash } = input as BashToolInput
     return { cwd, effect, input: bash, execution: {
-      ...getBashExecutionSettings(input as BashToolInput, Boolean(context.inlineCommand), !context.agentId),
+      ...getBashExecutionSettings(input as BashToolInput, Boolean(context.inlineCommand), !context.agentId,
+        context.codeModeWaitForShellTimeout === true),
       sandboxOverrideRequested: input.dangerouslyDisableSandbox === true,
       workLifetime: input.work_lifetime ?? 'finite',
     } }

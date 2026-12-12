@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { CodeModeResult } from './codeModeHost.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { ToolUseContext } from '../../Tool.js'
@@ -89,6 +89,30 @@ test('only selected text is saved, and a storage failure still delivers the rece
   expect(failed).toContain('could not be saved')
   expect(failed).not.toContain('Full output saved')
   expect(failed).toEndWith(receipt)
+})
+
+test('an uncut note cannot refer to a stale file or symlink at the artifact path', async () => {
+  const staleId = 'uncut-stale-receipt-fixture'
+  const symlinkId = 'uncut-symlink-receipt-fixture'
+  const stale = getToolResultPath(staleId, false)
+  const untrustedLink = getToolResultPath(symlinkId, false)
+  const selected = 'approved selection'
+  await mkdir(dirname(stale), { recursive: true })
+  // Equal byte size alone cannot establish selection identity.
+  await writeFile(stale, 'x'.repeat(selected.length))
+  const target = join(fixture, 'same-bytes.txt')
+  await writeFile(target, selected)
+  await symlink(target, untrustedLink)
+  for (const artifactId of [staleId, symlinkId]) {
+    const output = await deliverCodeModeOutput(selected, 'host receipt', 'reused-cell-id', 20, {
+      preview: 'approved preview', allowUncut: true, artifactId,
+    })
+    expect(output).toContain('could not be saved')
+    expect(output).toContain('approved preview')
+    expect(output).not.toContain(getToolResultPath(artifactId, false))
+  }
+  expect(await readFile(stale, 'utf8')).toBe('x'.repeat(selected.length))
+  expect(await readFile(target, 'utf8')).toBe(selected)
 })
 
 test('message-level persistence and repeated compact strategies preserve host evidence without child or guest data', async () => {

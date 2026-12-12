@@ -90,6 +90,7 @@ const outputSchema = lazySchema(() =>
       from: z.string().max(MAX_LEADING_WHITESPACE_PREFIX_CHARS).regex(/^[\t ]*$/),
       to: z.string().max(MAX_LEADING_WHITESPACE_PREFIX_CHARS).regex(/^[\t ]*$/),
     }).optional(),
+    noChange: z.literal(true).optional(),
     gitDiff: gitDiffSchema().optional(),
   }),
 )

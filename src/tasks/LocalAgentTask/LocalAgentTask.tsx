@@ -28,6 +28,7 @@ import { emitTaskProgress } from '../../utils/task/sdkProgress.js';
 import { getFreshInputTokens, getTokenCountFromUsage } from '../../utils/tokens.js';
 import { logForDebugging } from '../../utils/debug.js';
 import { createSystemMessage } from '../../utils/messages.js';
+import { createSignal } from '../../utils/signal.js';
 import type { TaskState } from '../types.js';
 import { isBlockedLocalAgent } from '../attention.js';
 export type ToolActivity = {
@@ -75,6 +76,8 @@ export type LocalAgentMessageDelivery = {
 }
 export const MAX_LOCAL_AGENT_MESSAGE_RECEIPTS = 20
 export const URGENT_MESSAGE_ABORT_REASON = 'urgent-worker-message'
+const localAgentMessageQueued = createSignal<[taskId: string, runId: string | undefined]>()
+export const subscribeToLocalAgentMessageQueue = localAgentMessageQueued.subscribe
 export type ProgressTracker = {
   toolUseCount: number;
   // Track input and output separately to avoid double-counting.
@@ -337,6 +340,12 @@ function isUnresolvedDelivery(record: LocalAgentMessageDelivery): boolean {
   )
 }
 
+export function hasPendingLocalAgentMessage(task: TaskState | undefined, runId: string): boolean {
+  return isLocalAgentTask(task) && task.status === 'running' && task.runId === runId &&
+    task.acceptingMessages !== false && normalizePendingMessages(task.pendingMessages)
+      .some(message => message.runId === runId && message.status === 'pending')
+}
+
 export function getUnresolvedAgentMessageDeliveries(
   task: LocalAgentTaskState,
 ): LocalAgentMessageDelivery[] {
@@ -401,6 +410,7 @@ export function queuePendingMessageIfRunning(
   urgent = false,
 ): boolean {
   let queued = false;
+  let queuedRunId: string | undefined
   let requestToCut: AbortController | undefined
   setAppState(prev => {
     const task = prev.tasks[taskId];
@@ -412,6 +422,7 @@ export function queuePendingMessageIfRunning(
       return prev;
     }
     queued = true;
+    queuedRunId = task.runId
     if (urgent) requestToCut = task.modelRequest?.controller
     const pendingMessages = normalizePendingMessages(task.pendingMessages)
     return {
@@ -438,6 +449,7 @@ export function queuePendingMessageIfRunning(
     };
   });
   requestToCut?.abort(URGENT_MESSAGE_ABORT_REASON)
+  if (queued) localAgentMessageQueued.emit(taskId, queuedRunId)
   return queued;
 }
 

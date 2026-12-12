@@ -28,7 +28,10 @@ import { AgentPromptDisplay, AgentResponseDisplay } from '../AgentTool/UI.js';
 import BashToolResultMessage from '../BashTool/BashToolResultMessage.js';
 import { TASK_OUTPUT_TOOL_NAME } from './constants.js';
 import { getSessionId } from '../../bootstrap/state.js';
-import { assertCodeModeTaskAccess, projectCodeModeTaskOutput, readArchivedCodeModeOutput } from '../../tasks/CodeModeTask.js';
+import {
+  assertCodeModeTaskAccess, getCodeModeExecutionPhase, projectCodeModeTaskOutput, readArchivedCodeModeOutput,
+  sameCodeModeOwner, waitForCodeModeTaskSettlement, type CodeModeExecutionPhase,
+} from '../../tasks/CodeModeTask.js';
 const inputSchema = lazySchema(() => z.strictObject({
   task_id: z.string().describe('The task ID to get output from'),
   block: semanticBoolean(z.boolean().default(true)).describe('Whether to wait for completion'),
@@ -44,6 +47,7 @@ type TaskOutput = {
   status: string;
   description: string;
   output: string;
+  executionPhase?: CodeModeExecutionPhase;
   scriptReceipt?: { cellId: string; text: string };
   exitCode?: number | null;
   error?: string;
@@ -96,6 +100,7 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
       task_id: task.id,
       task_type: task.type,
       status: task.status,
+      executionPhase: getCodeModeExecutionPhase(task),
       description: task.description,
       // TaskOutput is model-visible. Child inputs/results and internal errors stay
       // in the owned audit; selected guest output is not authenticated refusal evidence.
@@ -233,6 +238,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
 - Returns task status, output, and type-specific fields.
 - For agents, await automatic notification. Use block=true for intentional shell joins or user-requested waits.
 - Use block=false for a non-blocking status check; running local agents do not return transcript content.
+- A Script task reports its execution phase separately from delivery. Inside Script, use block=false to inspect a task queued on the same interpreter.
 - ${MESSAGE_RECEIPT_DESCRIPTION}
 - Task IDs are shown in background task launch results and task notifications.
 - Works with background shell tasks, local agents, and remote agent sessions.`;
@@ -262,7 +268,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       result: true
     };
   },
-  async call(input: TaskOutputToolInput, toolUseContext, _canUseTool, _parentMessage, onProgress) {
+  async call(input: TaskOutputToolInput, toolUseContext, _canUseTool, parentMessage, onProgress) {
     const {
       task_id,
       block,
@@ -273,7 +279,20 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     if (!task) {
       throw new Error(`No task found with ID: ${task_id}`);
     }
-    assertCodeModeTaskAccess(task, getSessionId(), toolUseContext.agentId);
+    const sessionId = getSessionId();
+    const { agentId, agentRunId, abortController } = toolUseContext;
+    assertCodeModeTaskAccess(task, sessionId, agentId, agentRunId);
+    if (task.type === 'code_mode' && !task.settled && block && timeout > 0 && parentMessage?.codeMode &&
+        toolUseContext.codeModeHost?.isCodeModeTaskOnCellLane(task)) {
+      throw new Error('This background Script cannot finish while the current cell holds the interpreter. Use block=false for status, or wait from outside Script.');
+    }
+    const readOutput = async (row: TaskState) => {
+      const result = await getTaskOutputData(row);
+      if (row.type === 'code_mode' && getSessionId() !== sessionId) {
+        throw new Error('The session changed while collecting the Script result.');
+      }
+      return result;
+    };
     if (!block) {
       // Non-blocking: return current state
       if (task.status !== 'running' && task.status !== 'pending') {
@@ -285,14 +304,14 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
         return {
           data: {
             retrieval_status: 'success' as const,
-            task: await getTaskOutputData(task)
+            task: await readOutput(task)
           }
         };
       }
       return {
         data: {
           retrieval_status: 'not_ready' as const,
-          task: await getTaskOutputData(task)
+          task: await readOutput(task)
         }
       };
     }
@@ -308,7 +327,19 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
         }
       });
     }
-    const completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, toolUseContext.abortController);
+    let completedTask: TaskState | null;
+    if (task.type === 'code_mode') {
+      if (!task.settled) {
+        await waitForCodeModeTaskSettlement(task, sessionId, agentId, agentRunId, timeout, abortController.signal);
+      }
+      abortController.signal.throwIfAborted();
+      const current = toolUseContext.getAppState().tasks[task_id];
+      completedTask = getSessionId() === sessionId && current?.type === 'code_mode' &&
+        current.cellId === task.cellId && current.generation === task.generation &&
+        sameCodeModeOwner(current.owner, task.owner) ? current : null;
+    } else {
+      completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, abortController);
+    }
     if (!completedTask) {
       return {
         data: {
@@ -321,7 +352,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       return {
         data: {
           retrieval_status: 'timeout' as const,
-          task: await getTaskOutputData(completedTask)
+          task: await readOutput(completedTask)
         }
       };
     }
@@ -339,7 +370,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     return {
       data: {
         retrieval_status: 'success' as const,
-        task: await getTaskOutputData(completedTask)
+        task: await readOutput(completedTask)
       }
     };
   },
@@ -350,6 +381,9 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       parts.push(`<task_id>${data.task.task_id}</task_id>`);
       parts.push(`<task_type>${data.task.task_type}</task_type>`);
       parts.push(`<status>${data.task.status}</status>`);
+      if (data.task.executionPhase) {
+        parts.push(`<execution_phase>${data.task.executionPhase}</execution_phase>`);
+      }
       if (data.task.exitCode !== undefined && data.task.exitCode !== null) {
         parts.push(`<exit_code>${data.task.exitCode}</exit_code>`);
       }

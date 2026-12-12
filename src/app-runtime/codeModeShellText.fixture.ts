@@ -36,6 +36,7 @@ const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCa
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
 const { BashTool } = await import('../tools/BashTool/BashTool.js')
+const { TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 
 let transcript: readonly unknown[] = []
@@ -45,7 +46,7 @@ state = {
   toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true },
 }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), tools: [REPLTool, BashTool], commands: [], mcpClients: [], agents: [],
+  cwd: process.cwd(), tools: [REPLTool, BashTool, TaskOutputTool], commands: [], mcpClients: [], agents: [],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(20), customSystemPrompt: 'Run the requested isolated script.',
   userSpecifiedModel: 'claude-sonnet-4-5',

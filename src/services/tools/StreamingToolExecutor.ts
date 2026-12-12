@@ -1,4 +1,5 @@
 import { CLOCK_SLEEP } from '../../utils/clockToolNames.js'
+import { POLL_TOOL_NAME } from '../../tools/PollTool/constants.js'
 import type { ToolUseBlock } from '@anthropic-ai/sdk/resources/index.mjs'
 import { getAcceptedHandoff } from '../../app-runtime/handoff.js'
 import {
@@ -27,6 +28,11 @@ type MessageUpdate = {
 
 type ToolStatus = 'queued' | 'executing' | 'completed' | 'yielded'
 type QueueStopReason = 'urgent_message' | 'stream_interrupted' | 'hook_stopped'
+
+function isScriptAudit(message: Message): boolean {
+  return (message.type === 'assistant' || message.type === 'user') &&
+    message.isVirtual === true && !!message.codeMode
+}
 
 type TrackedTool = {
   id: string
@@ -186,7 +192,7 @@ export class StreamingToolExecutor {
     for (const tool of this.tools) {
       if (tool.status !== 'queued') continue
       // A rest must never overlap a provider stream or its idle watchdog.
-      if (!this.streamFinished && tool.block.name === CLOCK_SLEEP) break
+      if (!this.streamFinished && (tool.block.name === CLOCK_SLEEP || tool.block.name === POLL_TOOL_NAME)) break
 
       if (this.canExecuteTool(tool.isConcurrencySafe)) {
         await this.executeTool(tool)
@@ -438,23 +444,23 @@ export class StreamingToolExecutor {
 
           if (update.message) {
             if (isHookStopResult(update.message)) this.stopUnstartedTools('hook_stopped')
-            // Progress messages go to pendingProgress for immediate yielding
-            if (update.message.type === 'progress') {
+            // Script children are live transcript rows. Keep the full ordered
+            // evidence for the next permission decision but emit each row once.
+            if (update.message.type === 'progress' || isScriptAudit(update.message)) {
               tool.pendingProgress.push(update.message)
               // Signal that progress is available
               if (this.progressAvailableResolve) {
                 this.progressAvailableResolve()
                 this.progressAvailableResolve = undefined
               }
-            } else {
-              messages.push(update.message)
             }
+            if (update.message.type !== 'progress') messages.push(update.message)
           }
           if (update.contextModifier) {
             contextModifiers.push(update.contextModifier.modifyContext)
           }
         }
-        tool.results = messages
+        tool.results = messages.filter(message => !isScriptAudit(message))
         tool.contextModifiers = contextModifiers
         this.completed.record(tool.block, tool.assistantMessage, messages)
         tool.status = 'completed'

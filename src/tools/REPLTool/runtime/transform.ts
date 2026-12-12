@@ -1,36 +1,115 @@
 import { parse, tokenizer, type AnyNode, type Expression, type Identifier, type MemberExpression, type Pattern } from 'acorn'
 import { analyze, type Scope } from 'eslint-scope'
 import type { Program } from 'estree'
+import { staleReads } from './staleReads'
 
-const cellBindings = ['tools', 'output', 'console', 'sh', '__cmSelect']
+const cellBindings = ['tools', 'output', 'console', 'sh', '$', '__cmSelect']
+const cellSyntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true } as const
 
-// Every native async assimilation point must adopt through a tracked promise.
-// Dynamic compilation and implicit async iteration are disabled in this profile.
-function instrument(source: string): string {
-  const ast = parse(source, { ecmaVersion: 'latest', allowAwaitOutsideFunction: true })
+// Native async assimilation must remain visible to the continuation fence.
+function instrument(source: string, ast: ReturnType<typeof parse>): { source: string; asyncAssignments: boolean } {
   const inserts = new Map<number, string[]>()
+  const replaces = new Map<number, number>()
+  let asyncAssignments = false
   function add(at: number, text: string) { inserts.set(at, [...(inserts.get(at) ?? []), text]) }
-  function walk(value: unknown, asyncBody = false): void {
+  type Labels = { start: number; names: string[] }
+  function walk(value: unknown, scope: 'cell' | 'sync' | 'async' = 'cell', labels?: Labels, aliases?: Map<string, string>): void {
     if (!value || typeof value !== 'object') return
     const node = value as Record<string, any>
     if (node.type === 'WithStatement') throw new Error('Dynamic scope is not supported by the continuation-fenced runtime')
     if (node.type === 'Identifier' && (node.name.startsWith('__cm') || node.name === '__cellBindings')) throw new Error('Reserved runtime identifier')
-    if ((node.type === 'ForOfStatement' && node.await) || (node.async && node.generator)) throw new Error('Async iteration is not supported by the continuation-fenced runtime')
+    let closeLoop = ''
+    if (node.type === 'ForOfStatement' && node.await) {
+      const controller = `__cmIteration${node.start}`
+      const threw = `__cmIterationThrew${node.start}`
+      add(labels?.start ?? node.start, `{const ${controller}=__cmForAwait();let ${threw}=false;try{`)
+      add(node.right.start, `${controller}.iterable((`)
+      add(node.right.end, '))')
+      asyncAssignments ||= node.left.type === 'ArrayPattern' || node.left.type === 'ObjectPattern'
+      closeLoop = `}catch(__cmIterationError){${threw}=true;throw __cmIterationError}finally{`
+        + `const __cmClosing=${controller}.close();if(__cmClosing){try{await __cmAdopt(__cmClosing)}`
+        + `catch(__cmCloseError){if(!${threw})throw __cmCloseError}}}}`
+      if (labels && labels.names.length > 1) {
+        // QuickJS accepts continue only via the innermost label in a chain.
+        aliases = new Map(aliases)
+        const canonical = labels.names.at(-1)!
+        for (const name of labels.names.slice(0, -1)) aliases.set(name, canonical)
+      }
+    }
     const isFunction = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
-    const inAsync = isFunction ? Boolean(node.async) : asyncBody
+    if (isFunction) {
+      scope = node.async ? 'async' : 'sync'
+      aliases = undefined
+    }
+    if (node.type === 'ContinueStatement' && node.label) {
+      const canonical = aliases?.get(node.label.name)
+      if (canonical) {
+        add(node.label.start, canonical)
+        replaces.set(node.label.start, node.label.end)
+      }
+    }
     const expression = node.type === 'AwaitExpression' ? node.argument
-      : node.type === 'ReturnStatement' && inAsync ? node.argument
+      : node.type === 'ReturnStatement' && scope === 'async' ? node.argument
         : node.type === 'ArrowFunctionExpression' && node.async && node.body.type !== 'BlockStatement' ? node.body : undefined
     if (expression) { add(expression.start, '__cmAdopt(('); add(expression.end, '))') }
+    if (node.type === 'ReturnStatement' && scope === 'cell' && node.argument) {
+      add(node.argument.start, '__cmSelect((')
+      add(node.argument.end, '))')
+    }
     for (const [key, child] of Object.entries(node)) {
       if (key === 'start' || key === 'end') continue
-      if (Array.isArray(child)) child.forEach(item => walk(item, inAsync))
-      else if (child && typeof child === 'object') walk(child, inAsync)
+      if (Array.isArray(child)) child.forEach(item => walk(item, scope, undefined, aliases))
+      else if (child && typeof child === 'object') {
+        const chain = node.type === 'LabeledStatement' && key === 'body'
+          ? { start: labels?.start ?? node.start, names: [...(labels?.names ?? []), node.label.name] }
+          : undefined
+        walk(child, scope, chain, aliases)
+      }
     }
+    if (closeLoop) add(node.end, closeLoop)
   }
   walk(ast)
-  for (const [at, texts] of [...inserts].sort((a, b) => b[0] - a[0])) source = source.slice(0, at) + texts.join('') + source.slice(at)
-  return source
+  for (const [at, texts] of [...inserts].sort((a, b) => b[0] - a[0])) source = source.slice(0, at) + texts.join('') + source.slice(replaces.get(at) ?? at)
+  return { source, asyncAssignments }
+}
+
+// Stage the yielded value in a local before assigning the original pattern.
+// This enters notebook writes only after next/value settle, and reuses the
+// assignment lowering for partial destructuring and native iterator closing.
+function lowerAsyncAssignments(source: string, ast: AnyNode): string {
+  type Edit = { start: number; end: number; text: string }
+  function render(start: number, end: number, edits: Edit[]): string {
+    const parts: string[] = []
+    let at = start
+    for (const edit of edits.sort((a, b) => a.start - b.start)) {
+      parts.push(source.slice(at, edit.start), edit.text)
+      at = edit.end
+    }
+    return parts.join('') + source.slice(at, end)
+  }
+  function visit(node: AnyNode, edits: Edit[]): void {
+    const pattern = node.type === 'ForOfStatement' && node.await &&
+      (node.left.type === 'ArrayPattern' || node.left.type === 'ObjectPattern')
+    const children: Edit[] = pattern ? [] : edits
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child) if (item?.type) visit(item, children)
+      } else if (child?.type) visit(child, children)
+    }
+    if (!pattern) return
+    const { left, body } = node
+    const temp = `__cmAsyncItem${node.start}`
+    const inPattern = (edit: Edit) => edit.start >= left.start && edit.end <= left.end
+    const moved = children.filter(inPattern)
+    const remaining = children.filter(edit => !inPattern(edit))
+    const start = { start: left.start, end: left.end, text: `const ${temp}` }
+    const assign = { start: body.start, end: body.start, text: `{(${render(left.start, left.end, moved)}=${temp});` }
+    const end = { start: body.end, end: body.end, text: '}' }
+    edits.push({ start: node.start, end: node.end, text: render(node.start, node.end, [start, assign, ...remaining, end]) })
+  }
+  const edits: Edit[] = []
+  visit(ast, edits)
+  return render(0, source.length, edits)
 }
 
 // Notebook declarations deliberately live on the global object. Nested lexical scopes
@@ -39,9 +118,16 @@ function instrument(source: string): string {
 // Bridge objects carry no admission. Only the drained runtime generation has an
 // active host owner; unresolved continuations prevent another cell's admission.
 // No guest program is replayed.
-export function transform(source: string, hasBash = false, hasRead = false, hasEdit = false): string {
-  source = instrument(source)
-  const ast = parse(source, { ecmaVersion: 'latest', allowAwaitOutsideFunction: true })
+export function transform(source: string, hasBash = false, hasRead = false, hasEdit = false, hasWrite = false): string {
+  const program = parse(source, { ...cellSyntax, ranges: true })
+  const instrumented = instrument(source, program)
+  source = instrumented.source
+  const preflight = staleReads(program as Program, cellBindings)
+  let ast = parse(source, cellSyntax)
+  if (instrumented.asyncAssignments) {
+    source = lowerAsyncAssignments(source, ast)
+    ast = parse(source, cellSyntax)
+  }
   const edits: { start: number; end: number; text: string }[] = []
   const hoisted = new Map<string, string>()
   const varBindings = new Set<string>()
@@ -53,7 +139,7 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
   }
   let strict = false
   let directiveEnd = 0
-  const last = ast.body.at(-1)
+  const last = ast.body.findLast(node => node.type !== 'EmptyStatement')
   for (const node of ast.body) {
     if (node.type === 'ExpressionStatement') {
       const directive = node.directive !== undefined
@@ -64,7 +150,7 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
       const end = source[node.end - 1] === ';' ? node.end - 1 : node.end
       if (node !== last) continue
       const expression = source.slice(node.start, end)
-      edits.push({ start: directive ? node.end : node.start, end: node.end, text: `;__cmSelect((${expression}));` })
+      edits.push({ start: directive ? node.end : node.start, end: node.end, text: `;return __cmSelect((${expression}));` })
     } else if (node.type === 'VariableDeclaration') {
       const text = ';' + source.slice(node.start, node.declarations[0]!.start).replace(/\S/g, ' ') + node.declarations.map((d, index) => {
         let setup = ''
@@ -99,11 +185,12 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
   // A simple parameter permits a strict directive; initialize the bridge locals
   // and hoisted notebook declarations after the prologue, on the same line.
   const functions = [...hoisted].map(([name, factory]) => declared(name, `${notebookBinding(name)}=${factory}()`) + ';').join('')
-  const preamble = `;var {${cellBindings.join(',')}}=__cmBindings;var __cmWrites=__cmBindings.track(${JSON.stringify([...declarations])});try{`
+  const check = preflight.length ? `__cmBindings.preflight(${JSON.stringify(preflight)});` : ''
+  const preamble = `;var {${cellBindings.join(',')}}=__cmBindings;${check}var __cmWrites=__cmBindings.track(${JSON.stringify([...declarations])});try{`
     + initializeNotebookBindings(varBindings).map(expression => `${expression};`).join('')
     + functions
   source = source.slice(0, directiveEnd) + preamble + source.slice(directiveEnd)
-  const wrapped = `(async function(__cmBindings){${source}\n}catch(__cmError){__cmWrites.fail();throw __cmError}})(__cellBindings(${hasBash},${hasRead},${hasEdit}))`
+  const wrapped = `(async function(__cmBindings){${source}\n}catch(__cmError){__cmWrites.fail();throw __cmError}})(__cellBindings(${hasBash},${hasRead},${hasEdit},${hasWrite}))`
   return trackNotebookWrites(wrapped)
 }
 
@@ -140,6 +227,7 @@ function notebookWriteReferences(ast: Program) {
   })
   return {
     writes: new Set(refs.filter(ref => ref.isWrite()).map(ref => ref.identifier)),
+    reads: new Set(refs.filter(ref => ref.isRead()).map(ref => ref.identifier)),
     globals: new Map(refs.filter(ref => ref.identifier.name === 'globalThis')
       .map(ref => [ref.identifier, ref.from.isStrict])),
   }
@@ -149,7 +237,7 @@ function notebookWriteReferences(ast: Program) {
 // global references, and parameters, catch bindings and other locals are native.
 function trackNotebookWrites(source: string): string {
   const ast = parse(source, { ecmaVersion: 'latest', ranges: true })
-  const { writes, globals } = notebookWriteReferences(ast as Program)
+  const { writes, reads, globals } = notebookWriteReferences(ast as Program)
   const edits: { at: number; end?: number; text: string }[] = []
   const insert = (at: number, text: string) => { edits.push({ at, text }) }
 
@@ -165,6 +253,10 @@ function trackNotebookWrites(source: string): string {
     let close = ''
     const afterChildren: typeof edits = []
     const loop = node.type === 'ForOfStatement' || node.type === 'ForInStatement'
+    if (node.type === 'UnaryExpression' && node.operator === 'typeof' && node.argument.type === 'Identifier' && reads.has(node.argument)) {
+      insert(node.start, `__cmBindings.typeofName(${JSON.stringify(node.argument.name)},()=>`)
+      close = ')'
+    }
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression' || (loop && node.left.type !== 'VariableDeclaration')) {
       const left = node.type === 'UpdateExpression' ? node.argument : node.left
       const targets = bindingTargets(left as Pattern).filter(({ node }) => writes.has(node))
@@ -288,6 +380,6 @@ function initializeNotebookBindings(names: Iterable<string>): string[] {
 }
 
 function notebookBinding(name: string): string {
-  // Guest declarations of sh shadow the builtin for this cell.
-  return name === 'sh' ? 'sh' : `globalThis[${JSON.stringify(name)}]`
+  // Guest declarations of sh or $ shadow the builtin for this cell.
+  return name === 'sh' || name === '$' ? name : `globalThis[${JSON.stringify(name)}]`
 }

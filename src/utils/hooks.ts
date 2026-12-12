@@ -142,6 +142,7 @@ import {
 import {
   emitHookStarted,
   emitHookResponse,
+  isCodeModeOutputHook,
   startHookProgressInterval,
 } from './hooks/hookEvents.js'
 import { createAttachmentMessage, type Attachment } from './attachments.js'
@@ -361,6 +362,7 @@ export interface HookResult {
   initialUserMessage?: string
   updatedInput?: Record<string, unknown>
   updatedMCPToolOutput?: unknown
+  updatedToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult
   elicitationResponse?: ElicitationResponse
   watchPaths?: string[]
@@ -381,6 +383,7 @@ export type AggregatedHookResult = {
   initialUserMessage?: string
   updatedInput?: Record<string, unknown>
   updatedMCPToolOutput?: unknown
+  updatedToolOutput?: unknown
   permissionRequestResult?: PermissionRequestResult
   watchPaths?: string[]
   elicitationResponse?: ElicitationResponse
@@ -409,7 +412,7 @@ function validateHookJson(
   }
 }
 
-function parseHookOutput(stdout: string, strict = false): {
+function parseHookOutput(stdout: string, strict = false, privateOutput = false): {
   json?: HookJSONOutput
   plainText?: string
   validationError?: string
@@ -449,23 +452,24 @@ function parseHookOutput(stdout: string, strict = false): {
           'for PostToolUse': {
             hookEventName: '"PostToolUse"',
             additionalContext: 'string (optional)',
+            updatedToolOutput: 'object (optional) - Replacement REPL output',
           },
         },
       },
       null,
       2,
     )}`
-    logForDebugging(errorMessage)
+    if (!privateOutput) logForDebugging(errorMessage)
     return { plainText: stdout, validationError: errorMessage }
   } catch (e) {
-    logForDebugging(`Failed to parse hook output as JSON: ${e}`)
+    if (!privateOutput) logForDebugging(`Failed to parse hook output as JSON: ${e}`)
     return strict
       ? { validationError: 'Hook stdout started with "{" but was not valid JSON' }
       : { plainText: stdout }
   }
 }
 
-function parseHttpHookOutput(body: string): {
+function parseHttpHookOutput(body: string, privateOutput = false): {
   json?: HookJSONOutput
   validationError?: string
 } {
@@ -483,7 +487,7 @@ function parseHttpHookOutput(body: string): {
 
   if (!trimmed.startsWith('{')) {
     const validationError = `HTTP hook must return JSON, but got non-JSON response body: ${trimmed.length > 200 ? trimmed.slice(0, 200) + '\u2026' : trimmed}`
-    logForDebugging(validationError)
+    if (!privateOutput) logForDebugging(validationError)
     return { validationError }
   }
 
@@ -492,11 +496,11 @@ function parseHttpHookOutput(body: string): {
     if ('json' in result) {
       return result
     }
-    logForDebugging(result.validationError)
+    if (!privateOutput) logForDebugging(result.validationError)
     return result
   } catch (e) {
     const validationError = `HTTP hook must return valid JSON, but parsing failed: ${e}`
-    logForDebugging(validationError)
+    if (!privateOutput) logForDebugging(validationError)
     return { validationError }
   }
 }
@@ -657,6 +661,7 @@ function processHookJSONOutput({
         break
       case 'PostToolUse':
         result.additionalContext = json.hookSpecificOutput.additionalContext
+        result.updatedToolOutput = (json.hookSpecificOutput as { updatedToolOutput?: unknown }).updatedToolOutput
         // Extract updatedMCPToolOutput if provided
         if (json.hookSpecificOutput.updatedMCPToolOutput) {
           result.updatedMCPToolOutput =
@@ -794,6 +799,7 @@ async function execCommandHook(
   let diagAborted = false
 
   const isWindows = getPlatform() === 'windows'
+  const privateOutput = isCodeModeOutputHook(hookName)
 
   // --
   // Per-hook shell selection (phase 1 of docs/design/ps-shell-selection.md).
@@ -1137,10 +1143,10 @@ async function execCommandHook(
       const firstLine = firstLineOf(stdout).trim()
       if (!firstLine.includes('}')) return
       initialResponseChecked = true
-      logForDebugging(`Hooks: Checking first line for async: ${firstLine}`)
+      if (!privateOutput) logForDebugging(`Hooks: Checking first line for async: ${firstLine}`)
       try {
         const parsed = jsonParse(firstLine)
-        logForDebugging(
+        if (!privateOutput) logForDebugging(
           `Hooks: Parsed initial response: ${jsonStringify(parsed)}`,
         )
         if (isAsyncHookJSONOutput(parsed) && !forceSyncExecution) {
@@ -1178,7 +1184,7 @@ async function execCommandHook(
           )
         }
       } catch (e) {
-        logForDebugging(`Hooks: Failed to parse initial response as JSON: ${e}`)
+        if (!privateOutput) logForDebugging(`Hooks: Failed to parse initial response as JSON: ${e}`)
       }
     }
   })
@@ -1635,13 +1641,15 @@ function hasHookForEvent(
   return false
 }
 
-/** Parallel Script reads require the full set of hook sources to be empty. */
-export function hasScriptReadHooks(context: ToolUseContext): boolean {
+/** Match the tool across every hook source before admitting parallel reads. */
+export function hasScriptReadHooks(context: Pick<ToolUseContext, 'agentId' | 'getAppState'>, toolName: string): boolean {
   const state = context.getAppState()
   const sessionId = context.agentId ?? getSessionId()
   return (['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest',
     'PermissionDenied', 'InstructionsLoaded'] as const)
-    .some(event => getHooksConfig(state, sessionId, event).length > 0)
+    .some(event => getHooksConfig(state, sessionId, event).some(matcher =>
+      event === 'InstructionsLoaded' || !matcher.matcher || matchesPattern(toolName, matcher.matcher),
+    ))
 }
 
 /**
@@ -2039,6 +2047,7 @@ async function* executeHooks({
   if (typeof event !== 'string' || !isHookEvent(event)) return
   const hookEvent: HookEvent = event
   const hookName = matchQuery ? `${hookEvent}:${matchQuery}` : hookEvent
+  const privateOutput = isCodeModeOutputHook(hookName)
   // Set by the engine on Script child dispatch, not by tool input or name.
   const scriptChild =
     hookEvent === 'PreToolUse' && !!toolUseContext?.getCodeModeDispatchFence
@@ -2488,7 +2497,7 @@ async function* executeHooks({
 
         // HTTP hooks must return JSON — parse and validate through Zod
         const { json: httpJson, validationError: httpValidationError } =
-          parseHttpHookOutput(httpResult.body)
+          parseHttpHookOutput(httpResult.body, privateOutput)
 
         if (httpValidationError) {
           if (checkExecution) {
@@ -2586,9 +2595,9 @@ async function* executeHooks({
         pluginRoot,
         pluginId,
         skillRoot,
-        forceSyncExecution || checkExecution || pollEvent,
+        forceSyncExecution || checkExecution || pollEvent || privateOutput,
         boundRequestPrompt,
-        checkExecution || pollEvent,
+        checkExecution || pollEvent || privateOutput,
       )
       cleanup?.()
       const durationMs = Date.now() - hookStartMs
@@ -2646,9 +2655,10 @@ async function* executeHooks({
 
       // Try JSON parsing first
       const { json, plainText, validationError } =
-        (checkExecution || pollEvent) && result.status === 2
+        ((checkExecution || pollEvent) && result.status === 2) ||
+        (privateOutput && result.status !== 0)
           ? {}
-          : parseHookOutput(result.stdout, checkExecution)
+          : parseHookOutput(result.stdout, checkExecution || privateOutput, privateOutput)
 
       if (validationError) {
         if (checkExecution) {
@@ -2986,10 +2996,14 @@ async function* executeHooks({
       }
     }
 
+    if (result.updatedToolOutput !== undefined) {
+      yield { updatedToolOutput: result.updatedToolOutput }
+    }
+
     // Check for permission behavior with precedence: deny > ask > allow
     if (result.permissionBehavior) {
       logForDebugging(
-        `Hook ${hookEvent} (${getHookDisplayText(result.hook)}) returned permissionDecision: ${result.permissionBehavior}${result.hookPermissionDecisionReason ? ` (reason: ${result.hookPermissionDecisionReason})` : ''}`,
+        `Hook ${hookEvent} (${getHookDisplayText(result.hook)}) returned permissionDecision: ${result.permissionBehavior}${!privateOutput && result.hookPermissionDecisionReason ? ` (reason: ${result.hookPermissionDecisionReason})` : ''}`,
       )
       // Apply precedence rules
       switch (result.permissionBehavior) {

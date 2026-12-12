@@ -22,6 +22,7 @@ const REPLTool =
   feature('CODE_MODE')
     ? require('./tools/REPLTool/REPLTool.js').REPLTool
     : null
+const PollTool = feature('CODE_MODE') ? require('./tools/PollTool/PollTool.js').PollTool : null
 const SuggestBackgroundPRTool =
   process.env.USER_TYPE === 'ant'
     ? require('./tools/SuggestBackgroundPRTool/SuggestBackgroundPRTool.js')
@@ -275,6 +276,7 @@ export function getAllBaseTools(): Tools {
       : []),
     ...(VerifyPlanExecutionTool ? [VerifyPlanExecutionTool] : []),
     ...(REPLTool ? [REPLTool] : []),
+    ...(PollTool ? [PollTool] : []),
     ...(WorkflowTool ? [WorkflowTool] : []),
     ...(SleepTool ? [SleepTool] : []),
     ...cronTools,
@@ -319,6 +321,7 @@ export const getTools = (permissionContext: ToolPermissionContext): Tools => {
   if (isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)) {
     const simpleTools: Tool[] = [BashTool, FileReadTool, getProviderFileEditTool()]
     if (isReplModeEnabled() && REPLTool) simpleTools.push(REPLTool)
+    if (isReplModeEnabled() && PollTool) simpleTools.push(PollTool)
     // When coordinator mode is also active, include AgentTool and TaskStopTool
     // so the coordinator gets Task+TaskStop (via useMergedTools filtering) and
     // workers get Bash/Read/Edit (via filterToolsForAgent filtering).

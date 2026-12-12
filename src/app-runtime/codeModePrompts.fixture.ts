@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 
@@ -12,6 +12,16 @@ const endpoint = gpt ? 'https://chatgpt.com/backend-api/codex/responses' : 'http
 const roles = ['general-purpose', 'Explore', 'read-script', 'fixed-list']
 const file = join(process.cwd(), 'source.txt')
 await writeFile(file, 'read-only-fixture-source')
+await Promise.all([mkdir('src'), mkdir('test')])
+const definition = 'export function retryPolicy() { return { maxAttempts: 3 } }\n'
+await writeFile('src/retry.ts', definition)
+await writeFile('src/consumer with spaces.ts', 'const retry = retryPolicy()\n')
+await writeFile('test/retry.test.ts', [
+  'import { test, expect } from "bun:test"',
+  'import { retryPolicy } from "../src/retry"',
+  'test("checks the edited policy", () => expect(retryPolicy().maxAttempts).toBe(5))',
+].join('\n'))
+const edits: string[] = []
 const requests: { role: string; phase: number; system: string; tools: unknown[]; messages: unknown[] }[] = []
 const unexpectedRequests: string[] = []
 const counts = new Map<string, number>()
@@ -55,14 +65,30 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     for (const request of requests) {
       try { await tools.call(request); } catch (error) { reasons.push(error.message); }
     }
-    output({ read: text, reasons, sh: typeof sh, edit: typeof edit });
+    output({ read: text, reasons, sh: typeof sh, shell: typeof $, edit: typeof edit, write: typeof write });
   `
-  const invocation = phase !== 0 ? undefined : worker === 'Explore' || worker === 'read-script'
-    ? { name: 'REPL', input: { code: denialCheck, description: 'Inspect read-only grant in Script' } }
-    : !worker && parent
-      ? { name: 'Agent', input: launch(parent) }
-      : undefined
-  if (phase > 1 || (!worker && !parent)) throw new Error(`Unexpected request ${key} ${phase}`)
+  const example = body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description
+    ?.match(/```js\n([\s\S]*?)\n```/)?.[1]
+  const runExample = { name: 'REPL', input: { code: example, description: 'Run the example from this worker’s actual request' } }
+  const restricted = worker === 'Explore' || worker === 'read-script'
+  let invocation
+  if (!worker && parent && phase === 0) invocation = { name: 'Agent', input: launch(parent) }
+  if (restricted && phase === 0) invocation = { name: 'REPL', input: { code: denialCheck, description: 'Inspect read-only grant in Script' } }
+  if (restricted && phase === 1) invocation = runExample
+  if (worker === 'general-purpose') {
+    if (phase > 0) edits.push(await readFile('src/retry.ts', 'utf8'))
+    if (phase === 1) {
+      await writeFile('src/retry.ts', definition)
+      await writeFile('src/second.ts', definition)
+    } else if (phase === 2) {
+      await writeFile('src/retry.ts', '// no definition\n')
+      await writeFile('src/second.ts', '// no definition\n')
+    } else if (phase === 3) await writeFile('src/retry.ts', definition)
+    if (phase < 3) invocation = runExample
+  }
+  if ((invocation === runExample && !example) || phase > 3 || (!worker && !parent)) {
+    throw new Error(`Unexpected request ${key} ${phase}`)
+  }
 
   const events: Record<string, unknown>[] = []
   if (gpt) {
@@ -154,7 +180,7 @@ try {
     }
   }
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
-    requests, file: await readFile(file, 'utf8'),
+    requests, edits, file: await readFile(file, 'utf8'),
     forbidden: await Bun.file('forbidden.txt').exists() || await Bun.file('forbidden-patch.txt').exists(),
   }))
 } finally { session.dispose?.() }

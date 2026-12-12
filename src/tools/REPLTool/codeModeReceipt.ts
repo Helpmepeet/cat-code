@@ -1,13 +1,32 @@
+import { constants as fsConstants } from 'node:fs'
+import { open } from 'node:fs/promises'
 import type { UserMessage } from '../../types/message.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { CodeModeResult } from './codeModeHost.js'
 import {
   buildLargeToolResultMessage, generatePreview, getPersistenceThreshold,
-  isPersistError, persistToolResult, PREVIEW_SIZE_BYTES,
+  isPersistError, persistToolResult, PREVIEW_SIZE_BYTES, PERSISTED_OUTPUT_TAG, PERSISTED_OUTPUT_CLOSING_TAG,
 } from '../../utils/toolResultStorage.js'
 import { REPL_TOOL_NAME } from './constants.js'
 
 const SELECTED_OUTPUT_CHARS = 240 * 1024
+export const OUTPUT_FIELD_CHARS = 30_000
+
+export type CodeModeOutputDelivery = {
+  preview?: string
+  allowUncut: boolean
+  artifactId: string
+}
+
+export function previewCodeModeOutput(text: string, label: string, limit = OUTPUT_FIELD_CHARS): string {
+  if (text.length <= limit) return text
+  let start = Math.floor(limit * 0.6)
+  let end = text.length - (limit - start)
+  // Do not split a Unicode surrogate pair.
+  if (/[\uD800-\uDBFF]/.test(text[start - 1] ?? '')) start--
+  if (/[\uDC00-\uDFFF]/.test(text[end] ?? '')) end++
+  return `${text.slice(0, start)}\n... [${label}: ${end - start} characters omitted] ...\n${text.slice(end)}`
+}
 
 // Reserve a distinct budget for each kind of receipt evidence. A long path or a
 // long tool error must not displace the status, refusal totals or omitted counts.
@@ -31,10 +50,11 @@ function errorText(error: string, limit: number): string {
 export function formatCodeModeReceipt(
   result: CodeModeResult, guestOutput: string, background: boolean,
   permissionFailures: ReadonlyMap<CodeModeCall, string>, refusals: ReadonlyMap<string, number>,
-  omissions: readonly string[], hostNotices: readonly string[] = [],
-): { receipt: string; selected: string; backgroundDiagnostics: string } {
+  omissions: readonly string[], hostNotices: readonly string[] = [], restricted = false,
+  delivery?: CodeModeOutputDelivery,
+): { receipt: string; selected: string; backgroundDiagnostics: string; delivery?: CodeModeOutputDelivery } {
   const failed = result.calls.filter(call => call.status !== 'completed')
-  const permissionReasons = new Set(permissionFailures.values())
+  const permissionReasons = new Set(restricted ? [] : permissionFailures.values())
   const reportedError = result.error && !permissionReasons.has(result.error) ? result.error : undefined
   const childErrors = new Set<string>()
   for (const call of result.calls) {
@@ -48,11 +68,10 @@ export function formatCodeModeReceipt(
     ...boundedItems([...childErrors], 2300, 'additional child error detail', 4),
     ...boundedItems(saves, 1800, 'additional saved-output reference', 4),
   ]
-  const refusalDetails = boundedItems([...refusals].map(([reason, n]) => `${n} × ${errorText(reason, 400)}`), 1000, 'refusal reason')
-  const omissionDetails = boundedItems([...omissions], 700, 'display diagnostic')
-  const selected = background
-    ? [...childDetails, ...refusalDetails, ...omissionDetails, guestOutput].filter(Boolean).join('\n')
-    : guestOutput
+  const refusalDetails = restricted ? [] : boundedItems([...refusals].map(([reason, n]) => `${n} × ${errorText(reason, 400)}`), 1000, 'refusal reason')
+  const omissionDetails = restricted ? [] : boundedItems([...omissions], 700, 'display diagnostic')
+  const prefix = background ? [...childDetails, ...refusalDetails, ...omissionDetails] : []
+  const selected = [...prefix, guestOutput].filter(Boolean).join('\n')
   const refused = [...refusals.values()].reduce((sum, n) => sum + n, 0)
   const displayOmissions = result.calls.filter(call => call.result && typeof call.result === 'object' &&
     'omitted' in call.result && call.result.omitted === true).length
@@ -62,7 +81,7 @@ export function formatCodeModeReceipt(
   // quote guest values. A background receipt may retain them only after review.
   const diagnostics = [
     ...(reportedError ? [errorText(reportedError, 2048)] : []),
-    ...boundedItems([...permissionFailures].map(([call, reason]) => `${call.name}: ${errorText(reason, 1024)}`), 2400, 'permission detail'),
+    ...(!restricted ? boundedItems([...permissionFailures].map(([call, reason]) => `${call.name}: ${errorText(reason, 1024)}`), 2400, 'permission detail') : []),
     ...(failed.length ? [`Non-successful calls: ${boundedItems(failed.map(call => `${call.name} (${call.status})`), 900, 'call name').join(', ')}.${background ? '' : ' Earlier effects were not rolled back.'}`] : []),
   ]
   const receipt = [
@@ -72,17 +91,23 @@ export function formatCodeModeReceipt(
     ...(refused ? [`${refused} request${refused === 1 ? '' : 's'} refused before dispatch.`,
       ...(!background ? refusalDetails : [])] : []),
     ...(!background ? diagnostics : []),
-    ...(background && permissionFailures.size ? [`${permissionFailures.size} child permission decision${permissionFailures.size === 1 ? '' : 's'} refused execution.`] : []),
+    ...((background || restricted) && permissionFailures.size ? [`${permissionFailures.size} child permission decision${permissionFailures.size === 1 ? '' : 's'} refused execution.`] : []),
     ...(background && failed.length ? ['Earlier effects were not rolled back.'] : []),
     ...(unknown ? [`Effects are unknown for ${unknown} child call${unknown === 1 ? '' : 's'} without a final receipt.`] : []),
     ...(fileList.length ? [`Structured file-change receipts: ${fileList.join(', ')}. Bash effects are not enumerated here.`] : []),
     ...(!background ? childDetails : []),
-    ...(background && omissions.length ? [`${omissions.length} display diagnostic${omissions.length === 1 ? '' : 's'} reported at output selection.`] : omissionDetails),
-    ...(selected.length > SELECTED_OUTPUT_CHARS
+    ...((background || restricted) && omissions.length ? [`${omissions.length} display diagnostic${omissions.length === 1 ? '' : 's'} reported at output selection.`] : omissionDetails),
+    ...(!delivery && selected.length > SELECTED_OUTPUT_CHARS
       ? [`${selected.length - SELECTED_OUTPUT_CHARS} selected output characters omitted at cell delivery. Select a smaller excerpt from retained values.`] : []),
     ...(displayOmissions ? [`${displayOmissions} child result${displayOmissions === 1 ? '' : 's'} omitted from the displayed call history at the cumulative display limit. Guest delivery is recorded separately.`] : []),
   ].join('\n')
-  return { receipt, selected: selected.slice(0, SELECTED_OUTPUT_CHARS), backgroundDiagnostics: background ? diagnostics.join('\n') : '' }
+  return {
+    receipt, selected: delivery ? selected : selected.slice(0, SELECTED_OUTPUT_CHARS),
+    backgroundDiagnostics: background ? diagnostics.join('\n') : '',
+    ...(delivery && { delivery: delivery.preview === undefined ? delivery : {
+      ...delivery, preview: [...prefix, delivery.preview].filter(Boolean).join('\n'),
+    } }),
+  }
 }
 
 export function scriptReceiptForTool(name: string, toolUseId: string, result: unknown): UserMessage['codeModeReceipt'] {
@@ -103,12 +128,42 @@ export function scriptReceiptForTool(name: string, toolUseId: string, result: un
 // output hook. The saved file contains the authorized selection alone.
 export async function deliverCodeModeOutput(
   selected: string, receipt: string, id: string, threshold = getPersistenceThreshold(REPL_TOOL_NAME, 300_000),
+  delivery?: CodeModeOutputDelivery,
 ): Promise<string> {
   if (!selected) return receipt
+  if (delivery && (delivery.preview !== undefined || selected.length + receipt.length + 2 > threshold)) {
+    const fallbackLimit = Math.max(0, Math.min(OUTPUT_FIELD_CHARS, threshold - receipt.length - 2))
+    const preview = delivery.preview ?? previewCodeModeOutput(selected, 'Selected output', fallbackLimit)
+    if (!delivery.allowUncut) return `${preview}\n\n${receipt}`
+    const saved = await persistToolResult(selected, delivery.artifactId)
+    if (!isPersistError(saved) && await isCurrentSelectionFile(saved.filepath, selected)) {
+      return `${PERSISTED_OUTPUT_TAG}\nPart of this output was cut. The uncut text is saved to: ${saved.filepath}\n\n${preview}\n${PERSISTED_OUTPUT_CLOSING_TAG}\n\n${receipt}`
+    }
+    return `Selected output could not be saved. Select a smaller excerpt from retained values.\n${preview}\n\n${receipt}`
+  }
   if (selected.length + receipt.length + 2 <= threshold) return `${selected}\n\n${receipt}`
   const saved = await persistToolResult(selected, id)
   if (!isPersistError(saved)) return `${buildLargeToolResultMessage(saved)}\n\n${receipt}`
   const { preview } = generatePreview(selected, PREVIEW_SIZE_BYTES)
   const omitted = selected.length - preview.length
   return `Selected output could not be saved; ${omitted} characters omitted from delivery. Select a smaller excerpt from retained values.\n${preview}\n\n${receipt}`
+}
+async function isCurrentSelectionFile(path: string, selection: string): Promise<boolean> {
+  // Shared persistence treats EEXIST as a successful retry. Before showing an
+  // uncut reference, verify that the file actually contains this selection.
+  if (!fsConstants.O_NOFOLLOW) return false
+  let file: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    file = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    const stat = await file.stat()
+    const expected = Buffer.from(selection)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== expected.length) return false
+    const actual = Buffer.alloc(expected.length + 1)
+    const { bytesRead } = await file.read(actual, 0, actual.length, 0)
+    return bytesRead === expected.length && actual.subarray(0, bytesRead).equals(expected)
+  } catch {
+    return false
+  } finally {
+    await file?.close().catch(() => {})
+  }
 }

@@ -210,6 +210,8 @@ export type ToolUseContext = {
   }
   /** Runtime owned by this executable session/worker incarnation, never guest input. */
   codeModeHost?: import('./tools/REPLTool/codeModeHost.js').CodeModeHost
+  /** Set by the current model loop only. Poll observes eligible events without consuming them. */
+  codeModePoll?: { getQueuedEvent: () => 'input' | 'notification' | undefined }
   /** Model-facing session mode for an interactive worker with its own Script host. */
   inheritCodeMode?: boolean
   /** Outer executor's virtual-child stream; never inherited by worker model loops. */
@@ -218,6 +220,12 @@ export type ToolUseContext = {
   getCodeModeDispatchFence?: () => string | undefined
   /** Keep whitespace in the Script sh helper's Bash output. */
   codeModeUntrimmedBashOutput?: boolean
+  /** The $ helper waits for its own timeout before handing off a running command. */
+  codeModeWaitForShellTimeout?: boolean
+  /** Pin the cwd for eligible concurrent reads and per-invocation shell directories. */
+  preventCodeModeCwdChanges?: () => boolean
+  /** Live eligibility for sharing an already-authorized Script read lane. */
+  isCodeModeConcurrentRead?: () => boolean
   /** Worker-owned transient display route; durability remains with its receipt owner. */
   publishCodeModeActivity?: (message: Message) => void | Promise<void>
   /** Checkout in which the provider authored this tool batch. Ordinary cd does not change it. */

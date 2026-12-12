@@ -1,0 +1,105 @@
+import { expect, test } from 'bun:test'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+async function runScenario(scenario: 'bash' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached') {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
+  const workspace = join(root, 'workspace')
+  const rg = Bun.which('rg')
+  if (!rg) throw new Error('The installed rg binary is required')
+  try {
+    await mkdir(workspace)
+    await mkdir(join(root, 'config'))
+    const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeModeConcurrency.fixture.ts', import.meta.url).pathname], {
+      cwd: workspace, stdout: 'pipe', stderr: 'pipe',
+      env: {
+        PATH: `${dirname(rg)}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin`, HOME: root, TMPDIR: root,
+        CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
+        ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
+        CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY: '2', CLAUDE_CODE_SHELL: '/bin/bash',
+        CODE_MODE_TEST_ROOT: root, CODE_MODE_TEST_SCENARIO: scenario,
+      },
+    })
+    const timer = setTimeout(() => child.kill(), 25_000)
+    const [exit, stdout, stderr] = await Promise.all([
+      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    ]).finally(() => clearTimeout(timer))
+    if (exit !== 0) throw new Error(`Concurrency fixture failed (${exit}): ${stderr}\n${stdout}`)
+    const { trace, transcript, requests, workerRequests, instruction, unrelatedInstruction, completed } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
+    const result = completed ?? transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
+    if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe('completed')
+    if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
+    return { result, trace, requests, workerRequests, instruction, unrelatedInstruction }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+for (const scenario of ['bash', 'detached'] as const) {
+  test(`native ${scenario === 'detached' ? 'detached ' : ''}Script Bash searches overlap and a queued write drains them before a later search`, async () => {
+    const { result, trace } = await runScenario(scenario)
+    expect(trace.slice(0, 2).sort()).toEqual(['start:first-marker', 'start:second-marker'])
+    expect(trace.slice(2, 4).sort()).toEqual(['end:first-marker', 'end:second-marker'])
+    expect(trace.slice(4)).toEqual(['hook:Write', 'start:after-write-marker', 'end:after-write-marker'])
+    expect(result.calls.map(({ name, status }: { name: string; status: string }) => [name, status])).toEqual([
+      ['Bash', 'completed'], ['Bash', 'completed'], ['Write', 'completed'], ['Bash', 'completed'],
+    ])
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]).map((entry: string) => entry.trim())).toEqual([
+      'src/one.txt', 'test/two.txt', 'created.txt',
+    ])
+  }, 30_000)
+}
+
+test('a matching Bash hook keeps Script searches serial', async () => {
+  const { trace } = await runScenario('hook')
+  expect(trace).toEqual([
+    'hook:Bash', 'start:first-marker', 'end:first-marker',
+    'hook:Bash', 'start:second-marker', 'end:second-marker',
+    'hook:Bash', 'start:after-write-marker', 'end:after-write-marker',
+  ])
+}, 30_000)
+
+test('Script file helpers deliver independent native reads concurrently', async () => {
+  const { result, trace } = await runScenario('read')
+  expect(trace.slice(0, 2)).toEqual(['start:one.txt', 'start:two.txt'])
+  expect(trace.slice(2).sort()).toEqual(['end:one.txt', 'end:two.txt'])
+  expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual(['first-marker\n', 'second-marker\n'])
+}, 30_000)
+
+test('named Script tools use native grants, discovery schemas, and structured results', async () => {
+  const { result } = await runScenario('named')
+  const output = JSON.parse(result.output.split('\n\n[Code Mode]')[0])
+  expect(output.names).toContain('Read')
+  expect(output.names).not.toContain('Write')
+  expect(output.found[0]).toMatchObject({ name: 'Read', input: expect.stringContaining('file_path: string') })
+  expect(output.described).toContain('file_path')
+  expect(output.denied).toHaveProperty('error')
+  expect(output.write).toBe('undefined')
+  expect(output.values).toEqual(['first-marker\n', 'second-marker\n'])
+  expect(output.invalid.error).toContain('file_path')
+  expect(output.refused).toBe(true)
+}, 30_000)
+
+test('a read-only worker overlaps its Reads without inheriting the main session hook or shell grant', async () => {
+  const { trace, workerRequests } = await runScenario('worker')
+  expect(trace.slice(0, 2)).toEqual(['start:one.txt', 'start:two.txt'])
+  expect(trace.slice(2).sort()).toEqual(['end:one.txt', 'end:two.txt'])
+  expect(workerRequests).toHaveLength(2)
+  const result = workerRequests[1].flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
+    .find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'worker-cell')
+  expect(result?.is_error).toBeFalsy()
+  expect(JSON.stringify(result?.content)).toContain('first-marker')
+  expect(JSON.stringify(result?.content)).toContain('second-marker')
+  expect(JSON.stringify(result?.content)).toContain('undefined')
+}, 30_000)
+
+test('native Bash preflight discovers instructions for a bare ripgrep directory operand', async () => {
+  const { result, trace, requests, instruction, unrelatedInstruction } = await runScenario('instructions')
+  expect(trace).toEqual(['start:--color', 'end:--color'])
+  expect(result.output).toContain('src/one.txt')
+  expect(JSON.stringify(requests[0])).not.toContain(instruction)
+  expect(JSON.stringify(requests[1]).split(instruction)).toHaveLength(2)
+  expect(JSON.stringify(requests[1])).not.toContain(unrelatedInstruction)
+}, 30_000)

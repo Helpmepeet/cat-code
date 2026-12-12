@@ -52,7 +52,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
       ? { type: 'input_json_delta', partial_json: JSON.stringify({
         description: 'Check Script launch routing',
         code: `for (const name of ['Agent', 'Task']) {
-          const input = { description: 'Fixture canary', subagent_type: 'general-purpose', prompt: 'Never launch this worker.' };
+          const input = { description: 'Check unavailable role', subagent_type: 'fixture-absent', prompt: 'Never launch this worker.' };
           try { await tools.call({ name, input }); }
           catch (error) { output(name + ': ' + error.message); }
         }`,

@@ -6,8 +6,9 @@ import { feature } from 'bun:bundle';
 import { recordThreadGoalCommandEvidence } from '../../utils/threadGoalEvidenceRecorder.js'
 import { saveThreadGoal } from '../../utils/sessionStorage.js'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
-import type { BigIntStats } from 'fs';
-import { copyFile, stat as fsStat, truncate as fsTruncate, link } from 'fs/promises';
+import { constants as fsConstants, type BigIntStats } from 'fs';
+import { isUtf8 } from 'node:buffer';
+import { copyFile, lstat, stat as fsStat, truncate as fsTruncate, link, open } from 'fs/promises';
 import * as React from 'react';
 import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js';
 import type { AppState } from 'src/state/AppState.js';
@@ -56,7 +57,7 @@ import { CODE_MODE_GUEST_DATA_BYTES } from '../REPLTool/constants.js';
 import { trackGitOperations } from '../shared/gitOperationTracking.js';
 import { bashToolHasPermission, commandHasAnyCd, matchWildcardPattern, permissionRuleExtractPrefix } from './bashPermissions.js';
 import { consumeAutoReadExecution } from './autoReadOnly.js';
-import { interpretCommandResult, SEMANTIC_COMMAND_NAMES } from './commandSemantics.js';
+import { interpretCommandResult, SCRIPT_SEMANTIC_COMMAND_NAMES, SEMANTIC_COMMAND_NAMES } from './commandSemantics.js';
 import { checkKillOwnership } from './killOwnership.js';
 import { getBashPrompt, getDefaultTimeoutMs, getMaxTimeoutMs } from './prompt.js';
 import { checkReadOnlyConstraints } from './readOnlyValidation.js';
@@ -72,10 +73,13 @@ import {
   prepareFileMutation,
   writeFileWithSideEffects,
 } from '../FileEditTool/shared.js';
+import { captureScriptShellOutcome, getScriptShellOutcome } from './shellOutcome.js';
 import { shouldUseSandbox } from './shouldUseSandbox.js';
 import { BASH_TOOL_NAME } from './toolName.js';
 import { BackgroundHint, renderToolResultMessage, renderToolUseErrorMessage, renderToolUseMessage, renderToolUseProgressMessage, renderToolUseQueuedMessage } from './UI.js';
 import { buildImageToolResult, isImageOutput, resetCwdIfOutsideProject, resizeShellImageOutput, stdErrAppendShellResetMessage, stripEmptyLines } from './utils.js';
+type BashExecResult = ExecResult & { shellNotice?: string; timedOut?: true };
+
 const EOL = '\n';
 
 // Progress display constants
@@ -316,17 +320,47 @@ const outputSchema = lazySchema(() => z.object({
 type OutputSchema = ReturnType<typeof outputSchema>;
 export type Out = z.infer<OutputSchema>;
 
-const savedOutputVersions = new WeakMap<Out, BigIntStats>();
+const savedOutputVersions = new WeakMap<Out, { path: string; stat: BigIntStats }>();
+
+function sameSavedOutput(expected: BigIntStats, current: BigIntStats): boolean {
+  return current.isFile() && current.dev === expected.dev && current.ino === expected.ino &&
+    current.size === expected.size && current.mtimeNs === expected.mtimeNs && current.ctimeNs === expected.ctimeNs;
+}
 
 /** Recheck the captured file after hooks, before Script publishes a reference. */
 export async function verifyScriptShellSavedOutput(output: Out): Promise<{ path: string; bytes: number } | undefined> {
-  const expected = savedOutputVersions.get(output);
-  const path = output.persistedOutputPath;
-  if (!expected || !path) return;
-  const current = await fsStat(path, { bigint: true }).catch(() => undefined);
-  if (!current?.isFile() || current.dev !== expected.dev || current.ino !== expected.ino ||
-      current.size !== expected.size || current.mtimeNs !== expected.mtimeNs || current.ctimeNs !== expected.ctimeNs) return;
-  return { path, bytes: Number(expected.size) };
+  const capture = savedOutputVersions.get(output);
+  if (!capture || !getScriptShellOutcome(output)) return;
+  const current = await lstat(capture.path, { bigint: true }).catch(() => undefined);
+  if (!current || !sameSavedOutput(capture.stat, current)) return;
+  return { path: capture.path, bytes: Number(capture.stat.size) };
+}
+
+/** Read the original capture only when it remains complete and unchanged. */
+export async function readScriptShellSavedOutput(output: Out, maxBytes: number): Promise<{ path: string; bytes: number; text: string } | undefined> {
+  const capture = savedOutputVersions.get(output);
+  if (!capture || !getScriptShellOutcome(output) || !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 0 || capture.stat.size > BigInt(maxBytes)) return;
+  try {
+    const { path, stat } = capture;
+    await using file = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    if (!sameSavedOutput(stat, await file.stat({ bigint: true }))) return;
+    const bytes = Number(stat.size);
+    const buffer = Buffer.allocUnsafe(bytes);
+    let offset = 0;
+    while (offset < bytes) {
+      const read = await file.read(buffer, offset, bytes - offset, offset);
+      if (read.bytesRead === 0) return;
+      offset += read.bytesRead;
+    }
+    if (!sameSavedOutput(stat, await file.stat({ bigint: true })) ||
+        !sameSavedOutput(stat, await lstat(path, { bigint: true })) || !isUtf8(buffer)) return;
+    const text = buffer.toString('utf8');
+    if (isImageOutput(text) || extractClaudeCodeHints(text, '').stripped !== text) return;
+    return { path, bytes, text };
+  } catch {
+    return;
+  }
 }
 
 // Re-export BashProgress from centralized types to break import cycles
@@ -349,15 +383,20 @@ function isAutobackgroundingAllowed(command: string): boolean {
 }
 
 /** Settings shared by shell dispatch and the held-action review. */
-export function getBashExecutionSettings(input: BashToolInput, inline: boolean, isMainThread: boolean) {
+export function getBashExecutionSettings(
+  input: BashToolInput,
+  inline: boolean,
+  isMainThread: boolean,
+  waitForShellTimeout = false,
+) {
   const canBackground = !inline && !isBackgroundTasksDisabled
   return {
     timeoutMs: input.timeout || getDefaultTimeoutMs(),
     sandbox: (Boolean(getCurrentWorktreeSession()?.borrowed) && SandboxManager.isSandboxingEnabled()) || shouldUseSandbox(input),
     background: canBackground && input.run_in_background === true,
     canBackground,
-    automaticBackgroundOnTimeout: canBackground && isAutobackgroundingAllowed(input.command),
-    automaticBackgroundAfterMs: feature('KAIROS') && getKairosActive() && isMainThread &&
+    automaticBackgroundOnTimeout: canBackground && (waitForShellTimeout || isAutobackgroundingAllowed(input.command)),
+    automaticBackgroundAfterMs: !waitForShellTimeout && feature('KAIROS') && getKairosActive() && isMainThread &&
       canBackground && input.run_in_background !== true ? ASSISTANT_BLOCKING_BUDGET_MS : null,
   }
 }
@@ -798,10 +837,12 @@ export const BashTool = buildTool({
     let progressCounter = 0;
     let wasInterrupted = false;
     let commandError: ShellError | undefined;
-    let result: ExecResult;
+    let result: BashExecResult;
     const isMainThread = !toolUseContext.agentId;
-    const preventCwdChanges = !isMainThread || Boolean(toolUseContext.inlineCommand);
+    const scriptCwd = toolUseContext.preventCodeModeCwdChanges?.() === true ? getCwd() : undefined;
+    const preventCwdChanges = !isMainThread || Boolean(toolUseContext.inlineCommand) || scriptCwd !== undefined;
     const untrimmedOutput = toolUseContext.codeModeUntrimmedBashOutput === true;
+    const waitForShellTimeout = toolUseContext.codeModeWaitForShellTimeout === true;
     try {
       // Use the new async generator version of runShellCommand
       const commandGenerator = runShellCommand({
@@ -817,7 +858,10 @@ export const BashTool = buildTool({
         toolUseId: toolUseContext.toolUseId,
         agentId: toolUseContext.agentId,
         borrowedGitWrite,
-        verifiedRead
+        verifiedRead,
+        scriptShell: untrimmedOutput,
+        scriptCwd,
+        waitForShellTimeout
       });
 
       // Consume the generator and capture the return value
@@ -856,7 +900,7 @@ export const BashTool = buildTool({
       if (!untrimmedOutput) stdoutAccumulator.append((result.stdout || '').trimEnd() + EOL);
 
       // Interpret the command result using semantic rules
-      interpretationResult = interpretCommandResult(result.code, result.stdout || '', '', result.exitAttribution ?? null);
+      interpretationResult = interpretCommandResult(result.code, result.stdout || '', '', result.exitAttribution ?? null, untrimmedOutput);
 
       // Check for git index.lock error (stderr is in stdout now)
       if (result.stdout?.includes(".git/index.lock': File exists")) {
@@ -949,6 +993,33 @@ export const BashTool = buildTool({
       }
     }
     if (commandError) {
+      const commandDiagnostics = commandError.stderr;
+      const captureFailure = (error: ShellError): ShellError => {
+        if (!untrimmedOutput) return error;
+        const { stripped } = extractClaudeCodeHints(result.stdout, input.command);
+        const limit = 10_000;
+        const partial = Boolean(result.outputFilePath) || result.stdoutInvalidUtf8 === true;
+        const stdout = stripped.length <= limit
+          ? stripped
+          : partial ? stripped.slice(0, limit) : stripped.slice(0, limit / 2) + stripped.slice(-limit / 2);
+        const sandboxNotices = commandDiagnostics.startsWith(result.stdout) ? commandDiagnostics.slice(result.stdout.length) : '';
+        let truncationReason: string | undefined;
+        if (result.timedOut) truncationReason = 'Shell output stopped when the command timed out.';
+        else if (error.interrupted) truncationReason = 'Shell output stopped when the command was interrupted.';
+        else if (result.stdoutInvalidUtf8) truncationReason = 'The captured shell output contains invalid UTF-8.';
+        else if (result.outputFilePath) truncationReason = 'Only the beginning of the failed command’s output is available.';
+        else if (stripped.length > limit) truncationReason = 'The middle of the failed command’s output was omitted.';
+        else if (stripped !== result.stdout) truncationReason = 'Bash filtered part of the captured output.';
+        captureScriptShellOutcome(error, {
+          exitCode: error.code,
+          interrupted: error.interrupted,
+          stdout,
+          stderr: [result.shellNotice, sandboxNotices + stderrForShellReset].filter(Boolean).join(EOL),
+          truncated: truncationReason !== undefined,
+          truncationReason,
+        });
+        return error;
+      };
       // Publish the same retained-output reference as successful commands before
       // handing the failure to the tool runner's error formatter.
       if (persistedOutputPath) {
@@ -966,15 +1037,15 @@ export const BashTool = buildTool({
           : generatePreview(commandError.stderr, PREVIEW_SIZE_BYTES);
         const partialOutput = untrimmedOutput && (result.interrupted || result.backgroundTaskId ||
           !persistedOutputSize || persistedOutputSize > MAX_PERSISTED_SIZE || persistedOutputSize !== result.outputFileSize);
-        throw new ShellError('', buildLargeToolResultMessage({
+        throw captureFailure(new ShellError('', buildLargeToolResultMessage({
           filepath: persistedOutputPath,
           originalSize: persistedOutputSize ?? 0,
           isJson: false,
           ...(partialOutput ? { partialOutput: true as const } : {}),
           ...preview
-        }), result.code, result.interrupted);
+        }), result.code, result.interrupted));
       }
-      throw commandError;
+      throw captureFailure(commandError);
     }
     // Keep the ordinary Bash capture and failure diagnostics. A completed
     // sh call can also read exact stdout from the bounded saved file.
@@ -1088,10 +1159,10 @@ export const BashTool = buildTool({
     if (completedCapture && data.outputIncomplete) {
       if (data.persistedOutputPath && data.persistedOutputSize !== undefined &&
           (persistedExactText || retainedCapture?.path === data.persistedOutputPath && stdout === compressedStdout)) {
-        const version = await fsStat(data.persistedOutputPath, { bigint: true }).catch(() => undefined);
+        const version = await lstat(data.persistedOutputPath, { bigint: true }).catch(() => undefined);
         if (version?.isFile() && version.size === BigInt(data.persistedOutputSize)) {
           data.persistedOutputComplete = true;
-          savedOutputVersions.set(data, version);
+          savedOutputVersions.set(data, { path: data.persistedOutputPath, stat: version });
         }
       }
       if (!data.outputIncompleteReason) {
@@ -1107,6 +1178,20 @@ export const BashTool = buildTool({
           data.outputIncompleteReason = 'Bash could not verify a complete capture of the shell output.';
         }
       }
+    }
+    if (untrimmedOutput) {
+      captureScriptShellOutcome(data, {
+        exitCode: result.backgroundTaskId ? null : result.code,
+        stdout: data.isImage ? '' : data.stdout,
+        stderr: [result.shellNotice, data.stderr].filter(Boolean).join(EOL),
+        note: data.returnCodeInterpretation,
+        truncated: data.outputIncomplete === true || data.isImage === true,
+        truncationReason: data.isImage ? 'Shell output is an image.' : data.outputIncompleteReason,
+        interrupted: data.interrupted,
+        ...(result.backgroundTaskId ? {
+          running: { taskId: result.backgroundTaskId, outputPath: getTaskOutputPath(result.backgroundTaskId) }
+        } : {}),
+      });
     }
     return {
       data
@@ -1128,7 +1213,10 @@ async function* runShellCommand({
   toolUseId,
   agentId,
   borrowedGitWrite,
-  verifiedRead
+  verifiedRead,
+  scriptShell,
+  scriptCwd,
+  waitForShellTimeout
 }: {
   input: BashToolInput;
   abortController: AbortController;
@@ -1141,6 +1229,9 @@ async function* runShellCommand({
   agentId?: AgentId;
   borrowedGitWrite?: BorrowedGitWrite;
   verifiedRead?: VerifiedShellRead;
+  scriptShell: boolean;
+  scriptCwd?: string;
+  waitForShellTimeout: boolean;
 }): AsyncGenerator<{
   type: 'progress';
   output: string;
@@ -1150,12 +1241,12 @@ async function* runShellCommand({
   totalBytes?: number;
   taskId?: string;
   timeoutMs?: number;
-}, ExecResult, void> {
+}, BashExecResult, void> {
   const {
     command,
     description
   } = input;
-  const settings = getBashExecutionSettings(input, Boolean(inlineCommand), isMainThread === true);
+  const settings = getBashExecutionSettings(input, Boolean(inlineCommand), isMainThread === true, waitForShellTimeout);
   const { timeoutMs, automaticBackgroundOnTimeout: shouldAutoBackground } = settings;
   recordToolTimeout(toolUseId, timeoutMs);
   let fullOutput = '';
@@ -1205,7 +1296,7 @@ async function* runShellCommand({
       }
     },
     preventCwdChanges: preventCwdChanges || Boolean(borrowedGitWrite),
-    cwd: borrowedGitWrite?.identity.checkout ?? inlineCommand?.cwd,
+    cwd: borrowedGitWrite?.identity.checkout ?? inlineCommand?.cwd ?? scriptCwd,
     requireExactCommand: Boolean(inlineCommand || borrowedGitWrite),
     stdin: inlineCommand || verifiedRead || borrowedGitWrite ? 'ignore' : undefined,
     shouldUseSandbox: settings.sandbox,
@@ -1215,7 +1306,7 @@ async function* runShellCommand({
     // exec needs the same fact to decide whether the child gets the worker
     // environment allowlist.
     agentId,
-    exitSemanticCommands: SEMANTIC_COMMAND_NAMES,
+    exitSemanticCommands: scriptShell ? SCRIPT_SEMANTIC_COMMAND_NAMES : SEMANTIC_COMMAND_NAMES,
     verifiedRead
   });
 
@@ -1278,12 +1369,17 @@ async function* runShellCommand({
     });
   }
 
-  function foregroundResult(result: ExecResult): ExecResult {
+  function foregroundResult(result: ExecResult): BashExecResult {
+    // The native timer reports status 143, which the command can also return on its own.
+    const killedNotice = waitForShellTimeout && shellCommand.status === 'killed' && result.stderr;
+    const outcome: BashExecResult = killedNotice && !result.backgroundTaskId
+      ? { ...result, timedOut: true, shellNotice: `Command timed out after ${timeoutMs} ms.` }
+      : killedNotice ? { ...result, shellNotice: result.stderr } : result;
     // Completion can win the handoff race. Return the output once and leave
     // cleanup with the background owner if it already accepted the process.
     if (result.backgroundTaskId !== undefined) {
       markTaskNotified(result.backgroundTaskId, setAppState);
-      const fixedResult = { ...result, backgroundTaskId: undefined };
+      const fixedResult = { ...outcome, backgroundTaskId: undefined };
       const { taskOutput } = shellCommand;
       if (taskOutput.stdoutToFile && !taskOutput.outputFileRedundant) {
         fixedResult.outputFilePath = taskOutput.path;
@@ -1294,7 +1390,7 @@ async function* runShellCommand({
     }
     if (foregroundTaskId) unregisterForeground(foregroundTaskId, setAppState);
     shellCommand.cleanup();
-    return result;
+    return outcome;
   }
 
   const backgroundOnInterrupt = () => {

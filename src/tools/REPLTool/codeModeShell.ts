@@ -1,4 +1,57 @@
 import { RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
+import { getMaxBashTimeoutMs } from '../../utils/timeouts.js'
+
+export type ShellHelper = { dollar: boolean; scopedCwd: boolean; readFull: boolean }
+
+function shellText(text: unknown, label: string): string {
+  if (typeof text !== 'string' || !text.isWellFormed()) throw new RuntimeRequestError(`${label} must be a well-formed Unicode string.`)
+  if (text.includes('\0')) throw new RuntimeRequestError(`Remove NUL characters from ${label}.`)
+  return text
+}
+
+function quoteArgument(argument: string): string {
+  return `'${argument.replaceAll("'", "'\\''")}'`
+}
+
+/** Keep the whole invocation visible to the existing Bash permission, hook,
+ * instruction and audit pipeline, including any per-invocation settings. */
+export function codeModeShellInput(payload: Record<string, JsonValue>): {
+  helper: ShellHelper
+  input: { command: string; timeout?: number }
+} {
+  const { cwd, env, timeout } = payload
+  const dollar = payload.dollar === true
+  const command = dollar && payload.command !== undefined
+    ? shellText(payload.command, 'The shell command')
+    : buildCodeModeShellCommand(payload)
+  if (!command.trim()) throw new RuntimeRequestError('Provide a nonempty shell command.')
+  const setup: string[] = []
+  if (cwd !== undefined) {
+    const dir = shellText(cwd, 'The working directory')
+    if (!dir) throw new RuntimeRequestError('Provide a nonempty working directory.')
+    // Force a literal path, even with a CDPATH or a directory named "-".
+    setup.push('cd -- ' + quoteArgument(dir.startsWith('/') ? dir : './' + dir) + ' || exit $?')
+  }
+  if (env !== undefined) {
+    if (!env || Array.isArray(env) || typeof env !== 'object') throw new RuntimeRequestError('.env() expects an object of string values.')
+    const exports = Object.entries(env).map(([key, value]) => {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new RuntimeRequestError('Use a valid shell variable name in .env().')
+      return key + '=' + quoteArgument(shellText(value, `The value of ${key}`))
+    })
+    if (exports.length) setup.push('export ' + exports.join(' ') + ' || exit $?')
+  }
+  if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0)) {
+    throw new RuntimeRequestError('.timeout() expects a positive integer in milliseconds.')
+  }
+  return {
+    input: {
+      command: [...setup, command].join('\n'),
+      ...(dollar || typeof timeout === 'number'
+        ? { timeout: Math.min(typeof timeout === 'number' ? timeout : 600_000, getMaxBashTimeoutMs()) } : {}),
+    },
+    helper: { dollar, scopedCwd: cwd !== undefined, readFull: dollar && payload.readFull === true },
+  }
+}
 
 const valueHelp = 'Pass a string, a finite number, or a nonempty array of those values to sh.'
 const assignment = /^[A-Za-z_]\w*\+?=/
@@ -17,20 +70,35 @@ function rawLiteral(text: string): string {
     slashes.length % 2 ? slashes.slice(0, -1) + suffix : match)
 }
 
-function unsupported(syntax: string): never {
-  throw new RuntimeRequestError(`sh cannot verify argument positions with ${syntax}. Put the interpolated command in a separate, simple sh call.`)
-}
-
 /** Recognize a bounded subset of shared Bash/zsh word syntax, not the command's
  * effects. The ordinary Bash pipeline still validates and authorizes the result. */
 export function buildCodeModeShellCommand(request: Record<string, JsonValue>): string {
-  const { literals, values } = request
+  const { literals, values: inputs } = request
+  const dollar = request.dollar === true
+  const tag = dollar ? '$' : 'sh'
+  function unsupported(syntax: string): never {
+    throw new RuntimeRequestError(`${tag} cannot verify argument positions with ${syntax}. Put the interpolated command in a separate, simple ${tag} call.`)
+  }
   if (!Array.isArray(literals) || !literals.every(part => typeof part === 'string') ||
-      !Array.isArray(values) || literals.length !== values.length + 1) {
+      !Array.isArray(inputs) || literals.length !== inputs.length + 1) {
     throw new RuntimeRequestError(`Use sh as a tagged template. ${valueHelp}`)
   }
-  const parts = literals.map(rawLiteral)
-  if (parts.some(part => part.includes('\0'))) throw new RuntimeRequestError('Remove NUL characters from the sh command.')
+  // An explicit raw splice is shell source. Join it to the template *before*
+  // checking interpolation positions so it cannot open an unnoticed quote.
+  const values: JsonValue[] = []
+  const parts = [rawLiteral(shellText(literals[0], 'the sh command'))]
+  for (const [i, value] of inputs.entries()) {
+    const suffix = rawLiteral(shellText(literals[i + 1], 'the sh command'))
+    if (dollar && value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.hasOwn(value, 'raw') && Object.keys(value).length === 1) {
+      parts[parts.length - 1] += shellText(value.raw, 'The raw shell fragment') + suffix
+    } else if (dollar && Array.isArray(value) && !value.length) {
+      parts[parts.length - 1] += suffix
+    } else {
+      values.push(value)
+      parts.push(suffix)
+    }
+  }
   if (!values.length) return parts[0]!
 
   const namedParameter = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/y
@@ -48,7 +116,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     if (redirect) redirect = false
     else if (!commandSeen && !assignment.test(word)) {
       if (commandSyntax.has(word)) unsupported(`shell control flow or command modifiers (${word})`)
-      if (!/^[A-Za-z_./][A-Za-z0-9_./-]*$/.test(word)) {
+      if (!(dollar && word === '[') && !/^[A-Za-z_./][A-Za-z0-9_./-]*$/.test(word)) {
         throw new RuntimeRequestError('Write the sh command name as a plain, unquoted name or path before using interpolated arguments.')
       }
       commandSeen = true
@@ -119,6 +187,9 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
         if (next && (next === '&' || (char === '<' && next === '>') || (char !== '<' && next === '>') || (char === '>' && next === '|'))) offset++
         if (part[offset + 1] === '!') unsupported('a redirection immediately followed by !')
       } else if (char === '\n' || char === ';' || char === '|' || char === '&') {
+        // Nothing following this unquoted operator can change how the last
+        // value was quoted. Leave independent literal syntax to the shell.
+        if (index === values.length) return result + part
         if ((char === ';' && (next === ';' || next === '&')) || (char === '|' && next === '&') ||
             (char === '&' && (next === '!' || next === '|'))) unsupported('this shell control operator')
         if ((char === '|' || char === '&') && next === char) offset++
@@ -129,6 +200,8 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
         if (!expansion) unsupported('brace syntax other than a compact comma list such as {a,b}')
         word += expansion
         offset += expansion.length - 1
+      } else if (dollar && (char === '[' || char === ']') && !word && (!next || wordBoundary.test(next))) {
+        word = char
       } else if (char === '!' && !word && (!next || wordBoundary.test(next))) {
         word = char
       } else {
@@ -142,13 +215,16 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     if (index === values.length) break
     const nextPart = parts[index + 1]!
     if (comment) throw new RuntimeRequestError('The sh value is inside a comment. Move it to a command argument.')
-    if (quote) throw new RuntimeRequestError('Put the sh value outside quotes. sh quotes each interpolated argument for you.')
+    if (quote) throw new RuntimeRequestError(`Put the ${tag} value outside quotes. ${tag} quotes each interpolated argument for you.`)
     if (redirect) throw new RuntimeRequestError('The sh value cannot be a redirection target. Write the target in the shell text or pass the value to a command that takes a path argument.')
     if (assignment.test(word)) throw new RuntimeRequestError('The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
     const endsArgument = nextPart
       ? wordBoundary.test(nextPart) || /^\\\n[ \t]/.test(nextPart)
       : index + 1 === values.length
-    if (word || !endsArgument) {
+    const joined = dollar && !Array.isArray(values[index]) &&
+      /^(?:[A-Za-z0-9_./%:@+,=\-]|'')*$/.test(word) &&
+      (endsArgument || !nextPart || /^[A-Za-z0-9_./%:@+,=\-*?]/.test(nextPart))
+    if (!joined && (word || !endsArgument)) {
       throw new RuntimeRequestError('The sh value must be a separate argument, not joined to other text or another value. Build the full argument in JavaScript, or use a glob-aware tool for dynamic patterns.')
     }
     if (!commandSeen) throw new RuntimeRequestError('The sh value must follow a literal command name. It cannot supply the command name.')
@@ -156,13 +232,15 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     const args = Array.isArray(value) ? value : [value]
     if (!args.length) throw new RuntimeRequestError(`The sh argument array is empty. Handle the empty case before running the command. ${valueHelp}`)
     result += args.map(item => {
-      if (typeof item !== 'string' && (typeof item !== 'number' || !Number.isFinite(item))) throw new RuntimeRequestError(valueHelp)
-      const argument = String(item)
-      if (argument.includes('\0')) throw new RuntimeRequestError('Remove NUL characters from the sh argument.')
-      if (!optionsEnded && argument.startsWith('-')) {
+      if (typeof item !== 'string' && !(dollar && typeof item === 'boolean') &&
+          (typeof item !== 'number' || !Number.isFinite(item))) {
+        throw new RuntimeRequestError(dollar ? 'Use a shell argument, an array of arguments, or {raw: shellText}. null and undefined are not arguments.' : valueHelp)
+      }
+      const argument = shellText(String(item), 'the sh argument')
+      if (!dollar && !optionsEnded && argument.startsWith('-')) {
         throw new RuntimeRequestError('Place a standalone -- before sh arguments starting with -, or use a path starting with ./ where applicable.')
       }
-      return `'${argument.replaceAll("'", "'\\''")}'`
+      return quoteArgument(argument)
     }).join(' ')
     word = "''" // The last inserted argument occupies this word until the next delimiter.
   }

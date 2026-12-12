@@ -6,6 +6,7 @@ export interface RuntimeLimits {
   sourceBytes: number
   messageBytes: number
   outputBytes: number
+  /** In-flight dispatch window. An explicit override refuses excess requests immediately. */
   pendingRequests: number
   totalRequests: number
 }
@@ -14,17 +15,26 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   wallTimeMs: 10 * 60_000, sourceBytes: 128 * 1024, messageBytes: 256 * 1024,
   outputBytes: 256 * 1024, pendingRequests: 16, totalRequests: 256,
 }
-export interface RuntimeRequest { cellId: string; kind: 'tool' | 'discover' | 'shell' | 'file' | 'edit'; payload: JsonValue; line?: number; sourceCellId?: string }
+// A text helper may transfer an exact 2 MiB payload and its ordinary bounded
+// receipt in separate frames. Neither guest requests nor model output grow.
+export const HELPER_TEXT_BYTES = 2 * 1024 * 1024
+export interface RuntimeRequest { cellId: string; kind: 'tool' | 'discover' | 'shell' | 'file' | 'edit' | 'write'; payload: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutput { cellId: string; kind: 'console' | 'selected'; value: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutcome { cellId: string; status: 'ok' | 'error' | 'cancelled' | 'limit' | 'disposed'; error?: string }
+export type RuntimeNamedTool = { name: string; mcp: boolean; principal?: string }
+export type RuntimeNamedToolUpdate = { add: readonly RuntimeNamedTool[]; remove: readonly string[] }
 export interface RuntimeCell {
   cellId: string
   source: string
   hasBash?: boolean
   hasRead?: boolean
   hasEdit?: boolean
+  hasWrite?: boolean
+  /** principal is engine-private and must never be included in a worker frame. */
+  namedTools?: readonly RuntimeNamedTool[]
   signal: AbortSignal
-  dispatch: (request: RuntimeRequest, signal: AbortSignal) => Promise<JsonValue>
+  /** Private bridge metadata applied before a discovery response resolves. */
+  dispatch: (request: RuntimeRequest, signal: AbortSignal, publishNamedTools: (update: RuntimeNamedToolUpdate) => void) => Promise<JsonValue>
   onOutput?: (output: RuntimeOutput) => void
   onHumanWaitChange?: (waiting: boolean) => void
   /** Revoke queued work as soon as an uncaught guest failure is observed. */
@@ -36,8 +46,8 @@ export interface RuntimeCell {
 // admits only one active cell, requires unique IDs, and drains unawaited host calls.
 // Callers must honor dispatch AbortSignal; termination cannot undo host effects.
 // Unresolved guest continuations fence/dispose the runtime, discarding all retained
-// state. Drained cells preserve state. Dynamic compilation and async iteration
-// are unsupported so every async assimilation point can be tracked.
+// state. Drained cells preserve state. Dynamic compilation is unsupported.
+// Async iteration and generator methods track their step and close promises.
 // wallTimeMs defaults to 10 minutes; background owners may select up to 2 hours.
 export interface RuntimeOptions { limits?: Partial<RuntimeLimits> }
 export interface PersistentRuntime {

@@ -71,8 +71,8 @@ for (const provider of ['claude', 'gpt'] as const) {
       }
       if (provider === 'claude') {
         const serializedResult = JSON.stringify(evidence.fresh!.scriptAgentResult)
-        expect(serializedResult).toContain('Agent: Agent is direct-only')
-        expect(serializedResult).toContain('Task: Agent is direct-only')
+        expect(serializedResult).toContain("Agent: Agent type 'fixture-absent' not found")
+        expect(serializedResult).toContain("Task: Agent type 'fixture-absent' not found")
       }
     } finally {
       await rm(root, { recursive: true, force: true })

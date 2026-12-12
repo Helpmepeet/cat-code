@@ -16,6 +16,7 @@ type ModelRequest = {
   tools?: { name: string }[]
 }
 type ScriptCall = {
+  toolUseId: string
   status: string; name: string; error?: string; savedOutput?: { path: string; bytes: number }; result?: unknown
 }
 type Receipt = { kind: string; status: string; error?: string; taskId?: string; output: string; calls: ScriptCall[] }
@@ -369,18 +370,20 @@ test.each([['retained', false], ['compacted', true]] as const)('large background
   })
 }, TIMEOUT)
 
-test('Script reports one refusal in a 17-request burst while keeping the 16 real effects', async () => {
+test('Script runs all 17 writes across a dispatch window and reports each real effect once', async () => {
   await withScenario(workspace => ({ cells: [script(`const results = await Promise.allSettled(
     Array.from({length: 17}, async (_, i) => await tools.call({name:'Write', input:{file_path:${JSON.stringify(workspace)} + '/burst-' + i + '.txt', content:'burst'}})));
     output({completed: results.filter(r => r.status === 'fulfilled').length, refused: results.filter(r => r.status === 'rejected').length});
   `)] }), async (evidence, workspace) => {
-    for (let i = 0; i < 16; i++) expect(await readFile(join(workspace, `burst-${i}.txt`), 'utf8')).toBe('burst')
-    expect(await exists(join(workspace, 'burst-16.txt'))).toBe(false)
+    for (let i = 0; i < 17; i++) expect(await readFile(join(workspace, `burst-${i}.txt`), 'utf8')).toBe('burst')
     const result = resultInRequest(requests(evidence)[1]!, 'cell_0')
-    const counts = { completed: 16, refused: 1 }
+    const counts = { completed: 17, refused: 0 }
     expect(selectedJson<typeof counts>(result.text)).toEqual(counts)
-    expect(result.text).toContain('1 request refused before dispatch')
-    expect(result.text).toContain('16 pending requests')
+    expect(result.text).toContain('17 child calls completed')
+    expect(result.text).not.toContain('refused before dispatch')
+    const calls = scriptResults(evidence)[0]!.calls
+    expect(new Set(calls.map(call => call.toolUseId)).size).toBe(17)
+    expect(calls.every(call => call.status === 'completed')).toBe(true)
   })
 }, TIMEOUT)
 
@@ -556,5 +559,27 @@ test('the next model request counts unlisted child errors and saved outputs', as
     expect(providerText).toContain('1 additional saved-output reference omitted')
     expect(providerText).not.toContain('ledger')
     expect(captures.filter(capture => providerText.includes(capture.path))).toHaveLength(4)
+  })
+}, TIMEOUT)
+
+test.each([['Anthropic', false], ['Codex', true]] as const)('stale-read preflight prevents an earlier file write through %s', async (_provider, codex) => {
+  await withScenario(workspace => ({ codex, cells: [
+    script('const dest = "old";'),
+    script('const dest = JSON.parse("broken"); const later = "never initialized";'),
+    script(`const receipt = await ${write(join(workspace, 'must-not-exist.txt'))}; return dest;`),
+    script(`await tools.Write({file_path: ${JSON.stringify(join(workspace, 'named-must-not-exist.txt'))}, content: "wrong"}); return dest;`),
+    script(`await write(${JSON.stringify(join(workspace, 'alias-must-not-exist.txt'))}, "wrong"); return dest;`),
+    script(`try { dest; } catch { output(typeof dest); } const later = "repaired"; await ${write(join(workspace, 'repaired.txt'))};`),
+  ] }), async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect(results.map(result => result.status)).toEqual(['completed', 'failed', 'failed', 'failed', 'failed', 'completed'])
+    expect(resultInRequest(requests(evidence)[2]!, 'cell_1').text).toContain('Not set by this script: dest, later.')
+    expect(resultInRequest(requests(evidence)[3]!, 'cell_2').text).toContain('Nothing in this script ran')
+    for (const [index, path] of ['must-not-exist.txt', 'named-must-not-exist.txt', 'alias-must-not-exist.txt'].entries()) {
+      expect(results[index + 2]!.calls).toEqual([])
+      expect(results[index + 2]!.error).toContain('Nothing in this script ran')
+      expect(await exists(join(workspace, path))).toBe(false)
+    }
+    expect(await readFile(join(workspace, 'repaired.txt'), 'utf8')).toBe('fixture-effect')
   })
 }, TIMEOUT)

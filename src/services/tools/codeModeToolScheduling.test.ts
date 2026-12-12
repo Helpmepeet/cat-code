@@ -1,0 +1,75 @@
+import { expect, test } from 'bun:test'
+import type { ToolUseContext } from '../../Tool.js'
+import { acquireCodeModeToolLane, ownBackgroundToolLane } from './codeModeToolScheduling.js'
+
+function context(shared: object, abortController = new AbortController()): ToolUseContext {
+  return { readFileState: shared, abortController } as unknown as ToolUseContext
+}
+
+async function pending(promise: Promise<unknown>): Promise<boolean> {
+  return Promise.race([
+    promise.then(() => false),
+    new Promise<boolean>(resolve => setImmediate(() => resolve(true))),
+  ])
+}
+
+test('prepared reads share a lane, and ordinary callers retain FIFO across the read barrier', async () => {
+  const owner = context({})
+  const endBackground = ownBackgroundToolLane(owner)
+  const first = (await acquireCodeModeToolLane(owner, () => true))!
+  const secondWaiting = acquireCodeModeToolLane(owner, () => true)
+  expect(await pending(secondWaiting)).toBe(true)
+  first.beginExecution(true)
+  const second = (await secondWaiting)!
+  expect(() => second.beginExecution(false)).toThrow('eligibility changed')
+  second.beginExecution(true)
+  const ordinaryWaiting = acquireCodeModeToolLane(owner)
+  const laterReadWaiting = acquireCodeModeToolLane(owner, () => true)
+  expect(await pending(ordinaryWaiting)).toBe(true)
+  expect(await pending(laterReadWaiting)).toBe(true)
+  first.release()
+  expect(await pending(ordinaryWaiting)).toBe(true)
+  second.release()
+  const ordinary = (await ordinaryWaiting)!
+  ordinary.beginExecution(false)
+  expect(await pending(laterReadWaiting)).toBe(true)
+  ordinary.release()
+  const laterRead = (await laterReadWaiting)!
+  laterRead.beginExecution(true)
+  laterRead.release()
+  endBackground()
+  expect(await acquireCodeModeToolLane(owner)).toBeNull()
+})
+
+test('an abort settles a queued reservation without overtaking a live owner', async () => {
+  const key = {}
+  const owner = context(key)
+  const releaseBackground = ownBackgroundToolLane(owner)
+  const first = (await acquireCodeModeToolLane(owner))!
+  const cancelled = new AbortController()
+  const skipped = acquireCodeModeToolLane(context(key, cancelled), () => true)
+  const successor = acquireCodeModeToolLane(owner)
+  cancelled.abort()
+  expect(await skipped).toBeUndefined()
+  expect(await pending(successor)).toBe(true)
+  releaseBackground()
+  expect(await pending(successor)).toBe(true)
+  first.release()
+  ;(await successor)!.release()
+  expect(await acquireCodeModeToolLane(owner)).toBeNull()
+})
+
+test('eligibility is checked once the prior owner reaches its effect boundary', async () => {
+  const owner = context({})
+  const endBackground = ownBackgroundToolLane(owner)
+  let eligible = true
+  const first = (await acquireCodeModeToolLane(owner, () => true))!
+  const second = acquireCodeModeToolLane(owner, () => eligible)
+  eligible = false
+  first.beginExecution(true)
+  expect(await pending(second)).toBe(true)
+  expect(await acquireCodeModeToolLane(context({}))).toBeNull()
+  first.release()
+  ;(await second)!.release()
+  endBackground()
+})

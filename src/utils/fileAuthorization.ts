@@ -408,8 +408,11 @@ export async function prepareApprovedUncFileMutation(
 
 export async function readPreparedFileMetadata(
   prepared: PreparedFileMutation,
+  preserveText = false,
+  expectedIdentity?: FileIdentity,
 ): Promise<{
   content: string
+  rawContent?: string
   encoding: BufferEncoding
   lineEndings: LineEndingType
   identity: FileIdentity
@@ -424,8 +427,6 @@ export async function readPreparedFileMetadata(
   const capability = prepared.existing
   if (!capability) throw new Error('Prepared file does not exist')
   const before = await capability.currentIdentity()
-  const buffer = await capability.readFile()
-  const after = await capability.currentIdentity()
   const asFileIdentity = (identity: typeof before): FileIdentity => ({
     canonicalPath: prepared.canonicalPath,
     device: identity.device,
@@ -437,6 +438,11 @@ export async function readPreparedFileMetadata(
       ? {}
       : { nativeFileId: identity.nativeFileId }),
   })
+  if (expectedIdentity && !fileIdentitiesEqual(expectedIdentity, asFileIdentity(before))) {
+    throw new Error('The file changed after batch edit preflight. Read the file and retry.')
+  }
+  const buffer = await capability.readFile()
+  const after = await capability.currentIdentity()
   if (!fileIdentitiesEqual(asFileIdentity(before), asFileIdentity(after))) {
     throw new Error('File has been unexpectedly modified. Read it again before attempting to write it.')
   }
@@ -444,9 +450,13 @@ export async function readPreparedFileMetadata(
     buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe
       ? 'utf16le'
       : 'utf8'
-  const raw = buffer.toString(encoding)
+  const raw = preserveText && encoding === 'utf8'
+    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
+    : buffer.toString(encoding)
+  if (preserveText && raw.includes('\0')) throw new Error('Edit cannot replace text in a file containing a NUL byte.')
   return {
     content: raw.replaceAll('\r\n', '\n'),
+    ...(preserveText ? { rawContent: raw } : {}),
     encoding,
     lineEndings: detectLineEndingsForString(raw.slice(0, 4096)),
     identity: asFileIdentity(after),

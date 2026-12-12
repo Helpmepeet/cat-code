@@ -26,7 +26,7 @@
 //   On error (including maxBytes exceeded), stream.destroy(err) emits
 //   'error' → reject (passed directly to .once('error')).
 //
-// Both paths strip UTF-8 BOM and \r (CRLF → LF).
+// Both paths normally strip UTF-8 BOM and \r (CRLF → LF).
 // requireUtf8Text rejects decoding errors and NUL bytes before returning text.
 //
 // mtime comes from fstat/stat on the already-open fd — no extra open().
@@ -77,7 +77,7 @@ export async function readFileInRange(
   maxLines?: number,
   maxBytes?: number,
   signal?: AbortSignal,
-  options?: { truncateOnByteLimit?: boolean; requireUtf8Text?: boolean },
+  options?: { truncateOnByteLimit?: boolean; requireUtf8Text?: boolean; preserveText?: boolean },
 ): Promise<ReadFileRangeResult> {
   signal?.throwIfAborted()
   const truncateOnByteLimit = options?.truncateOnByteLimit ?? false
@@ -114,6 +114,7 @@ export async function readFileInRange(
       offset,
       maxLines,
       truncateOnByteLimit ? maxBytes : undefined,
+      options?.preserveText,
     )
   }
 
@@ -125,6 +126,7 @@ export async function readFileInRange(
     truncateOnByteLimit,
     signal,
     utf8Decoder,
+    options?.preserveText,
   )
 }
 
@@ -149,11 +151,12 @@ function readFileInRangeFast(
   offset: number,
   maxLines: number | undefined,
   truncateAtBytes: number | undefined,
+  preserveText = false,
 ): ReadFileRangeResult {
   const endLine = maxLines !== undefined ? offset + maxLines : Infinity
 
   // Strip BOM.
-  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  const text = !preserveText && raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
 
   // Split lines, strip \r, select range.
   const selectedLines: string[] = []
@@ -180,7 +183,7 @@ function readFileInRangeFast(
   while ((newlinePos = text.indexOf('\n', startPos)) !== -1) {
     if (lineIndex >= offset && lineIndex < endLine && !truncatedByBytes) {
       let line = text.slice(startPos, newlinePos)
-      if (line.endsWith('\r')) {
+      if (!preserveText && line.endsWith('\r')) {
         line = line.slice(0, -1)
       }
       tryPush(line)
@@ -192,7 +195,7 @@ function readFileInRangeFast(
   // Final fragment (no trailing newline).
   if (lineIndex >= offset && lineIndex < endLine && !truncatedByBytes) {
     let line = text.slice(startPos)
-    if (line.endsWith('\r')) {
+    if (!preserveText && line.endsWith('\r')) {
       line = line.slice(0, -1)
     }
     tryPush(line)
@@ -218,6 +221,7 @@ function readFileInRangeFast(
 type StreamState = {
   stream: ReturnType<typeof createReadStream>
   utf8Decoder?: TextDecoder
+  preserveText: boolean
   offset: number
   endLine: number
   maxBytes: number | undefined
@@ -254,7 +258,7 @@ function streamOnData(this: StreamState, chunk: string | Buffer): void {
   }
   if (this.isFirstChunk) {
     this.isFirstChunk = false
-    if (chunk.charCodeAt(0) === 0xfeff) {
+    if (!this.preserveText && chunk.charCodeAt(0) === 0xfeff) {
       chunk = chunk.slice(1)
     }
   }
@@ -282,7 +286,7 @@ function streamOnData(this: StreamState, chunk: string | Buffer): void {
       this.currentLineIndex < this.endLine
     ) {
       let line = data.slice(startPos, newlinePos)
-      if (line.endsWith('\r')) {
+      if (!this.preserveText && line.endsWith('\r')) {
         line = line.slice(0, -1)
       }
       if (this.truncateOnByteLimit && this.maxBytes !== undefined) {
@@ -343,7 +347,7 @@ function streamOnEnd(this: StreamState): void {
     }
   }
   let line = this.partial
-  if (line.endsWith('\r')) {
+  if (!this.preserveText && line.endsWith('\r')) {
     line = line.slice(0, -1)
   }
   if (
@@ -387,6 +391,7 @@ function readFileInRangeStreaming(
   truncateOnByteLimit: boolean,
   signal?: AbortSignal,
   utf8Decoder?: TextDecoder,
+  preserveText = false,
 ): Promise<ReadFileRangeResult> {
   return new Promise((resolve, reject) => {
     const state: StreamState = {
@@ -396,6 +401,7 @@ function readFileInRangeStreaming(
         ...(signal ? { signal } : undefined),
       }),
       utf8Decoder,
+      preserveText,
       offset,
       endLine: maxLines !== undefined ? offset + maxLines : Infinity,
       maxBytes,

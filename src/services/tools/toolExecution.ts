@@ -4,8 +4,10 @@ import { basename } from 'path'
 import { bindCodeModeWrapperApproval, captureCodeModePermissionPolicy } from '../../tools/REPLTool/codeModeAdmission.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
+import { POLL_TOOL_NAME } from '../../tools/PollTool/constants.js'
 import { deliverCodeModeOutput, scriptReceiptForTool } from '../../tools/REPLTool/codeModeReceipt.js'
-import { acquireCodeModeToolLane } from './codeModeToolScheduling.js'
+import { acquireCodeModeToolLane, type CodeModeToolSlot } from './codeModeToolScheduling.js'
+import { canOverlapCodeModeRead } from '../../tools/REPLTool/codeModeConcurrency.js'
 import { UNRESOLVED_TOOL_MESSAGE } from './interruptedToolRun.js'
 import type { CodeModeTaskState } from '../../tasks/CodeModeTask.js'
 import type { Attachment } from '../../utils/attachments.js'
@@ -57,11 +59,13 @@ import {
 import type { BashToolInput } from '../../tools/BashTool/BashTool.js'
 import { bindAutoReadExecution } from '../../tools/BashTool/autoReadOnly.js'
 import { startSpeculativeClassifierCheck } from '../../tools/BashTool/bashPermissions.js'
+import { publishScriptShellOutcome } from '../../tools/BashTool/shellOutcome.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { checkCuaDriverToolCall, getCuaDriverMcpServer } from '../../utils/cuaDriver/guard.js'
 import { ensureCuaDriverDaemon } from '../../utils/cuaDriver/run.js'
 import { FILE_EDIT_TOOL_NAME } from '../../tools/FileEditTool/constants.js'
 import { FILE_READ_TOOL_NAME } from '../../tools/FileReadTool/prompt.js'
+import { codeModeReadHookOutput } from '../../utils/fileStateCache.js'
 import { FILE_WRITE_TOOL_NAME } from '../../tools/FileWriteTool/prompt.js'
 import { projectFilePatchErrorForModel } from '../../tools/FilePatchTool/modelError.js'
 import { FILE_PATCH_TOOL_NAME, isFilePatchToolName } from '../../tools/FilePatchTool/constants.js'
@@ -236,6 +240,13 @@ export function classifyToolError(error: unknown): string {
     return 'Error'
   }
   return 'UnknownError'
+}
+
+export function withholdsScriptChildOutput(message: MessageUpdateLazy['message']): boolean {
+  if (message?.type !== 'attachment') return false
+  return ['hook_stopped_continuation', 'hook_blocking_error', 'hook_cancelled'].includes(
+    (message.attachment as Attachment).type,
+  )
 }
 
 function buildToolErrorResult(
@@ -548,10 +559,15 @@ export async function* runToolUse(
   const builtin = !resolvedTool?.isMcp && !resolvedTool?.mcpInfo
   const control = builtin && (canonicalName === REPL_TOOL_NAME || canonicalName === 'TaskStop' || canonicalName === 'TaskOutput' ||
     canonicalName === 'JumpToProject' || canonicalName === 'EnterWorktree' || canonicalName === 'ExitWorktree')
-  // Clock waits can end on a Script that still needs to run a child tool.
+  // Both waits can end on a Script that still needs to run a child tool.
   const clock = builtin && canonicalName !== undefined && isPersistentClockTool(canonicalName)
-  const release = control || clock ? () => {} : await acquireCodeModeToolLane(toolUseContext)
-  if (!release) {
+  const poll = builtin && canonicalName === POLL_TOOL_NAME && toolUseContext.codeModePoll &&
+    resolvedTool === (await import('../../tools/PollTool/PollTool.js')).PollTool
+  const scriptRead = assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead
+    ? () => canOverlapCodeModeRead(toolUseContext, toolUse.name, toolUse.input)
+    : undefined
+  const slot = control || clock || poll ? null : await acquireCodeModeToolLane(toolUseContext, scriptRead)
+  if (slot === undefined) {
     const content = createToolResultStopMessage(toolUse.id)
     content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
     yield { message: createUserMessage({
@@ -569,10 +585,10 @@ export async function* runToolUse(
       }) }
       return
     }
-    yield* runToolUseUnscheduled(toolUse, assistantMessage, canUseTool, toolUseContext)
+    yield* runToolUseUnscheduled(toolUse, assistantMessage, canUseTool, toolUseContext, slot)
   } finally {
     leaveWorkspace?.()
-    release()
+    slot?.release()
   }
 }
 
@@ -581,6 +597,7 @@ async function* runToolUseUnscheduled(
   assistantMessage: AssistantMessage,
   canUseTool: CanUseToolFn,
   toolUseContext: ToolUseContext,
+  slot: CodeModeToolSlot | null,
 ): AsyncGenerator<MessageUpdateLazy, void> {
   // A new permission occurrence cannot inherit a cancelled question receipt,
   // even if a provider reuses the same tool-use id and arguments.
@@ -729,6 +746,7 @@ async function* runToolUseUnscheduled(
       requestId,
       mcpServerType,
       mcpServerBaseUrl,
+      slot,
     )) {
       yield update
     }
@@ -766,6 +784,7 @@ function streamedCheckPermissionsAndCallTool(
   requestId: string | undefined,
   mcpServerType: McpServerType,
   mcpServerBaseUrl: ReturnType<typeof getLoggingSafeMcpBaseUrl>,
+  slot: CodeModeToolSlot | null,
 ): AsyncIterable<MessageUpdateLazy> {
   // This is a bit of a hack to get progress events and final results
   // into a single async iterable.
@@ -776,7 +795,7 @@ function streamedCheckPermissionsAndCallTool(
   const executionToolUseContext = tool.name === REPL_TOOL_NAME
     ? { ...toolUseContext, onCodeModeAudit: (message: Message) => stream.enqueue({ message }) }
     : toolUseContext
-  checkPermissionsAndCallTool(
+  const completion = checkPermissionsAndCallTool(
     tool,
     toolUseID,
     input,
@@ -787,6 +806,7 @@ function streamedCheckPermissionsAndCallTool(
     requestId,
     mcpServerType,
     mcpServerBaseUrl,
+    slot,
     progress => {
       logEvent('tengu_tool_use_progress', {
         messageID:
@@ -835,7 +855,13 @@ function streamedCheckPermissionsAndCallTool(
     .finally(() => {
       stream.done()
     })
-  return stream
+  if (!slot) return stream
+  // Closing the message iterator does not stop a tool that already started.
+  // The detached lane remains reserved until its effects and hooks settle.
+  return (async function* () {
+    try { yield* stream }
+    finally { await completion }
+  })()
 }
 
 /**
@@ -876,6 +902,7 @@ async function checkPermissionsAndCallTool(
   requestId: string | undefined,
   mcpServerType: McpServerType,
   mcpServerBaseUrl: ReturnType<typeof getLoggingSafeMcpBaseUrl>,
+  slot: CodeModeToolSlot | null,
   onToolProgress: (
     progress: ToolProgress<ToolProgressData> | ProgressMessage<HookProgress>,
   ) => void,
@@ -1109,6 +1136,8 @@ async function checkPermissionsAndCallTool(
   let stopReason: string | undefined
   let hookPermissionResult: PermissionResult | undefined
   const preToolHookInfos: StopHookInfo[] = []
+  if (slot && assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead &&
+      !canOverlapCodeModeRead(toolUseContext, tool.name, processedInput)) slot.assertExclusive()
   const preToolHookStart = Date.now()
   for await (const result of runPreToolUseHooks(
     toolUseContext,
@@ -1956,6 +1985,8 @@ async function checkPermissionsAndCallTool(
         bashDispatch: { sandboxOverrideRequested: callInput.dangerouslyDisableSandbox === true },
       }
     }
+    slot?.beginExecution(Boolean(assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead?.() &&
+      canOverlapCodeModeRead(executionContext, tool.name, callInput)))
     const rawResult = await tool.call(
       callInput,
       executionContext,
@@ -2178,6 +2209,9 @@ async function checkPermissionsAndCallTool(
 
     // Run PostToolUse hooks
     let toolOutput = result.data
+    const scriptShell = tool.name === BASH_TOOL_NAME && toolUseContext.codeModeUntrimmedBashOutput && !isMcpTool(tool)
+    let scriptShellMessage: UserMessage | undefined
+    let scriptShellWithheld = false
     const hookResults = []
     const toolContextModifier = skillHooks?.length ? (context: ToolUseContext) => {
       for (const register of skillHooks) register(context)
@@ -2229,6 +2263,7 @@ async function checkPermissionsAndCallTool(
         toolExecutionEvidence,
       })
       if (scriptReceipt) pairedMessage.codeModeReceipt = scriptReceipt
+      if (scriptShell) scriptShellMessage = pairedMessage
       resultingMessages.push({
         message: pairedMessage,
         contextModifier: toolContextModifier && !deferNativeSkill
@@ -2247,17 +2282,21 @@ async function checkPermissionsAndCallTool(
 
     const postToolHookInfos: StopHookInfo[] = []
     const postToolHookStart = Date.now()
-    for await (const hookResult of (isHandoffExecutionFenced(toolUseContext) ? [] : runPostToolUseHooks(
+    // The REPL host runs the hook on the final cell outcome, even for detached cells.
+    for await (const hookResult of (tool.name === REPL_TOOL_NAME || isHandoffExecutionFenced(toolUseContext) ? [] : runPostToolUseHooks(
       toolUseContext,
       tool,
       toolUseID,
       assistantMessage.message.id,
       processedInput,
-      toolOutput,
+      codeModeReadHookOutput(toolOutput),
       requestId,
       mcpServerType,
       mcpServerBaseUrl,
     ))) {
+      if (scriptShell && !('updatedMCPToolOutput' in hookResult) && withholdsScriptChildOutput(hookResult.message)) {
+        scriptShellWithheld = true
+      }
       if ('updatedMCPToolOutput' in hookResult) {
         if (isMcpTool(tool)) {
           toolOutput = hookResult.updatedMCPToolOutput
@@ -2297,6 +2336,12 @@ async function checkPermissionsAndCallTool(
             })
           }
         }
+      }
+    }
+    if (scriptShellMessage) {
+      if (scriptShellWithheld) publishScriptShellOutcome(undefined, scriptShellMessage, true)
+      else if (toolOutput && typeof toolOutput === 'object' && !toolUseContext.abortController.signal.aborted) {
+        publishScriptShellOutcome(toolOutput, toolOutput, false)
       }
     }
     const postToolHookDurationMs = Date.now() - postToolHookStart
@@ -2529,6 +2574,13 @@ async function checkPermissionsAndCallTool(
       sourceToolAssistantUUID: assistantMessage.uuid,
       toolExecutionEvidence,
     })
+    if (tool.name === BASH_TOOL_NAME && toolUseContext.codeModeUntrimmedBashOutput && !isMcpTool(tool)) {
+      publishScriptShellOutcome(
+        error instanceof ShellError && !toolUseContext.abortController.signal.aborted ? error : undefined,
+        pairedErrorMessage,
+        hookMessages.some(update => withholdsScriptChildOutput(update.message)),
+      )
+    }
     return [
       ...resultingMessages.slice(0, preCallMessageCount),
       { message: pairedErrorMessage },

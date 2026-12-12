@@ -7,6 +7,10 @@ const scriptFirstTools = new Set([
   'apply_patch', 'NotebookEdit',
 ])
 
+export function isScriptCodingTool(tool: Tool): boolean {
+  return !tool.isMcp && !tool.mcpInfo && scriptFirstTools.has(tool.name)
+}
+
 function isNativeScriptTool(tool: Tool): boolean {
   return tool.name === REPL_TOOL_NAME && !tool.isMcp && !tool.mcpInfo
 }
@@ -22,7 +26,7 @@ export function codeModeModelTools(context: ToolUseContext, enabled: boolean): T
     return tools
   }
   return tools.filter(tool => {
-    if (!tool.isMcp && !tool.mcpInfo) return !scriptFirstTools.has(tool.name)
+    if (!tool.isMcp && !tool.mcpInfo) return !isScriptCodingTool(tool)
     return !isScriptFirstMcpToolEligible(tool, context, (identity, { config }) =>
       (config.scope === 'user' || config.scope === 'managed') &&
       'scriptFirstTools' in config && config.scriptFirstTools?.includes(identity.toolName) === true)

@@ -1,16 +1,22 @@
 import type { ToolUseContext } from '../../Tool.js'
 
-type Lane = { backgrounds: number; pending: number; tail: Promise<void> }
+type Lane = { backgrounds: number; pending: number; tail: Promise<void>; reads: Set<Promise<void>> }
+export type CodeModeToolSlot = {
+  release(): void
+  assertExclusive(): void
+  beginExecution(read: boolean): void
+}
 const lanes = new WeakMap<object, Lane>()
 const owner = (context: ToolUseContext): object => context.interruptedToolRun ?? context.readFileState
 
 /** Ordinary direct scheduling is unchanged unless detached code can overlap it.
- * During overlap, serialize full tool pipelines, including approvals and hooks.
+ * Prepare one tool at a time. An authorized read can then continue while the
+ * next read prepares. Other tools wait for those readers before preparation.
  * The REPL wrapper must never acquire this lane: its children acquire it instead.
  */
 export function ownBackgroundToolLane(context: ToolUseContext): () => void {
   const key = owner(context)
-  const lane = lanes.get(key) ?? { backgrounds: 0, pending: 0, tail: Promise.resolve() }
+  const lane = lanes.get(key) ?? { backgrounds: 0, pending: 0, tail: Promise.resolve(), reads: new Set() }
   lanes.set(key, lane)
   lane.backgrounds++
   let released = false
@@ -22,32 +28,59 @@ export function ownBackgroundToolLane(context: ToolUseContext): () => void {
   }
 }
 
-export async function acquireCodeModeToolLane(context: ToolUseContext): Promise<(() => void) | undefined> {
+export async function acquireCodeModeToolLane(
+  context: ToolUseContext,
+  canPrepareRead?: () => boolean,
+): Promise<CodeModeToolSlot | null | undefined> {
   const signal = context.abortController.signal
   if (signal.aborted) return undefined
   const key = owner(context)
   const lane = lanes.get(key)
-  if (!lane) return () => {}
+  if (!lane) return null
   const previous = lane.tail
-  let finish!: () => void
-  const slot = new Promise<void>(resolve => { finish = resolve })
+  const preparation = Promise.withResolvers<void>()
+  const completion = Promise.withResolvers<void>()
   // A cancelled waiter can leave immediately, but its successor still waits
   // for the owner ahead of it to finish.
-  lane.tail = previous.then(() => slot)
+  lane.tail = previous.then(() => preparation.promise)
   lane.pending++
   let released = false
   const release = () => {
     if (released) return
     released = true
     lane.pending--
-    finish()
+    lane.reads.delete(completion.promise)
+    completion.resolve()
+    preparation.resolve()
     if (!lane.backgrounds && !lane.pending) lanes.delete(key)
   }
   const cancelled = Promise.withResolvers<void>()
   const onAbort = () => cancelled.resolve()
   signal.addEventListener('abort', onAbort, { once: true })
-  try { await Promise.race([previous, cancelled.promise]) }
-  finally { signal.removeEventListener('abort', onAbort) }
+  try {
+    await Promise.race([previous, cancelled.promise])
+    if (!signal.aborted && lane.reads.size && !canPrepareRead?.()) {
+      await Promise.race([Promise.all(lane.reads), cancelled.promise])
+    }
+  } catch (error) {
+    release()
+    throw error
+  } finally { signal.removeEventListener('abort', onAbort) }
   if (signal.aborted) { release(); return undefined }
-  return release
+  const assertExclusive = () => {
+    if (lane.reads.size) throw new Error('Read overlap eligibility changed before execution. Retry the tool call.')
+  }
+  return {
+    release,
+    assertExclusive,
+    beginExecution(read) {
+      if (!read) {
+        assertExclusive()
+        return
+      }
+      if (released) return
+      lane.reads.add(completion.promise)
+      preparation.resolve()
+    },
+  }
 }

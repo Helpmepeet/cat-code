@@ -194,14 +194,18 @@ function validateEditableFileSizeValue(
 export async function readFileForEdit(
   absoluteFilePath: string,
   prepared?: PreparedFileMutation,
+  preserveText = false,
+  expectedIdentity?: FileIdentity,
 ): Promise<{
   content: string
+  rawContent?: string
   fileExists: boolean
   encoding: BufferEncoding
   lineEndings: LineEndingType
   identity?: FileIdentity
 }> {
   if (prepared?.pathnameLimited) {
+    if (expectedIdentity) throw new Error('Batch edit could not verify the prepared file identity.')
     return readFileForEdit(absoluteFilePath)
   }
   if (prepared !== undefined) {
@@ -213,9 +217,10 @@ export async function readFileForEdit(
         lineEndings: 'LF',
       }
     }
-    const meta = await readPreparedFileMetadata(prepared)
+    const meta = await readPreparedFileMetadata(prepared, preserveText, expectedIdentity)
     return {
       content: meta.content,
+      ...(meta.rawContent === undefined ? {} : { rawContent: meta.rawContent }),
       fileExists: true,
       encoding: meta.encoding,
       lineEndings: meta.lineEndings,

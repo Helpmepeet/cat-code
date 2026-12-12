@@ -152,6 +152,7 @@ export const ResumeAgentTool = buildTool({
         toolUseContext: context,
         canUseTool,
         invokingRequestId: assistantMessage?.requestId,
+        script: assistantMessage?.isVirtual ? assistantMessage.codeMode : undefined,
       })
       return {
         data: {

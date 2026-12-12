@@ -206,16 +206,17 @@ test('background implicit display diagnostics keep guest property names behind t
     },
   } as unknown as ToolUseContext
   try {
-    const running = host.runBackground({ code: '({["private-" + "guest-property"]: Promise.resolve(1)})', description: 'Omission' },
+    const running = host.runBackground({ code: '({["construct" + "or"]: Promise.resolve(1)})', description: 'Omission' },
       randomUUID(), context, async () => { throw new Error('No child tools expected') }, () => true, randomUUID())
     await host.whenBackgroundDelivered()
-    expect(JSON.parse(readFileSync(inputLog, 'utf8')).prompt).toContain('private-guest-property')
+    const withheldDetail = 'Unsafe JSON key in result: constructor'
+    expect(JSON.parse(readFileSync(inputLog, 'utf8')).prompt).toContain(withheldDetail)
     expect(JSON.stringify(accepted)).toContain('Selected output was withheld')
     expect(JSON.stringify(accepted)).toContain('1 display diagnostic')
-    expect(JSON.stringify(accepted)).not.toContain('private-guest-property')
+    expect(JSON.stringify(accepted)).not.toContain(withheldDetail)
     const task = app.tasks[running.taskId!]
     expect(task?.type).toBe('code_mode')
-    if (task?.type === 'code_mode') expect(await readArchivedCodeModeOutput(task)).not.toContain('private-guest-property')
+    if (task?.type === 'code_mode') expect(await readArchivedCodeModeOutput(task)).not.toContain(withheldDetail)
   } finally { await host.close() }
 })
 

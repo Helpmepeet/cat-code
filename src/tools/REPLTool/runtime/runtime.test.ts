@@ -109,6 +109,52 @@ test('unfinished notebook assignments fail on access through retained closures a
     expect((await h.run('output(later)', 'plain-access')).error).toContain('Unfinished assignment to later')
   } finally { h.runtime.dispose() }
 })
+test('provable stale reads stop earlier literal tool effects and list names left unset', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('const bad = "old"; const retainedType = () => typeof bad;')).status).toBe('ok')
+    expect((await h.run('const bad = JSON.parse("broken"); const skipped = 7;')).error)
+      .toContain('Not set by this script: bad, skipped.')
+    expect((await h.run('const prior = await tools.call({name:"test", input:{}}); output(bad);')).error)
+      .toContain('Nothing in this script ran')
+    expect((await h.run('await tools.call("earlier"); return globalThis["skipped"];')).error)
+      .toContain('Unfinished assignment to skipped. Nothing in this script ran')
+    expect((await h.run('await tools.call("earlier"); { const bad = "shadow"; } { output(bad); }')).error)
+      .toContain('Unfinished assignment to bad. Nothing in this script ran')
+    expect((await h.run('{ const bad = "shadow"; output(bad); }')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe('shadow')
+    expect(h.requests).toEqual([])
+    expect((await h.run('output([typeof bad, retainedType()]);')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['undefined', 'undefined'])
+    expect((await h.run('const bad = undefined; skipped = 8; output([retainedType(), skipped]);')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['undefined', 8])
+  } finally { h.runtime.dispose() }
+})
+test('preflight leaves shadowed, conditional, caught and dynamically repaired reads to JavaScript', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('const repair = () => { stale = "repaired"; };')).status).toBe('ok')
+    const poison = () => h.run('let stale = JSON.parse("broken");')
+    expect((await poison()).status).toBe('error')
+    expect((await h.run(`
+      if (false) output(stale);
+      { const stale = 'shadow'; output(stale); }
+      try { output(stale); } catch { output('caught'); }
+      repair(); output(stale);
+    `)).status).toBe('ok')
+    expect(h.outputs.map(output => output.value)).toEqual(['shadow', 'caught', 'repaired'])
+    expect((await poison()).status).toBe('error')
+    expect((await h.run(`Object.defineProperty(globalThis, 'repairHook', { configurable:true, set() { repair(); } });`)).status).toBe('ok')
+    expect((await h.run('repairHook = 1; output(stale);')).status).toBe('ok')
+    expect((await poison()).status).toBe('error')
+    expect((await h.run(`Object.prototype.toJSON = function() { repair(); return this; };`)).status).toBe('ok')
+    expect((await h.run('await tools.call({test: true}); output(stale);')).status).toBe('ok')
+    expect(h.requests.map(request => request.payload)).toEqual([{ test: true }])
+    expect((await h.run('globalThis.arguments = JSON.parse("broken");')).status).toBe('error')
+    expect((await h.run('return arguments.length;')).status).toBe('ok')
+    expect((await h.run('return globalThis.arguments;')).error).toContain('Unfinished assignment to arguments')
+  } finally { h.runtime.dispose() }
+})
 test('partial nested destructuring keeps writes (including undefined) and invalidates remaining targets', async () => {
   const h = harness()
   try {
@@ -326,16 +372,16 @@ test('caught refusals and omitted final values report their stage without extra 
     expect((await run('burst', `const first = tools.call(1); try { tools.call(2) } catch {} await first; await tools.call(3); try { tools.call(4) } catch {}`)).status).toBe('ok')
     expect((await run('oversize', `try { tools.call("x".repeat(600)) } catch(e) { if (!e.message.includes("602 serialized bytes")) throw e; }`)).status).toBe('ok')
     expect(refusals).toEqual([[1, expect.stringContaining('1 pending')], [1, expect.stringContaining('3 request attempts')], [1, expect.stringContaining('512-byte bridge')]])
-    expect((await run('selected', '({result: Promise.resolve(42)})')).status).toBe('ok')
-    expect((await run('map', 'new Map()')).status).toBe('ok')
+    expect((await run('accessor', '({ get message() { throw Error("getter ran"); } })')).status).toBe('ok')
+    expect((await run('non-plain', '/expression/')).status).toBe('ok')
     expect((await run('explicit', 'output("complete"); new Map()')).status).toBe('ok')
     expect((await run('silent', 'void 0')).status).toBe('ok')
-    expect(omissions).toEqual([expect.stringContaining('Promise at result. Await'), expect.stringContaining('Non-plain data')])
+    expect(omissions).toEqual([expect.stringContaining('Accessor properties'), expect.stringContaining('Non-plain data')])
     expect((await run('fenced', 'try { tools.call(undefined) } catch {} Promise.race([]);')).status).toBe('limit')
     expect(refusals.at(-1)).toEqual([1, expect.stringContaining('could not be serialized')])
   } finally { runtime.dispose() }
 })
-test('the default pending and total request budgets distinguish refused attempts from admitted calls', async () => {
+test('the default window drains bursts without losing work and still caps total attempts', async () => {
   const runtime = createRuntime()
   let admitted = 0
   const refusals: [number, string][] = []
@@ -348,12 +394,43 @@ test('the default pending and total request budgets distinguish refused attempts
     for (const n of [16, 17]) {
       admitted = 0
       expect((await run('burst-' + n, `await Promise.all(Array.from({length: ${n}}, () => sh\`pwd\`));`)).status).toBe('ok')
-      expect(admitted).toBe(16)
+      expect(admitted).toBe(n)
     }
     admitted = 0
     expect((await run('sequential', 'for (let i=0; i<257; i++) await sh`pwd`;')).status).toBe('ok')
     expect(admitted).toBe(256)
-    expect(refusals).toEqual([[1, expect.stringContaining('16 pending')], [1, expect.stringContaining('256 request attempts')]])
+    expect(refusals).toEqual([[1, expect.stringContaining('256 request attempts')]])
+  } finally { runtime.dispose() }
+})
+
+test('queued requests preserve order, the 16-call window and fail-closed settlement', async () => {
+  const runtime = createRuntime()
+  try {
+    for (const fail of [false, true]) {
+      const admitted: number[] = []
+      const release = Promise.withResolvers<void>()
+      const refusals: number[] = []
+      let active = 0, peak = 0
+      const outcome = await runtime.run({
+        cellId: fail ? 'fail-queued' : 'drain-queued', signal: new AbortController().signal,
+        source: 'await Promise.all(Array.from({length: 43}, (_, i) => tools.call(i)))',
+        dispatch: async request => {
+          const index = request.payload as number
+          admitted.push(index)
+          peak = Math.max(peak, ++active)
+          if (index === 15) release.resolve()
+          await release.promise
+          if (fail && index === 0) throw new RuntimeRequestError('stop at first failure')
+          active--
+          return index
+        },
+        onRefusal: count => refusals.push(count),
+      })
+      expect(outcome.status).toBe(fail ? 'error' : 'ok')
+      expect(peak).toBe(16)
+      expect(admitted).toEqual(Array.from({ length: fail ? 16 : 43 }, (_, i) => i))
+      expect(refusals.reduce((n, count) => n + count, 0)).toBe(fail ? 27 : 0)
+    }
   } finally { runtime.dispose() }
 })
 test('caught output budget errors report one omission, and empty authored host errors stay rejected', async () => {
@@ -366,7 +443,7 @@ test('caught output budget errors report one omission, and empty authored host e
       onOmission(reason) { omissions.push(reason) },
     })
     expect(result).toMatchObject({ status: 'error', error: expect.stringContaining('without a message') })
-    expect(omissions).toEqual([expect.stringContaining('192 bytes against the 128-byte combined output and console budget')])
+    expect(omissions).toEqual([expect.stringContaining('192 bytes against the 128-byte')])
   } finally { runtime.dispose() }
 })
 test('no ambient host access or modules', async () => {
@@ -425,23 +502,34 @@ test('the final top-level expression selects its value once, including multiline
 `)).status).toBe('ok')
     expect(h.requests.map(request => request.payload)).toEqual([{ calls: 1 }])
     expect((await h.run('calls', 'count')).status).toBe('ok')
-    expect((await h.run('"hello";', 'literal')).status).toBe('ok')
+    expect((await h.run('"hello";;', 'literal')).status).toBe('ok')
     expect(h.outputs.map(({ kind, value }) => [kind, value])).toEqual([
       ['selected', { answer: 42 }], ['selected', 1], ['selected', 'hello'],
     ])
   } finally { h.runtime.dispose() }
 })
-test('explicit output and console from drained work suppress the final result', async () => {
+test('explicit output takes precedence, and selected logs and the final result can both be delivered', async () => {
   const h = harness()
   try {
     expect((await h.run('output("manual"); 42;')).status).toBe('ok')
-    expect((await h.run('tools.call({}).then(() => console.warn("late")); 42;', 'late')).status).toBe('ok')
+    expect((await h.run('tools.call({}).then(() => console.warn("late")); log("selected log"); self.log("self log"); 42;', 'late')).status).toBe('ok')
+    expect((await h.run('return [console.tail(1), console.buffer(), console.dropped()];', 'console')).status).toBe('ok')
     expect((await h.run('tools.call({});', 'promise')).status).toBe('ok')
     expect((await h.run('void 0;', 'undefined')).status).toBe('ok')
     expect((await h.run('let silent = 42;', 'declaration')).status).toBe('ok')
     expect(h.outputs.map(({ kind, value }) => [kind, value])).toEqual([
-      ['selected', 'manual'], ['console', ['late']],
+      ['selected', 'manual'], ['console', 'selected log'], ['console', 'self log'], ['selected', 42],
+      ['selected', ['late', 'late', 0]], ['selected', { answer: 42 }],
     ])
+  } finally { h.runtime.dispose() }
+})
+test('private console bounds retained lines and reports dropped entries', async () => {
+  const h = harness()
+  try {
+    expect((await h.run('for (let i = 0; i < 260; i++) console.debug(i);')).status).toBe('ok')
+    expect(h.outputs).toEqual([])
+    expect((await h.run('return [console.tail(2), console.buffer().split("\\n").length, console.dropped()];', 'buffer')).status).toBe('ok')
+    expect(h.outputs.map(output => output.value)).toEqual([['258\n259', 256, 4]])
   } finally { h.runtime.dispose() }
 })
 test('implicit selection uses bounded serialization and skips non-JSON values', async () => {
@@ -490,7 +578,7 @@ test('display omits undefined object fields but requests and other unsupported d
   const h = harness()
   try {
     expect((await h.run('output({ absent: undefined, nested: { absent: undefined, empty: "" } }); console.log({ absent: undefined });')).status).toBe('ok')
-    expect(h.outputs.map(event => event.value)).toEqual([{ nested: { empty: '' } }, [{}]])
+    expect(h.outputs.map(event => event.value)).toEqual([{ nested: { empty: '' } }])
     for (const [index, source] of [
       'await tools.call({ nested: { absent: undefined } });',
       'output(undefined);',
@@ -503,7 +591,7 @@ test('display omits undefined object fields but requests and other unsupported d
       expect((await h.run(source, `invalid-${index}`)).status).toBe('error')
     }
     expect(h.requests).toEqual([])
-    expect(h.outputs).toHaveLength(2)
+    expect(h.outputs).toHaveLength(1)
   } finally { h.runtime.dispose() }
 })
 test('output and bridge payload caps', async () => {
@@ -643,4 +731,29 @@ test('engine timers remain responsive during guest synchronous runaway', async (
     expect(Date.now() - start).toBeLessThan(250)
     expect((await outcome).status).toBe('limit')
   } finally { h.runtime.dispose() }
+})
+
+test('the in-flight window has a bounded serialized backlog and recovers cleanly', async () => {
+  const runtime = createRuntime()
+  const refusals: Array<[number, string]> = []
+  try {
+    const admitted: number[] = []
+    const result = await runtime.run({
+      cellId: 'queue-bytes', signal: new AbortController().signal,
+      source: `
+        const data = 'x'.repeat(240 * 1024)
+        const settled = await Promise.allSettled(Array.from({length:26}, async (_, i) => tools.call({i, data})))
+        if (settled.filter(r => r.status === 'rejected').length !== 2) throw Error('wrong receipt count')
+      `,
+      dispatch: async request => { admitted.push((request.payload as {i: number}).i); return null },
+      onRefusal: (count, reason) => refusals.push([count, reason]),
+    })
+    expect(result.status).toBe('ok')
+    expect(admitted).toEqual(Array.from({ length: 24 }, (_, i) => i))
+    expect(refusals).toEqual([[2, expect.stringContaining('queue is full')]])
+    expect((await runtime.run({
+      cellId: 'queue-after', signal: new AbortController().signal,
+      source: 'return await tools.call(42)', dispatch: async req => req.payload,
+    })).status).toBe('ok')
+  } finally { runtime.dispose() }
 })

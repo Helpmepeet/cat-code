@@ -1,4 +1,6 @@
 import { CLOCK_SLEEP, isPersistentClockTool } from './utils/clockToolNames.js'
+import { POLL_TOOL_NAME } from './tools/PollTool/constants.js'
+import { sameCodeModeOwner } from './tasks/CodeModeTask.js'
 import { persistentProfile, persistentSettingsConflict, validUtc, type createPersistentTurn, type PersistentTurnStatus } from './utils/persistentMode.js'
 import { filterToolsByDenyRules, getPersistentClockTools } from './tools.js'
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
@@ -444,7 +446,14 @@ async function* queryLoop(
     return getCommandsByMaxPriority(drainLater || !isMainThread ? 'later' : 'next').filter(cmd => {
       if (cmd.mode !== 'prompt' && cmd.mode !== 'task-notification') return false
       if (isSlashCommand(cmd) || cmd.origin?.kind === 'deferred-continuation') return false
-      if (isMainThread && isCodeModeTaskWake(cmd.origin)) return false
+      if (isCodeModeTaskWake(cmd.origin)) {
+        if (isMainThread || cmd.origin?.kind !== 'task-notification' || !cmd.origin.taskId) return false
+        const current = params.toolUseContext
+        const owner = current.codeModeHost?.getPollOwner(current)
+        const task = current.getAppState().tasks[cmd.origin.taskId]
+        if (!owner || !task || typeof task !== 'object' || !('type' in task) || task.type !== 'code_mode' ||
+            !('owner' in task) || !sameCodeModeOwner((task as import('./tasks/CodeModeTask.js').CodeModeTaskState).owner, owner)) return false
+      }
       if (cmd.origin?.kind === 'question-reply' && cmd.origin.engineSessionId !== undefined &&
         cmd.origin.engineSessionId !== getSessionId()) return false
       return isMainThread ? cmd.agentId === undefined
@@ -1004,11 +1013,28 @@ async function* queryLoop(
     const continuedWorkerAnswer = () => toolUseContext.agentId
       ? [...(state.workerAnswerPrefix ?? []), ...assistantMessages.flatMap(workerAnswerText)]
       : undefined
-    const modelTools = codeModeModelTools(
-      toolUseContext,
-      !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
-        appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled,
-    )
+    const scriptFirst = !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
+      appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled
+    const executable = toolUseContext.options.tools
+    if (executable.some(tool => tool.name === POLL_TOOL_NAME && !tool.mcpInfo && !tool.isMcp)) {
+      if (scriptFirst && hasScriptTool(executable)) {
+        const agentId = toolUseContext.agentId
+        toolUseContext.codeModePoll = {
+          getQueuedEvent: () => {
+            const first = eligibleQueuedCommands(agentId, true)[0]
+            if (first) return first.mode === 'prompt' ? 'input' : 'notification'
+            return undefined
+          },
+        }
+      } else {
+        toolUseContext.options = {
+          ...toolUseContext.options,
+          tools: executable.filter(tool => tool.name !== POLL_TOOL_NAME || tool.isMcp || tool.mcpInfo),
+        }
+        toolUseContext.codeModePoll = undefined
+      }
+    }
+    const modelTools = codeModeModelTools(toolUseContext, scriptFirst)
     let attemptOutputEscaped = false
     const toolResults: Message[] = []
     const virtualCalls = new Map<string, AssistantMessage>()
@@ -2701,7 +2727,8 @@ async function* queryLoop(
     })
 
     const nextTurnCount = turnCount + 1
-    const sleepRan = toolUseBlocks.some(block => block.name === SLEEP_TOOL_NAME || block.name === CLOCK_SLEEP)
+    const sleepRan = toolUseBlocks.some(block => block.name === SLEEP_TOOL_NAME || block.name === CLOCK_SLEEP ||
+      (block.name === POLL_TOOL_NAME && toolUseContext.codeModePoll))
     yield* drainQueuedAttachments(updatedToolUseContext, [...messagesForQuery, ...assistantMessages], toolResults, nextTurnCount, sleepRan)
 
     // Memory prefetch consume: only if settled and not already consumed on

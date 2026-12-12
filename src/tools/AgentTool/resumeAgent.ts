@@ -37,6 +37,7 @@ import {
   getAgentTranscriptPath,
   getTranscriptPath,
   appendSubagentSpawned,
+  flushSessionStorage,
   readAgentMetadata,
   readAgentMetadataForSession,
 } from '../../utils/sessionStorage.js'
@@ -84,6 +85,7 @@ type ResumeAgentBackgroundArgs = {
   toolUseContext: ToolUseContext
   canUseTool: CanUseToolFn
   invokingRequestId?: string
+  script?: import('../../types/message.js').CodeModeMetadata
   sourceSessionId?: string
 }
 
@@ -131,6 +133,7 @@ async function resumeAgentBackgroundLocked(
     toolUseContext,
     canUseTool,
     invokingRequestId,
+    script,
     sourceSessionId,
   }: ResumeAgentBackgroundArgs,
   lifecycleOwnership: AgentLifecycleOwnership,
@@ -146,6 +149,10 @@ async function resumeAgentBackgroundLocked(
 
   const sourceSession = sourceSessionId ?? getSessionId()
   const currentSession = getSessionId()
+  // A finished worker can expose its next action before buffered sidechain
+  // records reach disk. Resume must read that record from the same session.
+  await flushSessionStorage()
+  if (getSessionId() !== currentSession) throw new Error('The session changed while preparing to resume the worker.')
   const [transcript, meta] = await Promise.all([
     sourceSession === currentSession
       ? getAgentTranscript(asAgentId(agentId))
@@ -408,6 +415,7 @@ async function resumeAgentBackgroundLocked(
     description: uiDescription,
     transcriptPath: agentTranscriptPath,
     toolUseId: toolUseContext.toolUseId,
+    ...(script ? { script } : {}),
     spawnedAt,
     isAsync: true,
   })

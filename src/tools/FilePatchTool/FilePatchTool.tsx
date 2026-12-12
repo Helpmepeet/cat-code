@@ -50,6 +50,13 @@ import {
   writeFileWithSideEffects,
 } from '../FileEditTool/shared.js'
 import { applyPatchToBuffersPlanned } from './applier.js'
+import {
+  getCodeModePatchEditGuard,
+  recordCodeModePatchEditReceipt,
+  verifyCodeModePatchEditInput,
+  verifyCodeModePatchEditResult,
+  verifyCodeModePatchEditSnapshot,
+} from './codeModePatchEditGuard.js'
 import { getSnippetAtLine } from '../FileEditTool/utils.js'
 import {
   FILE_PATCH_TOOL_NAME,
@@ -175,8 +182,10 @@ export const FilePatchTool = buildTool({
       decisionReason: { type: 'mode', mode: appState.toolPermissionContext.mode },
     }
   },
-  async prepareExecution(input) {
+  async prepareExecution(input, context?: ToolUseContext) {
     const operations = normalizeOperations(input)
+    const guard = getCodeModePatchEditGuard(context?.toolUseId)
+    if (guard) verifyCodeModePatchEditInput(guard, operations)
     const byPath = new Map()
     try {
       for (const path of mutationPathsForOperations(operations)) {
@@ -513,6 +522,7 @@ export const FilePatchTool = buildTool({
     }
   },
   async call(input, context, _, parentMessage) {
+    const editGuard = getCodeModePatchEditGuard(context.toolUseId)
     const { readFileState, updateFileHistoryState } = context
     const preparedFiles = getPreparedFileMutationSet(
       context,
@@ -550,6 +560,7 @@ export const FilePatchTool = buildTool({
     let operations: FilePatchOperation[]
     try {
       operations = normalizeOperations(input)
+      if (editGuard) verifyCodeModePatchEditInput(editGuard, operations)
     } catch (error) {
       await Promise.all(materializedUnc.map(prepared => prepared.cleanup()))
       throw errorWithMutationOutcome(error, 'no-mutation')
@@ -579,6 +590,7 @@ export const FilePatchTool = buildTool({
     for (const path of mutationPathsForOperations(operations)) {
       const {
         content,
+        rawContent,
         fileExists,
         encoding,
         lineEndings,
@@ -586,7 +598,10 @@ export const FilePatchTool = buildTool({
       } = await readFileForEdit(
         path,
         preparedFiles.byPath.get(path),
+        Boolean(editGuard),
+        editGuard?.snapshot.identity,
       )
+      if (editGuard) verifyCodeModePatchEditSnapshot(editGuard, rawContent, identity, encoding, lineEndings)
       currentFiles.set(path, {
         path,
         exists: fileExists,
@@ -651,6 +666,14 @@ export const FilePatchTool = buildTool({
     const applied = applyPatchToBuffersPlanned(operations, currentFiles, {
       includeSourceText: true,
     })
+    if (editGuard) {
+      verifyCodeModePatchEditResult(editGuard, applied.files)
+      if (editGuard.replacements === 0) {
+        const output: FilePatchToolOutput = { contractVersion: 2, files: [] }
+        recordCodeModePatchEditReceipt(output, editGuard)
+        return { data: output }
+      }
+    }
 
     for (const file of applied.files) {
       if (file.after === null) continue
@@ -734,7 +757,12 @@ export const FilePatchTool = buildTool({
         if (!preparedMutation) {
           throw new Error(`Missing prepared filesystem capability for ${file.path}`)
         }
-        const onDisk = await readFileForEdit(file.path, preparedMutation)
+        const onDisk = await readFileForEdit(
+          file.path, preparedMutation, Boolean(editGuard), editGuard?.snapshot.identity,
+        )
+        if (editGuard) {
+          verifyCodeModePatchEditSnapshot(editGuard, onDisk.rawContent, onDisk.identity, onDisk.encoding, onDisk.lineEndings)
+        }
         if (
           onDisk.fileExists !== (originalState?.exists ?? false) ||
           onDisk.content !== (originalState?.buffer.content ?? '') ||
@@ -870,6 +898,12 @@ export const FilePatchTool = buildTool({
         }),
       }
 
+      if (editGuard) {
+        const publishedIdentity = writtenFiles[0]?.publishedIdentity
+        if (!publishedIdentity) throw new Error('apply_patch could not verify publication for the exact edit.')
+        editGuard.snapshot.identity = publishedIdentity
+        recordCodeModePatchEditReceipt(output, editGuard)
+      }
       return { data: output }
     } catch (error) {
       const rollback = await rollbackAppliedFiles(writtenFiles, readFileState)

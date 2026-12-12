@@ -6,7 +6,6 @@ import type { FileIdentity } from './file.js'
 const codeModeReadScope = new AsyncLocalStorage<{
   toolUseId: string
   notebookReads?: FileStateCache
-  fileTextRead: boolean
 }>()
 
 /** Host-only invocation scope. Guest inputs must never select delivery provenance. */
@@ -14,17 +13,12 @@ export function withCodeModeRead<T>(
   toolUseId: string,
   callback: () => T,
   notebookReads?: FileStateCache,
-  fileTextRead = false,
 ): T {
-  return codeModeReadScope.run({ toolUseId, notebookReads, fileTextRead }, callback)
+  return codeModeReadScope.run({ toolUseId, notebookReads }, callback)
 }
 
 export function isCodeModeRead(toolUseId: string | undefined): boolean {
   return toolUseId !== undefined && codeModeReadScope.getStore()?.toolUseId === toolUseId
-}
-
-export function isCodeModeFileTextRead(toolUseId: string | undefined): boolean {
-  return isCodeModeRead(toolUseId) && codeModeReadScope.getStore()?.fileTextRead === true
 }
 
 export function getCodeModeNotebookReads(
@@ -32,6 +26,55 @@ export function getCodeModeNotebookReads(
 ): FileStateCache | undefined {
   const scope = codeModeReadScope.getStore()
   return scope && scope.toolUseId === toolUseId ? scope.notebookReads : undefined
+}
+
+export type FileReadOperation = {
+  op: 'text' | 'exists' | 'slice' | 'batch'
+  offset?: number
+  limit?: number
+}
+
+type CodeModeFileReadSource = {
+  receipt: { file: Record<string, unknown> }
+  path: string
+  identity: FileIdentity
+  text?: string
+  numLines: number
+}
+
+const codeModeFileReads = new AsyncLocalStorage<{
+  toolUseId: string
+  operation: FileReadOperation
+  source?: CodeModeFileReadSource
+}>()
+
+export function withCodeModeFileRead<T>(toolUseId: string, operation: FileReadOperation | undefined, run: () => T): T {
+  return operation ? codeModeFileReads.run({ toolUseId, operation }, run) : run()
+}
+
+export function getCodeModeFileRead(toolUseId: string | undefined): FileReadOperation | undefined {
+  const read = codeModeFileReads.getStore()
+  return read && read.toolUseId === toolUseId ? read.operation : undefined
+}
+
+export function recordCodeModeFileReadSource(toolUseId: string | undefined, source: CodeModeFileReadSource): void {
+  const read = codeModeFileReads.getStore()
+  if (read && read.toolUseId === toolUseId) read.source = source
+}
+
+export function getCodeModeTextReadSource(receipt: unknown) {
+  const source = codeModeFileReads.getStore()?.source
+  return source?.receipt === receipt ? source : undefined
+}
+
+/** PostToolUse hooks see the authorized text rather than the compact transcript preview. */
+export function codeModeReadHookOutput(receipt: unknown): unknown {
+  const source = getCodeModeTextReadSource(receipt)
+  if (source?.text === undefined) return receipt
+  return {
+    ...source.receipt,
+    file: { ...source.receipt.file, content: source.text, numLines: source.numLines },
+  }
 }
 
 export type FileState = {

@@ -109,7 +109,11 @@ test('sh saves exact existing and newly persisted output when JSON escaping exce
       expect(result.complete).toBe(false)
       expect(result.hasStdout).toBe(false)
       expect(cell.calls[index]).toMatchObject({ status: 'completed', savedOutput: result.saved })
-      expect(audit[index]).toMatchObject({ persistedOutputComplete: true, persistedOutputSize: original.length })
+      // Concurrent reads may complete in either order. Match the child by its
+      // verified path and ensure neither receipt was lost or duplicated.
+      const matching = audit.filter(item => item.persistedOutputPath === result.saved.path)
+      expect(matching).toHaveLength(1)
+      expect(matching[0]).toMatchObject({ persistedOutputComplete: true, persistedOutputSize: original.length })
       expect(await readFile(result.saved.path)).toEqual(original)
     }
   })
@@ -199,5 +203,174 @@ test('sh.text refuses still running output after a PreToolUse hook backgrounds B
     expect(audit[0]?.backgroundTaskId).toBe(result.task)
     expect(result).toMatchObject({ error: expect.stringContaining('still running'), task: expect.any(String), isError: true })
     expect(cell.calls[0]?.savedOutput).toBeUndefined()
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ and sh expose exact shell evidence, retained readers and negative results', async () => {
+  await withFixture(`
+    const args = ["a'b", "a b", "; printf injected", "$HOME", "-dash", 2, ""];
+    const task = $\`printf '<%s>\\n' \${args}\`.quiet().timeout(10000);
+    const lines = await task.lines();
+    const result = await task;
+    const quote = $.escape(args[0]);
+    const raw = await $\`printf %s \${{raw: quote}}\`.text();
+    const literal = await $("printf %s " + quote, 1000).text();
+    const flag = await $\`printf %s --label=\${args[1]}\`.text();
+    const a = await $\`test ! -e \${"marker.txt"}\`;
+    const b = await $\`[ -e \${"missing space"} ]\`;
+    const c = await $\`grep nope marker.txt\`;
+    const d = await sh\`grep nope marker.txt\`;
+    const json = $\`printf '{"n":42}'\`;
+    const parsed = await json.json();
+    const sync = (await json).json();
+    const alias = await sh\`printf alias\`;
+    const count = (await $\`printf %s \${"a"}; printf %s $(printf b)\`).text();
+    output({lines, original: result.text(), printable: String(result), again: await task.text(),
+      whole: task.whole, exit: result.exitCode, raw, literal, flag,
+      negative: [a,b,c,d].map(x => [x.exitCode,x.note]), parsed, sync, alias: alias.data.stdout, count});
+  `, async workspace => {
+    await writeFile(join(workspace, 'marker.txt'), 'marker')
+  }, async cell => {
+    expect(cell.status).toBe('completed')
+    const rows = ["<a'b>", '<a b>', '<; printf injected>', '<$HOME>', '<-dash>', '<2>', '<>', '']
+    const text = rows.join('\n')
+    expect(JSON.parse(selected(cell))).toEqual({
+      lines: rows, original: text, printable: text, again: text, whole: true, exit: 0,
+      raw: "a'b", literal: "a'b", flag: '--label=a b',
+      negative: [[1, 'Condition is false'], [1, 'Condition is false'], [1, 'No matches found'], [1, 'No matches found']],
+      parsed: { n: 42 }, sync: { n: 42 }, alias: 'alias', count: 'ab',
+    })
+    expect(cell.calls).toHaveLength(11)
+    expect(cell.calls[0]?.line).toBe(3)
+    expect(cell.calls.every(call => call.status === 'completed')).toBeTrue()
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ distinguishes real command failure, malformed shell input, and recovery', async () => {
+  await withFixture(`
+    const bad = await $\`printf partial; printf notice >&2; exit 7\`.nothrow();
+    const end = await $\`printf fail; exit 4\`.throws(false).text();
+    let caught;
+    try { await $\`printf oops; exit 9\`.nothrow().throws(true); }
+    catch (error) { caught = [error instanceof $.ShellError, error.exitCode, error.stdout, error.truncated]; }
+    const errors = [];
+    for (const attempt of [
+      () => $\`printf %s '\${"x"}'\`, () => $\`echo \${undefined}\`, () => $\`echo \${null}\`,
+      () => $\`echo \${{raw: "'"}}\${"inside"}\`, () => $("printf bad").timeout(0),
+      () => $("printf bad").env({"bad var": "value"}), () => $("printf bad").cwd(""),
+    ]) {
+      try { await attempt(); } catch (error) { errors.push(error.message); }
+    }
+    const recovery = await $\`printf ok\`;
+    output({bad, end, caught, errors, recovery});
+  `, async () => {}, async cell => {
+    expect(cell.status).toBe('completed')
+    const data = JSON.parse(selected(cell))
+    expect(data.bad).toMatchObject({ stdout: 'partialnotice', exitCode: 7, truncated: false, whole: true })
+    expect(data.bad.output).toContain('[exit 7]')
+    expect(data.end).toBe('fail')
+    expect(data.caught).toEqual([true, 9, 'oops', false])
+    expect(data.recovery).toMatchObject({ stdout: 'ok', exitCode: 0, whole: true })
+    expect(data.errors).toHaveLength(7)
+    expect(data.errors[0]).toContain('outside quotes')
+    expect(data.errors[3]).toContain('outside quotes')
+    expect(cell.calls.map(call => call.status)).toEqual(['failed', 'failed', 'failed', 'completed'])
+    expect(cell.output).toContain('7 requests refused before dispatch')
+    expect(cell.output).toContain('3 failed, blocked, or cancelled')
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ scopes env and cwd, keeps setup visible, and stops after failed setup', async () => {
+  await withFixture(`
+    const a = await $\`printf '%s:%s' "$PARITY_EXAMPLE" "$MORE"; cat path.txt\`
+      .env({PARITY_EXAMPLE:"a 'value; $(printf sneaky)"}).env({MORE:'ok'}).cwd("space 'dir").text();
+    const b = await $\`printf '%s' "$PARITY_EXAMPLE"; cat path.txt\`.text();
+    const c = await $\`printf before; printf late > leaked.txt\`.cwd("absent").nothrow();
+    const d = await $\`pwd\`.text();
+    output({a,b,failed:c.exitCode !== 0, d:d.trim()})
+  `, async workspace => {
+    await mkdir(join(workspace, "space 'dir"))
+    await writeFile(join(workspace, "space 'dir", 'path.txt'), 'inner')
+    await writeFile(join(workspace, 'path.txt'), 'outer')
+  }, async (cell, _, workspace) => {
+    expect(cell.status).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({ a: "a 'value; $(printf sneaky):okinner", b: 'outer', failed: true, d: workspace })
+    const { command } = cell.calls[0]?.input as { command: string }
+    expect(command).toContain('export PARITY_EXAMPLE=')
+    expect(command).toContain('cd -- ')
+    expect(await Bun.file(join(workspace, 'leaked.txt')).exists()).toBeFalse()
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ reads a verified spill once, preserves its preview and reports incomplete failure output', async () => {
+  const payload = 'prefix\n' + '0123456789'.repeat(110_000) + '\nTAIL'
+  await withFixture(`
+    const cmd = $\`cat big.txt\`;
+    const text = await cmd.text();
+    const out = await cmd;
+    const failed = await $\`cat big.txt; exit 5\`.nothrow();
+    output({length:text.length, tail:text.slice(-4), whole:cmd.whole, sync:out.text() === out.stdout, previewWhole:out.whole,
+      short:out.stdout.length < text.length, spill:out.file, bytes:out.bytes, truncated:out.truncated,
+      failure:[failed.exitCode, failed.truncated, failed.whole, !!failed.file],
+      preview:preview(out, 6)});
+  `, async workspace => {
+    await writeFile(join(workspace, 'big.txt'), payload)
+  }, async cell => {
+    expect(cell.status).toBe('completed')
+    const [json, notice] = selected(cell).split('\n')
+    expect(notice).toMatch(/Bash at line .*failed command.*output/)
+    const data = JSON.parse(json!)
+    expect(data).toMatchObject({ length: payload.length, tail: 'TAIL', whole: true, sync: true, short: true, previewWhole: false,
+      bytes: payload.length, truncated: true, failure: [5, true, false, false] })
+    expect(typeof data.spill).toBe('string')
+    expect(data.preview).toContain('prefix')
+    expect(data.preview).toContain(data.spill)
+    expect(await readFile(data.spill, 'utf8')).toBe(payload)
+    expect(cell.calls).toHaveLength(2)
+    expect(cell.calls[0]?.savedOutput?.path).toBe(data.spill)
+    expect(cell.calls[1]?.savedOutput).toBeUndefined()
+    expect(JSON.stringify(cell.calls)).not.toContain('0123456789'.repeat(20_000))
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ returns a real timed-out background task and resolves it once with TaskOutput', async () => {
+  await withFixture(`
+    const cmd = $("printf start; /bin/sleep 0.5; printf end", 60);
+    const result = await cmd;
+    let error;
+    try { result.text(); } catch (e) { error = [e instanceof $.ShellError, e.running.taskId]; }
+    const collected = await TaskOutput({task_id:result.running.taskId,block:true,timeout:5000});
+    output({exit:result.exitCode,running:result.running,whole:cmd.whole,error,collected});
+  `, async () => {}, async (cell, audit) => {
+    expect(cell.status).toBe('completed')
+    const data = JSON.parse(selected(cell))
+    expect(data).toMatchObject({
+      exit: null, running: { taskId: audit[0]!.backgroundTaskId, outputPath: expect.any(String) },
+      whole: false, error: [true, audit[0]!.backgroundTaskId],
+      collected: { retrieval_status: 'success', task: { status: 'completed', output: expect.stringContaining('startend') } },
+    })
+    expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'TaskOutput'])
+  })
+}, TEST_TIMEOUT_MS)
+
+test('shell options and outcomes ignore inherited fields and serialization hooks', async () => {
+  await withFixture(`
+    const isGlobal = self.$ === $ && self.tools === tools && self.output === output
+    Object.assign(Object.prototype, {
+      env: {INHERITED:"unsafe"}, note: "no match", fullText:"forged", running: {taskId:"fake"},
+      toJSON: () => ({dollar:true, command:'printf unexpected'})
+    })
+    const run = $\`printf '%s%s' "$INHERITED" "$VISIBLE"\`.env({VISIBLE:'ok'})
+    const text = await run.text()
+    let late, exit
+    try { run.nothrow() } catch (error) { late = error.message }
+    try { await $\`exit 3\` } catch (error) { exit = error.exitCode }
+    for (const key of ['env','note','fullText','running','toJSON']) delete Object.prototype[key]
+    return {isGlobal, text, exit, late}
+  `, async () => {}, async cell => {
+    expect(cell.status).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({ isGlobal: true, text: 'ok', exit: 3, late: expect.stringContaining('before awaiting') })
+    expect(cell.calls.map(call => call.status)).toEqual(['completed', 'failed'])
+    expect((cell.calls[0]?.input as { command: string }).command).not.toContain('unexpected')
   })
 }, TEST_TIMEOUT_MS)

@@ -6,6 +6,7 @@ export function codeModeChangedFilePaths(toolName: string, result: unknown): str
       'changedFilePaths' in result && Array.isArray(result.changedFilePaths)) {
     return result.changedFilePaths.filter((path): path is string => typeof path === 'string')
   }
+  if (toolName === 'Edit' && 'noChange' in result && result.noChange === true) return []
   switch (toolName) {
     case 'Edit':
     case 'Write':

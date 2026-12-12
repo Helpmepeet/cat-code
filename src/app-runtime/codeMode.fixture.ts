@@ -3,12 +3,14 @@ import { chmod, writeFile, mkdir, readFile, rmdir, symlink, link } from 'node:fs
 import { join } from 'node:path'
 import type { UUID } from 'node:crypto'
 import type { TaskStateBase } from '../Task.js'
+import { fileParityScenarios, setupFileParityScenario } from './codeModeFileParityScenarios.js'
 
 const root = process.env.CODE_MODE_TEST_ROOT!
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) throw new Error('Isolated fixture required')
 globalThis.fetch = (() => { throw new Error('Network forbidden') }) as unknown as typeof fetch
 ;(globalThis as any).MACRO = { VERSION: 'code-mode-test' }
 const scenario = process.env.CODE_MODE_TEST_SCENARIO ?? 'coding'
+await setupFileParityScenario(scenario)
 const harnessFeedback = scenario === 'harness-feedback'
 const feedbackDir = join(root, '.cat-code')
 const feedbackFile = join(feedbackDir, 'harness-feedback.md')
@@ -48,8 +50,8 @@ if (compactScopedRules) {
 const readExample = scenario === 'read-example'
 const patchExample = scenario === 'patch-example'
 const fileHelpers = scenario === 'file-helpers'
-const fileHelpersNoEdit = scenario === 'file-helpers-no-edit'
-const fileHelpersRefused = scenario === 'file-helpers-refused'
+const fileHelpersNoEdit = scenario === 'file-helpers-no-edit' || scenario === 'file-parity-readonly'
+const fileHelpersRefused = scenario === 'file-helpers-refused' || scenario === 'file-parity-batch-refused'
 const fileHelpersRewritten = scenario === 'file-helpers-rewritten'
 const fileHelpersWhitespace = scenario === 'file-helpers-whitespace'
 const fileHelpersEditRewritten = scenario === 'file-helpers-edit-rewritten'
@@ -233,6 +235,8 @@ const testSkillPermission = scenario === 'skill-same-turn' || nativeSkillGrant |
 const isSkillCase = nativeSkillCase || skillHooksCase || ['skill', 'skill-same-turn', 'skill-queued', 'background-skill', 'background-skill-midflight'].includes(scenario)
 const skillGrantProbe = "bash -c 'printf skill-grant-probe'"
 const streamedHookStop = scenario === 'hook-stop-streamed'
+const foregroundAudit = scenario === 'live-audit-streamed' || scenario === 'live-audit'
+const auditFrameOrder: string[] = []
 const queuedHookStop = scenario === 'hook-stop-queued' || streamedHookStop
 const failedHookStop = scenario === 'hook-failure-stop'
 const holdSkill = 'printf waiting > skill-waiting.txt; for ((wait=0;wait<500;wait++)); do [ -e release-skill.txt ] && break; /bin/sleep 0.02; done'
@@ -252,6 +256,35 @@ if (scenario === 'instructions-shell') {
   await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{
     matcher: 'Bash', hooks: [{ type: 'command', command: `case "$(cat)" in *rewrite-fixture-command*) printf '%s' '${hookOutput}' ;; esac` }],
   }] } }))
+}
+const scopedShellCommands: Partial<Record<string, string>> = {
+  'instructions-scoped-shell': "printf '%s\n' \"$FIXTURE_LABEL\"; cat nested/note.txt",
+  'instructions-scoped-shell-hook': "printf '%s\n' \"$FIXTURE_LABEL\"; cat nested/note.txt",
+  'instructions-scoped-shell-dynamic': 'cd -- "$FIXTURE_LABEL" && cat nested/note.txt',
+  'instructions-scoped-shell-subshell': '(cd -- "$FIXTURE_LABEL" && cat nested/note.txt)',
+  'instructions-scoped-shell-inner-shell': `sh -c 'cd -- "$FIXTURE_LABEL" && cat nested/note.txt'`,
+}
+const scopedShellCommand = scopedShellCommands[scenario]
+const shellOriginalDirectory = "author's directory"
+const shellEffectiveDirectory = "hook's directory"
+if (scopedShellCommand) {
+  for (const [directory, label] of [[shellOriginalDirectory, 'AUTHORED'], [shellEffectiveDirectory, 'EFFECTIVE'], ['.', 'ROOT']] as const) {
+    await mkdir(join(directory, 'nested'), { recursive: true })
+    await writeFile(join(directory, 'nested', 'CLAUDE.md'), `SCOPED-SHELL-${label}-RULE`)
+    await writeFile(join(directory, 'nested', 'note.txt'), `note-${label}\n`)
+  }
+  await mkdir(join(shellOriginalDirectory, 'FIXTURE_LABEL=env-only'), { recursive: true })
+  await writeFile(join(shellOriginalDirectory, 'FIXTURE_LABEL=env-only', 'CLAUDE.md'), 'SCOPED-SHELL-ENV-IS-DATA')
+  if (scenario === 'instructions-scoped-shell-hook') {
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+    const command = `cd -- ${quote('./' + shellEffectiveDirectory)} || exit $?\nexport FIXTURE_LABEL=${quote("hook's value")} || exit $?\nprintf '%s\\n' "$FIXTURE_LABEL"; cat nested/note.txt`
+    const hookOutput = JSON.stringify({ hookSpecificOutput: {
+      hookEventName: 'PreToolUse', updatedInput: { command },
+    } })
+    await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{
+      matcher: 'Bash', hooks: [{ type: 'command', command: `printf '%s' ${quote(hookOutput)}` }],
+    }] } }))
+  }
 }
 const isHookContinuationCase = queuedHookStop || failedHookStop || ['hook-stdout', 'hook-context', 'hook-stop'].includes(scenario)
 if (isHookContinuationCase) {
@@ -301,7 +334,7 @@ const backgroundCommand = scenario === 'background-cancel'
   : scenario === 'background-direct'
     ? 'printf started > started.txt; printf background-start >> effect-order.txt; /bin/sleep 0.5; printf background-end >> effect-order.txt'
     : '/bin/sleep 0.5; printf x >> effects.txt; printf background-done > background.txt'
-const scripts = scenario === 'auto-limit' ? [
+const scripts = fileParityScenarios[scenario] ?? (scenario === 'auto-limit' ? [
   `// ${'x'.repeat(32_000)}\nawait tools.call({name:"Bash",input:{command:"printf forbidden > forbidden.txt",work_lifetime:"finite",run_in_background:false}});`,
   `output("unused");`,
 ] : isSkillCase ? [
@@ -474,6 +507,10 @@ printf %s \${file}\`,
   `output((${bashCall(`cat ${manyFiles.join(' ')}${scenario === 'shell-late-instructions' ? ' nested/note.txt' : ''}`)}).content);`,
 ] : scenario === 'shell-heredoc' || scenario === 'shell-heredoc-instructions' ? [
   `output((${bashCall(`cat <<'END'${scenario === 'shell-heredoc' ? ' > captured.txt' : ''}\n${manyFiles.map(file => `./fixtures/${file}`).join('\n')}\nEND\ncat ${scenario === 'shell-heredoc' ? 'sample.txt captured.txt' : 'nested/sample.txt'}`)}).content);`,
+] : scopedShellCommand ? [
+  `output((await $(${JSON.stringify(scopedShellCommand)})
+    .cwd(${JSON.stringify(shellOriginalDirectory)})
+    .env({ FIXTURE_LABEL: ${JSON.stringify(['instructions-scoped-shell', 'instructions-scoped-shell-hook'].includes(scenario) ? "env-only/author's value" : '..')} })).stdout);`,
 ] : scenario === 'instructions-shell' ? [
   `const rewritten = await sh\`printf rewrite-fixture-command\`; if (rewritten.isError) throw Error(rewritten.content);`,
   `output((${bashCall(`cat '${join(process.cwd(), 'nested', 'note.txt')}'`)}).content);`,
@@ -498,7 +535,7 @@ printf %s \${file}\`,
 ] : [
   `var file = ${JSON.stringify(join(root, 'workspace', 'sample.txt'))}; await tools.call({name:"Write",input:{file_path:file,content:"before\\n"}}); var read = await tools.call({name:"Read",input:{file_path:file}}); await tools.call({name:"Edit",input:{file_path:file,old_string:"before",new_string:"after"}}); var caught = false; try { await tools.call({name:"Bash",input:{command:"bash -c 'exit 7'",work_lifetime:"finite",run_in_background:false}}); } catch (e) { caught = true; } var failure = await tools.call({name:"Bash",input:{command:"printf diagnostic-from-failed-test >&2; bash -c 'exit 7'",work_lifetime:"finite",run_in_background:false},nothrow:true}); var failedDiagnostic = failure.content; var receipt = await tools.call({name:"Bash",input:{command:"printf survived > survived.txt",work_lifetime:"finite",run_in_background:false}}); output({caught,failedDiagnostic,failed:failure.isError});`,
   `output({retained:caught, discovery:await tools.discover({op:"describe",name:"Bash"})});`,
-]
+])
 let requests = 0
 const modelBodies: any[] = []
 const requestRefusals: unknown[] = []
@@ -511,7 +548,11 @@ mock.module('../services/api/client.js', () => ({
     modelBodies.push(JSON.parse(JSON.stringify(body)))
     const index = requests++
     const scopedRead = index === 0 ? 'before' : compactScopedRules && index === 3 ? 'after' : undefined
-    const script = harnessFeedback
+    const script = foregroundAudit
+      ? index === 0
+        ? 'await $`printf first`; return await $`for ((i=0;i<150;i++)); do if test -e sdk-saw-first; then printf observed; exit 0; fi; /bin/sleep 0.02; done; exit 7`.text()'
+        : undefined
+      : harnessFeedback
       ? index === 0
         ? body.tools.some((tool: { name: string }) => tool.name === 'ReportHarnessFeedback')
           ? 'output(await tools.call({name:"ReportHarnessFeedback",input:{entry:"- Fixture bug report"},nothrow:true}));'
@@ -527,8 +568,8 @@ mock.module('../services/api/client.js', () => ({
       ].join('\n')
       : readExample ? index === 0
         ? body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description
-          ?.match(/For example, use (output\([^\n]+\))\.$/m)?.[1]
-          ?.replace('"/absolute/path"', JSON.stringify(join(process.cwd(), 'advertised.txt')))
+          ?.match(/await file\(path\)\.text\(\)/)?.[0]
+          ?.replace('(path)', '("advertised.txt")')
         : undefined
       : patchExample ? index === 0
         ? 'output((await tools.discover({op:"describe",name:"apply_patch"})).description)'
@@ -636,7 +677,9 @@ const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 const notebookTools = scenario === 'notebook' || scriptNotebook
   ? [(await import('../tools/NotebookEditTool/NotebookEditTool.js')).NotebookEditTool]
   : []
-const patchTools = patchExample ? [(await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool] : []
+const patchEdit = scenario.startsWith('file-parity-patch-edit')
+const patchEditRefused = scenario === 'file-parity-patch-edit-refused'
+const patchTools = patchExample || patchEdit ? [(await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool] : []
 const discoveryTools = scenario === 'search-exact' ? [
   (await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool,
   (await import('../tools/BriefTool/BriefTool.js')).BriefTool,
@@ -645,9 +688,10 @@ const discoveryTools = scenario === 'search-exact' ? [
 const { SkillTool } = await import('../tools/SkillTool/SkillTool.js')
 const { TaskStopTool } = await import('../tools/TaskStopTool/TaskStopTool.js')
 const { default: TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
-if (streamedHookStop || scenario === 'native-skill-grant-streamed') {
+if (streamedHookStop || scenario === 'native-skill-grant-streamed' || foregroundAudit) {
   const growthbook = await import('../services/analytics/growthbook.js')
-  spyOn(growthbook, 'checkStatsigFeatureGate_CACHED_MAY_BE_STALE').mockImplementation(name => name === 'tengu_streaming_tool_execution2')
+  spyOn(growthbook, 'checkStatsigFeatureGate_CACHED_MAY_BE_STALE').mockImplementation(name =>
+    name === 'tengu_streaming_tool_execution2' && scenario !== 'live-audit')
 }
 if (streamedHookStop) {
   const { StreamingToolExecutor } = await import('../services/tools/StreamingToolExecutor.js')
@@ -784,10 +828,14 @@ if (feedbackDenied) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext,
   alwaysDenyRules: { session: [`Edit(/${feedbackFile})`] },
 } }
-if (fileHelpersRefused) state = { ...state, toolPermissionContext: {
+if (scenario === 'file-parity-patch-edit-path-denied') state = { ...state, toolPermissionContext: {
+  ...state.toolPermissionContext,
+  alwaysDenyRules: { session: ['Edit(/batch.txt)'] },
+} }
+if (fileHelpersRefused || patchEditRefused) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext, mode: 'default',
-  alwaysAllowRules: { session: ['REPL'] },
-  alwaysAskRules: { session: ['Edit'] },
+  alwaysAllowRules: { session: ['REPL', 'Read'] },
+  alwaysAskRules: { session: [patchEditRefused ? 'apply_patch' : 'Edit'] },
 } }
 if (isPermission) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext, mode: 'default',
@@ -810,6 +858,7 @@ const session = createQueryEngineAppSession({
     return engine
   },
   cwd: process.cwd(), tools: fileHelpersNoEdit ? [REPLTool, FileReadTool]
+    : patchEdit ? [REPLTool, FileReadTool, ...patchTools]
     : [REPLTool, BashTool, FileReadTool, FileWriteTool, FileEditTool, SkillTool, TaskStopTool, ...(isMidTurnQuota ? [TaskOutputTool] : []), ...notebookTools, ...parallelGlobTools, ...discoveryTools, ...patchTools], commands, mcpClients: [], agents: [],
   getAppState: () => state, setAppState: update => {
     state = update(state)
@@ -851,6 +900,15 @@ const session = createQueryEngineAppSession({
 controller = createQueryEngineSessionController(session)
 const permissionRequests: unknown[] = []
 controller.subscribe(event => {
+  if (foregroundAudit && event.type === 'message') {
+    const frame = event.message
+    if ('code_mode' in frame && frame.code_mode) {
+      auditFrameOrder.push(frame.type)
+      if (frame.type === 'user' && !auditFrameOrder.slice(0, -1).includes('user')) void writeFile('sdk-saw-first', 'received')
+    } else if (frame.type === 'user' && (frame.tool_use_result as {kind?: string})?.kind === 'code-mode') {
+      auditFrameOrder.push('terminal')
+    }
+  }
   if (event.type !== 'permission.requested') return
   permissionRequests.push(event.request)
   if (scenario === 'background-approval' || scenario === 'shell-permission-parity') {
@@ -858,7 +916,7 @@ controller.subscribe(event => {
     controller.respondToPermissionRequest(event.request.requestId, { behavior: 'allow', updatedInput: event.request.request.input })
     return
   }
-  if (fileHelpersEditRewriteWhitespace) {
+  if (fileHelpersEditRewriteWhitespace || ((scenario === 'file-parity-batch-refused' || patchEditRefused) && permissionRequests.length === 1)) {
     controller.respondToPermissionRequest(event.request.requestId, { behavior: 'allow', updatedInput: event.request.request.input })
     return
   }
@@ -1051,7 +1109,7 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   effectOrder: await readFile(join(root, 'workspace', 'effect-order.txt'), 'utf8').catch(() => null),
   sawFence, receiptFailures, finalFence: session.hasUnresolvedToolEffects(),
   permissionRequests,
-  lateFrames, auditWasLive,
+  lateFrames, auditWasLive, auditFrameOrder,
   storageTurnFailure,
   approvalWasAfterTurn,
   approvalFile: await readFile(join(root, 'workspace', 'approval-effect.txt'), 'utf8').catch(() => null),

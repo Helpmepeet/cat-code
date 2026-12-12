@@ -2,14 +2,13 @@ import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { asSystemPrompt, type SystemPrompt } from '../../utils/systemPromptType.js'
 
 const introduction = `${REPL_TOOL_NAME} runs JavaScript over your granted tools and returns selected output.`
-const contract = 'Follow its discovery, state-reset, and instruction-yield contract.'
+const workflow = 'Use JavaScript to coordinate calls in one cell. Keep independent reads separate so each outcome is visible, use Promise.all when independent, and keep a shell pipeline together when its stages feed each other. Retain intermediate results, check them before acting and return just the evidence you need.'
 
-export const DIRECT_SCRIPT_TOOL_GUIDANCE = `${introduction} Use it for dependent tool workflows or filtering large intermediate results; direct coding tools remain available. ${contract}`
+export const DIRECT_SCRIPT_TOOL_GUIDANCE = `${introduction} Use it for multi-step workflows or filtering large results. The direct coding tools remain available. ${workflow}`
 
 const scriptFirstGuidance = `Use ${REPL_TOOL_NAME} for granted file and shell operations.`
 export const DIRECT_GPT_BATCHING = 'Issue independent tool calls together in one turn.'
 export const DIRECT_CLAUDE_BATCHING = 'You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead. Never run file edits concurrently when their paths overlap; sequence them and re-read before the next edit.'
-const scriptFirstGptBatching = `Batch independent operations in one ${REPL_TOOL_NAME} cell to save model turns.`
 
 export function withScriptFirstToolGuidance(systemPrompt: SystemPrompt, gpt: boolean): SystemPrompt {
   const directLine = `\n - ${DIRECT_SCRIPT_TOOL_GUIDANCE}\n`
@@ -18,13 +17,13 @@ export function withScriptFirstToolGuidance(systemPrompt: SystemPrompt, gpt: boo
   )
   if (section === -1) return asSystemPrompt([
     ...systemPrompt,
-    `# Using Your Tools\n - ${scriptFirstGuidance}${gpt ? `\n - ${scriptFirstGptBatching}` : ''}`,
+    `# Using Your Tools\n - ${scriptFirstGuidance}\n - ${workflow}`,
   ])
 
   const updated = [...systemPrompt]
-  updated[section] = updated[section]!.replace(directLine, `\n - ${scriptFirstGuidance}\n`)
+  updated[section] = updated[section]!.replace(directLine, `\n - ${scriptFirstGuidance}\n - ${workflow}\n`)
   if (gpt) {
-    updated[section] = updated[section]!.replace(DIRECT_GPT_BATCHING, scriptFirstGptBatching)
+    updated[section] = updated[section]!.replace(`\n - ${DIRECT_GPT_BATCHING}`, '')
   } else {
     updated[section] = updated[section]!
       .replace(/\n - Available file tools:(?:\n  - [^\n]+)+/, '')

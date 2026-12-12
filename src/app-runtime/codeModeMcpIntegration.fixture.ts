@@ -9,6 +9,8 @@ const hooked = process.env.CODE_MODE_MCP_HOOK === '1'
 const generationTest = process.env.CODE_MODE_MCP_GENERATION === '1'
 const principalTest = process.env.CODE_MODE_MCP_PRINCIPAL === '1'
 const latePrincipalTest = process.env.CODE_MODE_MCP_LATE_PRINCIPAL === '1'
+const lateDiscovery = process.env.CODE_MODE_MCP_LATE_DISCOVERY
+const singleCell = generationTest || Boolean(lateDiscovery)
 const routingScope: 'user' | 'local' = process.env.CODE_MODE_MCP_ROUTING_SCOPE === 'user' ? 'user' : 'local'
 if (hooked) await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PostToolUse: [{
   matcher: 'mcp__fixture__.*', hooks: [{ type: 'command', command: `printf '%s' '${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedMCPToolOutput: [{ type: 'text', text: 'EFFECTIVE_SELECTED_MARKER' }] } })}'` }],
@@ -16,15 +18,31 @@ if (hooked) await writeFile(join(root, 'config', 'settings.json'), JSON.stringif
 let script = generationTest ? `var reviewed = await tools.discover({op:"describe",name:"mcp__fixture__records"}); await tools.call({name:"mcp__fixture__save",input:{key:"sample"}}); var replacement = await tools.call({name:"mcp__fixture__records",input:{key:"sample"}}); output({reviewed,replacement});` : `var search = await tools.discover({op:"search",query:"mcp__fixture",max:10});
 var descriptionSearch = await tools.discover({op:"search",query:"integration",max:1});
 var schema = await tools.discover({op:"describe",name:"mcp__fixture__records"});
+const lookup = tools.mcp__fixture__records;
 var record = await tools.call({name:"mcp__fixture__records",input:{key:"sample"}});
 var saved = await tools.call({name:"mcp__fixture__save",input:{key:"sample"}});
 var rejected = []; for (var name of ["mcp__fixture__unknown","records","mcp__revoked__records"]) { try { await tools.call({name:name,input:{key:"sample"}}); rejected.push(false); } catch(e) { rejected.push(true); } }
 output({search,descriptionSearch,schema,record,saved,rejected});`
 if (latePrincipalTest) script = `await tools.call({name:"mcp__fixture__save",input:{key:"sample"}});
-var reviewed = await tools.discover({op:"describe",name:"mcp__fixture__records"});
-if (reviewed.schemaComplete) output("first principal discovered");
+var reviewed = await describeTool("mcp__fixture__records");
+const retained = tools.mcp__fixture__records;
+if (reviewed.inputSchema && typeof retained === "function") output("first principal discovered");
 await tools.call({name:"mcp__fixture__save",input:{key:"sample"}});
-await tools.call({name:"mcp__fixture__records",input:{key:"sample"}});`
+await retained({key:"sample"});`
+if (lateDiscovery) script = `
+const initial = tools.list();
+const retainedList = tools.list;
+await tools.call({name:"mcp__fixture__save",input:{key:"sample"}});
+const result = ${lateDiscovery === 'search'
+  ? '(await searchTools("mcp__fixture__records", 1))[0]'
+  : 'await describeTool("mcp__fixture__records")'};
+const retained = tools[result.name];
+const visible = retainedList().includes(result.name);
+const value = await ${lateDiscovery === 'search' ? 'retained' : 'mcp__fixture__records'}({key:"sample"});
+const revoked = await describeTool(result.name);
+const stale = await retained({key:"sample"}).catch(error => error.message);
+output({initial, visible, result, value, revoked, stale, listed: tools.list().includes(result.name),
+  member: typeof tools[result.name], bare: typeof mcp__fixture__records});`
 if (principalTest) script = script.replaceAll('mcp__fixture__', 'mcp__fixture_a__')
 let requests = 0
 const modelBodies: unknown[] = []
@@ -34,9 +52,13 @@ mock.module('../services/api/client.js', () => ({
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: unknown) => {
     modelBodies.push(JSON.parse(JSON.stringify(body)))
     const index = requests++
-    if (index > 3) throw new Error('Unexpected model request')
-    const invocation = index === 0 || (!generationTest && index === 2)
-    const cellScript = index === 0 ? script : `var revoked = []; for (var name of ["mcp__fixture__records","records"]) { try { await tools.call({name:name,input:{key:"sample"}}); revoked.push(false); } catch(e) { revoked.push(true); } } output({revoked});`
+    if (index > 5) throw new Error('Unexpected model request')
+    const invocation = index === 0 || (!singleCell && (index === 2 || index === 4))
+    const cellScript = index === 0 ? script : index === 2
+      ? 'return { rows: lookup({key:"sample"}), listed: tools.list().includes("mcp__fixture__records") }'
+      : `var revoked = []; for (var name of ["mcp__fixture__records","records"]) { try { await tools.call({name:name,input:{key:"sample"}}); revoked.push(false); } catch(e) { revoked.push(true); } }
+        const stale = await lookup({key:"sample"}).catch(e => e.message);
+        output({revoked, stale, listed: tools.list().includes("mcp__fixture__records")});`
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       yield { type: 'content_block_start', index: 0, content_block: invocation ? { type: 'tool_use', id: `mcp-cell-${index}`, name: 'REPL', input: {} } : { type: 'text', text: '' } }
@@ -89,7 +111,7 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mod
   : ['REPL', 'mcp__fixture__*'] } } }
 let transcript: any[] = []
 const saves = tools.filter(tool => tool.mcpInfo?.toolName === 'save')
-let currentPool = assembleToolPool(state.toolPermissionContext, latePrincipalTest ? saves : tools, [REPLTool])
+let currentPool = assembleToolPool(state.toolPermissionContext, latePrincipalTest || lateDiscovery ? saves : tools, [REPLTool])
 let publishedFirstPrincipal = false
 let refreshed = false
 let refreshedSchema: unknown
@@ -111,6 +133,13 @@ const session = createQueryEngineAppSession({
       publishedFirstPrincipal = true
       currentPool = assembleToolPool(state.toolPermissionContext, tools, [REPLTool])
     }
+    if (lateDiscovery && childResults === 1 && !publishedFirstPrincipal) {
+      publishedFirstPrincipal = true
+      currentPool = assembleToolPool(state.toolPermissionContext, tools, [REPLTool])
+    }
+    if (lateDiscovery && childResults >= 2) {
+      currentPool = assembleToolPool(state.toolPermissionContext, saves, [REPLTool])
+    }
     if (generationTest && !refreshed && childResults >= (latePrincipalTest ? 2 : 1)) {
       refreshed = true
       const replacementTools = preparedReplacement
@@ -130,7 +159,8 @@ controller.subscribe(event => {
 })
 try {
   await controller.submit('Run MCP integration.')
-  if (!generationTest) {
+  if (!singleCell) {
+    await controller.submit('Use the retained function against the current server.')
     currentPool = [REPLTool]
     await controller.submit('Inspect the selected result without replaying the script.')
   }

@@ -394,6 +394,7 @@ async function* runAgentInCleanupScope({
   canUseTool,
   isAsync,
   canShowPermissionPrompts,
+  onHumanPermissionWait,
   forkContextMessages,
   contextualParentBinding,
   querySource,
@@ -433,6 +434,7 @@ async function* runAgentInCleanupScope({
   /** Whether this agent can show permission prompts. Defaults to !isAsync.
    * Set to true for in-process teammates that run async but share the terminal. */
   canShowPermissionPrompts?: boolean
+  onHumanPermissionWait?: ToolUseContext['onHumanPermissionWait']
   forkContextMessages?: Message[]
   contextualParentBinding?: ContextualWorkerParentBinding
   querySource: QuerySource
@@ -1120,6 +1122,9 @@ async function* runAgentInCleanupScope({
     contentReplacementState,
   })
 
+  if (!isAsync && onHumanPermissionWait) {
+    agentToolUseContext.onHumanPermissionWait = onHumanPermissionWait
+  }
   agentToolUseContext.getCurrentAutoModeMessages = undefined
   agentToolUseContext.contextualWorkerAssignment = workerAssignment(
     toolUseContext,

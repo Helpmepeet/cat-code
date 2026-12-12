@@ -28,6 +28,18 @@ function scriptResults(evidence: any) {
   return evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode').map((message: any) => message.toolUseResult)
 }
 
+for (const mode of ['live-audit', 'live-audit-streamed']) {
+  test(`${mode}: SDK receives the first Script child while a later child is still waiting`, async () => {
+    const evidence = await scenario(mode)
+    expect(evidence.auditFrameOrder).toEqual(['assistant', 'user', 'assistant', 'user', 'terminal'])
+    const [result] = scriptResults(evidence)
+    expect(result.status, result.output).toBe('completed')
+    expect(result.output).toStartWith('observed')
+    expect(evidence.transcript.filter((row: any) => row.codeMode)).toHaveLength(4)
+    for (const child of result.calls) expect(JSON.stringify(evidence.modelBodies[1].messages)).not.toContain(child.toolUseId)
+  }, 30_000)
+}
+
 function modelBlocks(evidence: any, index: number) {
   return evidence.modelBodies[index].messages
     .flatMap((message: any) => Array.isArray(message.content) ? message.content : [])

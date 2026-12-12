@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { currentCodexRelease } from '../utils/model/configs.js'
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 type CapturedRequest = {
   role: string
@@ -10,6 +10,16 @@ type CapturedRequest = {
   system: string
   tools: { name: string; description?: string }[]
   messages: unknown[]
+}
+
+function lastResult(requests: CapturedRequest[], role: string, phase: number): string {
+  const message = requests.find(request => request.role === role && request.phase === phase)?.messages.at(-1) as {
+    output?: string
+    content?: Array<{ type: string; content: string }>
+  }
+  const result = message?.output ?? message?.content?.find(block => block.type === 'tool_result')?.content
+  if (typeof result !== 'string') throw new Error(`Missing ${role} Script result for phase ${phase}`)
+  return result
 }
 
 for (const provider of ['gpt', 'claude']) {
@@ -23,7 +33,7 @@ for (const provider of ['gpt', 'claude']) {
       ], {
         cwd: join(root, 'workspace'), stdout: 'pipe', stderr: 'pipe',
         env: {
-          PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
+          PATH: `${dirname(process.execPath)}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin`, HOME: root, TMPDIR: root,
           CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
           ANTHROPIC_BASE_URL: 'https://code-mode.invalid', ANTHROPIC_API_KEY: 'fixture-key',
           CLAUDE_CODE_USE_OPENAI: provider === 'gpt' ? '1' : '0', ANTHROPIC_MODEL: model,
@@ -36,8 +46,7 @@ for (const provider of ['gpt', 'claude']) {
         child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
       ]).finally(() => clearTimeout(timer))
       if (code !== 0) throw new Error(`Script prompt fixture exited with ${code}\n${stderr}\n${stdout}`)
-      const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as { requests: CapturedRequest[]; file: string; forbidden: boolean }
-      const batching = 'Batch independent operations in one REPL cell to save model turns.'
+      const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as { requests: CapturedRequest[]; edits: string[]; file: string; forbidden: boolean }
       const initial = evidence.requests.filter(request => request.phase === 0)
       expect(new Set(initial.map(request => request.role)))
         .toEqual(new Set(['main', 'general-purpose', 'Explore', 'read-script', 'fixed-list']))
@@ -46,28 +55,43 @@ for (const provider of ['gpt', 'claude']) {
         if (role === 'fixed-list') {
           expect(tools).toContain('Read')
           expect(tools).not.toContain('REPL')
-          expect(system).not.toContain(batching)
+          expect(system).not.toContain('Promise.all')
           expect(system).not.toContain('Use REPL')
           continue
         }
         const description = declarations.find(tool => tool.name === 'REPL')?.description ?? ''
-        expect(description.length).toBeLessThan(2_750)
-        expect(description).toContain('await file(path).text()')
-        expect(description).toContain('Child calls run in submission order')
-        expect(description).toContain('host-level stops still reject')
-        expect(description).toContain('awaited rejection that escapes the cell body')
-        expect(description).toContain('Detached promise rejections can go unreported')
-        expect(description).toContain('New applicable file instructions arrive on the next model request')
-        expect(description).not.toMatch(/bun test|rg -l|Script rejects compound directory changes/)
-        expect(description.includes('await sh`command`.text()')).toBe(role !== 'read-script')
-        expect(description.includes('stdout and stderr merged')).toBe(role !== 'read-script')
-        expect(description.includes('separate arguments outside quotes after a literal command, as in sh`cat ${path}`')).toBe(role !== 'read-script')
         const canEdit = role === 'main' || role === 'general-purpose'
-        expect(description.includes('await edit(path, oldText, newText)')).toBe(canEdit && provider === 'claude')
-        expect(description.includes('name:"apply_patch"')).toBe(canEdit && provider === 'gpt')
+        const canRun = role !== 'read-script'
+        const example = description.match(/```js\n([\s\S]*?)\n```/)?.[1] ?? ''
+        expect(example).toContain('Promise.all')
+        expect(example.includes('await edit(')).toBe(canEdit)
+        expect(example.includes('bun test ./')).toBe(canEdit)
+        expect(example.includes('$`')).toBe(canRun)
+        expect(description).toContain('Read(input: { file_path: string')
+        expect(description.includes('Bash(input: ')).toBe(canRun)
+        expect(description.includes('Write(input: ')).toBe(canEdit)
+        expect(description.includes('Edit(input: { file_path:')).toBe(canEdit && provider === 'claude')
+        expect(description.includes('apply_patch(input: ')).toBe(canEdit && provider === 'gpt')
+        expect(description.includes('await edit(path,')).toBe(canEdit)
+        expect(description.includes('await write(path,')).toBe(canEdit)
+        expect(description.includes('await sh`command`.text()')).toBe(canRun)
+        expect(description.includes('$.ShellError')).toBe(canRun)
+        expect(description.includes('stdout and stderr merged')).toBe(canRun)
+        for (const api of ['await file(path).text()', 'tools.list()', 'searchTools(', 'describeTool(', 'console.tail(', 'preview(']) {
+          expect(description).toContain(api)
+        }
+        expect(description).toMatch(/uncaught.+stops new tool/i)
+        expect(description).toMatch(/reassign.+unfinished/i)
+        expect(description).toMatch(/detached.+unreported/i)
+        expect(description).toMatch(/host stops.+reject/i)
+        expect(description).toMatch(/file instructions.+next model request/i)
+        expect(description).not.toContain('Child calls run in submission order')
         for (const name of ['Read', 'Bash', 'Write', 'Edit', 'apply_patch']) expect(tools).not.toContain(name)
         expect(system).toContain('Use REPL for granted file and shell operations.')
-        expect(system.includes(batching)).toBe(provider === 'gpt')
+        expect(system).toContain('Promise.all')
+        expect(system).toMatch(/independent reads.+separate/i)
+        expect(system).toMatch(/retain.+intermediate results/i)
+        expect(system).toContain('pipeline')
         expect(system).not.toContain('Issue independent tool calls together in one turn.')
         expect(system).not.toContain('make all independent tool calls in parallel')
         expect(system).not.toContain('Available file tools:')
@@ -80,6 +104,38 @@ for (const provider of ['gpt', 'claude']) {
         expect(followup).toContain(role === 'Explore' ? '\\"sh\\":\\"function\\"' : '\\"sh\\":\\"undefined\\"')
         expect(followup).toContain('\\"edit\\":\\"undefined\\"')
         for (const name of ['Write', 'Edit', 'apply_patch']) expect(followup).toContain(`Tool is not available in this execution: ${name}`)
+      }
+      // These are the very examples sent over the provider transport. Verify
+      // what the next request sees, including guards against missing/ambiguous
+      // targets, explicit test selection, filtered paths and a promised result.
+      const result = (role: string, phase: number) => {
+        const text = lastResult(evidence.requests, role, phase)
+        expect(text).toContain('[Code Mode] completed')
+        return JSON.parse(text.split('\n\n[Code Mode]')[0]!)
+      }
+      const callers = ['src/consumer with spaces.ts', 'test/retry.test.ts']
+      const write = result('general-purpose', 1)
+      expect(write.edited).toBe('src/retry.ts')
+      expect(write.callers.sort()).toEqual(callers)
+      expect(write.test.exitCode).toBe(0)
+      expect(write.test.stdout).toMatch(/\b1 pass\b/)
+      const definition = 'export function retryPolicy() { return { maxAttempts: 3 } }'
+      expect(evidence.edits).toEqual([definition.replace('3', '5') + '\n', definition + '\n', '// no definition\n'])
+      for (const phase of [2, 3]) {
+        const stopped = lastResult(evidence.requests, 'general-purpose', phase)
+        expect(stopped).toContain('[Code Mode] failed')
+        expect(stopped).toContain('2 child calls completed; 0 failed')
+        expect(stopped).toContain('Expected one definition')
+      }
+      const explore = result('Explore', 2)
+      expect(explore.target).toBe('src/retry.ts')
+      expect(explore.callers.sort()).toEqual(callers)
+      expect(explore.source).toBe(definition + '\n')
+      expect(result('read-script', 2)).toEqual({ definition, tested: true })
+      for (const role of ['Explore', 'read-script']) {
+        expect(result(role, 1)).toMatchObject({
+          shell: role === 'Explore' ? 'function' : 'undefined', edit: 'undefined', write: 'undefined',
+        })
       }
       expect(evidence.file).toBe('read-only-fixture-source')
       expect(evidence.forbidden).toBe(false)

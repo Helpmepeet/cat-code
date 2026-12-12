@@ -141,6 +141,9 @@ export function AttachmentMessage({
             {attachment.content.file.cells.length} cells)
           </Line>;
       }
+      if (attachment.content.type === 'file_exists') {
+        return <Line>Found <Text bold>{attachment.displayPath}</Text></Line>;
+      }
       if (attachment.content.type === 'file_unchanged') {
         return <Line>
             Read <Text bold>{attachment.displayPath}</Text> (unchanged)

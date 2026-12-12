@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import { findToolByName, type Tool, type ToolUseContext } from '../../Tool.js'
-import type { Message } from '../../types/message.js'
+import type { Message, UserMessage } from '../../types/message.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
-import { runToolUse } from '../../services/tools/toolExecution.js'
+import { runToolUse, withholdsScriptChildOutput } from '../../services/tools/toolExecution.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
 import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
@@ -12,21 +12,33 @@ import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
 import { parseFilePatch } from '../FilePatchTool/parser.js'
 import { FilePatchError } from '../FilePatchTool/types.js'
 import { NotebookEditTool } from '../NotebookEditTool/NotebookEditTool.js'
-import { resolveCodeModeTool, codeModeToolPrincipal, captureCodeModeToolPrincipals, describeCodeModeTool, searchCodeModeTools, MAX_CODE_MODE_TOOL_NAME_CHARS } from './codeModeTools.js'
-import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue } from './runtime/protocol.js'
-import { BashTool, verifyScriptShellSavedOutput, type Out as BashOutput } from '../BashTool/BashTool.js'
+import {
+  resolveCodeModeTool, codeModeToolPrincipal, captureCodeModeToolPrincipals, describeCodeModeTool,
+  searchCodeModeTools, MAX_CODE_MODE_TOOL_NAME_CHARS, describeCodeModeNamedTool,
+  listCodeModeNamedTools, searchCodeModeNamedTools, resolveCodeModeNamedTool,
+} from './codeModeTools.js'
+import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue, type RuntimeNamedToolUpdate } from './runtime/protocol.js'
+import { BashTool, type Out as BashOutput } from '../BashTool/BashTool.js'
+import { getScriptShellOutcome, isScriptShellOutputWithheld, type ScriptShellOutcome } from '../BashTool/shellOutcome.js'
+import { projectShellResult } from './codeModeShellResult.js'
+import type { ShellHelper } from './codeModeShell.js'
 import { isToolResultContentEmpty, PERSISTED_OUTPUT_TAG } from '../../utils/toolResultStorage.js'
 import { withCodeModeRead, type FileStateCache } from '../../utils/fileStateCache.js'
 import { discoverCodeModeInstructions } from './codeModeInstructions.js'
 import type { Attachment } from '../../utils/attachments.js'
-import { hasScriptReadHooks } from '../../utils/hooks.js'
+import { canOverlapCodeModeRead } from './codeModeConcurrency.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
 import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
 import { expandPath } from '../../utils/path.js'
-import { assertUnambiguousCodeModeFilePath, readCodeModeFileText } from './codeModeFiles.js'
+import { codeModeCapabilities } from './codeModeCapabilities.js'
+import {
+  assertUnambiguousCodeModeFilePath, readCodeModeFileText, checkCodeModeFileFinalInput,
+  withCodeModeFileRead, withCodeModeEditGuard, codeModeEditOutcome, codeModeWriteOutcome, type FileHelper,
+  withCodeModePatchEditGuard, codeModePatchEditOutcome,
+} from './codeModeFiles.js'
 
-type FileHelper = 'file' | 'edit'
+type MediaBlock = Extract<ContentBlockParam, { type: 'image' | 'document' }>
 
 function checkScriptPaths(tool: Tool, input: unknown): void {
   if (!input || typeof input !== 'object') return
@@ -66,25 +78,6 @@ export type CodeModeCall = {
 }
 export type CodeModeIdentity = { cellId: string; generation: string; line?: number }
 
-function canOverlapSearch(context: ToolUseContext, name: string, input: unknown): boolean {
-  if (name !== GlobTool.name && name !== GrepTool.name) return false
-  const tool = name === GlobTool.name ? GlobTool : GrepTool
-  if (findToolByName(context.options.tools, name) !== tool) return false
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
-  const { pattern, path } = input as { pattern?: unknown; path?: unknown }
-  if (typeof pattern !== 'string') return false
-  if (tool === GlobTool) {
-    // Patterns that can choose another root stay on the ordinary serial path.
-    if (/[/\\:]/.test(pattern)) return false
-  } else {
-    // Grep's regex and --glob filter don't select the search root. Only allow
-    // cwd searches here; other targets can introduce path-specific instructions
-    // or trigger Grep's missing-path suggestion walk.
-    if (path !== undefined && path !== '' && path !== '.') return false
-  }
-  return !context.nestedMemoryAttachmentTriggers?.size && !hasScriptReadHooks(context)
-}
-
 function projectGuestData(value: unknown, limit: number): { complete: boolean; value?: unknown } {
   try {
     const serialized = JSON.stringify(value)
@@ -111,9 +104,12 @@ export class CodeModeDispatch {
   private modelImages = 0
   private modelDocuments = 0
   private readonly principals: Map<string, string>
+  private readonly namedPrincipals = new Map<string, string>()
   permissionBlocked = false
   inputLimitReached = false
   readonly calls: CodeModeCall[] = []
+  readonly media: UserMessage[] = []
+  readonly shellNotices: string[] = []
   readonly refusals = new Map<string, number>()
 
   recordRefusal(count: number, reason: string): void {
@@ -141,8 +137,8 @@ export class CodeModeDispatch {
     this.context.onHumanPermissionWait?.(this.activeCalls.size > 0 && this.activeCalls.size === this.waitingCalls.size)
   }
 
-  private takeMedia(blocks: readonly ContentBlockParam[]): ContentBlockParam[] {
-    return blocks.filter(block => {
+  private takeMedia<Block extends { type: string }>(blocks: readonly Block[]): Array<Block & MediaBlock> {
+    return blocks.filter((block): block is Block & MediaBlock => {
       if (block.type === 'image' && this.modelImages < 8) { this.modelImages++; return true }
       if (block.type === 'document' && this.modelDocuments < 4) { this.modelDocuments++; return true }
       return false
@@ -160,9 +156,10 @@ export class CodeModeDispatch {
     }
     return this.fence
   }
-  get hasBash(): boolean { return findToolByName(this.currentContext.options.tools, BashTool.name) === BashTool }
-  get hasRead(): boolean { return findToolByName(this.currentContext.options.tools, FileReadTool.name) === FileReadTool }
-  get hasEdit(): boolean { return findToolByName(this.currentContext.options.tools, FileEditTool.name) === FileEditTool }
+  get helpers() {
+    const context = this.currentContext
+    return codeModeCapabilities(context.options.tools, context.getAppState().toolPermissionContext)
+  }
   get currentContext(): ToolUseContext {
     const refreshed = this.context.options.refreshMcpRuntime?.()
     if (refreshed && (refreshed.tools !== this.context.options.tools ||
@@ -208,12 +205,61 @@ export class CodeModeDispatch {
     return result
   }
 
+  namedTools() {
+    const context = this.currentContext
+    return listCodeModeNamedTools(context, tool => {
+      const principal = codeModeToolPrincipal(tool, context)
+      const captured = this.principals.get(tool.name)
+      if (captured !== undefined && captured !== principal) return false
+      this.bindPrincipal(tool.name, principal)
+      this.namedPrincipals.set(tool.name, principal)
+    }).map(entry => entry.mcp ? { ...entry, principal: this.namedPrincipals.get(entry.name) } : entry)
+  }
+
+  private updateNamedTools(source: ToolUseContext, names: readonly string[], publish: (update: RuntimeNamedToolUpdate) => void) {
+    const live = this.currentContext
+    const selected = new Set(names)
+    const current = new Map<string, string>()
+    const visible = listCodeModeNamedTools(live, tool => {
+      if (!selected.has(tool.name) && !this.namedPrincipals.has(tool.name)) return false
+      current.set(tool.name, codeModeToolPrincipal(tool, live))
+    })
+    const remove = [...this.namedPrincipals].flatMap(([name, principal]) => current.get(name) === principal ? [] : [name])
+    const add = visible.flatMap(entry => {
+      if (!selected.has(entry.name)) return []
+      const original = resolveCodeModeNamedTool(source, entry.name)
+      const principal = current.get(entry.name)!
+      if (!original || codeModeToolPrincipal(original, source) !== principal) return []
+      this.bindPrincipal(entry.name, principal)
+      return [entry.mcp ? { ...entry, principal } : entry]
+    })
+    for (const name of remove) this.namedPrincipals.delete(name)
+    for (const entry of add) this.namedPrincipals.set(entry.name, current.get(entry.name)!)
+    publish({ add, remove })
+    return new Set(add.map(entry => entry.name))
+  }
+
+  async namedDescribe(name: string, publish: (update: RuntimeNamedToolUpdate) => void) {
+    const context = this.currentContext
+    const result = await describeCodeModeNamedTool(context, name)
+    const available = this.updateNamedTools(context, 'name' in result ? [result.name] : [], publish)
+    if ('name' in result && !available.has(result.name)) return { error: 'Tool is not available in the current executable pool.' }
+    return result
+  }
+
+  async namedSearch(query: string, max: number | undefined, publish: (update: RuntimeNamedToolUpdate) => void) {
+    const context = this.currentContext
+    const result = await searchCodeModeNamedTools(context, query, max)
+    const available = this.updateNamedTools(context, Array.isArray(result) ? result.map(tool => tool.name) : [], publish)
+    return Array.isArray(result) ? result.filter(entry => available.has(entry.name)) : result
+  }
+
   /**
    * Prepare children in submission order. Only a known read that has passed the
    * normal effect boundary can release the lane early; everything else drains
    * those reads before running. No StreamingToolExecutor sibling-abort policy.
    */
-  call(name: string, input: unknown, line?: number, nothrow = false, shellHelper = false, fileHelper?: FileHelper): Promise<JsonValue> {
+  call(name: string, input: unknown, line?: number, nothrow = false, shellHelper: ShellHelper | false = false, fileHelper?: FileHelper): Promise<JsonValue> {
     const refuse = (reason: string) => {
       this.recordRefusal(1, reason)
       return Promise.reject<JsonValue>(new RuntimeRequestError(reason))
@@ -280,11 +326,11 @@ export class CodeModeDispatch {
     return current
   }
 
-  private async execute(call: CodeModeCall, nothrow: boolean, shellHelper: boolean, releaseReadLane: () => void, fileHelper?: FileHelper): Promise<JsonValue> {
+  private async execute(call: CodeModeCall, nothrow: boolean, shellHelper: ShellHelper | false, releaseReadLane: () => void, fileHelper?: FileHelper): Promise<JsonValue> {
     const { name, input, line, toolUseId } = call
     let canOverlap = false
     while (!this.fence && !this.context.abortController.signal.aborted) {
-      canOverlap = canOverlapSearch(this.currentContext, name, input)
+      canOverlap = canOverlapCodeModeRead(this.currentContext, name, input)
       if (!this.activeReads.size) break
       if (!canOverlap) await Promise.all(this.activeReads)
       else if (this.activeReads.size >= this.readConcurrency) await Promise.race(this.activeReads)
@@ -296,15 +342,20 @@ export class CodeModeDispatch {
     }
     const tool = resolveCodeModeTool(this.context, name)
     if (shellHelper && tool !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
-    const fileTool = fileHelper === 'file' ? FileReadTool : fileHelper === 'edit' ? FileEditTool : undefined
+    const fileTool = fileHelper?.kind === 'file' ? FileReadTool : fileHelper?.kind === 'edit' ? FileEditTool
+      : fileHelper?.kind === 'patchEdit' ? FilePatchTool
+      : fileHelper?.kind === 'write' ? FileWriteTool : undefined
     const checkFileHelperTool = (candidate: typeof tool) => {
+      if (fileHelper?.kind === 'patchEdit' && !this.helpers.patchEdit) {
+        throw new RuntimeRequestError('Read and apply_patch must remain granted for this edit.')
+      }
       if (fileTool && candidate !== fileTool) {
-        throw new RuntimeRequestError(`${fileHelper}() requires a granted ${fileTool.name} tool.`)
+        throw new RuntimeRequestError(`${fileHelper?.kind}() requires a granted ${fileTool.name} tool.`)
       }
     }
     checkFileHelperTool(tool)
     checkScriptPaths(tool, input)
-    const requestedFilePath = fileHelper === 'file' ? expandPath((input as { file_path: string }).file_path) : undefined
+    const requestedFilePath = fileHelper?.kind === 'file' ? expandPath((input as { file_path: string }).file_path) : undefined
     const dispatchedPrincipal = codeModeToolPrincipal(tool, this.context)
     this.bindPrincipal(name, dispatchedPrincipal)
     if (name !== tool.name) this.bindPrincipal(tool.name, dispatchedPrincipal)
@@ -320,8 +371,12 @@ export class CodeModeDispatch {
     let failed = false
     let received = false
     let shellOutput: BashOutput | undefined
-    let shellHookStopped = false
-    let preparedSearch: unknown
+    let shellFailure: ScriptShellOutcome | undefined
+    let shellWithheld = false
+    let withheld = false
+    const childMedia: UserMessage[] = []
+    let preparedRead: unknown
+    let concurrentRead = false
     let started = false
     let contextModifier: ((context: ToolUseContext) => ToolUseContext) | undefined
     const activationMessages: Message[] = []
@@ -343,14 +398,17 @@ export class CodeModeDispatch {
     if (parentSignal.aborted) abortChild()
     this.preparing.add(childController)
     if (this.uncaughtFailure) childController.abort(this.cancelledBeforeStart)
-    return withCodeModeRead(toolUseId, async () => {
+    const executeChild = async () => {
     try {
       for await (const update of runToolUse(
         { type: 'tool_use', id: toolUseId, name: tool.name, input: input as Record<string, unknown>, caller: { type: 'direct' } },
         assistant,
         this.canUseTool,
         {
-          ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: shellHelper,
+          ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: !!shellHelper,
+          codeModeWaitForShellTimeout: !!shellHelper && shellHelper.dollar,
+          preventCodeModeCwdChanges: () => concurrentRead || (!!shellHelper && shellHelper.scopedCwd),
+          isCodeModeConcurrentRead: () => concurrentRead,
           onHumanPermissionWait: waiting => {
             if (waiting) this.waitingCalls.add(call)
             else this.waitingCalls.delete(call)
@@ -361,13 +419,13 @@ export class CodeModeDispatch {
           onToolExecutionStart: () => {
             checkFileHelperTool(this.assertCurrentPrincipal(name, dispatchedPrincipal))
             this.context.onToolExecutionStart?.()
-            const ready = preparedSearch && canOverlapSearch(this.context, name, preparedSearch)
-            if (tool === GrepTool && this.activeReads.size && !ready) {
-              throw new Error('Grep overlap eligibility changed before execution. Retry the search.')
+            concurrentRead = !!preparedRead && canOverlapCodeModeRead(this.context, name, preparedRead)
+            if (this.activeReads.size && !concurrentRead) {
+              throw new Error('Read overlap eligibility changed before execution. Retry the read.')
             }
             started = true
             this.preparing.delete(childController)
-            if (ready) {
+            if (concurrentRead) {
               releaseReadLane()
             }
           },
@@ -377,12 +435,13 @@ export class CodeModeDispatch {
             if (shellHelper && current !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
             checkFileHelperTool(current)
             checkScriptPaths(current, finalInput)
+            checkCodeModeFileFinalInput(fileHelper, input, finalInput)
             if (requestedFilePath !== undefined &&
                 (typeof finalInput.file_path !== 'string' || expandPath(finalInput.file_path) !== requestedFilePath)) {
               throw new RuntimeRequestError('Read input changed to a different path before execution.')
             }
             if (this.activeReads.size &&
-                (!canOverlap || current !== tool || !canOverlapSearch(executionContext, finalName, finalInput))) {
+                (!canOverlap || current !== tool || !canOverlapCodeModeRead(executionContext, finalName, finalInput))) {
               await Promise.all(this.activeReads)
               this.assertCurrentPrincipal(name, dispatchedPrincipal)
             }
@@ -394,11 +453,12 @@ export class CodeModeDispatch {
             const qualifiedPath = current.getPath?.(finalInput)
             const instructions = !current.isMcp && !current.mcpInfo || qualifiedPath
               ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
+            if (instructions.length && this.activeReads.size) await Promise.all(this.activeReads)
             await this.following(instructions)
             const finalTool = this.assertCurrentPrincipal(name, dispatchedPrincipal)
-            if (canOverlap && finalTool === tool && canOverlapSearch(executionContext, finalName, finalInput)) {
-              preparedSearch = finalInput
-            } else if (tool === GrepTool && this.activeReads.size) {
+            if (canOverlap && !instructions.length && finalTool === tool && canOverlapCodeModeRead(executionContext, finalName, finalInput)) {
+              preparedRead = finalInput
+            } else if (this.activeReads.size) {
               // Preflight awaited; a hook or pending instruction can have appeared.
               await Promise.all(this.activeReads)
               this.assertCurrentPrincipal(name, dispatchedPrincipal)
@@ -415,10 +475,10 @@ export class CodeModeDispatch {
         const message = update.message
         if (!message) continue
         const attachment = message.type === 'attachment' ? message.attachment as Attachment : undefined
-        if (attachment?.type === 'hook_stopped_continuation') {
-          shellHookStopped = shellHelper
-          this.stop(attachment.message)
-        }
+        // Child results can precede the PostToolUse attachments. Keep all
+        // interpreter paths and supplemental media behind the same decision.
+        if (withholdsScriptChildOutput(message)) withheld = true
+        if (attachment?.type === 'hook_stopped_continuation') this.stop(attachment.message)
         if (attachment?.type === 'hook_success' || attachment?.type === 'hook_permission_decision') {
           await this.deliver(message)
           continue
@@ -430,7 +490,11 @@ export class CodeModeDispatch {
             received = true
             failed = Boolean(paired.is_error)
             shellOutput = undefined
-            if (requestedFilePath !== undefined) fileOutput = message.toolUseResult
+            if (shellHelper) {
+              shellWithheld ||= isScriptShellOutputWithheld(message)
+              shellFailure = failed ? getScriptShellOutcome(message) : undefined
+            }
+            if (fileHelper) fileOutput = message.toolUseResult
             const releaseExpiry = this.context.contextualScriptGrant?.releaseExpiry
             const expired = failed && releaseExpiry?.toolUseId === toolUseId ? releaseExpiry.reason : undefined
             const modelMedia = (tool === FileReadTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
@@ -442,8 +506,8 @@ export class CodeModeDispatch {
               (paired.content ?? []).map(block => block.type === 'text' ? { type: 'text', text: block.text } : ({
                 type: 'direct-only-content',
                 originalType: block.type,
-                reason: modelMedia.includes(block)
-                  ? 'This media is sent separately to the model'
+                reason: modelMedia.some(media => media === block)
+                  ? 'This media is eligible for separate delivery after Script output review'
                   : 'This content requires direct tool delivery; media bytes are not exposed to the interpreter',
               })))
             const contentFits = Buffer.byteLength(JSON.stringify(content)) <= CODE_MODE_GUEST_DATA_BYTES
@@ -542,7 +606,7 @@ export class CodeModeDispatch {
             }
             await this.deliver(auditMessage)
             if (modelMedia.length) {
-              await this.following([createUserMessage({ content: labelMedia(modelMedia), isMeta: true })])
+              childMedia.push(createUserMessage({ content: labelMedia(modelMedia), isMeta: true }))
             }
             continue
           }
@@ -550,7 +614,7 @@ export class CodeModeDispatch {
               Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block.type === 'image' || block.type === 'document')) {
             // FileRead emits PDF documents and rendered pages as supplemental messages.
             const media = this.takeMedia(blocks)
-            if (media.length) await this.following([{ ...message, message: { ...message.message, content: labelMedia(media) } }])
+            if (media.length) childMedia.push({ ...message, message: { ...message.message, content: labelMedia(media) } })
             continue
           }
           if (Array.isArray(blocks) && blocks.some(block => block.type !== 'text')) {
@@ -572,45 +636,19 @@ export class CodeModeDispatch {
       }
       if (!received) throw new RuntimeRequestError(started
         ? 'Child started without a final result receipt. Its effects are unknown.' : 'Child execution ended before starting')
+      let shellGuest: JsonValue | undefined
+      if (!withheld) this.media.push(...childMedia)
       if (shellHelper) {
-        const response = result as Record<string, unknown>
-        const { data, ...rest } = response
-        const bashData = data as BashOutput | undefined
-        const unavailable = (reason: string): Record<string, unknown> => {
-          call.error = boundRuntimeError(reason)
-          return {
-            ...rest, isError: true, contentComplete: false, dataComplete: false,
-            content: call.error, textUnavailable: call.error,
-          }
-        }
-        if (failed) {
-          result = { ...response, textUnavailable: call.error ?? 'Bash failed.' }
-        } else if (shellHookStopped) {
-          result = unavailable('Shell output was withheld because a tool hook stopped the Script.')
-        } else if (childController.signal.aborted || shellOutput?.interrupted) {
-          result = unavailable('The shell command was interrupted before text could be delivered.')
-        } else if (shellOutput?.backgroundTaskId) {
-          result = {
-            ...unavailable(`Bash is still running with task ID ${shellOutput.backgroundTaskId}.`),
-            data: { backgroundTaskId: shellOutput.backgroundTaskId },
-          }
-        } else if (shellOutput?.persistedOutputComplete) {
-          const savedOutput = await verifyScriptShellSavedOutput(shellOutput)
-          if (childController.signal.aborted) {
-            result = unavailable('The shell command was interrupted before text could be delivered.')
-          } else if (savedOutput) {
-            const reason = shellOutput.outputIncompleteReason ?? 'Shell text is unavailable inline.'
-            call.savedOutput = savedOutput
-            result = {
-              ...rest, contentComplete: false, dataComplete: false, isError: false, savedOutput,
-              textUnavailable: `${reason} Output saved to ${savedOutput.path} (${savedOutput.bytes} bytes).`,
-            }
-          } else {
-            result = unavailable('Bash could not verify that the saved shell output is still available.')
-          }
-        } else if (!shellOutput || response.dataComplete !== true || typeof bashData?.stdout !== 'string') {
-          result = unavailable(shellOutput?.outputIncompleteReason ?? 'Bash could not deliver complete shell text.')
-        }
+        const projected = await projectShellResult(
+          call, shellHelper, result as Record<string, JsonValue>, shellOutput, shellFailure,
+          withheld || shellWithheld, childController.signal,
+        )
+        result = projected.receipt
+        shellGuest = projected.guest
+        if (projected.notice) this.shellNotices.push(`Bash${line ? ' at line ' + line : ''}: ${projected.notice}`)
+      } else if (withheld) {
+        call.error = `${call.name} output was withheld by a tool hook.`
+        result = { isError: true, content: call.error, contentComplete: false, dataComplete: false }
       }
       if (call.status !== 'skipped') {
         call.status = !failed ? 'completed' : !started && this.uncaughtFailure ? 'cancelled'
@@ -620,9 +658,14 @@ export class CodeModeDispatch {
       call.result = this.resultBytes + resultBytes <= 128 * 1024
         ? result : { omitted: true, reason: 'Cumulative cell display-result limit', bytes: resultBytes }
       this.resultBytes += Math.min(resultBytes, 128 * 1024)
-      if (failed && !nothrow) throw new RuntimeRequestError(call.error ?? `${call.name} failed`)
-      if (requestedFilePath !== undefined && !failed) return readCodeModeFileText(requestedFilePath, fileOutput)
-      return result as JsonValue
+      if ((failed || withheld) && !nothrow) throw new RuntimeRequestError(call.error ?? `${call.name} failed`)
+      if (!failed && fileHelper) {
+        if (fileHelper.kind === 'file') return readCodeModeFileText(requestedFilePath!, fileOutput, fileHelper.operation)
+        if (fileHelper.kind === 'write') return codeModeWriteOutcome(fileOutput)
+        if (fileHelper.kind === 'patchEdit') return codeModePatchEditOutcome(fileOutput, result as JsonValue, fileHelper.guard)
+        return codeModeEditOutcome(fileOutput, result as JsonValue)
+      }
+      return shellGuest ?? result as JsonValue
     } catch (error) {
       if (call.status === 'running') {
         call.status = childController.signal.aborted ? 'cancelled' : this.fence && !started ? 'blocked' : 'failed'
@@ -633,7 +676,12 @@ export class CodeModeDispatch {
       }
       throw error
     }
-    }, this.notebookReads, requestedFilePath !== undefined).finally(() => {
+    }
+    return withCodeModeRead(toolUseId, () =>
+      withCodeModeFileRead(toolUseId, fileHelper?.kind === 'file' ? fileHelper.operation : undefined, () =>
+        withCodeModeEditGuard(toolUseId, fileHelper?.kind === 'edit' ? fileHelper.guard ?? true : undefined, () =>
+          withCodeModePatchEditGuard(toolUseId, fileHelper?.kind === 'patchEdit' ? fileHelper.guard : undefined, executeChild))),
+    this.notebookReads).finally(() => {
       this.preparing.delete(childController)
       parentSignal.removeEventListener('abort', abortChild)
       childController.signal.removeEventListener('abort', interruptCell)

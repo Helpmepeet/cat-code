@@ -738,6 +738,10 @@ export async function buildStallReminders(
     const spawnedMs = new Date(info.spawnedAt).getTime()
     const ageHours = (now - spawnedMs) / (1000 * 60 * 60)
     const isRecent = ageHours < 24
+    const script = info.script
+    const cell = script && typeof script.cellId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(script.cellId) &&
+      typeof script.generation === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(script.generation)
+      ? `\n  Script cell: ${script.cellId} (generation ${script.generation})` : ''
 
     const text =
       ended && isRecent
@@ -751,7 +755,7 @@ A subagent spawned earlier in this session ended without delivering its result, 
   ranFor: ${Math.round(ended.durationMs / 1000)}s
   endedAt: ${ended.endedAt}
   transcript: ${info.transcriptPath}
-  toolUseId: ${info.toolUseId}
+  toolUseId: ${info.toolUseId}${cell}
 
 It ran for real and its work may already be partly applied. If completed, recover its transcript and check the handoff safety requirements before consuming the outcome; do not automatically repeat completed work. Before responding to the user's next message, tell them this subagent ran and was lost, and ask which action to take: (1) Read the subagent transcript to recover what it finished, (2) re-dispatch a fresh Agent call for the remainder, or (3) abandon it. Do NOT tell the user the subagent was never spawned, and do NOT re-dispatch the same task without asking.
 </system-reminder>`
@@ -764,7 +768,7 @@ A subagent spawned earlier in this session has no terminal entry. Its work was i
   description: ${info.description}
   spawnedAt: ${info.spawnedAt}
   transcript: ${info.transcriptPath}
-  toolUseId: ${info.toolUseId}
+  toolUseId: ${info.toolUseId}${cell}
 
 Before responding to the user's next message, surface this to them and ask which action to take: (1) re-dispatch a fresh Agent call with the same task, (2) Read the subagent transcript to recover partial results, or (3) abandon the prior subagent. Do NOT proceed with the user's current request until they choose. Do not silently ignore.
 </system-reminder>`

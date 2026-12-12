@@ -714,6 +714,7 @@ export const AgentTool = buildTool({
     cwd
   }: AgentToolInput, toolUseContext, canUseTool, assistantMessage, onProgress?) {
     const startTime = Date.now();
+    const scriptLaunch = Boolean(assistantMessage?.isVirtual && assistantMessage.codeMode);
     const model = isCoordinatorMode() ? undefined : modelParam;
     // Same rule as model above: the coordinator prompt tells it workers need
     // their default run parameters for the substantive work being delegated
@@ -738,6 +739,9 @@ export const AgentTool = buildTool({
     const teamName = resolveTeamName({
       team_name
     }, appState);
+    if (scriptLaunch && teamName && name) {
+      throw new Error('Launch team members with the standalone Agent tool.');
+    }
     if (isTeammate() && teamName && name) {
       throw new Error('Teammates cannot spawn other teammates — the team roster is flat. To spawn a subagent instead, omit the `name` parameter.');
     }
@@ -815,6 +819,9 @@ export const AgentTool = buildTool({
     // - subagent_type omitted, gate off: default general-purpose
     const effectiveType = subagent_type ?? (isForkSubagentEnabled() && !model ? undefined : GENERAL_PURPOSE_AGENT.agentType);
     const isForkPath = effectiveType === undefined;
+    if (scriptLaunch && isForkPath) {
+      throw new Error('Specify subagent_type to launch a fresh local worker from Script. Use the standalone Agent tool to fork the conversation.');
+    }
     let selectedAgent: AgentDefinition;
     if (isForkPath) {
       // Recursive fork guard: fork children keep the Agent tool in their
@@ -847,6 +854,12 @@ export const AgentTool = buildTool({
         throw new Error(`Agent type '${effectiveType}' not found. Available agents: ${agents.map(a => a.agentType).join(', ')}`);
       }
       selectedAgent = found;
+    }
+
+    // An agent definition can supply the isolation mode if the caller omits it.
+    const effectiveIsolation = isolation ?? selectedAgent.isolation;
+    if (scriptLaunch && effectiveIsolation === 'remote') {
+      throw new Error('Launch remote workers with the standalone Agent tool.');
     }
 
     // Same lifecycle constraint as the run_in_background guard above, but for
@@ -928,9 +941,6 @@ export const AgentTool = buildTool({
       is_async: (run_in_background === true || selectedAgent.background === true) && !isBackgroundTasksDisabled,
       is_fork: isForkPath
     });
-
-    // Resolve effective isolation mode (explicit param overrides agent def)
-    const effectiveIsolation = isolation ?? selectedAgent.isolation;
 
     // Remote isolation: delegate to CCR. Gated ant-only — the guard enables
     // dead code elimination of the entire block for external builds.
@@ -1336,6 +1346,7 @@ export const AgentTool = buildTool({
       description: description ?? '',
       transcriptPath: agentTranscriptPath,
       toolUseId: toolUseContext.toolUseId,
+      ...(scriptLaunch && assistantMessage?.codeMode ? { script: assistantMessage.codeMode } : {}),
       spawnedAt,
       isAsync: shouldRunAsync,
     });
@@ -1588,9 +1599,26 @@ export const AgentTool = buildTool({
         // const capture for sound type narrowing inside the callback below
         const summaryTaskId = foregroundTaskId;
 
+        // The worker keeps its own approval and cancellation scope. Only
+        // observe its permission waits while the parent Script awaits it.
+        const observeParentWait = scriptLaunch ? toolUseContext.onHumanPermissionWait : undefined;
+        let workerWaiting = 0;
+        let observingWorkerWaits = Boolean(observeParentWait);
+        const observeWorkerWait = (waiting: boolean) => {
+          if (!observingWorkerWaits) return;
+          const wasWaiting = workerWaiting > 0;
+          workerWaiting = waiting ? workerWaiting + 1 : Math.max(0, workerWaiting - 1);
+          if (wasWaiting !== (workerWaiting > 0)) observeParentWait?.(workerWaiting > 0);
+        };
+        const stopObservingWorkerWait = () => {
+          observingWorkerWaits = false;
+          if (workerWaiting > 0) observeParentWait?.(false);
+          workerWaiting = 0;
+        };
         // Get async iterator for the agent
         const agentIterator = runAgent({
           ...runAgentParams,
+          onHumanPermissionWait: observeParentWait ? observeWorkerWait : undefined,
           override: {
             ...runAgentParams.override,
             agentId: syncAgentId,
@@ -1659,6 +1687,7 @@ export const AgentTool = buildTool({
                 const backgroundedTaskId = foregroundTaskId;
                 const backgroundedRunId = foregroundRunId;
                 wasBackgrounded = true;
+                stopObservingWorkerWait();
                 // The detached consumer keeps the same live agent and therefore
                 // the same summarizer. Transfer cleanup ownership so the outer
                 // foreground finally does not stop it prematurely.
@@ -2069,6 +2098,7 @@ export const AgentTool = buildTool({
           // Store the error to handle after cleanup
           syncAgentError = toError(error);
         } finally {
+          stopObservingWorkerWait();
           // The background lifecycle now owns turn-stop forwarding.
           detachParentAbort();
           // Clear the background hint UI

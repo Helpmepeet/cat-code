@@ -23,7 +23,8 @@ async function withFileHelpers(
       cwd: workspace, stdout: 'pipe', stderr: 'pipe',
       env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
         CLAUDE_CONFIG_DIR: config, XDG_CONFIG_HOME: config, ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential',
-        CLAUDE_CODE_USE_OPENAI: '0', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
+        CLAUDE_CODE_USE_OPENAI: scenario.startsWith('file-parity-patch-edit') ? '1' : '0',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
         CODE_MODE_TEST_ROOT: root, CODE_MODE_TEST_SCENARIO: scenario },
     })
     const timer = setTimeout(() => child.kill(), 30_000)
@@ -43,8 +44,8 @@ test('Script file text distinguishes Read outcomes and edit keeps the real singl
     expect(result.status).toBe('completed')
     const selected = JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)
     expect(selected).toEqual({
-      empty: '', raw: '  raw\ntext with genuine \uFFFD\n', atCapLength: 4_000, atCapEnd: 'x\n',
-      partial: expect.stringContaining('only part'), missing: expect.stringContaining('could not find'),
+      empty: '', raw: '\uFEFF  raw\r\ntext with genuine \uFFFD\r\n', atCapLength: 4_000, atCapEnd: 'x\n',
+      partial: 'unexpected success', missing: expect.stringContaining('could not find'),
       alternate: expect.stringContaining('matching function in a different file'),
       nonText: expect.stringContaining('non-text'), invalid: expect.stringContaining('invalid UTF-8'),
       binary: expect.stringContaining('NUL byte'), ordinaryRead: '\uFFFD(',
@@ -163,3 +164,221 @@ test('strict streamed Read decodes a split UTF-8 character and rejects an incomp
     await expect(read()).rejects.toThrow('invalid UTF-8')
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('Script file methods read independently and preserve exact UTF-8 and line ranges', async () => {
+  await withFileHelpers('file-parity-reads', (result, _workspace, evidence) => {
+    expect(result.error ?? result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      name: 'exact.txt',
+      before: '\uFEFFone\r\ntwo\r\nthree\n',
+      after: 'new\n',
+      lines: ['one', 'two', 'three', ''],
+      slice: 'two',
+      zero: '',
+      exists: true,
+      binary: true,
+      missing: false,
+      data: { answer: 42 },
+      large: 'selected',
+      max: 1_000_000,
+    })
+    expect(result.calls.map(call => call.name)).toEqual([
+      'Read', 'Write', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read',
+    ])
+    expect(evidence.permissionRequests).toEqual([])
+  })
+}, 35_000)
+
+test('Script writes report published byte counts and exact edit batches preflight all anchors', async () => {
+  await withFileHelpers('file-parity-mutations', async (result, workspace) => {
+    expect(result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      written: 8,
+      utf16: 4,
+      once: { ok: true, replacements: 1 },
+      duplicates: 2,
+      all: { ok: true, replacements: 4 },
+      soft: { ok: false, replacements: 0, error: expect.stringContaining('Batch edit 2: Exact anchor not found') },
+    })
+    expect(await readFile(join(workspace, 'new/deep.txt'), 'utf8')).toBe('hé🙂\n')
+    expect(await readFile(join(workspace, 'encoded.txt'), 'utf16le')).toBe('é\n')
+    expect(await readFile(join(workspace, 'unread.txt'), 'utf8')).toBe('after\n')
+    expect(await readFile(join(workspace, 'duplicate.txt'), 'utf8')).toBe('after\nafter\n')
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('final\r\nfinal\r\nkeep\n')
+    expect(result.calls.map(call => call.name)).toEqual(['Write', 'Write', 'Edit', 'Edit', 'Read', 'Edit', 'Edit', 'Read'])
+  })
+}, 35_000)
+
+test('a replacement of the file between approved batch edits prevents applying the next edit', async () => {
+  await withFileHelpers('file-parity-batch-interference', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 2, error: expect.stringContaining('The file changed after batch edit preflight'),
+    })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['Edit', 'completed'], ['Edit', 'failed'],
+    ])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('next\nnext\n')
+  })
+}, 35_000)
+
+test('an Edit input rewrite cannot redirect a preflighted batch', async () => {
+  await withFileHelpers('file-parity-batch-rewrite', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 0, error: expect.stringContaining('Edit input changed after batch preflight'),
+    })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([['Read', 'completed'], ['Edit', 'failed']])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('old\nold\n')
+    expect(await readFile(join(workspace, 'other.txt'), 'utf8')).toBe('old\nold\n')
+  })
+}, 35_000)
+
+test('a later batch permission refusal preserves completed edits and their evidence', async () => {
+  await withFileHelpers('file-parity-batch-refused', async (result, workspace, evidence) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 2, error: expect.stringContaining('Declined by the user'),
+    })
+    expect(evidence.permissionRequests.map(event => event.request.tool_name)).toEqual(['Edit', 'Edit'])
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['Edit', 'completed'], ['Edit', 'failed'],
+    ])
+    expect(result.changedFiles).toEqual([{ path: 'batch.txt' }])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('next\nnext\n')
+  })
+}, 35_000)
+
+test('write and edit shortcuts are absent in a read-only pool', async () => {
+  await withFileHelpers('file-parity-readonly', result => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      read: 'function', write: 'undefined', edit: 'undefined',
+    })
+    expect(result.calls).toEqual([])
+  })
+}, 35_000)
+
+test('Script edit treats replacement bytes literally and returns no-op and closest-anchor evidence', async () => {
+  await withFileHelpers('file-parity-exact', async (result, workspace) => {
+    expect(result.error ?? result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      unchanged: { ok: true, replacements: 0 },
+      missing: { ok: false, replacements: 0, error: expect.stringContaining('Closest match appears on line 1') },
+      literal: 2,
+      deleteExact: 1,
+    })
+    expect(result.changedFiles).toEqual([{ path: 'literal.txt' }])
+    expect(await readFile(join(workspace, 'no-op.txt'), 'utf8')).toBe('same\n')
+    expect(await readFile(join(workspace, 'literal.txt'), 'utf8')).toBe(
+      'const phrase = “quoted”\r\n$& $&\n\nlast\n',
+    )
+  })
+}, 35_000)
+
+test('a Read post-hook sees the full exact text and can prevent guest delivery', async () => {
+  await withFileHelpers('file-parity-read-hook-stop', (result, _workspace, evidence) => {
+    expect(JSON.stringify(evidence.transcript)).toContain('READ_HOOK_SAW_COMPLETE_TEXT')
+    expect(result.output).not.toContain('HIDDEN_PAYLOAD_MARKER')
+    expect(result.calls).toMatchObject([{ name: 'Read', status: 'completed' }])
+  })
+}, 35_000)
+
+test('single exact Edit bounds output growth before publication and permits local changes in large files', async () => {
+  await withFileHelpers('file-parity-single-edit-growth', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      oversized: { ok: false, replacements: 0, error: expect.stringContaining('grow the file by more than 2 MiB') },
+      local: { ok: true, replacements: 1 },
+    })
+    expect(result.changedFiles).toEqual([{ path: 'already-large.txt' }])
+    expect(await readFile(join(workspace, 'growth.txt'))).toEqual(
+      Buffer.from('\uFEFF' + 'x\n'.repeat(640), 'utf16le'),
+    )
+    expect(await readFile(join(workspace, 'already-large.txt'), 'utf8')).toBe(
+      'a slightly longer unique-anchor\n' + 'p'.repeat(3 * 1024 * 1024),
+    )
+  })
+}, 35_000)
+
+test('a blocking Read post-hook withholds exact guest text while preserving the child receipt', async () => {
+  await withFileHelpers('file-parity-read-hook-block', (result, _workspace, evidence) => {
+    const transcript = JSON.stringify(evidence.transcript)
+    expect(transcript).toContain('READ_HOOK_DECLINED_COMPLETE_TEXT')
+    expect(transcript).not.toContain('HIDDEN_PAYLOAD_MARKER')
+    expect(result.output).toMatch(/withheld|blocked/)
+    expect(result.calls).toMatchObject([{ name: 'Read', status: 'completed' }])
+  })
+}, 35_000)
+
+test('a Read rewrite cannot substitute a different range in the verified file', async () => {
+  await withFileHelpers('file-parity-read-range-rewrite', result => {
+    expect(result.output).toContain('Read input changed to a different range before execution')
+    expect(result.output).not.toContain('HIDDEN_PAYLOAD_MARKER')
+    expect(result.calls).toMatchObject([{ name: 'Read', status: 'failed' }])
+  })
+}, 35_000)
+
+test('a native patch-only pool supports exact literal Edit without granting Edit or Write', async () => {
+  await withFileHelpers('file-parity-patch-edit', async (result, workspace, evidence) => {
+    expect(result.error ?? result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      single: 2, noop: 0, batch: 4, crlf: 1,
+      missing: { ok: false, replacements: 0, error: expect.stringContaining('Exact anchor not found') },
+      mixed: { ok: false, replacements: 0, error: expect.stringContaining('without changing line endings') },
+    })
+    expect(result.calls.map(call => call.name)).toEqual([
+      'Read', 'apply_patch', 'Read', 'apply_patch', 'Read', 'apply_patch', 'apply_patch', 'Read', 'Read', 'Read', 'apply_patch',
+    ])
+    expect(evidence.permissionRequests).toEqual([])
+    expect(result.changedFiles.map(file => file.path).sort()).toEqual([join(workspace, 'batch.txt'), join(workspace, 'single.txt'), join(workspace, 'uniform.txt')])
+    expect(await readFile(join(workspace, 'single.txt'), 'utf8')).toBe('prefix $&\n$& suffix')
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('last\nlast\n')
+    expect(await readFile(join(workspace, 'mixed.txt'), 'utf8')).toBe('old\r\nkeep\n')
+    expect(await readFile(join(workspace, 'uniform.txt'), 'utf8')).toBe('new\r\nkeep\r\n')
+  })
+}, 35_000)
+
+test('native patch edit refuses a same-content inode replacement between children', async () => {
+  await withFileHelpers('file-parity-patch-edit-race', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 2, error: expect.stringContaining('changed after'),
+    })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['apply_patch', 'completed'], ['apply_patch', 'failed'],
+    ])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('next\nnext\n')
+  })
+}, 35_000)
+
+test('native patch edit rejects retargeting by an otherwise authorized hook', async () => {
+  await withFileHelpers('file-parity-patch-edit-rewrite', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 0, error: expect.stringContaining('apply_patch input changed after exact edit preflight'),
+    })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([['Read', 'completed'], ['apply_patch', 'failed']])
+    expect(result.changedFiles).toEqual([])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('old\nold\n')
+    expect(await readFile(join(workspace, 'other.txt'), 'utf8')).toBe('old\nold\n')
+  })
+}, 35_000)
+
+test('a later native patch permission refusal preserves the earlier exact edit', async () => {
+  await withFileHelpers('file-parity-patch-edit-refused', async (result, workspace, evidence) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 2, error: expect.stringContaining('Declined by the user'),
+    })
+    expect(evidence.permissionRequests.map(event => event.request.tool_name)).toEqual(['apply_patch', 'apply_patch'])
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['apply_patch', 'completed'], ['apply_patch', 'failed'],
+    ])
+    expect(result.changedFiles).toEqual([{ path: join(workspace, 'batch.txt') }])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('next\nnext\n')
+  })
+}, 35_000)
+
+test('a scoped Edit deny remains effective in the patch-only provider pool', async () => {
+  await withFileHelpers('file-parity-patch-edit-path-denied', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 0, error: expect.stringMatching(/denied|permission/i),
+    })
+    expect(result.calls.every(call => call.name !== 'apply_patch' || call.status !== 'completed')).toBe(true)
+    expect(result.changedFiles).toEqual([])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('old\nold\n')
+  })
+}, 35_000)

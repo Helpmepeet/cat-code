@@ -40,8 +40,9 @@ import { formatMissingPathResult, suggestMissingPath } from '../../utils/missing
 import {
   createFileStateCacheWithSizeLimit,
   getCodeModeNotebookReads,
-  isCodeModeFileTextRead,
+  getCodeModeFileRead,
   isCodeModeRead,
+  recordCodeModeFileReadSource,
 } from '../../utils/fileStateCache.js'
 import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
 import { formatFileSize } from '../../utils/format.js'
@@ -73,6 +74,7 @@ import {
 } from '../../utils/notebook.js'
 import type { APIProvider } from '../../utils/model/providers.js'
 import { expandPath } from '../../utils/path.js'
+import { HELPER_TEXT_BYTES } from '../REPLTool/runtime/protocol.js'
 import { extractPDFPages, getPDFPageCount, readPDF, readPDFPageImages } from '../../utils/pdf.js'
 import {
   isPDFExtension,
@@ -399,6 +401,7 @@ const outputSchema = lazySchema(() => {
   ])
 
   return z.discriminatedUnion('type', [
+    z.object({ type: z.literal('file_exists'), requestedPath: z.string() }),
     z.object({
       type: z.literal('not_found'),
       requestedPath: z.string(),
@@ -763,6 +766,7 @@ export const FileReadTool = buildTool({
     // PDF, images, and SVG are excluded - this tool renders them natively.
     const ext = path.extname(fullFilePath).toLowerCase()
     if (
+      getCodeModeFileRead(toolUseContext.toolUseId)?.op !== 'exists' &&
       hasBinaryExtension(fullFilePath) &&
       !isPDFExtension(ext) &&
       !IMAGE_EXTENSIONS.has(ext.slice(1))
@@ -916,6 +920,7 @@ export const FileReadTool = buildTool({
       activateConditionalSkillsForPaths([prepared.canonicalPath], cwd)
     }
 
+    const codeModeRead = getCodeModeFileRead(context.toolUseId)
     let privateReadSnapshot: string | undefined
     let snapshotIdentity:
       | Awaited<ReturnType<typeof preparedFileIdentity>>
@@ -950,6 +955,9 @@ export const FileReadTool = buildTool({
             'Permission to read the resolved UNC target has not been granted.',
           )
         }
+      }
+      if (codeModeRead?.op === 'exists') {
+        return { data: { type: 'file_exists', requestedPath: readSource.originalPath } }
       }
       let resolvedReadPath = readCapability.descriptorPath
       if (process.platform === 'win32' || readSource.pathnameLimited) {
@@ -991,6 +999,7 @@ export const FileReadTool = buildTool({
       if (code === 'ENOENT') {
         // Ranges belong to the missing file, not to a different definition.
         if (
+          codeModeRead?.op !== 'exists' && codeModeRead?.op !== 'batch' &&
           prepared.capability === undefined &&
           input.offset === undefined &&
           input.limit === undefined &&
@@ -1007,6 +1016,9 @@ export const FileReadTool = buildTool({
           if (resolved) return { data: resolved }
         }
         context.abortController.signal.throwIfAborted()
+        if (codeModeRead?.op === 'exists' || codeModeRead?.op === 'batch') {
+          return { data: { type: 'not_found', requestedPath: fullFilePath, suggestions: [] } }
+        }
         const permissions = context.getAppState().toolPermissionContext
         const suggestions = getAskRuleForTool(permissions, FileReadTool) ||
           getDenyRuleForTool(permissions, FileReadTool)
@@ -1032,6 +1044,8 @@ export const FileReadTool = buildTool({
   },
   mapToolResultToToolResultBlockParam(data, toolUseID) {
     switch (data.type) {
+      case 'file_exists':
+        return { tool_use_id: toolUseID, type: 'tool_result', content: `File exists: ${data.requestedPath}` }
       case 'not_found':
         return {
           tool_use_id: toolUseID,
@@ -1428,14 +1442,6 @@ export function isTruncatedFileRead(data: Extract<Output, { type: 'text' }>): bo
 /** Partial reads created to keep a token-overflow result usable. */
 const tokenTruncatedReads = new WeakSet<object>()
 
-// The serialized result echoes the input path and can omit a final newline at
-// the default line cap. Keep the bound source and full text proof here.
-const codeModeTextSources = new WeakMap<object, { path: string; text?: string }>()
-
-export function getCodeModeTextReadSource(data: object): { path: string; text?: string } | undefined {
-  return codeModeTextSources.get(data)
-}
-
 function memoryFileFreshnessPrefix(data: object): string {
   const mtimeMs = memoryFileMtimes.get(data)
   if (mtimeMs === undefined) return ''
@@ -1794,6 +1800,46 @@ async function callInner(
     }
   }
 
+  // Script helpers receive the exact authorized text. The ordinary Read display
+  // remains a bounded preview, including when the file has a very long line.
+  const codeModeRead = getCodeModeFileRead(context.toolUseId)
+  if (codeModeRead) {
+    const before = snapshotIdentity ?? (await preparedFileIdentity(boundRead))
+    const range = await readFileInRange(
+      resolvedFilePath, offset - 1, codeModeRead.limit === 0 ? 0 : limit, HELPER_TEXT_BYTES, context.abortController.signal,
+      { truncateOnByteLimit: true, requireUtf8Text: true, preserveText: codeModeRead.op !== 'slice' },
+    )
+    const identity = await preparedFileIdentity(boundRead)
+    if (!fileIdentitiesEqual(before, identity)) {
+      throw new Error('File changed while it was being read. Read it again.')
+    }
+    const content = range.content.slice(0, 2048)
+    const data = {
+      type: 'text' as const,
+      file: {
+        filePath: file_path,
+        content,
+        startLine: offset,
+        numLines: content ? content.split('\n').length : 0,
+        totalLines: range.totalLines,
+      },
+    }
+    if (content && (range.truncatedByBytes || content !== range.content || range.lineCount < range.totalLines - offset + 1)) {
+      truncatedReads.add(data)
+    }
+    recordCodeModeFileReadSource(context.toolUseId, {
+      receipt: data,
+      path: boundRead.originalPath,
+      identity,
+      numLines: range.lineCount,
+      ...(range.truncatedByBytes ? {} : { text: range.content }),
+    })
+    context.nestedMemoryAttachmentTriggers?.add(fullFilePath)
+    for (const listener of fileReadListeners.slice()) listener(resolvedFilePath, content)
+    logFileOperation({ operation: 'read', tool: 'FileReadTool', filePath: fullFilePath })
+    return { data }
+  }
+
   // --- Text file (single async read via readFileInRange) ---
   const identityBeforeRead =
     snapshotIdentity ?? (await preparedFileIdentity(boundRead))
@@ -1806,7 +1852,6 @@ async function callInner(
   // only way to tell a genuinely longer file from one that merely ends in a
   // newline, for which readFileInRange counts a phantom empty final line.
   const isDefaultRead = limit === undefined
-  const requireUtf8Text = isCodeModeFileTextRead(context.toolUseId)
   const {
     content: selected,
     lineCount: selectedLines,
@@ -1820,7 +1865,6 @@ async function callInner(
     isDefaultRead ? effectiveLimit + 1 : effectiveLimit,
     isDefaultRead ? maxSizeBytes : undefined,
     context.abortController.signal,
-    requireUtf8Text ? { requireUtf8Text } : undefined,
   )
 
   let content = selected
@@ -1928,16 +1972,6 @@ async function callInner(
       startLine: offset,
       totalLines,
     },
-  }
-  if (requireUtf8Text) {
-    // When the extra line is only the phantom at EOF, the probe contains the
-    // trailing newline that the normal line-capped display drops.
-    const endsAtLineCap = isDefaultRead && selectedLines > effectiveLimit && !truncated
-    const complete = lineOffset === 0 && !truncated && (lineCount === totalLines || endsAtLineCap)
-    codeModeTextSources.set(data, {
-      path: boundRead.originalPath,
-      ...(complete ? { text: endsAtLineCap ? selected : content } : {}),
-    })
   }
   if (isAutoMemFile(fullFilePath)) {
     memoryFileMtimes.set(data, mtimeMs)

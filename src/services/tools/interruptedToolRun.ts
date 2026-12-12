@@ -85,7 +85,7 @@ export class InterruptedToolRun {
 
   /** Healthy detached publication uses the same durable sink without setting a fence. */
   publish(message: Message): Promise<void> {
-    return this.writeReceipt(message, false)
+    return isLoggableMessage(message) ? this.writeReceipt(message, false) : Promise.resolve()
   }
 
   private writeReceipt(message: Message, retained: boolean): Promise<void> {

@@ -215,7 +215,7 @@ export function planExitAttribution(
   if (
     !candidate ||
     !semanticCommands.has(candidate.name) ||
-    shellState.userDefinedCommands.has(candidate.name)
+    shellState.userDefinedCommands.has(candidate.name.split(' ')[0]!)
   ) {
     return null
   }
@@ -231,7 +231,8 @@ export function planExitAttribution(
   if (readsStatusTheMarkerResets(located)) return null
 
   const token = randomBytes(16).toString('hex')
-  const marker = buildExitMarker(evidenceFilePath, token, candidate.name)
+  const executable = candidate.name.split(' ')[0]!
+  const marker = buildExitMarker(evidenceFilePath, token, executable)
   if (/['!]/.test(marker)) return null
   const followsAnd = located.relation === 'and'
   const insertAt = followsAnd
@@ -287,7 +288,8 @@ export function readExitEvidence(
   if (flags.includes('u') && plan.candidateExpandsParameters) return null
   const sections = splitEvidenceSections(lines, plan.token)
   if (!sections) return null
-  if (!resolvesToProgram(plan.semanticCommand, sections)) return null
+  const executable = plan.semanticCommand.split(' ')[0]!
+  if (!resolvesToProgram(executable, sections, executable === plan.semanticCommand)) return null
   return {
     ...base,
     semanticCommandStarted: true,
@@ -329,13 +331,14 @@ function splitEvidenceSections(
  * `function`, `builtin`, `file`, `keyword`); zsh prints `name: kind` with
  * `command`/`hashed` for files and `reserved` for keywords.
  */
-function resolvesToProgram(name: string, sections: EvidenceSections): boolean {
+function resolvesToProgram(name: string, sections: EvidenceSections, allowWrappers: boolean): boolean {
   const kinds = sections.identity.map(line => {
     const kind = line.startsWith(`${name}: `) ? line.slice(name.length + 2) : line
     return kind === 'command' || kind === 'hashed' ? 'file' : kind.trim()
   })
   for (const kind of kinds) {
     if (kind === 'builtin' || kind === 'file') return true
+    if (!allowWrappers) return false
     if (kind === 'alias') {
       const value = aliasValue(name, sections.alias)
       if (value === null || !isTransparentAlias(name, value)) return false
@@ -575,7 +578,7 @@ function isInstrumentableProgram(
       if (
         name.startsWith('TRAP') ||
         MARKER_BUILTINS.has(name) ||
-        semanticCommands.has(name)
+        (semanticCommands.has(name) || name === 'git' && semanticCommands.has('git diff'))
       ) {
         return false
       }
@@ -752,7 +755,21 @@ function simpleCommandName(node: TsNode): string | null {
   }
   if (body.type !== 'command') return null
   const nameNode = body.children.find(c => c.type === 'command_name')
-  return nameNode ? literalWord(nameNode) : null
+  if (!nameNode) return null
+  const name = literalWord(nameNode)
+  if (name !== 'git') return name
+  const args = body.children.slice(body.children.indexOf(nameNode) + 1)
+  const subcommand = args[0]
+  if (subcommand?.type !== 'word') return name
+  if (subcommand.text === 'grep') return 'git grep'
+  if (subcommand.text === 'diff') {
+    const separator = args.findIndex(arg => arg.type === 'word' && arg.text === '--')
+    const options = args.slice(1, separator === -1 ? args.length : separator)
+    if (options.some(arg => arg.type === 'word' && ['--exit-code', '--quiet', '--no-index'].includes(arg.text))) {
+      return 'git diff'
+    }
+  }
+  return name
 }
 
 /**

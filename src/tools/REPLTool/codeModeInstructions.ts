@@ -1,5 +1,5 @@
 import { basename, isAbsolute, resolve } from 'node:path'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { parse } from 'shell-quote'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
@@ -10,6 +10,7 @@ import { getPreparedFileMutation, getPreparedFileMutationSet, getPreparedFileRea
 import { splitCommand_DEPRECATED } from '../../utils/bash/commands.js'
 import { extractHeredocs } from '../../utils/bash/heredoc.js'
 import { getParserModule, type TsNode } from '../../utils/bash/bashParser.js'
+import { RIPGREP_READ_ONLY_COMMANDS } from '../../utils/shell/readOnlyCommandValidation.js'
 import { isNormalizedCdCommand } from '../BashTool/bashPermissions.js'
 import { getPatchMutationPaths } from '../FilePatchTool/parser.js'
 import { logError } from '../../utils/log.js'
@@ -37,6 +38,35 @@ function withoutLiteralStdin(command: string): string {
   return rest ? `${header};${rest}` : header
 }
 
+// Match the literal setup emitted by the shell helper on the final executable
+// command. Rewritten or dynamic directory changes fall back to the ordinary
+// scan. A generated cd stops the command on failure and avoids CDPATH lookup.
+const quotedSetupWord = String.raw`'[^'\0]*'(?:\\''[^'\0]*')*`
+const setupEnd = String.raw` \|\| exit \$\?\n`
+const shellCwdSetup = new RegExp(`^cd -- (${quotedSetupWord})${setupEnd}`)
+const shellEnvSetup = new RegExp(`^export(?: [A-Za-z_][A-Za-z0-9_]*=${quotedSetupWord})+${setupEnd}`)
+
+async function shellHelperInstructionTargets(command: string, base: string, paths: Set<string>): Promise<void> {
+  const cwd = shellCwdSetup.exec(command)
+  let scope: string | undefined = base
+  if (cwd) {
+    const dir = cwd[1]!.slice(1, -1).replaceAll("'\\''", "'")
+    if (!isAbsolute(dir) && !dir.startsWith('./')) {
+      literalShellPaths(command, base, paths)
+      return
+    }
+    const directory = resolve(base, dir)
+    addTarget(paths, directory)
+    scope = await realpath(directory).then(async path =>
+      (await stat(path)).isDirectory() ? path : undefined,
+    ).catch(() => undefined)
+    command = command.slice(cwd[0].length)
+  }
+  // Literal environment values do not themselves name filesystem operands.
+  command = command.replace(shellEnvSetup, '')
+  literalShellPaths(command, scope, paths)
+}
+
 function literalShellPaths(command: string, base: string | undefined, paths: Set<string>, depth = 0, checkDirectoryChanges = true): void {
   if (depth > 3) return
   const legacyCommand = withoutLiteralStdin(command)
@@ -54,7 +84,7 @@ function literalShellPaths(command: string, base: string | undefined, paths: Set
       base = undefined
     }
   }
-  const { commands, literalStdin, backtickBodies } = parsedShellPaths(root, base === undefined)
+  const { commands, literalSearches, literalStdin, backtickBodies } = parsedShellPaths(root, base === undefined)
   let legacyInput: string | undefined
   if (base !== undefined) {
     legacyInput = legacyCommand === command ? replaceShellSpans(command, literalStdin) : legacyCommand
@@ -65,6 +95,9 @@ function literalShellPaths(command: string, base: string | undefined, paths: Set
   // substitution must not be counted as outer compound directory changes.
   for (const part of commands) {
     if (part !== legacyInput) scanLiteralShellPaths(part, base, paths, depth, false)
+  }
+  for (const search of literalSearches) {
+    for (const path of search) addShellTarget(paths, base, path)
   }
   for (const body of backtickBodies) literalShellPaths(body, base, paths, depth + 1, false)
 }
@@ -131,13 +164,20 @@ function maskDynamicWords(node: TsNode, words: TsNode[]): string {
 
 function parsedShellPaths(root: TsNode, absoluteOnly: boolean) {
   const commands = new Set<string>()
+  const literalSearches: string[][] = []
   const literalStdin: ShellReplacement[] = []
   const backtickBodies = new Set<string>()
   const word = (node: TsNode) => !absoluteOnly || isLiteralShellWord(node) ? node.text : '$'
   const nodes = [root]
   for (let node = nodes.pop(); node; node = nodes.pop()) {
     if (node.type === 'comment' || node.type === 'raw_string') continue
-    if (node.type === 'command') commands.add(absoluteOnly ? maskDynamicWords(node, node.children) : node.text)
+    if (node.type === 'command') {
+      commands.add(absoluteOnly ? maskDynamicWords(node, node.children) : node.text)
+      if (/^rg[ \t]/.test(node.text) && node.children.every(isLiteralShellWord)) {
+        const [, ...args] = parse(node.text)
+        if (args.every(arg => typeof arg === 'string')) literalSearches.push(getLiteralRipgrepTargets(args))
+      }
+    }
     const [first, second, third] = node.children
     // Supply a command name so the existing scanner checks standalone redirects.
     if (node.type === 'file_redirect') {
@@ -164,7 +204,7 @@ function parsedShellPaths(root: TsNode, absoluteOnly: boolean) {
     // contain substitutions, and only those children are visited as commands.
     for (let index = node.children.length - 1; index >= 0; index--) nodes.push(node.children[index]!)
   }
-  return { commands, literalStdin, backtickBodies }
+  return { commands, literalSearches, literalStdin, backtickBodies }
 }
 
 function replaceShellSpans(command: string, replacements: ShellReplacement[], start = 0): string {
@@ -185,6 +225,40 @@ function replaceShellSpans(command: string, replacements: ShellReplacement[], st
 
 function addShellTarget(paths: Set<string>, base: string | undefined, path: string): void {
   if (base !== undefined || isAbsolute(path)) addTarget(paths, resolve(base ?? '', path))
+}
+
+function getLiteralRipgrepTargets(args: string[]): string[] {
+  const { safeFlags } = RIPGREP_READ_ONLY_COMMANDS.rg!
+  const positional: string[] = []
+  const patternFiles: string[] = []
+  let explicitPattern = false
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (arg === '--') {
+      positional.push(...args.slice(index + 1))
+      break
+    }
+    if (!arg.startsWith('-') || arg === '-') {
+      positional.push(arg)
+      continue
+    }
+    const equals = arg.indexOf('=')
+    const flag = equals < 0 ? arg : arg.slice(0, equals)
+    if (flag === '--help' || flag === '--version' || flag === '--type-list') return []
+    const kind = safeFlags[flag]
+    if (kind === 'none') continue
+    if (!kind) {
+      // A group of boolean short flags, such as -lF, has no operand.
+      if (/^-[A-Za-z]+$/.test(arg) && [...arg.slice(1)].every(letter => safeFlags[`-${letter}`] === 'none')) continue
+      if (/^-[ABCmd]\d+$/.test(arg)) continue
+      return []
+    }
+    const value = equals < 0 ? args[++index] : arg.slice(equals + 1)
+    if (value === undefined) return []
+    if (flag === '-e' || flag === '--regexp' || flag === '-f') explicitPattern = true
+    if (flag === '-f') patternFiles.push(value)
+  }
+  return [...patternFiles, ...positional.slice(explicitPattern ? 0 : 1)].filter(path => path && path !== '-')
 }
 
 function scanLiteralShellPaths(command: string, base: string | undefined, paths: Set<string>, depth: number, checkDirectoryChanges: boolean): void {
@@ -211,7 +285,7 @@ function scanLiteralShellPaths(command: string, base: string | undefined, paths:
     if (!token || (!redirected && !optionsEnded && token.startsWith('-')) ||
         (base !== undefined && /[\n$*?{}]/.test(token))) continue
     argument++
-    const filesystemArgument = ['cd', 'cat', 'head', 'tail', 'ls', 'stat', 'find', 'touch', 'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'chmod', 'chown'].includes(executable)
+    const filesystemArgument = ['cd', 'cat', 'head', 'tail', 'ls', 'nl', 'stat', 'wc', 'find', 'touch', 'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'chmod', 'chown'].includes(executable)
     const patternArgument = ['grep', 'rg', 'sed', 'awk'].includes(executable) && argument === 1
     const pathArgument = !['printf', 'echo'].includes(executable) && !patternArgument && (token.includes('/') || token.startsWith('.'))
     if (redirected || filesystemArgument || pathArgument) addShellTarget(paths, base, token)
@@ -244,8 +318,10 @@ export async function discoverCodeModeInstructions(context: ToolUseContext, name
   if (name === 'Bash' && typeof args.command === 'string') {
     // Literal shell arguments are known before execution. Expansions and computed
     // destinations are not interpreted as authority or guessed filesystem targets.
-    try { literalShellPaths(args.command, base, paths) }
-    catch (error) { logError(error) }
+    try {
+      if (context.codeModeUntrimmedBashOutput) await shellHelperInstructionTargets(args.command, base, paths)
+      else literalShellPaths(args.command, base, paths)
+    } catch (error) { logError(error) }
   }
   if (name === 'apply_patch' && !mutationSet) for (const path of getPatchMutationPaths(input)) addTarget(paths, expandPath(path, base))
   context.loadedNestedMemoryPaths ??= new Set()

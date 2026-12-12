@@ -1,6 +1,8 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle'
 import { TASK_OUTPUT_TOOL_NAME } from '../tools/TaskOutputTool/constants.js'
+import { isReplModeEnabled, REPL_TOOL_NAME } from '../tools/REPLTool/constants.js'
+import { POLL_TOOL_NAME } from '../tools/PollTool/constants.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../tools/ExitPlanModeTool/constants.js'
 import { ENTER_PLAN_MODE_TOOL_NAME } from '../tools/EnterPlanModeTool/constants.js'
 import { AGENT_TOOL_NAME } from '../tools/AgentTool/constants.js'
@@ -139,6 +141,9 @@ const ASYNC_AGENT_V2_TASK_TOOLS = [
  */
 export const ASYNC_AGENT_ALLOWED_TOOLS = new Set([
   ...ASYNC_AGENT_BASE_ALLOWED_TOOLS,
+  // Each worker has its own interpreter and task owner. A role's resolved
+  // grant still limits both the wrappers and every child they can invoke.
+  REPL_TOOL_NAME, POLL_TOOL_NAME,
   ...PROVIDER_FILE_EDIT_TOOL_ALIASES,
   ...ASYNC_AGENT_V1_TASK_TOOLS,
   ...ASYNC_AGENT_V2_TASK_TOOLS,
@@ -159,6 +164,7 @@ export function getAsyncAgentFileEditTool(): string {
 export function getAsyncAgentDisplayTools(): string[] {
   return [
     ...ASYNC_AGENT_BASE_ALLOWED_TOOLS,
+    ...(isReplModeEnabled() ? [REPL_TOOL_NAME, POLL_TOOL_NAME] : []),
     getAsyncAgentFileEditTool(),
     ...(isTodoV2Enabled()
       ? ASYNC_AGENT_V2_TASK_TOOLS

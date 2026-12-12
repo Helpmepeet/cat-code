@@ -8,6 +8,7 @@
 
 import { HOOK_EVENTS } from 'src/entrypoints/sdk/coreTypes.js'
 
+import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { logForDebugging } from '../debug.js'
 
 /**
@@ -18,6 +19,10 @@ import { logForDebugging } from '../debug.js'
 const ALWAYS_EMITTED_HOOK_EVENTS = ['SessionStart', 'Setup'] as const
 
 const MAX_PENDING_EVENTS = 100
+
+export function isCodeModeOutputHook(hookName: string): boolean {
+  return hookName === `PostToolUse:${REPL_TOOL_NAME}`
+}
 
 export type HookStartedEvent = {
   type: 'started'
@@ -128,7 +133,7 @@ export function startHookProgressInterval(params: {
   getOutput: () => Promise<{ stdout: string; stderr: string; output: string }>
   intervalMs?: number
 }): () => void {
-  if (!shouldEmit(params.hookEvent)) return () => {}
+  if (!shouldEmit(params.hookEvent) || isCodeModeOutputHook(params.hookName)) return () => {}
 
   let lastEmittedOutput = ''
   const interval = setInterval(() => {
@@ -160,6 +165,9 @@ export function emitHookResponse(data: {
   exitCode?: number
   outcome: 'success' | 'error' | 'cancelled'
 }): void {
+  if (isCodeModeOutputHook(data.hookName)) {
+    data = { ...data, output: '', stdout: '', stderr: '' }
+  }
   // Always log full hook output to debug log for verbose mode debugging
   const outputToLog = data.stdout || data.stderr || data.output
   if (outputToLog) {
