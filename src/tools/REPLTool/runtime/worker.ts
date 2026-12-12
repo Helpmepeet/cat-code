@@ -260,7 +260,7 @@ async function initialize(l: RuntimeLimits) {
     };
     // The active cell owns these entries even when it calls a function retained
     // from a previous cell. Guest code only runs for one owner at a time.
-    const create = Object.create;
+    const create = Object.create, box = Object, get = Reflect.get, set = Reflect.set, TypeErrorType = TypeError;
     let pendingWrites = create(null);
     const beginCell = () => { pendingWrites = create(null); };
     const track = declarations => {
@@ -273,6 +273,36 @@ async function initialize(l: RuntimeLimits) {
         done(name, value) { delete pendingWrites[name]; return value; },
         target(name, write) {
           return { set value(next) { pendingWrites[name] = true; write(next); delete pendingWrites[name]; } };
+        },
+        member(base, key, operator, strict) {
+          // A primitive key determines the notebook binding before the RHS.
+          // Object keys are coerced once, at the native read or write point.
+          let name = base === notebook && (key === null ||
+            (typeof key !== 'object' && typeof key !== 'function' && typeof key !== 'symbol')) ? asString(key) : undefined;
+          let propertyKey;
+          const resolveKey = () => {
+            if (propertyKey === undefined) {
+              propertyKey = keys({ [key]: null })[0];
+              if (base === notebook && typeof propertyKey === 'string') name = propertyKey;
+            }
+            return propertyKey;
+          };
+          const enter = () => { if (name !== undefined) pendingWrites[name] = true; };
+          if (operator === '=') enter();
+          return {
+            get value() {
+              if (base === null || base === undefined) throw new TypeErrorType('Cannot read a property of null or undefined');
+              const value = get(box(base), resolveKey(), base);
+              if (operator === '&&=' ? value : operator === '||=' ? !value : operator === '??=' ? value == null : true) enter();
+              return value;
+            },
+            set value(value) {
+              const target = resolveKey();
+              if (base === null || base === undefined) throw new TypeErrorType('Cannot set a property of null or undefined');
+              if (!set(box(base), target, value, base) && strict) throw new TypeErrorType('Cannot assign to this property');
+              if (name !== undefined) delete pendingWrites[name];
+            }
+          };
         },
         *iterations(keys, names, source) {
           if (keys) {

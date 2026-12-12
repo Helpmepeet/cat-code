@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import type { Invocation, Scenario } from './codeModeReliability.fixture.js'
@@ -232,6 +232,103 @@ test('large foreground failure stays visible to the compaction request', async (
     expect(postCompact).not.toContain('"type":"tool_use","id":"cell_0"')
     expect(postCompact).not.toContain('x'.repeat(100))
     assertLargeFailure(postCompact, workspace)
+  })
+}, TIMEOUT)
+
+test('generic Script file operations reject paths that would select a different file', async () => {
+  await withScenario(async workspace => {
+    await mkdir(join(workspace, 'nested', 'inside'), { recursive: true })
+    await symlink('nested/inside', join(workspace, 'link'))
+    await writeFile(join(workspace, 'foo.txt'), 'root-source')
+    await writeFile(join(workspace, 'nested', 'foo.txt'), 'nested-source')
+    const edit = (path: string) => call('Edit', { file_path: path, old_string: 'source', new_string: 'changed' })
+    return { cells: [
+      script(`await ${read('link/../foo.txt')}`),
+      script(`await ${edit('link/../foo.txt')}`),
+      script(`await ${write(' new.txt')}`),
+      script(`await ${write('./ literal.txt')}`),
+      script(`await ${write('link/new.txt')};`),
+    ] }
+  }, async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect({
+      root: await readFile(join(workspace, 'foo.txt'), 'utf8'),
+      nested: await readFile(join(workspace, 'nested', 'foo.txt'), 'utf8'),
+      trimmedNameExists: await exists(join(workspace, 'new.txt')),
+    }).toEqual({ root: 'root-source', nested: 'nested-source', trimmedNameExists: false })
+    expect(await readFile(join(workspace, ' literal.txt'), 'utf8')).toBe('fixture-effect')
+    expect(await readFile(join(workspace, 'nested', 'inside', 'new.txt'), 'utf8')).toBe('fixture-effect')
+    expect(results.map(result => result.status)).toEqual(['failed', 'failed', 'failed', 'completed', 'completed'])
+    expect(resultInRequest(requests(evidence)[4]!, 'cell_3').text).toContain('./ literal.txt')
+    expect(resultInRequest(requests(evidence)[5]!, 'cell_4').text).toContain(join(workspace, 'nested', 'inside', 'new.txt'))
+  })
+}, TIMEOUT)
+
+test('Script patch headers cannot silently trim a filename', async () => {
+  await withScenario(() => ({ codex: true, cells: [
+    script(`await ${call('apply_patch', { input: '*** Begin Patch\n*** Add File:  ambiguous.txt\n+wrong\n*** End Patch' })}`),
+    script(`await ${call('apply_patch', { input: '*** Begin Patch\n*** Add File: ./ literal-patch.txt\n+right\n*** End Patch' })}`),
+  ] }), async (evidence, workspace) => {
+    expect(await exists(join(workspace, 'ambiguous.txt'))).toBe(false)
+    expect(await readFile(join(workspace, ' literal-patch.txt'), 'utf8')).toBe('right\n')
+    expect(scriptResults(evidence).map(result => result.status)).toEqual(['failed', 'completed'])
+    expect(resultInRequest(requests(evidence)[1]!, 'cell_0').text).toContain('leading or trailing whitespace')
+  })
+}, TIMEOUT)
+
+test.each([['Anthropic', false], ['Codex', true]] as const)('failed notebook global assignments fence dependent writes through %s', async (_provider, codex) => {
+  await withScenario(workspace => ({ codex, cells: [
+    script(`let dest = ${JSON.stringify(join(workspace, 'stale.txt'))}, hits = 0; const get = () => dest;`),
+    script('globalThis.dest = JSON.parse("broken");'),
+    script(`await tools.call({name:'Write', input:{file_path:get(),content:'wrong'}});`),
+    script(`globalThis.dest = ${JSON.stringify(join(workspace, 'second.txt'))}; globalThis[(hits++, "dest")] = JSON.parse("broken");`),
+    script('output(hits); output(get());'),
+    script('globalThis.dest = undefined; output(get() === undefined);'),
+  ] }), async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect(await exists(join(workspace, 'stale.txt'))).toBe(false)
+    expect(results.map(result => result.status)).toEqual(['completed', 'failed', 'failed', 'failed', 'failed', 'completed'])
+    expect(resultInRequest(requests(evidence)[3]!, 'cell_2').text).toContain('Unfinished assignment to dest')
+    expect(resultInRequest(requests(evidence)[5]!, 'cell_4').text).toMatch(/^1\n.*\n.*\n.*Unfinished assignment/s)
+    expect(resultInRequest(requests(evidence)[6]!, 'cell_5').text).toStartWith('true')
+  })
+}, TIMEOUT)
+
+test.each([['Anthropic', false], ['Codex', true]] as const)('a compacted background Script with durable effects recovers after process death through %s', async (_provider, codex) => {
+  await withScenario(workspace => ({
+    codex, compact: true, compactBeforeBackground: true, restartAfterCompact: true, cells: [largeFailure(workspace, true)],
+  }), async (seed, workspace, root) => {
+    const raw = (await readFile(seed.sourcePath, 'utf8')).trimEnd().split('\n')
+    const rows = raw.map(line => JSON.parse(line))
+    const terminal = rows.findIndex(row => row.type === 'user' && !row.isVirtual &&
+      row.toolUseResult?.cellId === 'cell_0' && row.toolUseResult.status === 'failed')
+    expect(terminal).toBeGreaterThan(0)
+    const launcher = rows.findIndex(row => row.toolUseResult?.cellId === 'cell_0' && row.toolUseResult.status === 'running')
+    const boundary = rows.findIndex(row => row.subtype === 'compact_boundary')
+    expect(launcher).toBeGreaterThanOrEqual(0)
+    expect(boundary).toBeGreaterThan(launcher)
+    expect(boundary).toBeLessThan(terminal)
+    expect(rows.slice(0, terminal).some(row => row.isVirtual && row.toolUseResult?.filePath === join(workspace, 'partial.txt'))).toBe(true)
+    expect(await readFile(join(workspace, 'partial.txt'), 'utf8')).toBe('fixture-effect')
+    await writeFile(seed.sourcePath, raw.slice(0, terminal).join('\n') + '\n')
+    const resumed = await runFixture(root, codex, seed.sourcePath)
+    expect(resumed.liveMessages.some(message => message.subtype === 'compact_boundary')).toBe(true)
+    for (const request of requests(resumed)) {
+      const body = JSON.stringify(request.messages ?? request.input)
+      expect(body).toContain(join(workspace, 'partial.txt'))
+      expect(body).toContain('final outcome is unknown')
+      expect(body).toContain('2 child calls completed')
+      expect(body.match(/final outcome is unknown/g)).toHaveLength(1)
+      expect(body).not.toContain('FIXTURE_AFTER_WRITE')
+    }
+    await writeFile(seed.sourcePath, raw.join('\n') + '\n')
+    const intact = await runFixture(root, codex, seed.sourcePath)
+    for (const request of requests(intact)) {
+      const body = JSON.stringify(request.messages ?? request.input)
+      expect(body).toContain(join(workspace, 'partial.txt'))
+      expect(body.match(/FIXTURE_AFTER_WRITE/g)).toHaveLength(1)
+      expect(body).not.toContain('final outcome is unknown')
+    }
   })
 }, TIMEOUT)
 

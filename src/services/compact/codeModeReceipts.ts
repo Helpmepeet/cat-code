@@ -1,6 +1,7 @@
 import type { Message, UserMessage } from '../../types/message.js'
 import type { Attachment } from '../../utils/attachments.js'
 import { isValidRuntimeCellId } from '../../tools/REPLTool/runtime/protocol.js'
+import { compactPendingScripts, isPendingScriptEvidence } from '../../tools/REPLTool/codeModeRecoveryEvidence.js'
 
 type Receipt = NonNullable<UserMessage['codeModeReceipt']>
 type ReceiptAttachment = Extract<Attachment, { type: 'script_outcomes' }>
@@ -19,7 +20,8 @@ export function isBoundedCodeModeReceiptAttachment(value: unknown): value is Rec
     chars += receipt.text.length
     if (chars > MAX_SCRIPT_RECEIPT_CHARS) return false
   }
-  return chars > 0 || value.omitted > 0
+  if ('pending' in value && !isPendingScriptEvidence(value.pending)) return false
+  return chars > 0 || value.omitted > 0 || ('pending' in value && Array.isArray(value.pending) && value.pending.length > 0)
 }
 
 // Only the host projection crosses compaction. A child audit or a string
@@ -32,8 +34,8 @@ export function compactCodeModeReceipts(source: Message[], preserved: Message[])
     for (const message of messages) {
       let receipts: Receipt[]
       if (message.type === 'attachment') {
-        const previous = message.attachment as Attachment | undefined
-        if (previous?.type !== 'script_outcomes') continue
+        const previous = message.attachment
+        if (!isBoundedCodeModeReceiptAttachment(previous)) continue
         receipts = previous.receipts
         if (keep) preservedOmissions = Math.max(preservedOmissions, previous.omitted)
         else priorOmissions = Math.max(priorOmissions, previous.omitted)
@@ -60,5 +62,8 @@ export function compactCodeModeReceipts(source: Message[], preserved: Message[])
     chars += receipt.text.length
   }
   const omitted = Math.max(0, priorOmissions - preservedOmissions) + missing.size - receipts.length
-  return receipts.length || omitted ? [{ type: 'script_outcomes', receipts, omitted }] : []
+  const pending = compactPendingScripts(source)
+  return receipts.length || omitted || pending.length
+    ? [{ type: 'script_outcomes', receipts, omitted, ...(pending.length ? { pending } : {}) }]
+    : []
 }

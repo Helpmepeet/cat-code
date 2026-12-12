@@ -632,6 +632,7 @@ export type Attachment =
       type: 'script_outcomes'
       receipts: { cellId: string; text: string }[]
       omitted: number
+      pending?: import('../tools/REPLTool/codeModeRecoveryEvidence.js').PendingScriptEvidence[]
     }
   | {
       type: 'task_status'

@@ -52,13 +52,20 @@ function anthropicReply(id: string, tool: Invocation | undefined, summary: boole
 function codexReply(id: string, tool: Invocation | undefined): Response {
   const argumentsJson = tool ? JSON.stringify(tool.input) : ''
   const item = { id: `item_${id}`, type: 'function_call', call_id: id, name: tool?.name }
+  const messageId = `message_${id}`
+  const reply = scenario.compact ? '<summary>Inspected the isolated Script results.</summary>' : 'Fixture finished.'
   const events = tool ? [
     { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
     { type: 'response.function_call_arguments.delta', item_id: item.id, delta: argumentsJson },
     { type: 'response.function_call_arguments.done', item_id: item.id, arguments: argumentsJson },
     { type: 'response.output_item.done', item: { ...item, arguments: argumentsJson } },
-  ] : [{ type: 'response.output_text.delta', delta: 'Fixture finished.' }]
-  return eventsToResponse([...events, { type: 'response.completed', response: { usage: { input_tokens: 1, output_tokens: 1 } } }])
+  ] : [
+    { type: 'response.output_item.added', output_index: 0, item: { id: messageId, type: 'message', role: 'assistant', content: [] } },
+    { type: 'response.output_text.delta', item_id: messageId, output_index: 0, content_index: 0, delta: reply },
+    { type: 'response.output_item.done', output_index: 0, item: { id: messageId, type: 'message', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: reply, annotations: [] }] } },
+  ]
+  return eventsToResponse([...events, { type: 'response.completed', response: { id: `response_${id}`, usage: { input_tokens: 1, output_tokens: 1 } } }])
 }
 
 function rejectTransport(description: string): never {
@@ -118,9 +125,12 @@ if (resumePath) {
 }
 if (scenario.codex) {
   const { _setWebSocketFactoryForTest } = await import('../services/api/codex-websocket-transport.js')
-  _setWebSocketFactoryForTest(() => rejectTransport('WebSocket'))
+  _setWebSocketFactoryForTest(() => { throw new Error('The isolated fixture scripts Codex HTTP transport.') })
+  const { codexCredentialLifecycle } = await import('../services/api/codexCredentialLifecycle.js')
+  await codexCredentialLifecycle.withTransaction('fixture-account', { operationKind: 'legacy_bootstrap' },
+    permit => codexCredentialLifecycle.legacyBootstrap(permit, { validatedUntaggedLegacyCredentials: true }))
   if (!saveGlobalConfig(config => ({ ...config, codexOAuth: {
-    accessToken, refreshToken: 'fixture-refresh-token', accountId: 'fixture-account', credentialGeneration: 0,
+    accessToken, refreshToken: 'fixture-refresh-token', accountId: 'fixture-account', credentialGeneration: 1,
     expiresAt: Date.now() + 86_400_000,
   } }))) throw new Error('Could not seed isolated Codex credentials')
   const { _getConversationIdForRequestForTest, _markStickyHttpFallbackForTest } = await import('../services/api/codex-fetch-adapter.js')
@@ -176,7 +186,14 @@ if (resumePath) {
   await controller.submit(followUp)
 } else {
   await controller.submit('Run the isolated Script reliability scenario.')
-  if (scenario.compactBeforeBackground) await controller.submit('/compact Summarize the isolated work.')
+  if (scenario.compactBeforeBackground) {
+    await controller.submit('/compact Summarize the isolated work.')
+    if (!engine!.getMessages().some(message => message.type === 'system' && message.subtype === 'compact_boundary')) {
+      throw new Error(JSON.stringify(engine!.getMessages().slice(-6).map(message =>
+        message.type === 'user' ? message.message.content
+          : message.type === 'system' && 'content' in message ? message.content : message.type)))
+    }
+  }
   if (scenario.cells.some(cell => cell.input.run_in_background)) {
     await writeFile('release-background.txt', 'continue')
     await backgroundDelivery.promise
@@ -189,7 +206,9 @@ if (resumePath) {
 }
 if (unexpected.length || mainIndex < (resumePath ? 3 : scenario.cells.length + 1) ||
     (scenario.workerCells && workerIndex < scenario.workerCells.length + 1)) {
-  throw new Error(JSON.stringify({ unexpected, mainIndex, workerIndex }))
+  const diagnostics = engine!.getMessages().slice(-6).map(message =>
+    message.type === 'assistant' ? message.message.content : { type: message.type })
+  throw new Error(JSON.stringify({ unexpected, mainIndex, workerIndex, diagnostics }))
 }
 const sourcePath = storage.getTranscriptPathForSession(getSessionId())
 if (scenario.restartAfterCompact) await storage.flushCurrentTranscriptDurably()

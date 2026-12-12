@@ -252,6 +252,36 @@ test('empty or non-Error throws report bounded useful diagnostics independently 
     expect(h.outputs).toEqual([])
   } finally { h.runtime.dispose() }
 })
+
+test('notebook global targets preserve key order, coercion and lexical shadowing', async () => {
+  const h = harness()
+  try {
+    expect((await h.run(`let dest = 1, events = [];
+      const key = { [Symbol.toPrimitive]() { events.push('coerce'); return 'dest'; } };
+      globalThis[(events.push('select'), key)] += (events.push('rhs'), 2);
+      globalThis.dest ||= (events.push('skipped'), 4);
+      globalThis[(dest = 4, 'other')] = 5;
+      output([dest, other, events]);`)).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual([4, 5, ['select', 'coerce', 'rhs']])
+    expect((await h.run('((globalThis) => { globalThis.dest = JSON.parse("bad"); })({});', 'shadow')).status).toBe('error')
+    expect((await h.run('output(dest)', 'after-shadow')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe(4)
+    expect((await h.run('globalThis.dest ||= JSON.parse("unused"); throw Error("independent");', 'skipped')).status).toBe('error')
+    expect((await h.run('output(dest)', 'after-skip')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe(4)
+  } finally { h.runtime.dispose() }
+})
+
+test('an object key that would only be coerced after a failed RHS leaves no selected spelling', async () => {
+  const h = harness()
+  try {
+    expect((await h.run(`let dest = 'kept', calls = 0;
+      const key = { [Symbol.toPrimitive]() { calls++; return 'dest'; } };
+      globalThis[key] = JSON.parse('bad');`)).status).toBe('error')
+    expect((await h.run('output([dest, calls]);', 'after-abort')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toEqual(['kept', 0])
+  } finally { h.runtime.dispose() }
+})
 test('the failure notification precedes drain and prevents requests from later guest jobs', async () => {
   const runtime = createRuntime({ limits: { wallTimeMs: 2000 } })
   const events: string[] = []

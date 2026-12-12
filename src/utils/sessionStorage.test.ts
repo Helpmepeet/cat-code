@@ -560,6 +560,7 @@ describe('session storage', () => {
     const later = randomUUID()
     const snapshot = randomUUID()
     const scriptOutcome = randomUUID()
+    const pendingScript = randomUUID()
     const oversized = randomUUID()
     const invalidCellId = randomUUID()
     const discardedPrompt = randomUUID()
@@ -584,10 +585,13 @@ describe('session storage', () => {
       { ...common, type: 'user', uuid: later, parentUuid: summary, timestamp: '2026-09-12T00:00:04.000Z', message: { role: 'user', content: 'post-compaction' } },
       { ...common, type: 'attachment', uuid: snapshot, parentUuid: later, timestamp: '2026-09-12T00:00:05.000Z', attachment: { type: 'task_reminder', content: [], itemCount: 0, compactState: { scope: sessionId, text: 'Unfinished tracked work at compaction.' } } },
       { ...common, type: 'attachment', uuid: scriptOutcome, parentUuid: later, timestamp: '2026-09-12T00:00:06.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'retained-cell', text: 'Retained Script outcome.' }], omitted: 0 } },
+      { ...common, type: 'attachment', uuid: pendingScript, parentUuid: scriptOutcome, timestamp: '2026-09-12T00:00:06.500Z', attachment: { type: 'script_outcomes', receipts: [], omitted: 0,
+        pending: [{ cellId: 'pending-cell', taskId: 'task-1', generation: randomUUID(), source: randomUUID(), paths: [], calls: [], omitted: 0 }] } },
       { ...common, type: 'attachment', uuid: oversized, parentUuid: snapshot, timestamp: '2026-09-12T00:00:07.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'oversized-cell', text: 'x'.repeat(16_385) }], omitted: 0 } },
       { ...common, type: 'attachment', uuid: invalidCellId, parentUuid: snapshot, timestamp: '2026-09-12T00:00:07.500Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'x'.repeat(129), text: 'Outcome with an invalid cell identity.' }], omitted: 0 } },
       { ...common, type: 'user', uuid: discardedPrompt, parentUuid: scriptOutcome, timestamp: '2026-09-12T00:00:08.000Z', message: { role: 'user', content: 'discarded branch' } },
-      { ...common, type: 'attachment', uuid: discardedOutcome, parentUuid: discardedPrompt, timestamp: '2026-09-12T00:00:09.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'discarded-cell', text: 'Discarded Script outcome.' }], omitted: 0 } },
+      { ...common, type: 'attachment', uuid: discardedOutcome, parentUuid: discardedPrompt, timestamp: '2026-09-12T00:00:09.000Z', attachment: { type: 'script_outcomes', receipts: [{ cellId: 'discarded-cell', text: 'Discarded Script outcome.' }], omitted: 0,
+        pending: [{ cellId: 'discarded-pending-cell', taskId: 'task-2', generation: randomUUID(), source: randomUUID(), paths: [], calls: [], omitted: 0 }] } },
       { type: 'active-conversation-tip', sessionId, tipUuid: later },
     ]
     await writeFile(
@@ -603,6 +607,7 @@ describe('session storage', () => {
       later,
       snapshot,
       scriptOutcome,
+      pendingScript,
     ])
     const logs = await loadAllLogsFromSessionFile(getTranscriptPathForSession(sessionId))
     const retainedLog = logs.find(log => log.leafUuid === later)

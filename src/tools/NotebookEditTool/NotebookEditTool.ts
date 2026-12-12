@@ -499,7 +499,7 @@ export const NotebookEditTool = buildTool({
         edit_mode: edit_mode ?? 'replace',
         cell_id: new_cell_id || undefined,
         error: '',
-        notebook_path: fullPath,
+        notebook_path: parentMessage.codeMode ? publishedIdentity.canonicalPath : fullPath,
       }
       return {
         data,

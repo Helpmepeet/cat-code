@@ -17,28 +17,28 @@ export function editInput(payload: Record<string, JsonValue>): { file_path: stri
   return { file_path: path, old_string: oldString, new_string: newString }
 }
 
-export function assertUnambiguousCodeModeFilePath(path: string): void {
+export function assertUnambiguousCodeModeFilePath(path: string, directory = false): void {
   if (!path || path.includes('\0')) {
     throw new RuntimeRequestError('Provide a nonempty file path without NUL bytes.')
   }
   if (path.trim() !== path) {
-    throw new RuntimeRequestError('The file helpers cannot address paths with leading or trailing whitespace. Use a ./ prefix or an absolute path for names that start with whitespace.')
+    throw new RuntimeRequestError('Script cannot address paths with leading or trailing whitespace. Use a ./ prefix or an absolute path for names that start with whitespace.')
   }
   if (!path.isWellFormed()) throw new RuntimeRequestError('Provide a well-formed Unicode file path.')
   if (path.normalize('NFC') !== path) {
-    throw new RuntimeRequestError('The file helpers cannot address paths changed by Unicode normalization.')
+    throw new RuntimeRequestError('Script cannot address paths changed by Unicode normalization.')
   }
   const components = path.split(process.platform === 'win32' ? /[\\/]/ : '/')
   const last = components.at(-1)
-  if (!last || last === '.' || last === '..') {
+  if (!directory && (!last || last === '.' || last === '..')) {
     throw new RuntimeRequestError('Provide a path that ends with a filename.')
   }
   // Collapsing a parent segment after a directory lookup can change which
   // file is named when the preceding component is a symlink.
   let directorySeen = false
-  for (const component of components.slice(0, -1)) {
+  for (const component of directory ? components : components.slice(0, -1)) {
     if (component === '..') {
-      if (directorySeen) throw new RuntimeRequestError('Resolve parent directory segments within the path before using a file helper.')
+      if (directorySeen) throw new RuntimeRequestError('Resolve parent directory segments within the path before using this Script tool.')
     } else if (component && component !== '.') {
       directorySeen = true
     }

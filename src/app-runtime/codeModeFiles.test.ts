@@ -101,10 +101,10 @@ test('a Script Edit receipt names the file published through an authorized hook 
   })
 }, 35_000)
 
-test('the edit helper rejects whitespace-sensitive paths introduced by a hook', async () => {
+test('the edit helper and generic Edit reject whitespace-sensitive paths introduced by a hook', async () => {
   await withFileHelpers('file-helpers-edit-rewrite-whitespace', async (result, workspace) => {
     expect(result.output).toContain('leading or trailing whitespace')
-    expect(result.calls).toMatchObject([{ name: 'Edit', status: 'failed' }])
+    expect(result.calls).toMatchObject([{ name: 'Edit', status: 'failed' }, { name: 'Edit', status: 'failed' }])
     expect(result.changedFiles).toEqual([])
     expect(await readFile(join(workspace, 'editable.txt'), 'utf8')).toBe('before\n')
     expect(await readFile(join(workspace, 'substitute.txt'), 'utf8')).toBe('substitute-before\n')

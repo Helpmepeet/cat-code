@@ -50,7 +50,7 @@ test('child errors, saved references and omitted file paths leave space for outc
   expect(receipt).toContain('2 additional child error details omitted')
   expect(receipt).toContain('1 additional saved-output reference omitted')
   expect(receipt).toContain('1 request refused before dispatch')
-  expect(receipt).toContain('Effects are unknown for 1 started child call')
+  expect(receipt).toContain('Effects are unknown for 1 child call')
   expect(receipt).toContain('AFTER_WRITE')
   expect(receipt).toContain('additional changed-file paths omitted')
   expect(receipt).not.toContain('call ledger')

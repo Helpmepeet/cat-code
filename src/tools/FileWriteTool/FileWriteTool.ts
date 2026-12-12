@@ -382,7 +382,7 @@ export const FileWriteTool = buildTool({
     // the old file's line endings (or sampled the repo via ripgrep for new
     // files), which silently corrupted e.g. bash scripts with \r on Linux when
     // overwriting a CRLF file or when binaries in cwd poisoned the repo sample.
-    await writeFileWithSideEffects({
+    const publication = await writeFileWithSideEffects({
       absoluteFilePath: fullFilePath,
       originalFileContents: oldContent,
       updatedFile: content,
@@ -392,6 +392,8 @@ export const FileWriteTool = buildTool({
       expectedIdentity: meta?.identity,
       preparedMutation: prepared.parent === undefined ? undefined : prepared,
     })
+    const publishedPath = publication.publishedIdentity?.canonicalPath ?? prepared.canonicalPath
+    const resultPath = parentMessage.codeMode && publishedPath !== fullFilePath ? publishedPath : file_path
 
     // Log when writing to CLAUDE.md
     if (fullFilePath.endsWith(`${sep}CLAUDE.md`)) {
@@ -415,7 +417,7 @@ export const FileWriteTool = buildTool({
 
     if (oldContent) {
       const patch = getPatchForDisplay({
-        filePath: file_path,
+        filePath: resultPath,
         fileContents: oldContent,
         edits: [
           {
@@ -432,7 +434,7 @@ export const FileWriteTool = buildTool({
       // (src/native-ts/color-diff/index.ts:868).
       const data = {
         type: 'update' as const,
-        filePath: file_path,
+        filePath: resultPath,
         content,
         structuredPatch: boundPatchLinesForPersistence(patch),
         ...(gitDiff && { gitDiff }),
@@ -454,7 +456,7 @@ export const FileWriteTool = buildTool({
 
     const data = {
       type: 'create' as const,
-      filePath: file_path,
+      filePath: resultPath,
       content,
       structuredPatch: [],
       ...(gitDiff && { gitDiff }),

@@ -1,4 +1,4 @@
-import { parse, tokenizer, type AnyNode, type Expression, type Identifier, type Pattern } from 'acorn'
+import { parse, tokenizer, type AnyNode, type Expression, type Identifier, type MemberExpression, type Pattern } from 'acorn'
 import { analyze, type Scope } from 'eslint-scope'
 import type { Program } from 'estree'
 
@@ -130,22 +130,26 @@ function notebookWriteReferences(ast: Program) {
       blockFunctions.set(owner, names)
     }
   }
-  return new Set(manager.globalScope!.through.filter(ref => {
-    if (!ref.isWrite()) return false
+  const refs = manager.globalScope!.through.filter(ref => {
     for (let scope: Scope | null = ref.from; scope; scope = scope.upper) {
       const fn = scope.block
       if (blockFunctions.get(scope)?.has(ref.identifier.name) && 'body' in fn
         && !Array.isArray(fn.body) && fn.body?.range && ref.identifier.range![0] >= fn.body.range[0]) return false
     }
     return true
-  }).map(ref => ref.identifier))
+  })
+  return {
+    writes: new Set(refs.filter(ref => ref.isWrite()).map(ref => ref.identifier)),
+    globals: new Map(refs.filter(ref => ref.identifier.name === 'globalThis')
+      .map(ref => [ref.identifier, ref.from.isStrict])),
+  }
 }
 
 // Resolve writes after lowering. At this point persistent identifiers are free
 // global references, and parameters, catch bindings and other locals are native.
 function trackNotebookWrites(source: string): string {
   const ast = parse(source, { ecmaVersion: 'latest', ranges: true })
-  const writes = notebookWriteReferences(ast as Program)
+  const { writes, globals } = notebookWriteReferences(ast as Program)
   const edits: { at: number; end?: number; text: string }[] = []
   const insert = (at: number, text: string) => { edits.push({ at, text }) }
 
@@ -159,11 +163,27 @@ function trackNotebookWrites(source: string): string {
 
   function visit(node: AnyNode) {
     let close = ''
-    const afterChildren: { at: number; text: string }[] = []
+    const afterChildren: typeof edits = []
     const loop = node.type === 'ForOfStatement' || node.type === 'ForInStatement'
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression' || (loop && node.left.type !== 'VariableDeclaration')) {
       const left = node.type === 'UpdateExpression' ? node.argument : node.left
       const targets = bindingTargets(left as Pattern).filter(({ node }) => writes.has(node))
+      const operator = node.type === 'UpdateExpression' ? node.operator : node.type === 'AssignmentExpression' ? node.operator : '='
+      for (const member of memberTargets(left)) {
+        if (member.object.type !== 'Identifier' || !globals.has(member.object)) continue
+        const strict = globals.get(member.object)
+        insert(member.start, '__cmWrites.member(')
+        if (member.computed) {
+          const at = operatorBetween(member.object.end, member.property.start, '[')
+          edits.push({ at, end: at + 1, text: ',(' })
+          afterChildren.push({ at: member.end - 1, end: member.end, text: `),${JSON.stringify(operator)},${strict}).value` })
+        } else if (member.property.type === 'Identifier') {
+          const at = operatorBetween(member.object.end, member.property.start, '.')
+          edits.push({ at, end: at + 1, text: ',' })
+          edits.push({ at: member.property.start, end: member.property.end,
+            text: `${JSON.stringify(member.property.name)},${JSON.stringify(operator)},${strict}).value` })
+        }
+      }
       if (!loop && left.type === 'Identifier' && targets.length) {
         const name = JSON.stringify(left.name)
         const enterAndAssign = `__cmWrites.done(__cmWrites.enter(${name}),(`
@@ -226,6 +246,18 @@ function trackNotebookWrites(source: string): string {
 
 function persistent(name: string): boolean {
   return name !== 'arguments' && !cellBindings.includes(name)
+}
+
+function memberTargets(pattern: AnyNode): MemberExpression[] {
+  switch (pattern.type) {
+    case 'MemberExpression': return [pattern]
+    case 'AssignmentPattern': return memberTargets(pattern.left)
+    case 'RestElement': return memberTargets(pattern.argument)
+    case 'ObjectPattern': return pattern.properties.flatMap(property =>
+      memberTargets(property.type === 'RestElement' ? property : property.value))
+    case 'ArrayPattern': return pattern.elements.flatMap(element => element ? memberTargets(element) : [])
+    default: return []
+  }
 }
 
 type BindingTarget = { node: Identifier; shorthand: boolean; anonymousDefault?: Expression }

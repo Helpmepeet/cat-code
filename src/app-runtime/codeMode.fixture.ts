@@ -342,7 +342,10 @@ const scripts = scenario === 'auto-limit' ? [
    output({ refusals, text });`,
 ] : fileHelpersEditRewritten || fileHelpersEditRewriteWhitespace ? [
   `try { output((await edit('editable.txt', 'before', 'after')).data.filePath); }
-   catch (error) { output(error.message); }`,
+   catch (error) { output(error.message); }
+   ${fileHelpersEditRewriteWhitespace ? `
+   try { await tools.call({name:'Edit',input:{file_path:'editable.txt',old_string:'before',new_string:'wrong'}}); }
+   catch (error) { output(error.message); }` : ''}`,
 ] : scenario === 'shell-helper-refusal' ? [
   `const result = await sh\`printf forbidden > forbidden.txt\`;
    output("Declined by the user. " + result.content.trim().slice(0, 1024));`,

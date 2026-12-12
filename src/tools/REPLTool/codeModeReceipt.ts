@@ -74,7 +74,7 @@ export function formatCodeModeReceipt(
     ...(!background ? diagnostics : []),
     ...(background && permissionFailures.size ? [`${permissionFailures.size} child permission decision${permissionFailures.size === 1 ? '' : 's'} refused execution.`] : []),
     ...(background && failed.length ? ['Earlier effects were not rolled back.'] : []),
-    ...(unknown ? [`Effects are unknown for ${unknown} started child call${unknown === 1 ? '' : 's'} without a final receipt.`] : []),
+    ...(unknown ? [`Effects are unknown for ${unknown} child call${unknown === 1 ? '' : 's'} without a final receipt.`] : []),
     ...(fileList.length ? [`Structured file-change receipts: ${fileList.join(', ')}. Bash effects are not enumerated here.`] : []),
     ...(!background ? childDetails : []),
     ...(background && omissions.length ? [`${omissions.length} display diagnostic${omissions.length === 1 ? '' : 's'} reported at output selection.`] : omissionDetails),

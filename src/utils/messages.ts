@@ -4294,6 +4294,7 @@ You have exited auto mode. The user may now want to interact more directly. You 
       ])
     }
     case 'script_outcomes': {
+      if (!attachment.receipts.length && !attachment.omitted) return []
       const data = JSON.stringify(attachment.receipts.map(receipt => receipt.text)).replace(/[<>&]/g,
         character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
       const omitted = attachment.omitted ? ` ${attachment.omitted} older Script receipt(s) omitted at compaction.` : ''

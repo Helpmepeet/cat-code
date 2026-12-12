@@ -19,8 +19,8 @@ import {
   type ParsedFilePatch,
 } from './types.js'
 
-export function parseFilePatch(input: string): ParsedFilePatch {
-  const lines = normalizePatchText(input)
+export function parseFilePatch(input: string, checkPath?: (path: string) => void): ParsedFilePatch {
+  const lines = normalizePatchText(input, checkPath)
 
   if (lines[0] !== PATCH_BEGIN_MARKER) {
     throw new FilePatchError(
@@ -117,7 +117,7 @@ export function parseFilePatch(input: string): ParsedFilePatch {
   return { ops }
 }
 
-function normalizePatchText(input: string): string[] {
+function normalizePatchText(input: string, checkPath?: (path: string) => void): string[] {
   // Lenient: unwrap heredoc wrapper (gpt-4.1 quirk, tolerated for all models)
   const trimmed = input.trim()
   const heredocMatch = trimmed.match(/^<<['"']?EOF['"']?\n([\s\S]*)\nEOF$/)
@@ -146,6 +146,7 @@ function normalizePatchText(input: string): string[] {
       MOVE_TO_PREFIX,
     ].find(prefix => line.startsWith(prefix))
     if (operationPrefix) {
+      checkPath?.(line.slice(operationPrefix.length))
       // Keep the required separator in place so whitespace-only paths reach
       // parsePath and receive the same missing-path error as other empties.
       return operationPrefix + line.slice(operationPrefix.length).trimEnd()

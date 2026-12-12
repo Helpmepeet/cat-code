@@ -835,6 +835,10 @@ export const FilePatchTool = buildTool({
       // `after` hold the whole file twice and this object is serialized verbatim
       // onto the transcript. Only bounded display fields belong here.
       let remainingSnippetChars = MAX_FILE_PATCH_RESULT_SNIPPET_CHARS
+      const publishedPaths = parentMessage.codeMode && new Map(writtenFiles.map(publication => [
+        publication.absoluteFilePath,
+        publication.publishedIdentity?.canonicalPath ?? publication.preparedMutation?.canonicalPath ?? publication.absoluteFilePath,
+      ]))
       const output: FilePatchToolOutput = {
         ...(applied.contractVersion === 2 ? { contractVersion: 2 as const } : {}),
         files: applied.files.map(file => {
@@ -850,7 +854,7 @@ export const FilePatchTool = buildTool({
           )
           remainingSnippetChars -= snippet.snippet?.length ?? 0
           const entry: FilePatchToolOutput['files'][number] = {
-            path: file.path,
+            path: publishedPaths ? publishedPaths.get(file.path) ?? file.path : file.path,
             type: file.type,
             firstLine: firstLineForLanguageDetection(file.before ?? file.after),
             structuredPatch: boundPatchLinesForPersistence(patch),

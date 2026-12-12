@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
-import { findToolByName, type ToolUseContext } from '../../Tool.js'
+import { findToolByName, type Tool, type ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
 import { runToolUse } from '../../services/tools/toolExecution.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
+import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
+import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
+import { parseFilePatch } from '../FilePatchTool/parser.js'
+import { FilePatchError } from '../FilePatchTool/types.js'
+import { NotebookEditTool } from '../NotebookEditTool/NotebookEditTool.js'
 import { resolveCodeModeTool, codeModeToolPrincipal, captureCodeModeToolPrincipals, describeCodeModeTool, searchCodeModeTools, MAX_CODE_MODE_TOOL_NAME_CHARS } from './codeModeTools.js'
 import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue } from './runtime/protocol.js'
 import { BashTool, verifyScriptShellSavedOutput, type Out as BashOutput } from '../BashTool/BashTool.js'
@@ -22,6 +27,30 @@ import { expandPath } from '../../utils/path.js'
 import { assertUnambiguousCodeModeFilePath, readCodeModeFileText } from './codeModeFiles.js'
 
 type FileHelper = 'file' | 'edit'
+
+function checkScriptPaths(tool: Tool, input: unknown): void {
+  if (!input || typeof input !== 'object') return
+  if (tool === FileReadTool || tool === FileEditTool || tool === FileWriteTool) {
+    if ('file_path' in input && typeof input.file_path === 'string') assertUnambiguousCodeModeFilePath(input.file_path)
+  } else if (tool === NotebookEditTool) {
+    if ('notebook_path' in input && typeof input.notebook_path === 'string') assertUnambiguousCodeModeFilePath(input.notebook_path)
+  } else if (tool === GlobTool || tool === GrepTool) {
+    if ('path' in input && typeof input.path === 'string' && input.path !== '') assertUnambiguousCodeModeFilePath(input.path, true)
+  } else if (tool === FilePatchTool) {
+    if ('input' in input && typeof input.input === 'string') {
+      try { parseFilePatch(input.input, assertUnambiguousCodeModeFilePath) }
+      catch (error) {
+        // The native tool owns ordinary patch format errors.
+        if (!(error instanceof FilePatchError)) throw error
+      }
+    } else if ('ops' in input && Array.isArray(input.ops)) {
+      for (const op of input.ops) if (op && typeof op === 'object') {
+        if (typeof op.path === 'string') assertUnambiguousCodeModeFilePath(op.path)
+        if (op.type === 'update' && typeof op.moveTo === 'string') assertUnambiguousCodeModeFilePath(op.moveTo)
+      }
+    }
+  }
+}
 
 export type CodeModeCall = {
   toolUseId: string
@@ -274,6 +303,7 @@ export class CodeModeDispatch {
       }
     }
     checkFileHelperTool(tool)
+    checkScriptPaths(tool, input)
     const requestedFilePath = fileHelper === 'file' ? expandPath((input as { file_path: string }).file_path) : undefined
     const dispatchedPrincipal = codeModeToolPrincipal(tool, this.context)
     this.bindPrincipal(name, dispatchedPrincipal)
@@ -346,9 +376,7 @@ export class CodeModeDispatch {
             const current = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (shellHelper && current !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
             checkFileHelperTool(current)
-            if (fileHelper && typeof finalInput.file_path === 'string') {
-              assertUnambiguousCodeModeFilePath(finalInput.file_path)
-            }
+            checkScriptPaths(current, finalInput)
             if (requestedFilePath !== undefined &&
                 (typeof finalInput.file_path !== 'string' || expandPath(finalInput.file_path) !== requestedFilePath)) {
               throw new RuntimeRequestError('Read input changed to a different path before execution.')
