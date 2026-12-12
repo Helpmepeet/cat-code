@@ -1,6 +1,10 @@
 export type CodeModeStatus = 'completed' | 'failed' | 'cancelled' | 'blocked' | 'yielded' | 'running' | 'unknown'
 export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; line?: number; result?: unknown; error?: string; outcomeUnknown?: true; savedOutput?: { path: string; bytes?: number } }
+// Keep the host's error receipt intact for replay and recovery. Only the
+// presentation distinguishes uncertain effects from a known failure.
+const recoveryView = Symbol('Script recovery display')
 export type CodeModeEnvelope = {
+  [recoveryView]?: CodeModeEnvelope
   kind: 'code-mode'; cellId: string; generation: string; description: string; code: string
   taskId?: string
   status: CodeModeStatus; output: string; calls: CodeModeCall[]
@@ -8,7 +12,10 @@ export type CodeModeEnvelope = {
 }
 /** Audit-shaped data from any other tool is ordinary output, not host provenance. */
 export function codeModeForRow(row: { toolName: string; toolUseId: string; result: { codeMode?: CodeModeEnvelope } | null }): CodeModeEnvelope | undefined {
-  return row.toolName === 'REPL' && row.result?.codeMode?.cellId === row.toolUseId ? row.result.codeMode : undefined
+  return row.toolName === 'REPL' && row.result?.codeMode?.cellId === row.toolUseId ? codeModeDisplayReceipt(row.result.codeMode) : undefined
+}
+export function codeModeDisplayReceipt(cell: CodeModeEnvelope): CodeModeEnvelope {
+  return cell[recoveryView] ?? cell
 }
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const line = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) > 0)
@@ -20,7 +27,7 @@ const callStatuses = new Set(['completed', 'failed', 'cancelled', 'blocked', 'ru
 const UNKNOWN_SCRIPT_OUTCOME = 'This runtime incarnation does not own or continue the prior background execution, which has no terminal receipt here. Its final outcome is unknown; recorded completed effects remain valid. No continuation was resumed or replayed.'
 export function codeModeRecoveryReceipt(cell: CodeModeEnvelope, summary: unknown): CodeModeEnvelope {
   return cell.status === 'failed' && summary === 'Background Script outcome unknown' && cell.error === UNKNOWN_SCRIPT_OUTCOME
-    ? { ...cell, status: 'unknown' } : cell
+    ? { ...cell, [recoveryView]: { ...cell, status: 'unknown' } } : cell
 }
 
 function validInputOmission(value: unknown): value is { bytes: number } {

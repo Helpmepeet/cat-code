@@ -105,6 +105,9 @@ test('a persisted recovery receipt stays unknown until a matching terminal recei
   const recovered = notification('recovered', historical, 'Background Script outcome unknown')
   const unrelated = notification('unrelated', receipt({ taskId: 'unrelated-task' }))
   const initial = project([use, launch, recovered, unrelated])
+  expect(initial.find(row => row.kind === 'tool-use')).toMatchObject({
+    status: 'error', result: { isError: true, codeMode: { status: 'failed', taskId } },
+  })
   expect(summarizeFocusedWork(initial)).toMatchObject({ errorCount: 0, detachedScriptStatus: 'unknown outcome for 1 script' })
   const tree = await dom.mount(view(initial))
   expect(tree.container.querySelector('.code-mode-header [aria-label="Outcome unknown"]')).not.toBeNull()

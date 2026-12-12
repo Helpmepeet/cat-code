@@ -51,7 +51,7 @@ import {
 import { isAppReadyFrame } from './connectionState.js'
 import { parseInlineCommandResult, type InlineCommandRequest, type InlineCommandRun } from '../../shared/inlineCommand.js'
 import { observeRetryWait } from './retryClock.js'
-import { codeModeInput, codeModeInputWasOmitted, codeModeRecoveryReceipt, parseCodeMode, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
+import { codeModeDisplayReceipt, codeModeInput, codeModeInputWasOmitted, codeModeRecoveryReceipt, parseCodeMode, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
 
 type FrameRowSource = {
   /** Stable React/projector identity derived only from producer identifiers. */
@@ -2331,7 +2331,7 @@ function foldBackgroundCodeModeCompletion(draft: SessionDraft, message: Extract<
   const existing = draft.session.toolResultsByUseId[toolUseId]
   const completions = existing?.codeModeCompletions ?? []
   const matching = completions.find(value => value.cellId === receipt.cellId && value.generation === receipt.generation && value.taskId === receipt.taskId)
-  if (matching && (matching.status !== 'unknown' || receipt.status === 'unknown')) return false
+  if (matching && (codeModeDisplayReceipt(matching).status !== 'unknown' || codeModeDisplayReceipt(receipt).status === 'unknown')) return false
   // Bound unmatched historical candidates; eviction can leave a card pending,
   // but can never promote a receipt that did not match its initial ledger.
   const next = [...completions.filter(value => value !== matching).slice(-63), receipt]

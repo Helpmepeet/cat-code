@@ -204,7 +204,8 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
       const outerStopped = cell?.status === 'cancelled' || cell?.status === 'yielded' || row.status === 'cancelled'
       // The outer outcome summarizes the same inner work, not another failure.
       if (hasError) errorCount--
-      errorCount += Math.max(innerErrors, !outerBlocked && !outerStopped && (cell?.status === 'failed' || hasError) ? 1 : 0)
+      errorCount += Math.max(innerErrors, !outerBlocked && !outerStopped && cell?.status !== 'unknown' &&
+        (cell?.status === 'failed' || hasError) ? 1 : 0)
       blockedCount += Math.max(innerBlocked, outerBlocked ? 1 : 0)
       // The step says Paused. A pause at a limit keeps its note on the turn.
       const routinePause = cell?.status === 'yielded' && row.status !== 'cancelled' && !/limit reached/.test(cell.error ?? '')
