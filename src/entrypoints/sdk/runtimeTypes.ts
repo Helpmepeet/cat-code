@@ -8,6 +8,7 @@ export type EffortLevel =
   | 'xhigh'
   | 'max'
   | 'ultra'
+  | 'persistent'
 
 export type AnyZodRawShape = Record<string, ZodTypeAny>
 

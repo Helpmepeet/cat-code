@@ -2,22 +2,32 @@ import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { codexNamespacedToolName } from '../utils/codexToolName.js'
 
 type Transport = 'http' | 'websocket'
 type Scenario = 'continue' | 'limit' | 'streamed-tool' | 'terminal-tool' |
-  'end-turn-false' | 'end-turn-true' | 'end-turn-missing' | 'end-turn-tool'
+  'end-turn-false' | 'end-turn-true' | 'end-turn-missing' | 'end-turn-tool' |
+  'end-turn-empty' | 'end-turn-reasoning' | 'end-turn-empty-true' | 'end-turn-empty-missing' |
+  'tool-namespaces' | 'unknown-namespace' | 'reasoning-effort' | 'initial-persistent-effort'
 type Evidence = {
   requests: Array<{
     transport: Transport
     body: {
-      input: Array<{ type?: string; role?: string; content?: string | Array<{ text?: string }>; call_id?: string }>
+      input: Array<{ type?: string; role?: string; content?: string | Array<{ text?: string }>; call_id?: string;
+        name?: string; namespace?: string; reasoning?: { effort: string }; encrypted_content?: string; summary?: unknown[];
+        output?: unknown; arguments?: string }>
       previous_response_id?: string
+      reasoning?: { effort: string }
+      tools?: Array<{ type: string; name: string; tools?: Array<{ name: string }> }>
+      include?: string[]
     }
   }>
-  result: { type: string; is_error: boolean; result?: string }
+  result: { type: string; is_error: boolean; result?: string; stop_reason?: string }
   wroteFile: boolean
   assistantText?: string[]
   effects?: string
+  calls: string[]
+  recordedCalls?: Array<{ id: string; name: string; codexNamespace?: string }>
 }
 
 async function capture(transport: Transport, scenario: Scenario): Promise<Evidence> {
@@ -71,6 +81,99 @@ for (const transport of ['http', 'websocket'] as const) {
       expect(result).toMatchObject({ type: 'result', is_error: false, result: expected.at(-1) })
     }, 20_000)
   }
+
+  for (const output of ['empty', 'reasoning'] as const) {
+    test(`Codex honors end_turn=false after ${output} output over ${transport}`, async () => {
+      const { requests, result, assistantText } = await capture(transport, `end-turn-${output}`)
+      expect(requests.map(request => request.transport)).toEqual([transport, transport])
+      expect(assistantText).toEqual(['The second part is ready.'])
+      expect(result).toMatchObject({ type: 'result', is_error: false, result: 'The second part is ready.' })
+      const next = requests[1]!.body
+      if (transport === 'websocket') {
+        expect(next.previous_response_id).toBe('end-turn-response-0')
+        expect(next.input).toEqual([])
+      } else if (output === 'reasoning') {
+        expect(next.input).toContainEqual({ type: 'reasoning', summary: [], encrypted_content: 'opaque-reasoning-0' })
+      } else {
+        expect(next.input).toEqual(requests[0]!.body.input)
+      }
+    }, 20_000)
+  }
+  for (const flag of ['true', 'missing'] as const) {
+    test(`Codex stops on an empty response with end_turn=${flag} over ${transport}`, async () => {
+      const { requests, result, assistantText } = await capture(transport, `end-turn-empty-${flag}`)
+      expect(requests.map(request => request.transport)).toEqual([transport])
+      expect(assistantText).toEqual([])
+      expect(result.is_error).toBe(false)
+      expect(result.stop_reason).toBe('end_turn')
+    }, 20_000)
+  }
+
+  test(`Codex dispatches, authorizes, and replays tool namespaces over ${transport}`, async () => {
+    const { requests, result, calls, recordedCalls } = await capture(transport, 'tool-namespaces')
+    expect(requests.map(request => request.transport)).toEqual([transport, transport])
+    const declarations = requests[0]!.body.tools ?? []
+    expect(declarations.filter(tool => tool.type === 'namespace').map(tool => [tool.name, tool.tools?.map(member => member.name)]))
+      .toEqual([['clock', ['sleep']], ['calendar', ['sleep']], ['unapproved', ['sleep']]])
+    expect(declarations).toContainEqual(expect.objectContaining({ type: 'function', name: 'sleep' }))
+    expect(calls.sort()).toEqual(['calendar:2', 'clock:1', 'flat:4'])
+    expect(recordedCalls).toEqual([
+      { id: 'Clock', name: codexNamespacedToolName('clock', 'sleep') },
+      { id: 'Calendar', name: codexNamespacedToolName('calendar', 'sleep') },
+      { id: 'Denied', name: codexNamespacedToolName('unapproved', 'sleep') },
+      { id: 'Default', name: 'sleep', codexNamespace: 'functions' },
+    ])
+    const next = requests[1]!.body
+    expect(next.input.filter(item => item.type === 'function_call_output').map(item => item.call_id).sort())
+      .toEqual(['Calendar', 'Clock', 'Default', 'Denied'])
+    expect(JSON.stringify(next.input.find(item => item.call_id === 'Denied' && item.type === 'function_call_output')?.output))
+      .toContain('denied')
+    if (transport === 'websocket') {
+      expect(next.previous_response_id).toBe('namespace-response')
+      expect(next.input.every(item => item.type === 'function_call_output')).toBe(true)
+    } else {
+      expect(next.input.filter(item => item.type === 'function_call').map(item => [item.namespace, item.name]))
+        .toEqual([['clock', 'sleep'], ['calendar', 'sleep'], ['unapproved', 'sleep'], ['functions', 'sleep']])
+      expect(JSON.parse(next.input.find(item => item.type === 'function_call' && item.call_id === 'Calendar')!.arguments!))
+        .toEqual({ show_line_numbers: true, duration_ms: 2 })
+    }
+    expect(result).toMatchObject({ is_error: false, result: 'The second part is ready.' })
+  }, 20_000)
+
+  test(`Codex rejects an unknown namespace without invoking its flat namesake over ${transport}`, async () => {
+    const { requests, result, calls, recordedCalls } = await capture(transport, 'unknown-namespace')
+    const name = codexNamespacedToolName('unknown', 'sleep')
+    expect(requests.map(request => request.transport)).toEqual([transport])
+    expect(calls).toEqual([])
+    expect(recordedCalls).toEqual([{ id: 'Unknown', name }])
+    expect(result.stop_reason).toBe(`unknown_tool:${name}`)
+  }, 20_000)
+
+  test(`Astra sends initial persistent effort as disabled over ${transport}`, async () => {
+    const { requests, result } = await capture(transport, 'initial-persistent-effort')
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.body.reasoning?.effort).toBe('disabled')
+    expect(requests[0]!.body.include).toContain('reasoning.encrypted_content')
+    expect(result.is_error).toBe(false)
+  }, 20_000)
+
+  test(`Astra preserves the request effort and appends effort changes over ${transport}`, async () => {
+    const { requests, result } = await capture(transport, 'reasoning-effort')
+    expect(requests.map(request => request.transport)).toEqual(Array(4).fill(transport))
+    const bodies = requests.map(request => request.body)
+    expect(bodies.map(body => body.reasoning)).toEqual(Array(4).fill(bodies[0]!.reasoning))
+    const updates = bodies.map(body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning?.effort))
+    if (transport === 'websocket') {
+      expect(bodies.map(body => body.previous_response_id))
+        .toEqual([undefined, 'end-turn-response-0', 'end-turn-response-1', 'end-turn-response-2'])
+      expect(updates).toEqual([[], ['disabled'], [], ['high']])
+    } else {
+      expect(updates).toEqual([[], ['disabled'], ['disabled'], ['disabled', 'high']])
+      expect(bodies[3]!.input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content))
+        .toEqual(['opaque-reasoning-0', 'opaque-reasoning-1', 'opaque-reasoning-2'])
+    }
+    expect(result.is_error).toBe(false)
+  }, 20_000)
 
   test(`Codex executes an action once during explicit continuation over ${transport}`, async () => {
     const { requests, result, assistantText, effects } = await capture(transport, 'end-turn-tool')

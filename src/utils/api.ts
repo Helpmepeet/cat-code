@@ -69,9 +69,11 @@ import { getToolSchemaCache } from './toolSchemaCache.js'
 import { windowsPathToPosixPath } from './windowsPaths.js'
 import {
   renameOpenAIInputKeysToOriginal,
+  renameOriginalInputKeysForOpenAI,
   renameSchemaPropertiesForOpenAI,
 } from './openaiSchemaCompat.js'
 import { zodToJsonSchema } from './zodToJsonSchema.js'
+import { codexToolWireName, isCodexToolDispatchName } from './codexToolName.js'
 
 const OPENAI_APPLY_PATCH_GRAMMAR = {
   type: 'grammar' as const,
@@ -792,7 +794,18 @@ export function normalizeToolInput<T extends Tool>(
 export function normalizeToolInputForAPI<T extends Tool>(
   tool: T,
   input: z.infer<T['inputSchema']>,
+  provider?: APIProvider,
 ): z.infer<T['inputSchema']> {
+  if (
+    provider === 'openai' && isCodexToolDispatchName(tool.name) &&
+    codexToolWireName(tool.name).namespace !== undefined &&
+    input && typeof input === 'object' && !Array.isArray(input)
+  ) {
+    return renameOriginalInputKeysForOpenAI(
+      input,
+      tool.inputJSONSchema ?? zodToJsonSchema(tool.inputSchema),
+    ) as z.infer<T['inputSchema']>
+  }
   switch (tool.name) {
     case EXIT_PLAN_MODE_V2_TOOL_NAME: {
       // Strip injected fields before sending to API (schema expects empty object)

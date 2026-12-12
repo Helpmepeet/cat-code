@@ -61,6 +61,10 @@ import {
 } from './codexErrorCodes.js'
 import { notifyStaleResponseIdRetry } from './promptCacheBreakDetection.js'
 import {
+  clearCodexReasoningEffortHistory,
+  prepareCodexReasoningEffort,
+} from './codexReasoningEffortHistory.js'
+import {
   recordCodexRequestStart,
   recordCodexSendPath,
   recordCodexStreamSurface,
@@ -78,6 +82,12 @@ import { getAllBaseTools } from '../../tools.js'
 import { isFilePatchToolName } from '../../tools/FilePatchTool/constants.js'
 import { findToolByName } from '../../Tool.js'
 import { safeParseJSON } from '../../utils/json.js'
+import {
+  applyCodexToolIdentity,
+  CODEX_DEFAULT_TOOL_NAMESPACE,
+  codexToolDispatchName,
+  codexToolWireName,
+} from '../../utils/codexToolName.js'
 import {
   CODEX_ROUTES,
   currentCodexRelease,
@@ -141,6 +151,7 @@ export function setCodexPromptCacheKey(sessionId: string): void {
   // (regenerateSessionId -> onSessionSwitch -> setup.ts).
   if (changed) {
     conversationIdsByCacheKey.clear()
+    clearCodexReasoningEffortHistory()
   }
   logForDebugging(`[codex-cache] prompt_cache_key set to session ${sessionId.slice(0, 8)}`)
 }
@@ -149,6 +160,7 @@ export function setCodexPromptCacheKey(sessionId: string): void {
 // previous per-account routing map was removed in favor of a single
 // conversation_id per CLI session (see the fetch adapter below).
 export function resetCodexCacheContext(): void {
+  clearCodexReasoningEffortHistory()
   stickyHttpFallback.clear()
   conversationIdsByCacheKey.clear()
 }
@@ -765,6 +777,7 @@ interface OpenAIInstructionAssemblyPayload {
   inputMessages: AnthropicMessage[]
   developerContext?: string
   userContextFingerprint?: string
+  effortUpdates?: boolean
 }
 
 // ── Tool translation: Anthropic → Codex ─────────────────────────────
@@ -868,6 +881,33 @@ function translateTools(anthropicTools: AnthropicTool[]): Array<Record<string, u
     })
 }
 
+function groupCodexToolNamespaces(
+  tools: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const groups = new Map<string, Array<Record<string, unknown>>>()
+  const result: Array<Record<string, unknown>> = []
+  for (const tool of tools) {
+    const wire = typeof tool.name === 'string' ? codexToolWireName(tool.name) : undefined
+    if (wire?.namespace === undefined) {
+      result.push(tool)
+      continue
+    }
+    let members = groups.get(wire.namespace)
+    if (!members) {
+      members = []
+      groups.set(wire.namespace, members)
+      result.push({
+        type: 'namespace',
+        name: wire.namespace,
+        description: `Tools in the ${wire.namespace} namespace.`,
+        tools: members,
+      })
+    }
+    members.push({ ...tool, name: wire.name, ...(tool.type === 'function' && { strict: tool.strict ?? false }) })
+  }
+  return result
+}
+
 // ── Codex output-item canonicalization ──────────────────────────────
 //
 // The WebSocket transport only sends an incremental delta when the freshly
@@ -895,6 +935,7 @@ function translateTools(anthropicTools: AnthropicTool[]): Array<Record<string, u
 function canonicalizeToolArgumentsForRecord(
   toolName: string,
   rawArguments: unknown,
+  namespace: unknown,
 ): string {
   const rawString =
     typeof rawArguments === 'string' ? rawArguments : JSON.stringify(rawArguments ?? {})
@@ -909,6 +950,10 @@ function canonicalizeToolArgumentsForRecord(
     // Replay also replaces falsy primitive inputs with {}. Truthy primitives
     // are re-stringified as-is (they are unusual but deterministic).
     return JSON.stringify(parsed || {})
+  }
+
+  if (typeof namespace === 'string' && namespace !== CODEX_DEFAULT_TOOL_NAMESPACE) {
+    return serializeCodexFunctionArguments(parsed, namespace)
   }
 
   const tool = findToolByName(getAllBaseTools(), toolName)
@@ -935,6 +980,14 @@ function canonicalizeToolArgumentsForRecord(
     // for the common (no-mutation) case.
     return JSON.stringify(parsed)
   }
+}
+
+function serializeCodexFunctionArguments(input: unknown, namespace: string | undefined): string {
+  if (namespace !== undefined && namespace !== CODEX_DEFAULT_TOOL_NAMESPACE && isRecord(input)) {
+    // Schema aliases can move a property in key order on transcript replay.
+    return JSON.stringify(Object.fromEntries(Object.keys(input).sort().map(key => [key, input[key]])))
+  }
+  return JSON.stringify(input || {})
 }
 
 /**
@@ -997,9 +1050,11 @@ export function canonicalizeCodexItem(
       type: 'function_call',
       call_id: item.call_id,
       name: item.name,
+      ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
       arguments: canonicalizeToolArgumentsForRecord(
-        typeof item.name === 'string' ? item.name : '',
+        codexToolDispatchName(typeof item.name === 'string' ? item.name : '', item.namespace),
         item.arguments,
+        item.namespace,
       ),
     }
   }
@@ -1009,6 +1064,7 @@ export function canonicalizeCodexItem(
       type: 'custom_tool_call',
       call_id: item.call_id,
       name: item.name,
+      ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
       input: canonicalizeCustomToolInputForRecord(item.name, item.input),
     }
   }
@@ -1187,9 +1243,9 @@ function applyCodexToolOutputTruncation(
 function translateMessages(
   anthropicMessages: AnthropicMessage[],
   deferredTools: ReadonlyMap<string, Record<string, unknown>>,
+  declaredDeferredTools: Set<string>,
 ): Array<Record<string, unknown>> {
   const codexInput: Array<Record<string, unknown>> = []
-  const declaredDeferredTools = new Set<string>()
   // Track pending function_call call_ids so tool_result blocks reuse the
   // originating Codex call_id instead of inventing Claude-style positional state.
   let toolCallCounter = 0
@@ -1333,7 +1389,7 @@ function translateMessages(
               codexInput.push({
                 type: 'additional_tools',
                 role: 'developer',
-                tools: declarations,
+                tools: groupCodexToolNamespaces(declarations),
               })
             }
           }
@@ -1397,6 +1453,9 @@ function translateMessages(
           }
         } else if (block.type === 'tool_use') {
           const callId = block.id || `call_${toolCallCounter++}`
+          const wireName = codexToolWireName(block.name || '')
+          const namespace = wireName.namespace ??
+            (block.codexNamespace === CODEX_DEFAULT_TOOL_NAMESPACE ? CODEX_DEFAULT_TOOL_NAMESPACE : undefined)
           // StructuredOutput is a cat-code–internal tool that is never registered
           // on the Codex path. Strip it from history so OpenAI models don't see
           // the schema and attempt to call it.
@@ -1417,7 +1476,8 @@ function translateMessages(
             codexInput.push({
               type: 'custom_tool_call',
               call_id: callId,
-              name: block.name || '',
+              name: wireName.name,
+              ...(namespace !== undefined ? { namespace } : {}),
               input: recoverApplyPatchInput(block.input),
             })
           } else {
@@ -1427,8 +1487,9 @@ function translateMessages(
             codexInput.push({
               type: 'function_call',
               call_id: callId,
-              name: block.name || '',
-              arguments: JSON.stringify(block.input || {}),
+              name: wireName.name,
+              ...(namespace !== undefined ? { namespace } : {}),
+              arguments: serializeCodexFunctionArguments(block.input, namespace),
             })
           }
         }
@@ -1567,16 +1628,24 @@ export function translateToCodexBody(anthropicBody: Record<string, unknown>): {
 
   const codexModel = mapClaudeModelToCodex(claudeModel)
   const stableInstructions = openAIAssembly.instructions
-  const toolChoice = translateToolChoice(anthropicBody.tool_choice, anthropicTools)
-  const translatedTools = anthropicTools.length > 0
+  const forcedChoice = translateToolChoice(anthropicBody.tool_choice, anthropicTools)
+  const forcedToolName =
+    isRecord(forcedChoice) && typeof forcedChoice.name === 'string'
+      ? forcedChoice.name
+      : undefined
+  const forcedNamespaceMember = forcedToolName !== undefined &&
+    codexToolWireName(forcedToolName).namespace !== undefined
+  // Forcing a bare member name could select a different namespace. Offer
+  // just the requested member when a namespaced tool is required.
+  const toolChoice = forcedNamespaceMember ? 'required' : forcedChoice
+  const allTranslatedTools = anthropicTools.length > 0
     ? translateTools(anthropicTools)
     : []
+  const translatedTools = forcedNamespaceMember
+    ? allTranslatedTools.filter(tool => tool.name === forcedToolName)
+    : allTranslatedTools
   const deferredTools = new Map<string, Record<string, unknown>>()
   if (getCodexRelease(codexModel)?.appendOnlyTools) {
-    const forcedToolName =
-      isRecord(toolChoice) && typeof toolChoice.name === 'string'
-        ? toolChoice.name
-        : undefined
     const deferredNames = new Set(
       anthropicTools
         .filter(tool => tool.defer_loading === true && tool.name !== forcedToolName)
@@ -1598,9 +1667,10 @@ export function translateToCodexBody(anthropicBody: Record<string, unknown>): {
   const developerInput = [stableInstructions, openAIAssembly.developerContext]
     .filter((text): text is string => Boolean(text))
     .map(text => ({ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }))
+  const declaredInHistory = new Set<string>()
   const input: Array<Record<string, unknown>> = [
     ...developerInput,
-    ...translateMessages(openAIAssembly.inputMessages, deferredTools),
+    ...translateMessages(openAIAssembly.inputMessages, deferredTools, declaredInHistory),
   ]
 
   // prompt_cache_key is overwritten at the call site with the conversation_id
@@ -1622,22 +1692,13 @@ export function translateToCodexBody(anthropicBody: Record<string, unknown>): {
 
   // A resumed/compacted history may no longer contain a discovery point.
   // Keep those tools callable at the top level rather than silently losing them.
-  const declaredInHistory = new Set<string>()
-  for (const item of input) {
-    if (item.type !== 'additional_tools' || !Array.isArray(item.tools)) continue
-    for (const tool of item.tools) {
-      if (isRecord(tool) && typeof tool.name === 'string') {
-        declaredInHistory.add(tool.name)
-      }
-    }
-  }
   const topLevelTools = translatedTools.filter(
     tool => typeof tool.name !== 'string' || !declaredInHistory.has(tool.name),
   )
   const hasHostedWebSearch = translatedTools.some(tool => tool.type === 'web_search')
 
   if (topLevelTools.length > 0) {
-    codexBody.tools = topLevelTools
+    codexBody.tools = groupCodexToolNamespaces(topLevelTools)
   }
 
   const outputConfig = anthropicBody.output_config as
@@ -1707,14 +1768,9 @@ export function translateToCodexBody(anthropicBody: Record<string, unknown>): {
       reasoningField.summary = summaryDetail
     }
     codexBody.reasoning = reasoningField
-    // Upstream openai/codex sends include=['reasoning.encrypted_content']
-    // whenever reasoning is set (codex-rs/core/src/client.rs:833). Without
-    // this the server never returns encrypted reasoning blobs, the next turn's
-    // input[] cannot replay them, and the server's KV-cache of the prior turn
-    // stops matching our prefix, limiting cache reuse to developer instructions.
-    // Requesting encrypted reasoning lets us
-    // round-trip it as an opaque `thinking.signature` and grow the cached
-    // prefix with the real conversation.
+  }
+  if (codexEffort || getCodexRelease(codexModel)?.persistentReasoning) {
+    // The backend's opaque state round-trips through thinking.signature.
     addCodexInclude(codexBody, 'reasoning.encrypted_content')
   }
 
@@ -1738,6 +1794,9 @@ export function mapEffortToCodex(
   if (e === 'low' || e === 'medium' || e === 'high' || e === 'xhigh') return e
   const model = codexModel.toLowerCase()
   const release = getCodexRelease(codexModel) ?? getCodexRelease(model)
+  if (e === 'persistent' || e === 'disabled') {
+    return release?.persistentReasoning ? 'disabled' : undefined
+  }
   if (e === 'minimal') return release?.minimalOnWire ?? 'minimal'
   if (e === 'max') return release?.maxOnWire ?? (model.includes('codex') ? 'xhigh' : 'high')
   if (e === 'ultra') return release?.ultraOnWire
@@ -1766,6 +1825,7 @@ function getReasoningSummaryDetail(): 'auto' | 'concise' | 'detailed' | 'none' {
 interface OpenToolCallBlock {
   callId: string
   name: string
+  namespace?: string
   args: string
   index: number
   itemId?: string
@@ -1778,6 +1838,7 @@ interface CodexRequestCacheMetadata {
   model: string
   cacheContextKey: string
   conversationId: string
+  commitReasoningEffort?: () => void
 }
 
 // Keep request credentials out of diagnostic metadata and serialized errors.
@@ -2160,6 +2221,7 @@ async function processCodexEvents(
 
   let syntheticToolCallCounter = 0
   const openToolCallBlocks = new Map<string, OpenToolCallBlock>()
+  const closedToolCallIds = new Set<string>()
   const toolCallIdsByItemId = new Map<string, string>()
   const toolCallIdsByOutputIndex = new Map<number, string>()
 
@@ -2198,6 +2260,7 @@ async function processCodexEvents(
       }
     }
 
+    if (item && directCallId) return undefined
     if (openToolCallBlocks.size === 1) {
       return openToolCallBlocks.values().next().value
     }
@@ -2208,8 +2271,70 @@ async function processCodexEvents(
   const closeOpenToolCall = (toolCall: OpenToolCallBlock) => {
     closeToolCallBlock(controller, encoder, toolCall.index)
     openToolCallBlocks.delete(toolCall.callId)
+    closedToolCallIds.add(toolCall.callId)
     if (toolCall.itemId) toolCallIdsByItemId.delete(toolCall.itemId)
     if (toolCall.outputIndex !== undefined) toolCallIdsByOutputIndex.delete(toolCall.outputIndex)
+  }
+
+  const appendToolArguments = (
+    toolCall: OpenToolCallBlock,
+    partialJSON: string,
+    identity?: { name: string; codexNamespace: string | null },
+  ) => {
+    if (!partialJSON && !identity) return
+    toolCall.args += partialJSON
+    noteVisibleOutput()
+    controller.enqueue(encoder.encode(formatSSE('content_block_delta', JSON.stringify({
+      type: 'content_block_delta',
+      index: toolCall.index,
+      delta: { type: 'input_json_delta', partial_json: partialJSON, ...(identity && { codexToolIdentity: identity }) },
+    }))))
+  }
+
+  const startToolCall = (
+    item: Record<string, unknown>,
+    event: Record<string, unknown>,
+  ): OpenToolCallBlock | undefined => {
+    const callId = readString(item.call_id) ||
+      `toolu_synthetic_${Date.now()}_${syntheticToolCallCounter++}`
+    if (openToolCallBlocks.has(callId) || closedToolCallIds.has(callId)) return
+    if (item.namespace != null && typeof item.namespace !== 'string') {
+      throw new Error('Codex tool call has an invalid namespace')
+    }
+    closeAllOpenReasoningBlocks()
+    if (currentTextBlockStarted) emittedVisibleOutput = true
+    closeOpenTextBlock()
+
+    const outputIndex = readNumber(event.output_index)
+    const itemId = readString(item.id)
+    const isCustom = item.type === 'custom_tool_call'
+    const namespace = typeof item.namespace === 'string' ? item.namespace : undefined
+    const toolCall: OpenToolCallBlock = {
+      callId,
+      name: readString(item.name) || '',
+      namespace,
+      args: '',
+      index: contentBlockIndex++,
+      itemId,
+      outputIndex,
+    }
+    openToolCallBlocks.set(callId, toolCall)
+    if (itemId) toolCallIdsByItemId.set(itemId, callId)
+    if (outputIndex !== undefined) toolCallIdsByOutputIndex.set(outputIndex, callId)
+    hadToolCalls = true
+    noteVisibleOutput()
+    controller.enqueue(encoder.encode(formatSSE('content_block_start', JSON.stringify({
+      type: 'content_block_start',
+      index: toolCall.index,
+      content_block: {
+        type: 'tool_use',
+        id: callId,
+        name: codexToolDispatchName(toolCall.name, namespace),
+        ...(namespace === CODEX_DEFAULT_TOOL_NAMESPACE && { codexNamespace: namespace }),
+        input: isCustom ? '' : {},
+      },
+    }))))
+    return toolCall
   }
 
   // ── Reasoning block state ────────────────────────────────────────────
@@ -2438,55 +2563,7 @@ async function processCodexEvents(
                 item?.type === 'function_call' ||
                 item?.type === 'custom_tool_call'
               ) {
-                // Close any open reasoning blocks before tool blocks so
-                // ordinal positions in content[] line up.
-                closeAllOpenReasoningBlocks()
-                if (currentTextBlockStarted) emittedVisibleOutput = true
-                closeOpenTextBlock()
-
-                const callId =
-                  readString(item.call_id) ||
-                  `toolu_synthetic_${Date.now()}_${syntheticToolCallCounter++}`
-                const outputIndex = readNumber(event.output_index)
-                const itemId = readString(item.id)
-                const isCustomToolCall = item.type === 'custom_tool_call'
-                const toolCall: OpenToolCallBlock = {
-                  callId,
-                  name: readString(item.name) || '',
-                  args: isCustomToolCall
-                    ? (typeof item.input === 'string' ? item.input : '')
-                    : (typeof item.arguments === 'string' ? item.arguments : ''),
-                  index: contentBlockIndex,
-                  ...(itemId ? { itemId } : {}),
-                  ...(outputIndex !== undefined ? { outputIndex } : {}),
-                }
-
-                openToolCallBlocks.set(callId, toolCall)
-                if (itemId) {
-                  toolCallIdsByItemId.set(itemId, callId)
-                }
-                if (outputIndex !== undefined) {
-                  toolCallIdsByOutputIndex.set(outputIndex, callId)
-                }
-                hadToolCalls = true
-
-                noteVisibleOutput()
-                controller.enqueue(
-                  encoder.encode(
-                    formatSSE('content_block_start', JSON.stringify({
-                      type: 'content_block_start',
-                      index: contentBlockIndex,
-                      content_block: {
-                        type: 'tool_use',
-                        id: callId,
-                        name: toolCall.name,
-                        input: isCustomToolCall ? '' : {},
-                      },
-                    })),
-                  ),
-                )
-
-                contentBlockIndex++
+                startToolCall(item, event)
               }
             }
 
@@ -2597,20 +2674,7 @@ async function processCodexEvents(
               const toolCall = resolveOpenToolCall(event)
               if (!toolCall) hadUnpairedToolEvents = true
               if (typeof argDelta === 'string' && toolCall) {
-                toolCall.args += argDelta
-                noteVisibleOutput()
-                controller.enqueue(
-                  encoder.encode(
-                    formatSSE('content_block_delta', JSON.stringify({
-                      type: 'content_block_delta',
-                      index: toolCall.index,
-                      delta: {
-                        type: 'input_json_delta',
-                        partial_json: argDelta,
-                      },
-                    })),
-                  ),
-                )
+                appendToolArguments(toolCall, argDelta)
               }
             }
 
@@ -2630,20 +2694,7 @@ async function processCodexEvents(
                   finalArgs.startsWith(toolCall.args) &&
                   finalArgs.length > toolCall.args.length
                 ) {
-                  const argDelta = finalArgs.slice(toolCall.args.length)
-                  noteVisibleOutput()
-                  controller.enqueue(
-                    encoder.encode(
-                      formatSSE('content_block_delta', JSON.stringify({
-                        type: 'content_block_delta',
-                        index: toolCall.index,
-                        delta: {
-                          type: 'input_json_delta',
-                          partial_json: argDelta,
-                        },
-                      })),
-                    ),
-                  )
+                  appendToolArguments(toolCall, finalArgs.slice(toolCall.args.length))
                 }
                 toolCall.args = finalArgs
               }
@@ -2656,8 +2707,29 @@ async function processCodexEvents(
                 item?.type === 'function_call' ||
                 item?.type === 'custom_tool_call'
               ) {
-                const toolCall = resolveOpenToolCall(event, item)
+                if (typeof item.call_id === 'string' && closedToolCallIds.has(item.call_id)) continue
+                const toolCall = resolveOpenToolCall(event, item) ??
+                  (item.type === 'function_call' && typeof item.namespace === 'string'
+                    ? startToolCall(item, event)
+                    : undefined)
                 if (toolCall) {
+                  if (item.namespace != null && typeof item.namespace !== 'string') {
+                    throw new Error('Codex tool call has an invalid namespace')
+                  }
+                  const name = readString(item.name) ?? toolCall.name
+                  const namespace = typeof item.namespace === 'string' ? item.namespace : toolCall.namespace
+                  // The terminal item can carry identity and arguments that were
+                  // omitted from earlier events. Reconcile before dispatch.
+                  const identity = name !== toolCall.name || namespace !== toolCall.namespace
+                    ? { name: codexToolDispatchName(name, namespace),
+                        codexNamespace: namespace === CODEX_DEFAULT_TOOL_NAMESPACE ? namespace : null }
+                    : undefined
+                  const finalArgs = readString(item.type === 'function_call' ? item.arguments : item.input)
+                  appendToolArguments(
+                    toolCall,
+                    finalArgs?.startsWith(toolCall.args) ? finalArgs.slice(toolCall.args.length) : '',
+                    identity,
+                  )
                   closeOpenToolCall(toolCall)
                 } else {
                   hadUnpairedToolEvents = true
@@ -2987,6 +3059,7 @@ async function processCodexEvents(
     closeToolCallBlock(controller, encoder, toolCall.index)
   }
 
+  if (completedAtMs !== null && !outputLimitError) requestCacheMetadata?.commitReasoningEffort?.()
   finishStream(
     controller,
     encoder,
@@ -2995,7 +3068,7 @@ async function processCodexEvents(
     cachedInputTokens,
     outputLimitError ? 'max_tokens'
       : hadToolCalls ? 'tool_use'
-      : providerRequestedContinuation && textPartsEmitted.size > 0 ? 'pause_turn'
+      : providerRequestedContinuation ? 'pause_turn'
       : 'end_turn',
     requestCacheMetadata,
   )
@@ -3315,6 +3388,7 @@ function materializeAnthropicMessageFromSse(
         delta.type === 'input_json_delta' &&
         typeof delta.partial_json === 'string'
       ) {
+        if (block.type === 'tool_use') applyCodexToolIdentity(block, delta)
         if (typeof block.input === 'string') {
           block.input = `${block.input}${delta.partial_json}`
         } else {
@@ -3436,7 +3510,8 @@ function codexEventBeginsVisibleOutput(event: Record<string, unknown>): boolean 
 
   if (eventType === 'response.output_item.done') {
     const item = isRecord(event.item) ? event.item : undefined
-    if (item?.type === 'web_search_call' || item?.type === 'reasoning') {
+    if (item?.type === 'web_search_call' || item?.type === 'reasoning' ||
+      (item?.type === 'function_call' && typeof item.namespace === 'string')) {
       return true
     }
     if (item?.type === 'message') {
@@ -4087,6 +4162,16 @@ export function createCodexFetch(
       conversationIdOverride,
     )
     const cacheContextKey = `${currentAccountId}:${codexModel}`
+    const assembly = anthropicBody._openaiInstructionAssembly as OpenAIInstructionAssemblyPayload
+    const persistentReasoning = getCodexRelease(codexModel)?.persistentReasoning
+    const commitReasoningEffort = isStreamingAnthropicRequest &&
+      assembly.effortUpdates === true && persistentReasoning
+      ? prepareCodexReasoningEffort(
+          JSON.stringify([conversationId, currentAccountId, codexModel]),
+          codexBody,
+          persistentReasoning.defaultEffort,
+        )
+      : undefined
 
     codexBody.prompt_cache_key = conversationId
 
@@ -4109,6 +4194,7 @@ export function createCodexFetch(
       model: codexModel,
       cacheContextKey,
       conversationId,
+      commitReasoningEffort,
     }
     const recordCredentialUse = (authorizedCredential: CodexAuthCredential): void => {
       codexRequestCredentials.set(requestCacheMetadata, Object.freeze({

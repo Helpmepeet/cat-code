@@ -80,6 +80,7 @@ import {
   getSonnet1mExpTreatmentEnabled,
 } from '../../utils/context.js'
 import { resolveAppliedEffort } from '../../utils/effort.js'
+import { applyCodexToolIdentity } from '../../utils/codexToolName.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { errorMessage } from '../../utils/errors.js'
 import { computeFingerprintFromMessages } from '../../utils/fingerprint.js'
@@ -885,6 +886,7 @@ export type Options = {
   skipCacheWrite?: boolean
   temperatureOverride?: number
   effortValue?: EffortValue
+  codexEffortUpdates?: boolean
   mcpTools: Tools
   hasPendingMcpServers?: boolean
   queryTracking?: QueryChainTracking
@@ -2003,6 +2005,7 @@ async function* queryModel(
               instructions: openAIInstructionAssembly.instructions,
               inputMessages: projectProviderFacingMessages(messagesForAPI),
               userContextFingerprint: openAIInstructionAssembly.userContextFingerprint,
+              ...(options.codexEffortUpdates && { effortUpdates: true }),
               // Late connection guidance belongs with volatile control context,
               // leaving the stable native instructions and their cache intact.
               developerContext:
@@ -2775,6 +2778,9 @@ async function* queryModel(
                     throw new Error('Content block input is not a string')
                   }
                   noteFirstVisibleOutput('content_block_delta', contentBlock.type)
+                  if (requestProvider === 'openai' && contentBlock.type === 'tool_use' && 'codexToolIdentity' in delta) {
+                    applyCodexToolIdentity(contentBlock, delta)
+                  }
                   contentBlock.input += delta.partial_json
                   break
                 case 'text_delta':

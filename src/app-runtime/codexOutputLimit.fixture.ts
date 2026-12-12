@@ -9,7 +9,9 @@ if (!root || process.cwd() !== join(root, 'workspace') ||
 }
 
 const [transport, scenario] = process.argv.slice(2)
-const model = 'gpt-6.2-sol'
+const effortFixture = scenario === 'reasoning-effort' || scenario === 'initial-persistent-effort'
+const namespaceFixture = scenario === 'tool-namespaces' || scenario === 'unknown-namespace'
+const model = effortFixture ? 'gpt-6.3-astra' : 'gpt-6.2-sol'
 const accountId = 'output-limit-fixture'
 const accessToken = 'synthetic-output-limit-token'
 const toolTarget = join(root, 'workspace', 'unexpected-write.txt')
@@ -19,9 +21,23 @@ const effectLog = join(root, 'workspace', 'effects.txt')
 const requests: Array<{ transport: string; body: Record<string, unknown> }> = []
 const unexpectedRequests: string[] = []
 
+function reasoningItem(index: number) {
+  return { type: 'response.output_item.done', output_index: 0, item: {
+    type: 'reasoning', id: `reasoning-${index}`, summary: [], encrypted_content: `opaque-reasoning-${index}`,
+  } }
+}
+
 function respondWithEndTurn(index: number) {
   const id = `end-turn-response-${index}`
   const usage = { input_tokens: 150, output_tokens: 25 }
+  if (index === 0 && ['end-turn-reasoning', 'end-turn-empty', 'end-turn-empty-true', 'end-turn-empty-missing'].includes(scenario!)) {
+    return [
+      ...(scenario === 'end-turn-reasoning' ? [reasoningItem(index)] : []),
+      { type: 'response.completed', response: {
+        id, usage, ...(scenario !== 'end-turn-empty-missing' && { end_turn: scenario === 'end-turn-empty-true' }),
+      } },
+    ]
+  }
   if (appendTool && index === 1) {
     const item = {
       id: 'append-item', type: 'function_call', call_id: 'append-call', name: 'Bash',
@@ -53,6 +69,44 @@ function respondWithEndTurn(index: number) {
 function respond(requestTransport: string, body: Record<string, unknown>) {
   const index = requests.length
   requests.push({ transport: requestTransport, body })
+  if (namespaceFixture) {
+    if (index > 0) return respondWithEndTurn(index)
+    const calls = scenario === 'unknown-namespace' ? [['unknown', 'Unknown']] : [
+      ['clock', 'Clock'],
+      ['calendar', 'Calendar'],
+      ['unapproved', 'Denied'],
+      ['functions', 'Default'],
+    ]
+    return [
+      ...calls.flatMap(([namespace, callId], outputIndex) => {
+        const item = {
+          type: 'function_call', id: `item-${callId}`, call_id: callId, name: 'sleep',
+          namespace, arguments: JSON.stringify({
+            ...(namespace === 'calendar' && { show_line_numbers: true }),
+            duration_ms: outputIndex + 1,
+          }),
+        }
+        const done = { type: 'response.output_item.done', output_index: outputIndex, item }
+        if (namespace === 'clock') return [done, done]
+        return [
+          // The calendar member receives its namespace only on the terminal item.
+          { type: 'response.output_item.added', output_index: outputIndex, item: {
+            ...item, namespace: namespace === 'calendar' ? undefined : namespace, arguments: '',
+          } },
+          done,
+        ]
+      }),
+      { type: 'response.completed', response: { id: 'namespace-response', end_turn: false } },
+    ]
+  }
+  if (effortFixture) {
+    const events = respondWithEndTurn(index)
+    for (const event of events) {
+      if ('output_index' in event) event.output_index = 1
+      if (event.type === 'response.completed' && 'response' in event) event.response.end_turn = true
+    }
+    return [reasoningItem(index), ...events]
+  }
   if (explicitContinuation) return respondWithEndTurn(index)
   const id = `output-limit-response-${index}`
   const item = {
@@ -137,6 +191,9 @@ const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCa
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
+const { codexNamespacedToolName } = await import('../utils/codexToolName.js')
+const { buildTool } = await import('../Tool.js')
+const { z } = await import('zod/v4')
 
 enableConfigs()
 await codexCredentialLifecycle.withTransaction(accountId, { operationKind: 'legacy_bootstrap' },
@@ -149,22 +206,64 @@ switchSession(getSessionId())
 if (transport === 'http') _markStickyHttpFallbackForTest(_getConversationIdForRequestForTest(accountId, model), 'fixture')
 
 const initial = getDefaultAppState()
+const deniedName = codexNamespacedToolName('unapproved', 'sleep')
 let state = { ...initial, toolPermissionContext: {
   ...initial.toolPermissionContext, mode: 'bypassPermissions' as const, isBypassPermissionsModeAvailable: true,
+  ...(namespaceFixture && { alwaysDenyRules: { userSettings: [deniedName] } }),
 } } as typeof initial
-const tools = appendTool ? [(await import('../tools/BashTool/BashTool.js')).BashTool] : [FileWriteTool]
+const calls: string[] = []
+const namespaceTestTools = ['clock', 'calendar', 'unapproved', 'flat'].map(namespace => buildTool({
+  name: namespace === 'flat' ? 'sleep' : codexNamespacedToolName(namespace, 'sleep'),
+  maxResultSizeChars: 1000,
+  inputSchema: z.object({ duration_ms: z.number(), ...(namespace === 'calendar' && { '-n': z.boolean() }) }),
+  async description() { return 'Record a tool call in the fixture.' },
+  async prompt() { return 'Record a tool call in the fixture.' },
+  async call(input) {
+    if (namespace === 'calendar' && input['-n'] !== true) throw new Error('Schema alias was not decoded')
+    const data = `${namespace}:${input.duration_ms}`
+    calls.push(data)
+    return { data }
+  },
+  mapToolResultToToolResultBlockParam(data, tool_use_id) { return { type: 'tool_result', tool_use_id, content: String(data) } },
+  renderToolUseMessage() { return null },
+}))
+const tools = namespaceFixture ? namespaceTestTools
+  : appendTool ? [(await import('../tools/BashTool/BashTool.js')).BashTool]
+  : [FileWriteTool]
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), commands: [], agents: [], mcpClients: [], tools,
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
-  customSystemPrompt: 'Answer the isolated fixture request.', thinkingConfig: { type: 'disabled' },
-  recordTranscript: async () => null,
+  customSystemPrompt: 'Answer the isolated fixture request.',
+  thinkingConfig: effortFixture ? { type: 'adaptive' } : { type: 'disabled' },
+  ...(namespaceFixture ? {} : { recordTranscript: async () => null }),
 })
 try {
+  if (scenario === 'initial-persistent-effort') state = { ...state, effortValue: 'persistent' }
   const frames = await Array.fromAsync(session.submitMessage('Write a short prose answer.'))
+  if (scenario === 'reasoning-effort') {
+    for (const [index, effortValue] of (['persistent', 'persistent', 'high'] as const).entries()) {
+      state = { ...state, effortValue }
+      frames.push(...await Array.fromAsync(session.submitMessage(`Follow-up ${index + 1}.`)))
+    }
+  }
   if (unexpectedRequests.length) throw new Error(JSON.stringify(unexpectedRequests))
+  let recordedCalls: Array<{ id: string; name: string; codexNamespace?: string }> | undefined
+  if (namespaceFixture) {
+    const { flushCurrentTranscriptDurably, getTranscriptPath } = await import('../utils/sessionStorage.js')
+    await flushCurrentTranscriptDurably()
+    const transcript = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n')
+    recordedCalls = transcript.flatMap(line => {
+      const entry = JSON.parse(line)
+      return entry.type === 'assistant' ? entry.message.content
+        .filter((block: { type: string }) => block.type === 'tool_use')
+        .map(({ id, name, codexNamespace }: { id: string; name: string; codexNamespace?: string }) => ({
+          id, name, codexNamespace,
+        })) : []
+    })
+  }
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
-    requests, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(),
+    requests, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(), calls, recordedCalls,
     ...(explicitContinuation && {
       assistantText: frames.flatMap(frame => frame.type === 'assistant'
         ? frame.message.content.flatMap(block =>

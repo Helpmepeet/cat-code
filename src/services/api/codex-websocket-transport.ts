@@ -1102,6 +1102,7 @@ function diagnoseMismatch(
 
   // Tool input normalization (canonicalization of arguments / input field)
   if (bType === 'function_call' || bType === 'custom_tool_call') {
+    if (baseline.namespace !== current.namespace || baseline.name !== current.name) return 'tool_identity_changed'
     const bArgs = JSON.stringify((baseline.arguments ?? baseline.input) ?? null)
     const cArgs = JSON.stringify((current.arguments ?? current.input) ?? null)
     if (bArgs !== cArgs) return `tool_input_drift`
@@ -1221,6 +1222,15 @@ export function reconcileCanonicalDelta(
         mismatchReason: `tool_declarations_changed index=${i}`,
       }
     }
+    if (
+      ((previous.type === 'configuration_update' || current.type === 'configuration_update') ||
+        ((previous.namespace !== undefined || current.namespace !== undefined) &&
+          (previous.type === 'function_call' || current.type === 'function_call' ||
+            previous.type === 'custom_tool_call' || current.type === 'custom_tool_call'))) &&
+      !responseItemsEqual(previous, current)
+    ) {
+      return { delta: null, mismatchReason: `native_history_changed index=${i}` }
+    }
   }
 
   // Verify the output-items portion strictly, with Codex-specific exceptions.
@@ -1313,6 +1323,7 @@ function normalizeCompletedOutputItem(
       type: 'function_call',
       call_id: item.call_id,
       name: item.name,
+      ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
       arguments: item.arguments,
     }
   }
@@ -1322,6 +1333,7 @@ function normalizeCompletedOutputItem(
       type: 'custom_tool_call',
       call_id: item.call_id,
       name: item.name,
+      ...(typeof item.namespace === 'string' ? { namespace: item.namespace } : {}),
       input: item.input,
     }
   }
@@ -1498,6 +1510,7 @@ async function* _streamTurnAttempt(
     : []
   const requestSignature = createRequestSignature(codexBody, resolvedContext.userContextFingerprint)
   const completedOutputItems: Array<Record<string, unknown>> = []
+  const completedToolCallIds = new Set<string>()
 
   const instructions = typeof codexBody.instructions === 'string' ? codexBody.instructions : ''
   const instructionsHash = resolvedContext.instructionsHash ??
@@ -1698,9 +1711,13 @@ async function* _streamTurnAttempt(
     if (parsed.type === 'response.output_item.done') {
       const item = parsed.item
       if (item && typeof item === 'object' && !Array.isArray(item)) {
-        completedOutputItems.push(
-          normalizeCompletedOutputItem(item as Record<string, unknown>),
-        )
+        const output = item as Record<string, unknown>
+        const callId = (output.type === 'function_call' || output.type === 'custom_tool_call') &&
+          typeof output.call_id === 'string' ? output.call_id : undefined
+        if (!callId || !completedToolCallIds.has(callId)) {
+          if (callId) completedToolCallIds.add(callId)
+          completedOutputItems.push(normalizeCompletedOutputItem(output))
+        }
       }
     }
 
@@ -1917,12 +1934,17 @@ async function* _streamTurnAttempt(
           const retiredAfterStream =
             session.retireAfterStream ||
             isCredentialRetired(session.accountId, session.credentialGeneration)
-          if (retiredAfterStream) {
+          // Configuration updates belong to the harness's input history.
+          // A response ID must not anchor a provider-authored update.
+          const hasOutputConfiguration = completedOutputItems.some(item => item.type === 'configuration_update') ||
+            (Array.isArray(response?.output) &&
+              response.output.some(item => item?.type === 'configuration_update'))
+          if (retiredAfterStream || hasOutputConfiguration) {
             session.phase = 'idle'
             discardSession(
               conversationId,
               session,
-              `[codex-ws] retired stream completed, continuation discarded for ${conversationId.slice(0, 8)}`,
+              `[codex-ws] continuation discarded for ${conversationId.slice(0, 8)}: ${hasOutputConfiguration ? 'output configuration item' : 'retired stream'}`,
             )
           } else if (responseId) {
             session.lastResponseId = responseId

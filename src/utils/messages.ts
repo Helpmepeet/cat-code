@@ -161,6 +161,7 @@ import { TASK_OUTPUT_TOOL_NAME } from '../tools/TaskOutputTool/constants.js'
 import { TASK_UPDATE_TOOL_NAME } from '../tools/TaskUpdateTool/constants.js'
 import type { PermissionMode } from '../types/permissions.js'
 import { normalizeToolInput, normalizeToolInputForAPI } from './api.js'
+import { CODEX_DEFAULT_TOOL_NAMESPACE } from './codexToolName.js'
 import { logAntError, logForDebugging } from './debug.js'
 import { stripIdeContextTags } from './displayTags.js'
 import { hasEmbeddedSearchTools } from './embeddedTools.js'
@@ -2361,14 +2362,20 @@ export function normalizeMessagesForAPI(
                     ? normalizeToolInputForAPI(
                         tool,
                         block.input as Record<string, unknown>,
+                        provider,
                       )
                     : block.input
                   const canonicalName = tool?.name ?? block.name
+                  const { codexNamespace, ...apiBlock } = block as typeof block & { codexNamespace?: string }
+                  const nativeNamespace = provider === 'openai' && codexNamespace === CODEX_DEFAULT_TOOL_NAMESPACE
+                    ? { codexNamespace }
+                    : {}
 
                   // When tool search is enabled, preserve all fields including 'caller'
                   if (toolSearchEnabled) {
                     return {
-                      ...block,
+                      ...apiBlock,
+                      ...nativeNamespace,
                       name: canonicalName,
                       input: normalizedInput,
                     }
@@ -2382,6 +2389,7 @@ export function normalizeMessagesForAPI(
                     id: block.id,
                     name: canonicalName,
                     input: normalizedInput,
+                    ...nativeNamespace,
                   }
                 }
                 return block

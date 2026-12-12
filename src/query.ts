@@ -4,6 +4,7 @@ import type {
   ToolResultBlockParam,
   ToolUseBlock,
 } from '@anthropic-ai/sdk/resources/index.mjs'
+import type { BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { UUID } from 'node:crypto'
 import type { CanUseToolFn } from './hooks/useCanUseTool.js'
 import {
@@ -904,10 +905,11 @@ async function* queryLoop(
     }
     // @see https://docs.claude.com/en/docs/build-with-claude/tool-use
     // Note: stop_reason === 'tool_use' is unreliable -- it's not always set correctly.
-    // Set during streaming whenever a tool_use block arrives — the sole
-    // loop-exit signal. If false after streaming, we're done (modulo stop-hook retry).
+    // A tool_use block schedules execution and a subsequent model round.
     const toolUseBlocks: ToolUseBlock[] = []
     let needsFollowUp = false
+    let providerStopReason: AssistantMessage['message']['stop_reason'] | undefined
+    let providerCompletedResponse = false
 
     queryCheckpoint('query_setup_start')
     const useStreamingToolExecution = config.gates.streamingToolExecution
@@ -1144,6 +1146,7 @@ async function* queryLoop(
               ),
               queryTracking,
               effortValue: appState.effortValue,
+              codexEffortUpdates: !toolUseContext.agentId,
               advisorModel: appState.advisorModel,
               skipCacheWrite,
               outputFormat,
@@ -1189,6 +1192,8 @@ async function* queryLoop(
               shouldPreventContinuation = false
               toolUseBlocks.length = 0
               needsFollowUp = false
+              providerStopReason = undefined
+              providerCompletedResponse = false
 
               // Discard pending results from the failed streaming attempt and create
               // a fresh executor. This prevents orphan tool_results (with old tool_use_ids)
@@ -1298,7 +1303,19 @@ async function* queryLoop(
               }
               yield yieldMessage
             }
-            const streamEvent = message.type === 'stream_event' ? message.event : undefined
+            const streamEvent = message.type === 'stream_event'
+              ? message.event as BetaRawMessageStreamEvent
+              : undefined
+            if (currentProvider === 'openai') {
+              if (streamEvent?.type === 'message_start') {
+                providerStopReason = null
+                providerCompletedResponse = false
+              } else if (streamEvent?.type === 'message_delta' && streamEvent.delta.stop_reason) {
+                providerStopReason = streamEvent.delta.stop_reason
+              } else if (streamEvent?.type === 'message_stop') {
+                providerCompletedResponse = true
+              }
+            }
             if (!backgroundOutputsSeen && (
               (message.type === 'assistant' && !message.isApiErrorMessage) ||
               (typeof streamEvent === 'object' && streamEvent !== null && 'type' in streamEvent && streamEvent.type === 'message_start')
@@ -1418,6 +1435,8 @@ async function* queryLoop(
             shouldPreventContinuation = false
             toolUseBlocks.length = 0
             needsFollowUp = false
+            providerStopReason = undefined
+            providerCompletedResponse = false
 
             // Discard pending results from the failed attempt and create a
             // fresh executor. This prevents orphan tool_results (with old
@@ -2056,7 +2075,12 @@ async function* queryLoop(
 
       // Codex completed this response with end_turn=false. Keep the emitted
       // answer as history and request its continuation before running stop hooks.
-      if (currentProvider === 'openai' && lastMessage?.message.stop_reason === 'pause_turn') {
+      if (
+        currentProvider === 'openai' &&
+        (providerStopReason === undefined
+          ? lastMessage?.message.stop_reason === 'pause_turn'
+          : providerCompletedResponse && providerStopReason === 'pause_turn')
+      ) {
         const nextTurnCount = turnCount + 1
         if (maxTurns && nextTurnCount > maxTurns) {
           yield createAttachmentMessage({

@@ -86,3 +86,17 @@ export function renameOpenAIInputKeysToOriginal(
 
   return changed ? normalizedInput : input
 }
+
+export function renameOriginalInputKeysForOpenAI(
+  input: Record<string, unknown>,
+  originalSchema: OpenAISchemaCompatibleObject,
+): Record<string, unknown> {
+  let wireInput = input
+  for (const [original, renamed] of Object.entries(getPropertyRenames(originalSchema))) {
+    if (!Object.hasOwn(input, original)) continue
+    if (wireInput === input) wireInput = { ...input }
+    wireInput[renamed] = input[original]
+    delete wireInput[original]
+  }
+  return wireInput
+}

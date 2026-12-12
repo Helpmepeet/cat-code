@@ -10,6 +10,7 @@ import type {
 import type { UUID } from 'crypto'
 import type { z } from 'zod/v4'
 import type { Command } from './commands.js'
+import { isCodexToolDispatchName, isReservedCodexFlatCall } from './utils/codexToolName.js'
 import type { CanUseToolFn } from './hooks/useCanUseTool.js'
 import type { APIProvider } from './utils/model/providers.js'
 import type { ThinkingConfig } from './utils/thinking.js'
@@ -511,6 +512,9 @@ export function toolMatchesName(
   tool: { name: string; aliases?: string[] },
   name: string,
 ): boolean {
+  if (isCodexToolDispatchName(name) || isCodexToolDispatchName(tool.name)) {
+    return tool.name === name && !isReservedCodexFlatCall(name)
+  }
   return tool.name === name || (tool.aliases?.includes(name) ?? false)
 }
 

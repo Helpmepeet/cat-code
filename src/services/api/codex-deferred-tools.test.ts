@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { currentCodexRelease } from '../../utils/model/configs.js'
+import { codexNamespacedToolName } from '../../utils/codexToolName.js'
 import { canonicalizeCodexItem, translateToCodexBody } from './codex-fetch-adapter.js'
 import { reconcileCanonicalDelta } from './codex-websocket-transport.js'
 
@@ -39,6 +40,23 @@ function native(tool: Item) {
 const discovered = [...initial, call('search_1'), result('search_1', [deferred.name])]
 
 describe('authorized cache-preserving Codex deferred tools', () => {
+  test('same-named namespace members are declared and forced by full identity', () => {
+    const clock = { ...deferred, name: codexNamespacedToolName('clock', 'sleep') }
+    const calendar = { ...deferred, name: codexNamespacedToolName('calendar', 'sleep') }
+    const messages = [...initial, call('search_1'), result('search_1', [clock.name])]
+    const body = translate(messages, [search, clock, calendar])
+    expect(body.tools).toEqual([native(search), native(calendar)])
+    expect(additions(body)).toEqual([
+      { type: 'additional_tools', role: 'developer', tools: [native(clock)] },
+    ])
+    const forced = translate(messages, [search, clock, calendar], 'gpt-6.3-astra', {
+      tool_choice: { type: 'tool', name: clock.name },
+    })
+    expect(forced.tool_choice).toBe('required')
+    expect(forced.tools).toEqual([native(clock)])
+    expect(additions(forced)).toEqual([])
+  })
+
   for (const model of [currentCodexRelease('astra').id, 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']) {
     test(`${model} places native definitions immediately after the discovering output`, () => {
       const body = translate([...initial, call('search_1'), result('search_1', [deferred.name, custom.name])], [search, ordinary, deferred, custom], model)

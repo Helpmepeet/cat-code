@@ -6,6 +6,8 @@ export type CodexReasoningEffort =
   | 'xhigh'
   | 'max'
   | 'ultra'
+  | 'persistent'
+  | 'disabled'
 
 export type CodexCoreMessageRole = 'system' | 'developer' | 'user' | 'assistant'
 

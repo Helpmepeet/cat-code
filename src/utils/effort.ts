@@ -34,6 +34,9 @@ export function reconcileEffortForModel(
   if (effortValue == null || !model || !modelSupportsEffort(model)) {
     return undefined
   }
+  if (effortValue === 'persistent') {
+    return getCodexRelease(model)?.persistentReasoning ? effortValue : undefined
+  }
   return getSupportedEffortLevels(model).includes(
     String(effortValue) as EffortLevel,
   )
@@ -175,9 +178,9 @@ export function resolvePickerEffortPersistence(
 }
 
 export function getEffortEnvOverride(): EffortValue | null | undefined {
-  const envOverride = process.env.CLAUDE_CODE_EFFORT_LEVEL
-  return envOverride?.toLowerCase() === 'unset' ||
-    envOverride?.toLowerCase() === 'auto'
+  const envOverride = process.env.CLAUDE_CODE_EFFORT_LEVEL?.toLowerCase()
+  if (envOverride === 'persistent') return envOverride
+  return envOverride === 'unset' || envOverride === 'auto'
     ? null
     : parseEffortValue(envOverride)
 }
@@ -200,6 +203,9 @@ export function resolveAppliedEffort(
   }
   const resolved =
     envOverride ?? appStateEffortValue ?? getDefaultEffortForModel(model)
+  if (resolved === 'persistent' && getCodexRelease(model)?.persistentReasoning) {
+    return resolved
+  }
   if (
     typeof resolved === 'string' &&
     !getSupportedEffortLevels(model).includes(resolved)
@@ -282,7 +288,7 @@ export function convertEffortValueToLevel(value: EffortValue): EffortLevel {
     // Runtime guard: value may come from remote config (GrowthBook) where
     // TypeScript types can't help us. Coerce unknown strings to 'high'
     // rather than passing them through unchecked.
-    return isEffortLevel(value) ? value : 'high'
+    return value === 'persistent' || isEffortLevel(value) ? value : 'high'
   }
   if (process.env.USER_TYPE === 'ant' && typeof value === 'number') {
     if (value <= 50) return 'low'
@@ -313,6 +319,8 @@ export function getEffortLevelDescription(level: EffortLevel): string {
       return 'Maximum reasoning depth for the hardest problems'
     case 'ultra':
       return 'Maximum reasoning with automatic task delegation'
+    case 'persistent':
+      return 'Keep working on long-running tasks'
   }
 }
 

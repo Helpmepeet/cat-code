@@ -169,6 +169,7 @@ type CodexRelease = {
   minimalOnWire?: 'low' | 'none'
   maxOnWire?: 'max'
   ultraOnWire?: 'ultra' | 'max'
+  persistentReasoning?: { defaultEffort: CodexEffort }
   appendOnlyTools?: boolean
   autoCompactCeiling?: number
   fastMode?: boolean
@@ -202,6 +203,7 @@ const CODEX_FAMILIES = {
       minimalOnWire: 'low',
       maxOnWire: 'max',
       ultraOnWire: 'max',
+      persistentReasoning: { defaultEffort: 'low' },
     },
     {
       ...codex6,

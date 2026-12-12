@@ -515,6 +515,24 @@ describe('streamTurnViaWebSocket', () => {
     expect(fakeWs.getSent()[0]!['x-codex-turn-state']).toBeUndefined()
   })
 
+  test('does not anchor continuation on a provider-authored configuration update', async () => {
+    installFakeWs()
+    const first = { role: 'user', content: 'Question' }
+    const configuration = { type: 'configuration_update', reasoning: { effort: 'disabled' } }
+    fakeWs.responses = [
+      { type: 'response.output_item.done', item: configuration },
+      completedEvent('resp_provider_configuration'),
+    ]
+    await collectEvents(streamTurnViaWebSocket(CONV_ID, { input: [first] }, AUTH, 1))
+
+    installFakeWs()
+    fakeWs.responses = [completedEvent('resp_followup')]
+    const replay = [first, configuration]
+    await collectEvents(streamTurnViaWebSocket(CONV_ID, { input: replay }, AUTH, replay.length))
+    expect(fakeWs.getSent()[0]?.previous_response_id).toBeUndefined()
+    expect(fakeWs.getSent()[0]?.input).toEqual(replay)
+  })
+
   // Item 3 rule 1: the per-request prewarm was removed. A locked turn now sends
   // exactly ONE request (the real turn) — no generate=false prewarm seed ahead
   // of it. (The three old tests here pinned the prewarm+real double-send that was
