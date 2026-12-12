@@ -170,6 +170,7 @@ type CodexRelease = {
   maxOnWire?: 'max'
   ultraOnWire?: 'ultra' | 'max'
   persistentReasoning?: {
+    composerEffortRung?: true
     defaultEffort: CodexEffort
     budgetMs: number
     renewalMs: number
@@ -210,6 +211,7 @@ const CODEX_FAMILIES = {
       maxOnWire: 'max',
       ultraOnWire: 'max',
       persistentReasoning: {
+        composerEffortRung: true,
         defaultEffort: 'low',
         budgetMs: 86_400_000,
         renewalMs: 43_200_000,
@@ -356,6 +358,10 @@ const codexIdentityPrefixes = [...new Set(codexById.values())]
 
 export function getCodexRelease(id: string): CodexRelease | undefined {
   return codexById.get(id)
+}
+
+export function hasPersistentEffortRung(model: string | null | undefined): boolean {
+  return model != null && getCodexRelease(model)?.persistentReasoning?.composerEffortRung === true
 }
 
 export function matchCodexRelease(model: string): CodexRelease | undefined {

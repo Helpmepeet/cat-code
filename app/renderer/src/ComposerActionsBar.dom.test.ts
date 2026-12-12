@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
-import { act, createElement } from 'react'
-import { ComposerActionsBar } from './ComposerActionsBar.js'
+import { act, createElement, createRef } from 'react'
+import { ComposerActionsBar, type ComposerRailCommands } from './ComposerActionsBar.js'
 import { AccountsPage } from './AccountsPage.js'
 import { WelcomeScreen } from './WelcomeScreen.js'
 import { TasksDialog } from './TasksDialog.js'
@@ -352,34 +352,150 @@ test('a default popover consumer still restores its opener when removed unexpect
   }
 })
 
-test('Persistent explains the token cost, locks the ladder, and restores fixed effort', async () => {
+const astraControls = (active: boolean, selected = 'high', unavailableReason?: string) => {
   const initial = bar(() => {}).props.runControls!
-  const toggled: boolean[] = []
-  const view = (active: boolean) => bar(() => {}, {
-    onSetPersistent: next => toggled.push(next),
-    runControls: {
-      ...initial,
-      persistent: { active },
-      effort: { current: 'high', selected: 'high', supported: true, options: ['low', 'high'] },
-    },
+  return {
+    ...initial,
+    model: { ...initial.model, current: 'gpt-6.3-astra', selected: 'gpt-6.3-astra', currentLabel: 'GPT-6.3 Astra' },
+    persistent: { active, unavailableReason },
+    effort: { current: selected, selected, supported: true, options: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    fast: { ...initial.fast, supportedByModel: true, available: true },
+  }
+}
+
+function rung(level: string): HTMLButtonElement {
+  return document.querySelector<HTMLButtonElement>(`[data-effort-rung="${level}"]`)!
+}
+
+async function pressRungKey(key: string): Promise<void> {
+  await act(async () => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true,
+  })))
+}
+
+test('Astra keeps Persistent on the effort rail and changes back to a fixed effort in one action', async () => {
+  const writes: string[] = []
+  const view = (active: boolean, selected = 'high') => bar(() => {}, {
+    onSetEffort: next => writes.push(`effort:${next}`),
+    onSetPersistent: next => writes.push(`persistent:${next}`),
+    runControls: astraControls(active, selected),
   })
   const tree = await harness.mount(view(false))
   const trigger = modeFace(tree.container)
   await act(async () => trigger.click())
   await act(async () => { await harness.nextFrame() })
-  expect(document.querySelector('[data-effort-rung="high"]')).not.toBeNull()
-  expect(document.querySelector('[role="menu"]')?.textContent).toContain('May use more tokens')
-  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Persistent mode"]')!
-  await act(async () => toggle().click())
-  expect(toggled).toEqual([true])
+
+  expect([...document.querySelectorAll('[data-effort-rung]')].map(rung => rung.getAttribute('aria-label')))
+    .toEqual(['Low', 'Medium', 'High', 'Extra high', 'Persistent', 'Max'])
+  expect(document.querySelector('[role="switch"][aria-label="Persistent mode"]')).toBeNull()
+  expect(document.querySelector('[role="switch"][aria-label="Fast mode"]')).not.toBeNull()
+  expect(document.querySelector('[data-run-mode]')).not.toBeNull()
+  expect(rung('high').getAttribute('aria-checked')).toBe('true')
+  const persistent = rung('persistent')
+  expect(persistent.title).toContain('may use more tokens')
+  await act(async () => rung('xhigh').focus())
+  await pressRungKey('ArrowRight')
+  expect(document.activeElement === persistent).toBe(true)
+  expect(writes).toEqual([])
+  await act(async () => persistent.click())
+  expect(writes).toEqual(['persistent:true'])
+
   await tree.render(view(true))
   expect(trigger.textContent).toContain('Persistent')
-  expect(toggle().getAttribute('aria-checked')).toBe('true')
-  expect(document.querySelector('[data-effort-rung]')).toBeNull()
+  expect(rung('persistent') === persistent).toBe(true)
+  expect(document.activeElement === persistent).toBe(true)
+  expect(persistent.getAttribute('aria-checked')).toBe('true')
+  expect(rung('high').getAttribute('aria-checked')).toBe('false')
 
-  await act(async () => toggle().click())
-  expect(toggled).toEqual([true, false])
-  await tree.render(view(false))
-  expect(trigger.textContent).toContain('High')
-  expect(document.querySelector('[data-effort-rung="high"]')).not.toBeNull()
+  // Commit on pointer release rather than sending writes for the intervening rungs.
+  const rail = persistent.parentElement!.parentElement!
+  rail.getBoundingClientRect = () => new DOMRect(0, 0, 228, 28)
+  const pointer = (type: string, clientX: number) => rail.dispatchEvent(new PointerEvent(type, {
+    pointerId: 1, button: 0, clientX, bubbles: true,
+  }))
+  await act(async () => pointer('pointerdown', 174))
+  await act(async () => pointer('pointermove', 214))
+  expect(writes).toEqual(['persistent:true'])
+  await act(async () => pointer('pointerup', 214))
+  expect(writes).toEqual(['persistent:true', 'effort:max'])
+  await tree.render(view(false, 'max'))
+  expect(trigger.textContent).toContain('Max')
+  expect(rung('max').getAttribute('aria-checked')).toBe('true')
+  expect(persistent.getAttribute('aria-checked')).toBe('false')
+  expect(document.activeElement === rung('max')).toBe(true)
+})
+
+test('Astra keeps blocked Persistent visible without sending invalid changes', async () => {
+  const writes: Array<string | boolean> = []
+  const conflict = 'Current thinking or effort settings prevent Persistent mode.'
+  const forced = 'Reasoning effort is set by the environment.'
+  const view = (active: boolean, reason: string) => bar(() => {}, {
+    onSetEffort: next => writes.push(next),
+    onSetPersistent: next => writes.push(next),
+    runControls: astraControls(active, 'high', reason),
+  })
+  const tree = await harness.mount(view(false, conflict))
+  await act(async () => modeFace(tree.container).click())
+  const persistent = rung('persistent')
+  expect(persistent.getAttribute('aria-disabled')).toBe('true')
+  expect(persistent.title).toContain(conflict)
+  await act(async () => persistent.click())
+  expect(writes).toEqual([])
+  await act(async () => rung('high').click())
+  expect(writes).toEqual(['high'])
+
+  await tree.render(view(true, forced))
+  expect(persistent.getAttribute('aria-checked')).toBe('true')
+  expect(rung('high').getAttribute('aria-disabled')).toBe('true')
+  expect(rung('high').title).toContain(forced)
+  await act(async () => rung('high').click())
+  const rail = persistent.parentElement!.parentElement!
+  for (const type of ['pointerdown', 'pointerup']) {
+    await act(async () => rail.dispatchEvent(new PointerEvent(type, {
+      pointerId: 1, button: 0, bubbles: true,
+    })))
+  }
+  expect(writes).toEqual(['high'])
+})
+
+test('/effort focuses Persistent on Astra and returns to the composer after a new pick', async () => {
+  const composer = document.createElement('textarea')
+  document.body.append(composer)
+  try {
+    const commandsRef = createRef<ComposerRailCommands>()
+    const efforts: string[] = []
+    await harness.mount(bar(() => {}, {
+      commandsRef,
+      runControls: astraControls(true),
+      onFocusComposer: () => composer.focus(),
+      onSetPersistent: () => {},
+      onSetEffort: effort => efforts.push(effort),
+    }))
+    await act(async () => { composer.focus(); commandsRef.current!.run('effort') })
+    await act(async () => { await harness.nextFrame() })
+    expect(document.activeElement === rung('persistent')).toBe(true)
+    await pressRungKey('ArrowLeft')
+    expect(document.activeElement === rung('xhigh')).toBe(true)
+    await act(async () => rung('xhigh').click())
+    expect(efforts).toEqual(['xhigh'])
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(document.activeElement === composer).toBe(true)
+  } finally {
+    composer.remove()
+  }
+})
+
+test('Sol retains its ordinary effort rail and Ultra without a Persistent rung', async () => {
+  const initial = bar(() => {}).props.runControls!
+  const tree = await harness.mount(bar(() => {}, {
+    runControls: {
+      ...initial,
+      effort: { current: 'high', selected: 'high', supported: true, options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+    },
+    onSetPersistent: () => {},
+  }))
+  await act(async () => modeFace(tree.container).click())
+  expect([...document.querySelectorAll('[data-effort-rung]')].map(rung => rung.getAttribute('aria-label')))
+    .toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra'])
+  expect(document.querySelector('[aria-label="Persistent mode"]')).toBeNull()
 })

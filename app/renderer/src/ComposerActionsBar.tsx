@@ -5,6 +5,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
@@ -47,6 +48,7 @@ import { permissionModeMeta, permissionModeShortLabel } from './permissionLabels
 import { ToggleSwitch } from './SettingsEditors.js'
 import { ActionWarningIcon, Glyph } from './SessionActionIcons.js'
 import { toneClasses } from './tone.js'
+import { hasPersistentEffortRung } from '../../../src/utils/model/configs.js'
 import {
   nextPlanToggleMode,
   type DesktopRailCommand,
@@ -140,6 +142,9 @@ function formatEffort(effort: string): string {
   if (effort === 'xhigh') return 'Extra high'
   return effort.charAt(0).toUpperCase() + effort.slice(1)
 }
+
+const PERSISTENT_EFFORT_NOTE =
+  'Longer runs may use more tokens. Applies to new messages. /goal manages saved goals separately.'
 
 function FastGlyph({ active }: { active: boolean }) {
   return (
@@ -276,6 +281,20 @@ function RunControl({
     currentModel?.startsWith('gpt-') ? 'openai' :
     currentModel?.startsWith('claude-') ? 'anthropic' : null
   )
+  const persistentRung = hasPersistentEffortRung(snapshot?.model.current) ? snapshot?.persistent : undefined
+  const combinedEffort = persistentRung !== undefined
+  const effortLevels = snapshot?.effort.options
+  // Persistent is a composer rung, not an engine effort option.
+  const sliderLevels = useMemo(() => {
+    const levels = effortLevels ?? []
+    return combinedEffort
+      ? levels.flatMap(level => level === 'max' ? ['persistent', level] : [level])
+      : levels
+  }, [combinedEffort, effortLevels])
+  const fixedEffort = snapshot?.effort.selected ?? null
+  const selectedEffort = persistentRung?.active ? 'persistent'
+    : combinedEffort && fixedEffort === 'persistent' ? null : fixedEffort
+  const effortLock = persistentRung?.active ? persistentRung.unavailableReason : undefined
   const hasEffort = display
     ? display.effort.supported && display.effort.options.length > 0
     : reasoningEffort !== null
@@ -344,7 +363,9 @@ function RunControl({
     if (target !== 'model' && target !== 'mode' && target !== 'effort') return
     focusAfterStep.current = null
     commandTarget.current = target === 'mode' ? null : target
-    const level = snapshot?.persistent?.active ? undefined : snapshot?.effort.selected ?? snapshot?.effort.current
+    const level = snapshot?.persistent?.active && !combinedEffort
+      ? undefined
+      : selectedEffort ?? snapshot?.effort.current
     setOpenFocus(target === 'effort' && level ? `[data-effort-rung="${level}"]` : RUN_PANEL_FOCUS)
     setStep(target === 'effort' ? 'main' : target)
     setOpen(true)
@@ -425,24 +446,30 @@ function RunControl({
                 </span>
                 {modelEnabled ? <StepChevron /> : null}
               </button>
-              {hasEffort && snapshot && onSetEffort && !snapshot.persistent?.active ? (
+              {hasEffort && snapshot && (onSetEffort || (combinedEffort && onSetPersistent)) &&
+                (combinedEffort || !snapshot.persistent?.active) ? (
                 <div className="pt-1">
                   <EffortSlider
-                    key={JSON.stringify([snapshot.model.provider, snapshot.model.current, snapshot.effort.options])}
-                    levels={snapshot.effort.options}
-                    selected={snapshot.effort.selected}
+                    key={JSON.stringify([snapshot.model.provider, snapshot.model.current, sliderLevels])}
+                    levels={sliderLevels}
+                    selected={selectedEffort}
                     applied={snapshot.effort.current}
+                    persistentUnavailableReason={persistentRung && (persistentRung.unavailableReason ??
+                      (!onSetPersistent ? 'Persistent mode is unavailable.' : undefined))}
+                    effortUnavailableReason={effortLock ??
+                      (!onSetEffort ? 'Reasoning effort is unavailable.' : undefined)}
                     onSelect={effort => {
-                      onSetEffort(effort)
+                      if (effort === 'persistent') onSetPersistent?.(true)
+                      else onSetEffort?.(effort)
                       if (commandTarget.current === 'effort') close()
                     }}
                   />
                 </div>
               ) : null}
-              {snapshot?.persistent && onSetPersistent ? (
+              {!combinedEffort && snapshot?.persistent && onSetPersistent ? (
                 <div
                   className="composer-run-row"
-                  title={snapshot.persistent.unavailableReason ?? 'Longer runs may use more tokens. Applies to new messages. /goal manages saved goals separately.'}
+                  title={snapshot.persistent.unavailableReason ?? PERSISTENT_EFFORT_NOTE}
                 >
                   <span className="flex flex-col">
                     Persistent
@@ -658,11 +685,15 @@ function EffortSlider({
   levels,
   selected,
   applied,
+  persistentUnavailableReason,
+  effortUnavailableReason,
   onSelect,
 }: {
   levels: string[]
   selected: string | null
   applied: string | null
+  persistentUnavailableReason?: string
+  effortUnavailableReason?: string
   onSelect: (effort: string) => void
 }) {
   const currentIndex = selected === null ? -1 : levels.indexOf(selected)
@@ -673,8 +704,21 @@ function EffortSlider({
   // The rung being looked at (hovered or keyboard-focused), named in the header
   // because the ticks themselves carry no text.
   const [peekIndex, setPeekIndex] = useState<number | null>(null)
-  const shownIndex = drag ? drag.index : currentIndex
+  const shownIndex = drag && !unavailableReason(levels[drag.index]!) ? drag.index : currentIndex
   const labelIndex = drag?.index ?? peekIndex ?? currentIndex
+  const labelLevel = levels[labelIndex]
+
+  function unavailableReason(level: string): string | undefined {
+    return level === 'persistent' ? persistentUnavailableReason : effortUnavailableReason
+  }
+
+  function description(level: string): string | undefined {
+    return unavailableReason(level) ?? (level === 'persistent' ? PERSISTENT_EFFORT_NOTE : undefined)
+  }
+
+  function select(level: string): void {
+    if (!unavailableReason(level)) onSelect(level)
+  }
 
   useLayoutEffect(() => () => {
     const rail = railRef.current
@@ -748,7 +792,7 @@ function EffortSlider({
     rungButtons()[drag.index]?.focus()
     // A drag that wandered and came back to where it started changed nothing.
     if (drag.moved && drag.index === currentIndex) return
-    onSelect(levels[drag.index]!)
+    select(levels[drag.index]!)
   }
 
   return (
@@ -758,12 +802,13 @@ function EffortSlider({
           Effort
         </span>
         <span
+          title={labelLevel ? description(labelLevel) : undefined}
           className={`min-h-5 text-[15px] font-semibold leading-5 transition-colors ${
             labelIndex >= 0 && labelIndex === currentIndex ? 'text-accent' : 'text-text-muted'
           }`}
         >
-          {labelIndex >= 0
-            ? formatEffort(levels[labelIndex]!)
+          {labelLevel
+            ? formatEffort(labelLevel)
             : applied
               ? formatEffort(applied)
               : null}
@@ -811,6 +856,9 @@ function EffortSlider({
           {levels.map((level, index) => {
             const isThumb = index === shownIndex
             const filled = shownIndex >= 0 && index <= shownIndex
+            const disabled = Boolean(unavailableReason(level))
+            const note = description(level)
+            const label = formatEffort(level)
             return (
               <button
                 key={level}
@@ -818,19 +866,21 @@ function EffortSlider({
                 role="menuitemradio"
                 data-effort-rung={level}
                 aria-checked={index === currentIndex}
-                aria-label={formatEffort(level)}
-                title={formatEffort(level)}
+                aria-label={label}
+                aria-disabled={disabled || undefined}
+                aria-description={note}
+                title={note ? `${label}: ${note}` : label}
                 data-filled={filled}
                 // A pointer press already committed on release; this path is
                 // the keyboard's (Enter/Space) and a synthetic click's.
                 onClick={event => {
-                  if (event.detail === 0) onSelect(level)
+                  if (event.detail === 0) select(level)
                 }}
                 onPointerEnter={() => setPeekIndex(index)}
                 onPointerLeave={() => setPeekIndex(null)}
                 onFocus={() => setPeekIndex(index)}
                 onBlur={() => setPeekIndex(null)}
-                className={`${MENU_FOCUS_RING} group relative grid h-7 w-7 place-items-center rounded-full`}
+                className={`${MENU_FOCUS_RING} group relative grid h-7 w-7 place-items-center rounded-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
               >
                 <span
                   aria-hidden

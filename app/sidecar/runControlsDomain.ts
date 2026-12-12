@@ -81,6 +81,7 @@ import {
   normalizeModelStringForAPI,
   remapRetiredGptModel,
 } from '../../src/utils/model/model.js'
+import { hasPersistentEffortRung } from '../../src/utils/model/configs.js'
 import {
   getModelOptions,
   optionCoversModelSetting,
@@ -122,8 +123,8 @@ export type RunControlSetResult = {
 export type RunControlExecutor = {
   /** Set this session's main-loop model (the `/model` write, session-scoped). */
   setModel(model: string | null): void
-  /** Set this session's reasoning effort (the `/effort` write); returns the outcome message. */
-  setEffort(effort: string): string
+  /** Apply the `/effort` write and optionally leave Persistent in the same store update. */
+  setEffort(effort: string, exitPersistent: boolean): string
   /** Toggle this session's fast mode (the `/fast` write). */
   setFast(active: boolean): void
   /** Activate the provider chosen by first-run sign-in and its provider-local default. */
@@ -172,16 +173,19 @@ export function createRealRunControlExecutor(
         }
       })
     },
-    setEffort(effort) {
+    setEffort(effort, exitPersistent) {
       // The engine's own `/effort` write: validates the level (or auto/unset),
       // persists via `setEffortValue`/`toPersistableEffort`, and returns the outcome
       // message + the value to reflect. QueryEngine reads `appState.effortValue` per
       // request (`query.ts:744`), so applying it to the store takes effect live.
       const result = executeEffort(effort)
-      if (result.effortUpdate) {
-        const value = result.effortUpdate.value
-        store.setState(prev => ({ ...prev, effortValue: value }))
-      }
+      if (!result.effortUpdate) throw new Error(result.message)
+      const value = result.effortUpdate.value
+      store.setState(prev => ({
+        ...prev,
+        effortValue: value,
+        ...(exitPersistent ? { persistentMode: false } : {}),
+      }))
       return result.message
     },
     setFast(active) {
@@ -512,14 +516,21 @@ export function createSidecarRunControlsDomain(
     },
     setEffort(effort) {
       const currentSnapshot = snapshot()
-      if (currentSnapshot.persistent?.active) {
+      const exitPersistent = currentSnapshot.persistent?.active === true
+      if (exitPersistent && currentSnapshot.persistent?.unavailableReason) {
+        return { ok: false, changed: false, message: currentSnapshot.persistent.unavailableReason }
+      }
+      if (exitPersistent && (
+        !hasPersistentEffortRung(currentSnapshot.model.current) ||
+        effort === 'auto' || effort === 'unset'
+      )) {
         return { ok: false, changed: false, message: 'Turn off Persistent mode to change reasoning effort.' }
       }
       const supported =
-        effort === 'auto' ||
-        effort === 'unset' ||
-        effort === currentSnapshot.effort.current ||
-        currentSnapshot.effort.options.includes(effort)
+        currentSnapshot.effort.options.includes(effort) ||
+        (!exitPersistent && (
+          effort === 'auto' || effort === 'unset' || effort === currentSnapshot.effort.current
+        ))
       if (!supported) {
         return {
           ok: false,
@@ -534,7 +545,7 @@ export function createSidecarRunControlsDomain(
         : `Effort set to ${effort}.`
       const result = runWrite(
         () => {
-          message = executor.setEffort(effort)
+          message = executor.setEffort(effort, exitPersistent)
         },
         message,
         'Could not set effort',

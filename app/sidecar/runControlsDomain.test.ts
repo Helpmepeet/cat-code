@@ -685,7 +685,7 @@ test('LIVE: the real executor wires the engine setters — model override flips,
   }
 })
 
-test('Persistent is session-scoped, honors environment effort, and restores the selected tier', () => {
+test('Astra switches from Persistent to a fixed effort in a single snapshot', () => {
   const oldProvider = getSessionProvider()
   const oldModel = getMainLoopModelOverride()
   const oldEnv = process.env.CLAUDE_CODE_EFFORT_LEVEL
@@ -697,23 +697,106 @@ test('Persistent is session-scoped, honors environment effort, and restores the 
     const store = makeStore({ mainLoopModel: astra.id, effortValue: 'high' })
     const domain = createSidecarRunControlsDomain(store)
     expect(domain.getSnapshot().persistent).toMatchObject({ active: false })
+    expect(domain.getSnapshot().effort.options).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
     expect(domain.setPersistent(true)).toMatchObject({ ok: true, changed: true })
     expect(domain.getSnapshot().persistent).toMatchObject({ active: true })
-    expect(domain.setEffort('low').ok).toBe(false)
     expect(store.getState().effortValue).toBe('high')
     expect(domain.setPersistent(false).ok).toBe(true)
     expect(domain.getSnapshot().effort.current).toBe('high')
 
+    expect(domain.setPersistent(true).ok).toBe(true)
+    const observed: Array<{ active: boolean | undefined; selected: string | null }> = []
+    const unsubscribe = domain.subscribe(() => {
+      const { persistent, effort } = domain.getSnapshot()
+      observed.push({ active: persistent?.active, selected: effort.selected })
+    })
+    try {
+      for (const invalid of ['persistent', 'ultra', 'auto', 'unset']) {
+        expect(domain.setEffort(invalid)).toMatchObject({ ok: false, changed: false })
+      }
+      expect(observed).toEqual([])
+      expect(domain.setEffort('xhigh')).toMatchObject({ ok: true, changed: true })
+      expect(store.getState().persistentMode).toBe(false)
+      expect(store.getState().effortValue).toBe('xhigh')
+      expect(observed).toEqual([{ active: false, selected: 'xhigh' }])
+    } finally {
+      unsubscribe()
+    }
+  } finally {
+    if (oldEnv === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+    else process.env.CLAUDE_CODE_EFFORT_LEVEL = oldEnv
+    setMainLoopModelOverride(oldModel)
+    setSessionProvider(oldProvider)
+  }
+})
+
+test('Astra keeps Persistent active when the engine rejects the requested effort', () => {
+  const oldProvider = getSessionProvider()
+  const oldModel = getMainLoopModelOverride()
+  const oldEnv = process.env.CLAUDE_CODE_EFFORT_LEVEL
+  const astra = currentCodexRelease('astra')
+  try {
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+    setSessionProvider('openai')
+    setMainLoopModelOverride(astra.id)
+    const store = makeStore({ mainLoopModel: astra.id, effortValue: 'high', persistentMode: true })
+    const domain = createSidecarRunControlsDomain(store, {
+      buildSnapshot(state) {
+        const snapshot = buildRunControlsSnapshot(state)
+        // Simulate an option the snapshot admits but the engine write rejects.
+        return { ...snapshot, effort: { ...snapshot.effort, options: ['ultra'] } }
+      },
+    })
+    expect(domain.setEffort('ultra')).toMatchObject({
+      ok: false, changed: false, message: expect.stringContaining('not supported'),
+    })
+    expect(store.getState().persistentMode).toBe(true)
+    expect(store.getState().effortValue).toBe('high')
+  } finally {
+    if (oldEnv === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+    else process.env.CLAUDE_CODE_EFFORT_LEVEL = oldEnv
+    setMainLoopModelOverride(oldModel)
+    setSessionProvider(oldProvider)
+  }
+})
+
+test('Astra honors Persistent environment overrides and thinking conflicts', () => {
+  const oldProvider = getSessionProvider()
+  const oldModel = getMainLoopModelOverride()
+  const oldEnv = process.env.CLAUDE_CODE_EFFORT_LEVEL
+  const oldDisableThinking = process.env.CLAUDE_CODE_DISABLE_THINKING
+  const astra = currentCodexRelease('astra')
+  try {
+    setSessionProvider('openai')
+    setMainLoopModelOverride(astra.id)
+    const store = makeStore({ mainLoopModel: astra.id, effortValue: 'high' })
+    const domain = createSidecarRunControlsDomain(store)
     process.env.CLAUDE_CODE_EFFORT_LEVEL = 'persistent'
     expect(domain.getSnapshot().persistent).toMatchObject({ active: true, unavailableReason: expect.any(String) })
     expect(domain.setPersistent(false).ok).toBe(false)
+    expect(domain.setEffort('xhigh')).toMatchObject({
+      ok: false, changed: false, message: 'Reasoning effort is set by the environment.',
+    })
+    expect(store.getState().effortValue).toBe('high')
 
     process.env.CLAUDE_CODE_EFFORT_LEVEL = 'low'
     expect(domain.getSnapshot().persistent).toMatchObject({ active: false, unavailableReason: expect.any(String) })
     expect(domain.getSnapshot().effort.current).toBe('low')
+
+    delete process.env.CLAUDE_CODE_EFFORT_LEVEL
+    process.env.CLAUDE_CODE_DISABLE_THINKING = '1'
+    expect(domain.setPersistent(true)).toMatchObject({ ok: false, changed: false })
+    expect(domain.setEffort('xhigh')).toMatchObject({ ok: true, changed: true })
+
+    setMainLoopModelOverride(currentCodexRelease('sol').id)
+    expect(domain.getSnapshot().persistent).toBeUndefined()
+    expect(domain.setPersistent(true)).toMatchObject({ ok: false, changed: false })
+    expect(domain.setEffort('persistent')).toMatchObject({ ok: false, changed: false })
   } finally {
     if (oldEnv === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL
     else process.env.CLAUDE_CODE_EFFORT_LEVEL = oldEnv
+    if (oldDisableThinking === undefined) delete process.env.CLAUDE_CODE_DISABLE_THINKING
+    else process.env.CLAUDE_CODE_DISABLE_THINKING = oldDisableThinking
     setMainLoopModelOverride(oldModel)
     setSessionProvider(oldProvider)
   }
