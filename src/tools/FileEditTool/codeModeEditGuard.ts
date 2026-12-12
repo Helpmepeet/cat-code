@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { fileIdentitiesEqual, type FileIdentity } from '../../utils/file.js'
+import { CODE_MODE_NATIVE_BATCH_BYTES } from '../../utils/fileStateCache.js'
 
-export const MAX_CODE_MODE_BATCH_BYTES = 2 * 1024 * 1024
-const MAX_CODE_MODE_SINGLE_EDIT_GROWTH_BYTES = 2 * 1024 * 1024
+const MAX_CODE_MODE_EDIT_GROWTH_BYTES = 2 * 1024 * 1024
 
 export type CodeModeEditGuard = {
   expectedDigest: string
@@ -41,6 +41,7 @@ export function applyExactCodeModeEdit(
   all: boolean,
   batch: boolean,
   encoding: BufferEncoding = 'utf8',
+  batchBudget?: { maximumBytes: number; originalBytes: number },
 ): { text: string; replacements: number } {
   if (!oldString) {
     if (text) throw new Error('An edit of a nonempty file requires a nonempty anchor.')
@@ -53,13 +54,20 @@ export function applyExactCodeModeEdit(
     position = text.indexOf(oldString, position + oldString.length)
   }
   if (matches === 0) throw new Error(`Exact anchor not found in the file.${closestAnchor(text, oldString, batch)}`)
-  if (oldString === newString) return { text, replacements: 0 }
   if (!all && matches > 1) throw new Error(`Found ${matches} matches of the exact anchor. Use all: true to replace all occurrences.`)
+  if (oldString === newString) return { text, replacements: 0 }
   const growth = matches * (Buffer.byteLength(newString, encoding) - Buffer.byteLength(oldString, encoding))
-  if (batch && Buffer.byteLength(text, encoding) + growth > MAX_CODE_MODE_BATCH_BYTES) {
-    throw new Error('A batch edit would exceed the 2 MiB file limit.')
+  if (batch) {
+    const batchByteLimit = batchBudget?.maximumBytes ?? CODE_MODE_NATIVE_BATCH_BYTES
+    const resultBytes = Buffer.byteLength(text, encoding) + growth
+    if (resultBytes > batchByteLimit) {
+      throw new Error(`A batch edit would exceed the ${batchByteLimit / (1024 * 1024)} MiB file limit. Use smaller replacements.`)
+    }
+    if (batchBudget && resultBytes - batchBudget.originalBytes > MAX_CODE_MODE_EDIT_GROWTH_BYTES) {
+      throw new Error('This batch would grow the file by more than 2 MiB. Use smaller replacements.')
+    }
   }
-  if (!batch && growth > MAX_CODE_MODE_SINGLE_EDIT_GROWTH_BYTES) {
+  if (growth > MAX_CODE_MODE_EDIT_GROWTH_BYTES) {
     throw new Error('This edit would grow the file by more than 2 MiB. Use smaller replacements.')
   }
   return { text: all ? text.replaceAll(oldString, () => newString) : text.replace(oldString, () => newString), replacements: matches }

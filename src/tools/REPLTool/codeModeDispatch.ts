@@ -36,7 +36,7 @@ import { codeModeCapabilities } from './codeModeCapabilities.js'
 import {
   assertUnambiguousCodeModeFilePath, readCodeModeFileText, checkCodeModeFileFinalInput,
   withCodeModeFileRead, withCodeModeEditGuard, codeModeEditOutcome, codeModeWriteOutcome, type FileHelper,
-  withCodeModePatchEditGuard, codeModePatchEditOutcome,
+  withCodeModePatchEditGuard, codeModePatchEditOutcome, CodeModeEditReceiptWithheldError,
 } from './codeModeFiles.js'
 
 type MediaBlock = Extract<ContentBlockParam, { type: 'image' | 'document' }>
@@ -666,6 +666,9 @@ export class CodeModeDispatch {
       call.result = this.resultBytes + resultBytes <= 128 * 1024
         ? result : { omitted: true, reason: 'Cumulative cell display-result limit', bytes: resultBytes }
       this.resultBytes += Math.min(resultBytes, 128 * 1024)
+      if (withheld && !failed && (fileHelper?.kind === 'edit' || fileHelper?.kind === 'patchEdit')) {
+        throw new CodeModeEditReceiptWithheldError(call.error!)
+      }
       if ((failed || withheld) && !nothrow) throw new RuntimeRequestError(call.error ?? `${call.name} failed`)
       if (!failed && fileHelper) {
         if (fileHelper.kind === 'file') return readCodeModeFileText(requestedFilePath!, fileOutput, fileHelper.operation)

@@ -61,6 +61,27 @@ const oversized = await edit('growth.txt', 'x', 'abc'.repeat(600), {all:true,sof
 const local = await edit('already-large.txt', 'unique-anchor', 'a slightly longer unique-anchor');
 output({oversized,local:{ok:local.ok,replacements:local.replacements}});
 `],
+  'file-parity-large-batch': [`
+const edited = await edit('large.txt', [['needle','changed'], ['TAIL','END']]);
+const over = await edit('oversized.txt', [['needle','unexpected']], {soft:true});
+const growth = await edit('growth.txt', [['x','a'.repeat(1000)], ['a'.repeat(1000),'b'.repeat(1800)]], {all:true,soft:true});
+const fileRef = file('large.txt');
+let guestLimit;
+try { await fileRef.text(); } catch (error) { guestLimit = error.message; }
+output({edited:{ok:edited.ok,replacements:edited.replacements},over,growth,guestLimit,tail:await fileRef.slice(3,1)});
+`],
+  'file-parity-large-batch-hook-withheld': [`
+output(await edit('large.txt', [['needle','unexpected']], {soft:true}));
+`],
+  'file-parity-ambiguous-noop': [`
+const single = await edit('ambiguous.txt', 'same', 'same', {soft:true});
+const batch = await edit('ambiguous.txt', [['same', 'same']], {soft:true});
+const all = await edit('ambiguous.txt', 'same', 'same', {all:true});
+output({single,batch,all:{ok:all.ok,replacements:all.replacements}});
+`],
+  'file-parity-batch-withheld': [`
+output(await edit('batch.txt', [['old', 'first'], ['first', 'blocked']], {soft:true}));
+`],
   'file-parity-batch-refused': [`
 const result = await edit('batch.txt', [['old', 'next'], ['next', 'final'], ['final', 'last']], {all:true,soft:true});
 output(result);
@@ -182,10 +203,31 @@ export async function setupFileParityScenario(scenario: string): Promise<void> {
         hooks: { PreToolUse: [{ matcher: 'apply_patch', hooks: [{ type: 'command', command }] }] },
       }))
     }
+  } else if (scenario === 'file-parity-large-batch') {
+    await Promise.all([
+      writeFile('large.txt', 'needle\n' + 'x'.repeat(3 * 1024 * 1024) + '\nTAIL\n'),
+      writeFile('oversized.txt', 'needle\n' + 'y'.repeat(4 * 1024 * 1024)),
+      writeFile('growth.txt', 'x'.repeat(1500) + '\n'),
+    ])
+  } else if (scenario === 'file-parity-large-batch-hook-withheld') {
+    await writeFile('large.txt', 'needle\n' + 'x'.repeat(3 * 1024 * 1024) + '\nLARGE_BATCH_PRIVATE_MARKER\n')
+    const response = JSON.stringify({ decision: 'block', reason: 'LARGE_BATCH_READ_VETO' })
+    const command = `if grep -q LARGE_BATCH_PRIVATE_MARKER; then printf '%s' '${response}'; fi`
+    await writeFile(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({
+      hooks: { PostToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command }] }] },
+    }))
+  } else if (scenario === 'file-parity-ambiguous-noop') {
+    await writeFile('ambiguous.txt', 'same\nsame\n')
   } else if (scenario.startsWith('file-parity-batch-')) {
-    await writeFile('batch.txt', 'old\nold\n')
+    await writeFile('batch.txt', scenario === 'file-parity-batch-withheld' ? 'old\n' : 'old\nold\n')
     const config = process.env.CLAUDE_CONFIG_DIR!
-    if (scenario === 'file-parity-batch-interference') {
+    if (scenario === 'file-parity-batch-withheld') {
+      const response = JSON.stringify({ decision: 'block', reason: 'fixture withheld' })
+      const command = `if grep -q '"new_string":"blocked"'; then printf '%s' '${response}'; fi`
+      await writeFile(join(config, 'settings.json'), JSON.stringify({
+        hooks: { PostToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command }] }] },
+      }))
+    } else if (scenario === 'file-parity-batch-interference') {
       const command = "if test -f marker; then printf 'next\\nnext\\n' > separate.txt && mv separate.txt batch.txt; else touch marker; fi"
       await writeFile(join(config, 'settings.json'), JSON.stringify({
         hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command }] }] },

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { FileIdentity } from '../../utils/file.js'
-import { getCodeModeTextReadSource, type FileReadOperation } from '../../utils/fileStateCache.js'
+import { CODE_MODE_NATIVE_BATCH_BYTES, codeModeBatchReadLimitMessage, getCodeModeTextReadSource, type FileReadOperation } from '../../utils/fileStateCache.js'
 import { expandPath } from '../../utils/path.js'
 import { FILE_EDIT_TOOL_NAME } from '../FileEditTool/constants.js'
 import {
@@ -23,6 +23,12 @@ import { boundRuntimeError, HELPER_TEXT_BYTES, RuntimeRequestError, type JsonVal
 export { withCodeModePatchEditGuard } from '../FilePatchTool/codeModePatchEditGuard.js'
 export { withCodeModeEditGuard } from '../FileEditTool/codeModeEditGuard.js'
 export { withCodeModeFileRead } from '../../utils/fileStateCache.js'
+
+export class CodeModeEditReceiptWithheldError extends RuntimeRequestError {}
+
+// Keep the previous upper bound of 255 full guest-sized snapshots worth of
+// preflight scans, even when a native batch can inspect a larger single file.
+const MAX_CODE_MODE_BATCH_SCAN_BYTES = 255 * HELPER_TEXT_BYTES
 
 export type FileHelper =
   | { kind: 'file'; operation: FileReadOperation }
@@ -169,6 +175,9 @@ export function readCodeModeFileText(requestedPath: string, output: unknown, ope
     throw new RuntimeRequestError('Read could not verify that the result came from the requested file.')
   }
   if (source.text === undefined) {
+    if (operation.op === 'batch') {
+      throw new RuntimeRequestError(codeModeBatchReadLimitMessage(operation))
+    }
     throw new RuntimeRequestError('Read returned only part of the requested file. Use file().slice() with a smaller range.')
   }
   if (operation.op === 'batch') {
@@ -219,20 +228,32 @@ export async function runCodeModeFileHelper(
     if (!batch && editBackend === 'edit') return await submit(FILE_EDIT_TOOL_NAME, edits[0]!, { kind })
     if (edits.length === 0) return result
     if (!hasRead) throw new RuntimeRequestError('This edit() requires a granted Read tool.')
-    const read = await submit(FILE_READ_TOOL_NAME, { file_path: path }, { kind: 'file', operation: { op: 'batch' } })
+    const read = await submit(FILE_READ_TOOL_NAME, { file_path: path }, {
+      kind: 'file', operation: { op: 'batch', batchBackend: editBackend },
+    })
     if (!read || typeof read !== 'object' || Array.isArray(read) || typeof read.text !== 'string' ||
         typeof read.path !== 'string' || !read.identity) {
       throw new RuntimeRequestError('Read did not deliver a verified batch edit snapshot.')
     }
 
     let text = read.text
+    const originalBytes = Buffer.byteLength(text)
     const verifiedPath = read.path
     let patchInputBytes = 0
+    let inspectedBytes = 0
+    const batchByteLimit = editBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : HELPER_TEXT_BYTES
     const snapshot = { identity: read.identity as FileIdentity }
     const plan = edits.map((input, index) => {
       try {
         const before = text
-        const edit = applyExactCodeModeEdit(before, input.old_string, input.new_string, input.replace_all ?? false, true)
+        inspectedBytes += Buffer.byteLength(before)
+        if (inspectedBytes > MAX_CODE_MODE_BATCH_SCAN_BYTES) {
+          throw new RuntimeRequestError('Batch Edit preflight exceeded its scan limit. Use fewer replacement pairs.')
+        }
+        const edit = applyExactCodeModeEdit(
+          before, input.old_string, input.new_string, input.replace_all ?? false, true, 'utf8',
+          { maximumBytes: batchByteLimit, originalBytes },
+        )
         text = edit.text
         if (editBackend === 'patch') {
           const patch = planCodeModePatchEdit(verifiedPath, before, text, edit.replacements, snapshot)
@@ -255,6 +276,11 @@ export async function runCodeModeFileHelper(
     }
     return { ...(result as Record<string, JsonValue>), replacements }
   } catch (error) {
+    if (error instanceof CodeModeEditReceiptWithheldError) {
+      const message = `${error.message} Confirmed replacements: ${replacements}. The edit whose output was withheld may already have changed the file. Check the file before retrying.`
+      if (soft) return { ok: false, replacements, error: message }
+      throw new RuntimeRequestError(message)
+    }
     const message = boundRuntimeError(error instanceof Error ? error.message : String(error))
     if (soft) return { ok: false, replacements, error: message }
     if (batch && replacements > 0) throw new RuntimeRequestError(`${message} Batch edit already completed ${replacements} replacements.`)

@@ -28,10 +28,22 @@ export function getCodeModeNotebookReads(
   return scope && scope.toolUseId === toolUseId ? scope.notebookReads : undefined
 }
 
+// Native batch preflight keeps a full snapshot on the host. Bound it
+// separately from guest delivery because even newline-dense input allocates
+// a line table during the permission-checked Read.
+export const CODE_MODE_NATIVE_BATCH_BYTES = 4 * 1024 * 1024
+
 export type FileReadOperation = {
   op: 'text' | 'exists' | 'slice' | 'batch'
   offset?: number
   limit?: number
+  batchBackend?: 'edit' | 'patch'
+}
+
+export function codeModeBatchReadLimitMessage(operation: FileReadOperation): string {
+  return operation.batchBackend === 'edit'
+    ? 'Batch Edit requires a full snapshot of a file up to 4 MiB. Use a single edit() for an independently safe change.'
+    : 'Patch-backed edit() requires a full snapshot of a file up to 2 MiB. Use the granted apply_patch tool for a scoped update.'
 }
 
 type CodeModeFileReadSource = {

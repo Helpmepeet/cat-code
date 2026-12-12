@@ -38,6 +38,8 @@ import {
 } from '../../utils/file.js'
 import { formatMissingPathResult, suggestMissingPath } from '../../utils/missingPathSuggestions.js'
 import {
+  CODE_MODE_NATIVE_BATCH_BYTES,
+  codeModeBatchReadLimitMessage,
   createFileStateCacheWithSizeLimit,
   getCodeModeNotebookReads,
   getCodeModeFileRead,
@@ -94,7 +96,7 @@ import {
   getDenyRuleForTool,
 } from '../../utils/permissions/permissions.js'
 import { matchWildcardPattern } from '../../utils/permissions/shellRuleMatching.js'
-import { readFileInRange } from '../../utils/readFileInRange.js'
+import { FileTooLargeError, readFileInRange } from '../../utils/readFileInRange.js'
 import {
   createPrivateTempFile,
   removePrivateTempFile,
@@ -962,6 +964,10 @@ export const FileReadTool = buildTool({
       let resolvedReadPath = readCapability.descriptorPath
       if (process.platform === 'win32' || readSource.pathnameLimited) {
         const beforeSnapshot = await preparedFileIdentity(readSource)
+        if (codeModeRead?.op === 'batch') {
+          const byteLimit = codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : HELPER_TEXT_BYTES
+          if (beforeSnapshot.size > byteLimit) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
+        }
         privateReadSnapshot = await createPrivateTempFile(
           'cat-code-read-',
           path.extname(fullFilePath),
@@ -1805,10 +1811,16 @@ async function callInner(
   const codeModeRead = getCodeModeFileRead(context.toolUseId)
   if (codeModeRead) {
     const before = snapshotIdentity ?? (await preparedFileIdentity(boundRead))
+    const batchRead = codeModeRead.op === 'batch'
+    const byteLimit = batchRead && codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : HELPER_TEXT_BYTES
+    if (batchRead && before.size > byteLimit) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
     const range = await readFileInRange(
-      resolvedFilePath, offset - 1, codeModeRead.limit === 0 ? 0 : limit, HELPER_TEXT_BYTES, context.abortController.signal,
-      { truncateOnByteLimit: true, requireUtf8Text: true, preserveText: codeModeRead.op !== 'slice' },
-    )
+      resolvedFilePath, offset - 1, codeModeRead.limit === 0 ? 0 : limit, byteLimit, context.abortController.signal,
+      { truncateOnByteLimit: !batchRead, requireUtf8Text: true, preserveText: codeModeRead.op !== 'slice' },
+    ).catch(error => {
+      if (batchRead && error instanceof FileTooLargeError) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
+      throw error
+    })
     const identity = await preparedFileIdentity(boundRead)
     if (!fileIdentitiesEqual(before, identity)) {
       throw new Error('File changed while it was being read. Read it again.')

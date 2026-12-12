@@ -418,3 +418,65 @@ test('file methods handle empty and large CRLF ranges and retain the original pa
     expect(await readFile(join(workspace, 'decoy.json'), 'utf8')).toBe('{"name":"wrong"}')
   })
 }, 35_000)
+
+test('a no-op Edit still rejects multiple anchors unless all was requested', async () => {
+  await withFileHelpers('file-parity-ambiguous-noop', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      single: { ok: false, replacements: 0, error: expect.stringContaining('Found 2 matches') },
+      batch: { ok: false, replacements: 0, error: expect.stringContaining('Found 2 matches') },
+      all: { ok: true, replacements: 0 },
+    })
+    expect(result.changedFiles).toEqual([])
+    expect(await readFile(join(workspace, 'ambiguous.txt'), 'utf8')).toBe('same\nsame\n')
+  })
+}, 35_000)
+
+test('a withheld batch Edit reports confirmed replacements and advises checking for hidden effects', async () => {
+  await withFileHelpers('file-parity-batch-withheld', async (result, workspace) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 1, error: expect.stringContaining('may already have changed the file'),
+    })
+    expect(result.output).toContain('Confirmed replacements: 1')
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['Edit', 'completed'], ['Edit', 'completed'],
+    ])
+    expect(result.calls[2]?.result).toMatchObject({
+      isError: true, content: expect.stringContaining('withheld'), dataComplete: false,
+    })
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('blocked\n')
+  })
+}, 35_000)
+
+test('native batch Edit uses a bounded host snapshot above the guest delivery limit', async () => {
+  await withFileHelpers('file-parity-large-batch', async (result, workspace) => {
+    expect(result.error ?? result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      edited: { ok: true, replacements: 2 },
+      over: { ok: false, replacements: 0, error: expect.stringContaining('Use a single edit() for an independently safe change') },
+      growth: { ok: false, replacements: 0, error: expect.stringContaining('Batch edit 2: This batch would grow') },
+      guestLimit: expect.stringContaining('Use file().slice()'),
+      tail: 'END',
+    })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([
+      ['Read', 'completed'], ['Edit', 'completed'], ['Edit', 'completed'],
+      ['Read', 'failed'], ['Read', 'completed'], ['Read', 'completed'], ['Read', 'completed'],
+    ])
+    expect(result.changedFiles).toEqual([{ path: 'large.txt' }])
+    expect(await readFile(join(workspace, 'large.txt'), 'utf8') === 'changed\n' + 'x'.repeat(3 * 1024 * 1024) + '\nEND\n').toBe(true)
+    expect(await readFile(join(workspace, 'oversized.txt'), 'utf8') === 'needle\n' + 'y'.repeat(4 * 1024 * 1024)).toBe(true)
+    expect(await readFile(join(workspace, 'growth.txt'), 'utf8')).toBe('x'.repeat(1500) + '\n')
+  })
+}, 35_000)
+
+test('a Read post-hook can withhold an expanded native batch snapshot before any edit', async () => {
+  await withFileHelpers('file-parity-large-batch-hook-withheld', async (result, workspace, evidence) => {
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 0, error: expect.stringContaining('Read output was withheld'),
+    })
+    expect(JSON.stringify(evidence.transcript)).toContain('LARGE_BATCH_READ_VETO')
+    expect(result.output).not.toContain('LARGE_BATCH_PRIVATE_MARKER')
+    expect(result.calls.map(call => call.name)).toEqual(['Read'])
+    expect(result.changedFiles).toEqual([])
+    expect((await readFile(join(workspace, 'large.txt'), 'utf8')).startsWith('needle\n')).toBe(true)
+  })
+}, 35_000)
