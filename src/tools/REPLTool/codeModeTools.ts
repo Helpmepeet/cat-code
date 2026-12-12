@@ -11,6 +11,7 @@ import { AGENT_TOOL_NAME } from '../AgentTool/constants.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
 import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
+import { SCRIPT_SH_INTERPOLATION_GUIDANCE } from './constants.js'
 
 export const MAX_CODE_MODE_TOOL_NAME_CHARS = 512
 
@@ -18,8 +19,10 @@ function getScriptSyntax(tool: Tool): string | undefined {
   if (tool === BashTool) return [
     'In Script, await sh`command`.text() returns complete inline text, including merged stdout and stderr. If the command fails, is still running, or full text is unavailable inline, it throws. The error includes a verified saved-output path and size when available.',
     'Use await sh`command` for the result object. Check isError and savedOutput before consuming data.stdout. A recognized search with no matches can succeed with empty text. A verified saved file has savedOutput:{path,bytes} and dataComplete:false for inline delivery.',
-    'Place interpolated strings, finite numbers or nonempty arrays of those values outside quotes as separate arguments after a literal command name. Each item becomes one quoted shell word. Put -- before values starting with - when the command supports that separator. Use a ./ prefix for relative paths where applicable.',
-    'Keep interpolated values out of command names, assignments, redirections, comments, substitutions and heredocs. Literal shell text keeps its backslashes except for JavaScript template escapes for backticks and ${.',
+    SCRIPT_SH_INTERPOLATION_GUIDANCE,
+    'Pass strings or finite numbers, individually or in nonempty arrays. Put a standalone -- before values starting with - when the command supports it, or use a ./ prefix for relative paths.',
+    'Do not attach text or a wildcard to an interpolation. Build the full argument in JavaScript, or use a glob-aware tool for dynamic patterns. Keep values out of command names, assignments, redirections, comments and substitutions. Use JavaScript for loops that need interpolated values and put heredocs in literal sh calls.',
+    'For a shell variable, write "$HOME" or escape the template opener as "\\${HOME}". Literal shell text keeps its backslashes except for template escapes for backticks and ${.',
   ].join('\n')
   if (tool === FileReadTool) return 'In Script, await file(path).text() returns the complete text of the exact requested file without line numbers. Pass an absolute path. An empty file returns an empty string. Partial, missing, unchanged, substituted and non-text results throw. Use tools.call with Read and offset or limit for selected lines.'
   if (tool === FileEditTool) return 'In Script, await edit(path, oldText, newText) uses Edit for one replacement and returns the usual tool result. Pass an absolute path and the text as it appears in the file. Use tools.call with Edit and replace_all for every match.'

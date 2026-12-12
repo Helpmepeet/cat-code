@@ -61,6 +61,7 @@ for (const provider of ['gpt', 'claude']) {
         expect(description).not.toMatch(/bun test|rg -l|Script rejects compound directory changes/)
         expect(description.includes('await sh`command`.text()')).toBe(role !== 'read-script')
         expect(description.includes('stdout and stderr merged')).toBe(role !== 'read-script')
+        expect(description.includes('separate arguments outside quotes after a literal command, as in sh`cat ${path}`')).toBe(role !== 'read-script')
         const canEdit = role === 'main' || role === 'general-purpose'
         expect(description.includes('await edit(path, oldText, newText)')).toBe(canEdit && provider === 'claude')
         expect(description.includes('name:"apply_patch"')).toBe(canEdit && provider === 'gpt')

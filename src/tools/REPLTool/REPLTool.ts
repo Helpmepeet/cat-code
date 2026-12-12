@@ -11,7 +11,7 @@ import { isEnvTruthy } from '../../utils/envUtils.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { SCRIPT_BASH_DIRECTORY_GUIDANCE } from '../BashTool/prompt.js'
 import { consumeCodeModeWrapperApproval } from './codeModeAdmission.js'
-import { isReplModeEnabled, REPL_TOOL_NAME } from './constants.js'
+import { isReplModeEnabled, REPL_TOOL_NAME, SCRIPT_SH_INTERPOLATION_GUIDANCE } from './constants.js'
 import type { CodeModeResult } from './codeModeHost.js'
 
 const MAX_LEGACY_AUTO_SCRIPT_REVIEW_CHARS = 32_000
@@ -61,6 +61,7 @@ export const REPLTool = buildTool({
         ? 'Read a whole text file with await file(path).text(). For example, use output((await file("/absolute/path").text()).slice(0, 2000)).'
         : bash ? 'For example, use output(await sh`pwd`.text()).' : '',
       bash && 'Use await sh`command`.text() for complete inline text (stdout and stderr merged). It throws if the command fails or full text is unavailable inline. For richer status or saved-output references, inspect the result of await sh`command`.',
+      bash && SCRIPT_SH_INTERPOLATION_GUIDANCE,
       bash && SCRIPT_BASH_DIRECTORY_GUIDANCE,
       edit && 'For a single replacement use await edit(path, oldText, newText). Read the relevant text first.',
       patch && 'For patches use await tools.call({name:"apply_patch",input:{input:patch}}) with the patch envelope from describe.',

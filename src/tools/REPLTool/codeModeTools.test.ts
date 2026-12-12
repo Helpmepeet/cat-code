@@ -13,7 +13,7 @@ test('ToolSearch recovery text names the actual guest discovery API', () => {
   expect(reason).toContain('tools.discover({op:"describe",name:"..."})')
 })
 
-test('Bash discovery describes working directories, serial execution, and text delivery', async () => {
+test('Bash discovery describes interpolation, working directories, serial execution, and text delivery', async () => {
   const context = { options: {
     tools: [BashTool], mcpClients: [],
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
@@ -26,6 +26,9 @@ test('Bash discovery describes working directories, serial execution, and text d
   expect(description).toContain('Script runs Bash calls in submission order.')
   expect(description).toContain('await sh`command`.text() returns complete inline text, including merged stdout and stderr.')
   expect(description).toContain('savedOutput:{path,bytes}')
+  expect(description).toContain('separate arguments outside quotes after a literal command, as in sh`cat ${path}`')
+  expect(description).toContain('standalone --')
+  expect(description).toContain('Do not attach text or a wildcard to an interpolation.')
   expect(description).not.toContain('parallel Bash calls')
   expect(description).not.toContain('Script rejects')
 })

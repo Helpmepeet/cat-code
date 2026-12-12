@@ -2,6 +2,7 @@ import { feature } from 'bun:bundle'
 import { isEnvDefinedFalsy } from '../../utils/envUtils.js'
 
 export const REPL_TOOL_NAME = 'REPL'
+export const SCRIPT_SH_INTERPOLATION_GUIDANCE = 'Put sh values in separate arguments outside quotes after a literal command, as in sh`cat ${path}`. sh single-quotes each value or array item for you.'
 
 export const CODE_MODE_DEFAULT_FOR_NEW_SESSIONS = true
 export const CODE_MODE_GUEST_DATA_BYTES = 96 * 1024

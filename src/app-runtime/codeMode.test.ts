@@ -289,7 +289,7 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
       expect(script.calls.map((call: any) => call.status)).toEqual(['completed', 'completed', 'completed'])
       expect(JSON.parse(result.split('\n\n[Code Mode]')[0]!)).toEqual({
         values: "<space name>\n<apost'rophe>\n<$literal>\n<semi;colon>\n<left\nright>\n<>\n<42>\n",
-        dash: '-leading\n', raw: '` ${literal}\n', errors: Array(22).fill(true),
+        dash: '-leading\n', raw: '` ${literal}\n', errors: Array(26).fill(true),
       })
     }, { CLAUDE_CODE_SHELL: shell })
   }, 35_000)
@@ -311,9 +311,10 @@ test('sh reports the authenticated Bash refusal even if guest output repeats the
 for (const shell of ['/bin/bash', '/bin/zsh']) {
   if (!Bun.file(shell).size) continue
   test(`sh supports shell composition without changing argument boundaries in ${shell}`, async () => {
-    await withCodingEvidence('shell-compound', async evidence => {
+    await withCodingEvidence('shell-compound', async (evidence, workspace) => {
       const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
       const value = "safe; literal ' marker"
+      const fileText = 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n'
       expect(JSON.parse(result.split('\n\n[Code Mode]')[0]!)).toEqual([
         value + '\n', value + '\n42\n', '--\n-dash\n' + value + '\nchain', value,
         '--glob=x.ts\n' + value + '\n', 'src/fixture.ts:matching value\n', 'matching value\n',
@@ -321,6 +322,10 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
         '<add>\n<-->\n<file with spaces.txt>\n<second file>\n<commit>\n<-m>\n<msg>\n',
         '<log>\n<--format=%H>\n<fixture revision>\n',
         value + 'file with spaces.txt',
+        'absent\n',
+        fileText + 'src/a\nsrc/b\n',
+        fileText + dirname(workspace) + '\n',
+        dirname(workspace) + '\n' + value + '\n',
       ])
     }, { CLAUDE_CODE_SHELL: shell })
   }, 35_000)
