@@ -13,6 +13,24 @@ function quoteArgument(argument: string): string {
   return `'${argument.replaceAll("'", "'\\''")}'`
 }
 
+// Bash and zsh own these numeric, array, or computed parameters. Exporting
+// a quoted value can still coerce it or evaluate it as shell arithmetic.
+const nonLiteralShellParameters = new Set([
+  'BASH_ALIASES', 'BASH_ARGC', 'BASH_ARGV', 'BASH_CMDS', 'BASH_LINENO',
+  'ARGC', 'BASH_REMATCH', 'BASH_SOURCE', 'BASHPID', 'EGID', 'EPOCHREALTIME',
+  'EPOCHSECONDS', 'EUID', 'FUNCNAME', 'GID', 'HISTCMD',
+  'LINENO', 'OPTIND', 'PIPESTATUS', 'PPID', 'TTYIDLE', 'ZSH_SUBSHELL',
+  'RANDOM', 'SECONDS', 'SHLVL', 'SRANDOM', 'TRY_BLOCK_ERROR',
+  'TRY_BLOCK_INTERRUPT', 'UID', 'argv', 'cdpath', 'fignore', 'fpath', 'mailpath',
+  'manpath', 'module_path', 'path', 'pipestatus', 'psvar', 'signals', 'status',
+])
+
+// These settings have useful literal values on both shells. zsh treats
+// even quoted input as an expression, so admit only canonical decimal text.
+const decimalParameters = new Set([
+  'COLUMNS', 'LINES', 'HISTSIZE', 'SAVEHIST', 'KEYTIMEOUT', 'LISTMAX', 'MAILCHECK', 'FUNCNEST',
+])
+
 /** Keep the whole invocation visible to the existing Bash permission, hook,
  * instruction and audit pipeline, including any per-invocation settings. */
 export function codeModeShellInput(payload: Record<string, JsonValue>): {
@@ -36,9 +54,24 @@ export function codeModeShellInput(payload: Record<string, JsonValue>): {
     if (!env || Array.isArray(env) || typeof env !== 'object') throw new RuntimeRequestError('.env() expects an object of string values.')
     const exports = Object.entries(env).map(([key, value]) => {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new RuntimeRequestError('Use a valid shell variable name in .env().')
-      return key + '=' + quoteArgument(shellText(value, `The value of ${key}`))
+      if (nonLiteralShellParameters.has(key)) {
+        throw new RuntimeRequestError(`Use a different name in .env(). The shell controls how ${key} is assigned.`)
+      }
+      const literal = shellText(value, `The value of ${key}`)
+      if (decimalParameters.has(key) && !/^(?:0|[1-9][0-9]{0,8})$/.test(literal)) {
+        throw new RuntimeRequestError(`Use plain decimal digits for ${key} in .env(). The shell evaluates this setting as arithmetic.`)
+      }
+      return key + '=' + quoteArgument(literal)
     })
-    if (exports.length) setup.push('export ' + exports.join(' ') + ' || exit $?')
+    if (exports.length) {
+      const names = Object.keys(env).join(' ')
+      // A shell startup file can mark a variable numeric, array, or nameref.
+      // Clear a nameref itself on shells with -n before unsetting the value.
+      // Stop on readonly parameters instead of following or coercing them.
+      setup.push(`if \\unset -n -- 2>/dev/null; then \\unset -n -- ${names} || exit $?; fi`)
+      setup.push(`\\unset -v -- ${names} || exit $?`)
+      setup.push('export ' + exports.join(' ') + ' || exit $?')
+    }
   }
   if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0)) {
     throw new RuntimeRequestError('.timeout() expects a positive integer in milliseconds.')
@@ -101,7 +134,9 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
   }
   if (!values.length) return parts[0]!
 
-  const namedParameter = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/y
+  const namedParameter = dollar
+    ? /\$(?:[A-Za-z_]\w*|[\d?@*#$!-]|\{(?:[A-Za-z_]\w*|\d+|[?@*#$!-])\})/y
+    : /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/y
   const braceList = /\{[A-Za-z0-9_./-]+(?:,[A-Za-z0-9_./-]+)+\}/y
   const numericGlob = /<[0-9]*-[0-9]*>/y
   let quote = ''
@@ -158,7 +193,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
         // In zsh these characters can start a subscript or modifier, even in
         // double quotes. Their contents need not obey the outer quote rules.
         if (!parameter || (!parameter.endsWith('}') && /^(?:\[|:)/.test(part[offset + parameter.length] ?? ''))) {
-          unsupported('a substitution or expansion other than a simple named shell variable')
+          unsupported(dollar ? 'a substitution or complex shell expansion' : 'a substitution or expansion other than a simple named shell variable')
         }
         word += parameter
         offset += parameter.length - 1

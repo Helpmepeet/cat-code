@@ -287,14 +287,17 @@ test('$ scopes env and cwd, keeps setup visible, and stops after failed setup', 
     const b = await $\`printf '%s' "$PARITY_EXAMPLE"; cat path.txt\`.text();
     const c = await $\`printf before; printf late > leaked.txt\`.cwd("absent").nothrow();
     const d = await $\`pwd\`.text();
-    output({a,b,failed:c.exitCode !== 0, d:d.trim()})
+    const miss = await $("grep missing path.txt").env({MORE:"literal"});
+    output({a,b,failed:c.exitCode !== 0, d:d.trim(), miss:[miss.exitCode,miss.note]})
   `, async workspace => {
     await mkdir(join(workspace, "space 'dir"))
     await writeFile(join(workspace, "space 'dir", 'path.txt'), 'inner')
     await writeFile(join(workspace, 'path.txt'), 'outer')
   }, async (cell, _, workspace) => {
     expect(cell.status).toBe('completed')
-    expect(JSON.parse(selected(cell))).toEqual({ a: "a 'value; $(printf sneaky):okinner", b: 'outer', failed: true, d: workspace })
+    expect(JSON.parse(selected(cell))).toEqual({
+      a: "a 'value; $(printf sneaky):okinner", b: 'outer', failed: true, d: workspace, miss: [1, 'No matches found'],
+    })
     const { command } = cell.calls[0]?.input as { command: string }
     expect(command).toContain('export PARITY_EXAMPLE=')
     expect(command).toContain('cd -- ')

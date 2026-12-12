@@ -44,7 +44,9 @@ function withoutLiteralStdin(command: string): string {
 const quotedSetupWord = String.raw`'[^'\0]*'(?:\\''[^'\0]*')*`
 const setupEnd = String.raw` \|\| exit \$\?\n`
 const shellCwdSetup = new RegExp(`^cd -- (${quotedSetupWord})${setupEnd}`)
-const shellEnvSetup = new RegExp(`^export(?: [A-Za-z_][A-Za-z0-9_]*=${quotedSetupWord})+${setupEnd}`)
+const envName = '[A-Za-z_][A-Za-z0-9_]*'
+const shellEnvReset = String.raw`if \\unset -n -- 2>/dev/null; then \\unset -n -- (${envName}(?: ${envName})*) \|\| exit \$\?; fi\n\\unset -v -- \1${setupEnd}`
+const shellEnvSetup = new RegExp(`^(?:${shellEnvReset})?export(?: ${envName}=${quotedSetupWord})+${setupEnd}`)
 
 async function shellHelperInstructionTargets(command: string, base: string, paths: Set<string>): Promise<void> {
   const cwd = shellCwdSetup.exec(command)
