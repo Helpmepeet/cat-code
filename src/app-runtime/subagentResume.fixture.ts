@@ -1,5 +1,6 @@
 import { mock } from 'bun:test'
 import { join } from 'node:path'
+import { contextualReviewFixtureText } from './contextualReviewFixtureText.js'
 
 const root = process.env.HOME
 if (!root || process.cwd() !== join(root, 'workspace') ||
@@ -28,11 +29,11 @@ mock.module('../services/api/client.js', () => ({
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create(body: {
     stream?: boolean
-    messages: Array<{ content: unknown }>
+    messages: Array<{ content: Parameters<typeof contextualReviewFixtureText>[0] }>
     tools?: Array<{ name: string }>
   }) {
     if (!body.stream) {
-      reviews.push(JSON.parse(String(body.messages.at(-1)?.content)))
+      reviews.push(JSON.parse(contextualReviewFixtureText(body.messages.at(-1)?.content)))
       return Promise.resolve({ id: 'review', type: 'message', role: 'assistant', model,
         content: [{ type: 'text', text: JSON.stringify({ decision: 'deny', risk: 'medium', rationale: 'Fixture check held.' }) }],
         stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 20, output_tokens: 10 } })

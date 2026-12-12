@@ -14,6 +14,7 @@ import {
 } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { currentCodexRelease } from '../../utils/model/configs.js'
 import { getAutoMemPath } from '../../memdir/paths.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
@@ -762,7 +763,7 @@ describe('missing-file exact function recovery', () => {
   test('uses the large-context budget for complete recovered definitions', async () => {
     const definition = `function TasksStrip() {\n${'  // body context\n'.repeat(1_800)}  return 1;\n}`
     const entry = fixture('large-context-definition', definition)
-    entry.context.options.mainLoopModel = 'gpt-6.1-sol'
+    entry.context.options.mainLoopModel = currentCodexRelease('astra').id
     const data = (await recover(entry)).data as Extract<Output, { type: 'text' }>
     expect(data.file.content).toBe(definition)
     expect(Buffer.byteLength(formatFileReadTextForModel(data))).toBeGreaterThan(25_000)
@@ -1317,7 +1318,7 @@ describe('token overflow prefixes', () => {
     )
     writeFileSync(filePath, lines.join('\n'), 'utf-8')
     const context = Object.assign(createContext(), {
-      options: { mainLoopModel: 'gpt-6.1-sol' },
+      options: { mainLoopModel: currentCodexRelease('astra').id },
     })
     const data = await readWith(context, filePath, { offset: 1, limit: 160 })
     expect(data.file.numLines).toBe(160)
@@ -1326,11 +1327,13 @@ describe('token overflow prefixes', () => {
     expect(context.readFileState.get(filePath)?.isTruncatedView).toBeUndefined()
   })
 
+  // Exercise the 100k read ceiling with a 1M model. The 500k Codex window
+  // exercises a smaller share of the available context in the adjacent cases.
   test('overflow on a large-context model retains a substantial bounded prefix', async () => {
     const filePath = join(tmpDir, 'large-context-overflow.txt')
     writeFileSync(filePath, `${'x'.repeat(200)}\n`.repeat(1_000), 'utf-8')
     const context = Object.assign(createContext(), {
-      options: { mainLoopModel: 'gpt-6.1-sol' },
+      options: { mainLoopModel: 'claude-sonnet-5-5' },
     })
     const data = await readWith(context, filePath)
     const renderedBytes = Buffer.byteLength(formatFileReadTextForModel(data))
@@ -1343,7 +1346,7 @@ describe('token overflow prefixes', () => {
     const filePath = join(tmpDir, 'large-context-override.txt')
     writeFileSync(filePath, `${'x'.repeat(200)}\n`.repeat(300), 'utf-8')
     const context = Object.assign(createContext(4_000), {
-      options: { mainLoopModel: 'gpt-6.1-sol' },
+      options: { mainLoopModel: currentCodexRelease('astra').id },
     })
     const data = await readWith(context, filePath)
     expect(Buffer.byteLength(formatFileReadTextForModel(data))).toBeLessThanOrEqual(4_000)
@@ -1357,7 +1360,7 @@ describe('token overflow prefixes', () => {
       const filePath = join(tmpDir, 'large-context-clamped.txt')
       writeFileSync(filePath, `${'x'.repeat(200)}\n`.repeat(300), 'utf-8')
       const context = Object.assign(createContext(), {
-        options: { mainLoopModel: 'gpt-6.1-sol' },
+        options: { mainLoopModel: currentCodexRelease('astra').id },
       })
       const data = await readWith(context, filePath)
       expect(Buffer.byteLength(formatFileReadTextForModel(data))).toBeLessThanOrEqual(8_000)
