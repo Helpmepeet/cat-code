@@ -3,7 +3,7 @@ import type { ToolUseContext } from '../../Tool.js'
 import type { CodeModeOwner, CodeModeTaskState } from '../../tasks/CodeModeTask.js'
 import type { TaskState } from '../../tasks/types.js'
 import { createSignal } from '../../utils/signal.js'
-import { POLL_TOOL_NAME } from './constants.js'
+import { getPollQuietWaitMs, POLL_TOOL_NAME } from './constants.js'
 import { PollTool, pollCodeMode } from './PollTool.js'
 
 function testContext(agentId?: string) {
@@ -17,7 +17,11 @@ function testContext(agentId?: string) {
   const context = {
     abortController,
     getAppState: () => ({ tasks }),
-    codeModePoll: { getQueuedEvent: () => event },
+    codeModePoll: {
+      getQueuedEvent: () => event,
+      getQuietWaitMs: () => getPollQuietWaitMs(undefined),
+      getEarlierScriptCalls: () => [],
+    },
     codeModeHost: {
       getPollOwner: () => owner,
       hasPendingBackgroundModelOutput: (caller: CodeModeOwner) => ready === caller,
@@ -114,5 +118,36 @@ test('Poll timeout, abort and owner rotation release subscriptions', async () =>
   const abort = pollCodeMode(f.context)
   f.context.abortController.abort()
   await expect(abort).rejects.toThrow()
+  expect(f.subscribers()).toBe(0)
+})
+
+test('Poll leaves time for the next model request and counts time already spent in this round', () => {
+  expect(getPollQuietWaitMs(undefined, 100, 100)).toBe(290_000)
+  expect(getPollQuietWaitMs('1h', 100, 100)).toBe(3_590_000)
+  expect(getPollQuietWaitMs(undefined, 100, 30_100)).toBe(260_000)
+  expect(getPollQuietWaitMs(undefined, 100, 300_100)).toBe(0)
+})
+
+test('same-response Poll does not wait on unrelated work when its Script has returned', async () => {
+  const f = testContext()
+  f.scriptTask('unrelated', undefined, { cellId: 'older-script' })
+  f.scriptTask('just-returned', undefined, {
+    cellId: 'same-response', status: 'completed', settled: true, delivery: 'delivered',
+  })
+  expect(await pollCodeMode(f.context, 1, ['same-response'])).toEqual({ reason: 'idle', pending: [] })
+  expect(f.subscribers()).toBe(0)
+})
+
+test('quiet Poll reports scripts waiting on delivery and an aggregate count of other tasks', async () => {
+  const f = testContext()
+  f.scriptTask('publishing', undefined, { status: 'completed', settled: true, delivery: 'delivering' })
+  f.tasks['ordinary-job'] = {
+    id: 'ordinary-job', type: 'local_bash', isBackgrounded: true, notified: false, status: 'running',
+  } as TaskState
+  expect(await pollCodeMode(f.context, 0)).toEqual({
+    reason: 'timeout',
+    pending: [{ task_id: 'publishing', phase: 'publishing', cancellation_requested: false }],
+    pending_background_tasks: 1,
+  })
   expect(f.subscribers()).toBe(0)
 })

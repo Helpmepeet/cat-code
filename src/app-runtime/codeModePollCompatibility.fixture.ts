@@ -4,6 +4,9 @@ import { join } from 'node:path'
 
 const root = process.env.CODE_MODE_POLL_TEST_ROOT!
 const scenario = process.env.CODE_MODE_POLL_TEST_SCENARIO!
+const quiet = scenario === 'quiet' || scenario === 'quiet-1h'
+const sameResponse = scenario === 'script' || quiet
+const completed = scenario === 'completed'
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
   throw new Error('An isolated Poll fixture workspace is required.')
 }
@@ -17,6 +20,20 @@ const inputText = 'poll-native-user-followup'
 const notificationText = 'poll-native-other-task-notification'
 const requests: { messages: unknown[]; tools: { name: string }[] }[] = []
 const requestedPoll = Promise.withResolvers<void>()
+const requestedAfterPoll = Promise.withResolvers<void>()
+const quietTimer = Promise.withResolvers<{ delay: number; fire: () => void }>()
+if (quiet) {
+  globalThis.setTimeout = new Proxy(globalThis.setTimeout, {
+    apply(setTimer, receiver, args) {
+      const [callback, delay, ...callbackArgs] = args as Parameters<typeof setTimeout>
+      const upperBound = scenario === 'quiet-1h' ? 3_590_000 : 290_000
+      if (delay !== undefined && delay > upperBound - 10_000 && delay <= upperBound) {
+        quietTimer.resolve({ delay, fire: () => callback(...callbackArgs) })
+      }
+      return Reflect.apply(setTimer, receiver, args)
+    },
+  })
+}
 const hookEntered = join(root, 'hook-entered')
 const hookRelease = join(root, 'hook-release')
 await writeFile('script-data.txt', privateText)
@@ -24,8 +41,10 @@ const hookPath = join(root, 'poll-review-hook.mjs')
 await writeFile(hookPath, `
 import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const holdsScriptReview = ${JSON.stringify(scenario === 'script')};
-if (holdsScriptReview ? input.tool_name !== 'REPL' : input.source !== 'poll_event') process.exit(0);
+const holdsScriptReview = ${JSON.stringify(sameResponse)};
+if (holdsScriptReview
+  ? input.tool_name !== 'REPL' || input.tool_use_id !== 'poll-script'
+  : input.source !== 'poll_event') process.exit(0);
 fs.writeFileSync(${JSON.stringify(hookEntered)}, '');
 while (!fs.existsSync(${JSON.stringify(hookRelease)})) {
   await new Promise(resolve => setTimeout(resolve, 10));
@@ -41,11 +60,13 @@ mock.module('../services/api/client.js', () => ({
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: (typeof requests)[number]) => {
     const index = requests.push({ messages: body.messages, tools: body.tools }) - 1
     if (index > 2) throw new Error('Unexpected provider request')
+    if (index === 2 && completed) requestedAfterPoll.resolve()
     const code = 'output(await file("script-data.txt").text())'
     const launch = { name: 'REPL', id: 'poll-script', args: { code, description: 'Read fixture text', run_in_background: true } }
     const poll = { name: 'Poll', id: 'poll-call', args: {} }
-    const tools = index === 0 ? (scenario === 'script' ? [launch, poll] : [launch])
-      : index === 1 && scenario !== 'script' ? [poll] : []
+    const foreground = { name: 'REPL', id: 'finished-script', args: { code: 'output("finished foreground")', description: 'Finish immediately' } }
+    const tools = index === 0 ? (sameResponse ? [launch, poll] : [launch])
+      : index === 1 && !sameResponse ? (completed ? [foreground, poll] : [poll]) : []
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       for (const [block, tool] of tools.entries()) {
@@ -69,8 +90,12 @@ mock.module('../services/api/client.js', () => ({
 const { enableConfigs } = await import('../utils/config.js')
 enableConfigs()
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
-const { getSessionId, setIsInteractive } = await import('../bootstrap/state.js')
+const { getSessionId, setIsInteractive, setPromptCache1hAllowlist, setPromptCache1hEligible } = await import('../bootstrap/state.js')
 setIsInteractive(false)
+if (scenario === 'quiet-1h') {
+  setPromptCache1hEligible(true)
+  setPromptCache1hAllowlist(['sdk'])
+}
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
@@ -105,7 +130,7 @@ const session = createQueryEngineAppSession({
 })
 const controller = createQueryEngineSessionController(session)
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-if (scenario === 'script') {
+if (sameResponse) {
   addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^REPL$', {
     type: 'command', command: `${quote(process.execPath)} ${quote(hookPath)}`,
   })
@@ -119,17 +144,21 @@ setAllHookEventsEnabled(true)
 const turn = controller.submit('Run a background Script and Poll.')
 await requestedPoll.promise
 while (!(await access(hookEntered).then(() => true, () => false))) await Bun.sleep(10)
-await Bun.sleep(100)
+const timer = quiet ? await quietTimer.promise : undefined
+if (completed) await requestedAfterPoll.promise
+else await Bun.sleep(100)
 const requestsBeforeWake = requests.length
 if (scenario === 'input') enqueue({ mode: 'prompt', value: inputText, priority: 'next' })
 else if (scenario === 'notification') {
   enqueuePendingNotification({
     mode: 'task-notification', value: notificationText, priority: 'next', origin: { kind: 'task-notification' },
   })
-} else await writeFile(hookRelease, '')
+} else if (timer) timer.fire()
+else if (!completed) await writeFile(hookRelease, '')
 await turn
 if (scenario !== 'script') await writeFile(hookRelease, '')
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
   requestsBeforeWake, requests, marker, privateText, inputText, notificationText, pollTranscriptResult,
+  quietDelay: timer?.delay,
 }))
 process.exit(0)

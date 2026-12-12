@@ -211,7 +211,11 @@ export type ToolUseContext = {
   /** Runtime owned by this executable session/worker incarnation, never guest input. */
   codeModeHost?: import('./tools/REPLTool/codeModeHost.js').CodeModeHost
   /** Set by the current model loop only. Poll observes eligible events without consuming them. */
-  codeModePoll?: { getQueuedEvent: () => 'input' | 'notification' | undefined }
+  codeModePoll?: {
+    getQueuedEvent: () => 'input' | 'notification' | undefined
+    getQuietWaitMs: () => number
+    getEarlierScriptCalls: (pollCallId: string) => string[]
+  }
   /** Model-facing session mode for an interactive worker with its own Script host. */
   inheritCodeMode?: boolean
   /** Outer executor's virtual-child stream; never inherited by worker model loops. */

@@ -7,9 +7,8 @@ import type { TaskState } from '../../tasks/types.js'
 import { subscribeToCommandQueue } from '../../utils/messageQueueManager.js'
 import { waitForPersistentActivity } from '../PersistentClockTool/PersistentClockTool.js'
 import { isReplModeEnabled } from '../REPLTool/constants.js'
-import { POLL_TOOL_NAME } from './constants.js'
+import { getPollQuietWaitMs, POLL_TOOL_NAME } from './constants.js'
 
-const MAX_WAIT_MS = 30_000
 type PollContext = Pick<ToolUseContext, 'codeModeHost' | 'codeModePoll' | 'getAppState' |
   'agentId' | 'agentRunId' | 'abortController'>
 
@@ -21,12 +20,13 @@ export const PollTool = buildTool({
   isConcurrencySafe: () => true,
   isReadOnly: () => true,
   inputSchema: z.strictObject({}),
-  async description() { return 'Wait briefly for background Script activity or an incoming event.' },
+  async description() { return 'Wait for background Script activity, a notification, or user input.' },
   async prompt() {
-    return 'Poll takes no arguments. It reports pending Script status, and returns when a Script result is ready, a notification or user input arrives, no work remains, or the brief wait ends. Results and new messages arrive through their normal delivery. Use it when there is no useful work to do while background work runs.'
+    return 'Poll takes no arguments. It returns as soon as a Script result, notification, or user message is ready, or immediately if no work remains. When called after Script in the same response, it waits for those Script calls if they are still pending. While work continues without an event, Poll returns pending status shortly before the prompt cache would expire so you can poll again. Results and new messages arrive separately through their normal delivery.'
   },
   async call(_input, context) {
-    return { data: await pollCodeMode(context) }
+    const scriptCalls = context.toolUseId ? context.codeModePoll?.getEarlierScriptCalls(context.toolUseId) : undefined
+    return { data: await pollCodeMode(context, undefined, scriptCalls) }
   },
   mapToolResultToToolResultBlockParam(data, id) {
     return { type: 'tool_result' as const, tool_use_id: id, content: JSON.stringify(data) }
@@ -34,7 +34,11 @@ export const PollTool = buildTool({
   renderToolUseMessage: () => null,
 })
 
-export async function pollCodeMode(context: PollContext, timeoutMs = MAX_WAIT_MS) {
+export async function pollCodeMode(
+  context: PollContext,
+  timeoutMs = context.codeModePoll?.getQuietWaitMs() ?? getPollQuietWaitMs(undefined),
+  earlierScriptCalls: readonly string[] = [],
+) {
   const host = context.codeModeHost
   const poll = context.codeModePoll
   const owner = host?.getPollOwner(context)
@@ -46,29 +50,41 @@ export async function pollCodeMode(context: PollContext, timeoutMs = MAX_WAIT_MS
     if (!currentOwner || !sameCodeModeOwner(owner, currentOwner)) return undefined
     const taskState = context.getAppState().tasks as Record<string, TaskState>
     const tasks = Object.values(taskState)
-    const scripts = tasks.filter(task => task.type === 'code_mode' && sameCodeModeOwner(task.owner, owner))
-    const pending = scripts.filter(task => !task.settled).map(task => ({
-      task_id: task.id,
-      phase: getCodeModeExecutionPhase(task),
-      cancellation_requested: task.cancellationRequested,
-    }))
+    const scripts = tasks.filter(task => task.type === 'code_mode' && sameCodeModeOwner(task.owner, owner) &&
+      (!earlierScriptCalls.length || earlierScriptCalls.includes(task.cellId)))
     // Normal task notifications stay in the queue. Inspect only whether one
     // might still arrive and avoid exposing non-Script task metadata here.
-    const hasNotificationSource = tasks.some(task => {
+    const notificationSources = earlierScriptCalls.length ? 0 : tasks.filter(task => {
       if ((task.status !== 'running' && task.status !== 'pending') || task.notified) return false
       if (task.type === 'local_bash') return task.isBackgrounded && task.agentId === owner.agentId
       return owner.agentId === undefined &&
         ((task.type === 'local_agent' && task.isBackgrounded) || task.type === 'remote_agent')
-    })
-    const hasPublishingScript = scripts.some(task =>
+    }).length
+    const pendingScripts = scripts.filter(task =>
       !task.settled || task.delivery === 'pending' || task.delivery === 'delivering')
     const workerInput = agentId && agentRunId && hasPendingLocalAgentMessage(taskState[agentId], agentRunId)
     const reason = poll.getQueuedEvent() ??
       (workerInput ? 'input' as const : host.hasPendingBackgroundModelOutput(owner) ? 'script_completed' as const
-        : hasPublishingScript || hasNotificationSource ? undefined : 'idle' as const)
-    return { reason, pending }
+        : pendingScripts.length || notificationSources ? undefined : 'idle' as const)
+    return { reason, pendingScripts, notificationSources }
   }
   const { signal } = context.abortController
+  const format = (state: NonNullable<ReturnType<typeof snapshot>>, reason = state.reason ?? 'timeout') => ({
+    reason,
+    pending: state.pendingScripts.filter(task => !task.settled || reason === 'timeout').map(task => ({
+      task_id: task.id,
+      phase: task.settled ? 'publishing' as const : getCodeModeExecutionPhase(task),
+      cancellation_requested: task.cancellationRequested,
+    })),
+    ...(reason === 'timeout' && state.notificationSources > 0
+      ? { pending_background_tasks: state.notificationSources }
+      : {}),
+  })
+  signal.throwIfAborted()
+  const initial = snapshot()
+  if (!initial) throw new Error('The Code Mode conversation changed while Poll was waiting.')
+  if (initial.reason || timeoutMs <= 0) return format(initial)
+
   let wakeReason: NonNullable<ReturnType<typeof snapshot>>['reason']
   await waitForPersistentActivity(
     timeoutMs,
@@ -98,5 +114,5 @@ export async function pollCodeMode(context: PollContext, timeoutMs = MAX_WAIT_MS
   signal.throwIfAborted()
   const state = snapshot()
   if (!state) throw new Error('The Code Mode conversation changed while Poll was waiting.')
-  return { reason: state.reason ?? wakeReason ?? 'timeout' as const, pending: state.pending }
+  return format(state, state.reason ?? wakeReason)
 }

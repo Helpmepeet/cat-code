@@ -1,5 +1,5 @@
 import { CLOCK_SLEEP, isPersistentClockTool } from './utils/clockToolNames.js'
-import { POLL_TOOL_NAME } from './tools/PollTool/constants.js'
+import { getPollQuietWaitMs, POLL_TOOL_NAME } from './tools/PollTool/constants.js'
 import { sameCodeModeOwner } from './tasks/CodeModeTask.js'
 import { persistentProfile, persistentSettingsConflict, validUtc, type createPersistentTurn, type PersistentTurnStatus } from './utils/persistentMode.js'
 import { filterToolsByDenyRules, getPersistentClockTools } from './tools.js'
@@ -68,7 +68,8 @@ import { workerAnswerPrefixes, workerAnswerText } from './utils/workerAnswer.js'
 import { retryFailedCodeModePublications } from './tools/REPLTool/codeModeHost.js'
 import { codeModeModelTools, hasScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
 import { initializeCodeModePreference } from './tools/REPLTool/codeModePreference.js'
-import { isReplModeEnabled } from './tools/REPLTool/constants.js'
+import { isReplModeEnabled, REPL_TOOL_NAME } from './tools/REPLTool/constants.js'
+import { getCacheControl, getPromptCachingEnabled } from './services/api/claude.js'
 import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
   isPromptTooLongMessage,
@@ -1016,6 +1017,11 @@ async function* queryLoop(
     const scriptFirst = !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
       appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled
     const executable = toolUseContext.options.tools
+    // A tool_use block schedules execution and a subsequent model round.
+    // The provider's stop_reason is insufficient to detect tool calls.
+    const toolUseBlocks: ToolUseBlock[] = []
+    let pollRequestStartedAt: number | undefined
+    let pollCacheTtl: '1h' | undefined
     if (executable.some(tool => tool.name === POLL_TOOL_NAME && !tool.mcpInfo && !tool.isMcp)) {
       if (scriptFirst && hasScriptTool(executable)) {
         const agentId = toolUseContext.agentId
@@ -1024,6 +1030,12 @@ async function* queryLoop(
             const first = eligibleQueuedCommands(agentId, true)[0]
             if (first) return first.mode === 'prompt' ? 'input' : 'notification'
             return undefined
+          },
+          getQuietWaitMs: () => getPollQuietWaitMs(pollCacheTtl, pollRequestStartedAt),
+          getEarlierScriptCalls: pollCallId => {
+            const pollIndex = toolUseBlocks.findIndex(block => block.id === pollCallId)
+            return pollIndex < 0 ? [] : toolUseBlocks.slice(0, pollIndex)
+              .filter(block => block.name === REPL_TOOL_NAME).map(block => block.id)
           },
         }
       } else {
@@ -1061,10 +1073,6 @@ async function* queryLoop(
         }
       }
     }
-    // @see https://docs.claude.com/en/docs/build-with-claude/tool-use
-    // Note: stop_reason === 'tool_use' is unreliable -- it's not always set correctly.
-    // A tool_use block schedules execution and a subsequent model round.
-    const toolUseBlocks: ToolUseBlock[] = []
     let needsFollowUp = false
     let providerStopReason: AssistantMessage['message']['stop_reason'] | undefined
     let providerCompletedResponse = false
@@ -1283,6 +1291,14 @@ async function* queryLoop(
             return { reason: 'model_error', error }
           }
           queryCheckpoint('query_api_streaming_start')
+          if (toolUseContext.codeModePoll) {
+            pollRequestStartedAt = performance.now()
+            // Codex's adapter does not send an explicit TTL. Use the short
+            // window when the route cannot establish a one-hour cache.
+            pollCacheTtl = currentProvider !== 'openai' && getPromptCachingEnabled(currentModel)
+              ? getCacheControl({ querySource }).ttl
+              : undefined
+          }
           for await (const message of (requestController?.signal ?? toolUseContext.abortController.signal).aborted ? [] : deps.callModel({
             messages: instructionAssembly.messages,
             systemPrompt: instructionAssembly.systemPrompt,
