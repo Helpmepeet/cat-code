@@ -306,3 +306,76 @@ test.each(['block', 'allow'] as const)('background failures honor a content-depe
     state.setOriginalCwd(originalCwd)
   }
 }, 30_000)
+
+test.each(['registration', 'policy'] as const)('a refused slow handoff (%s) stays foreground without publishing or replaying', async reason => {
+  const host = new CodeModeHost({ foregroundMs: 3000, backgroundMs: 5000, runtimeMs: 5000, handoffMs: 10 })
+  const app = getDefaultAppState()
+  let checks = 0
+  let registrations = 0
+  const policy = () => ++checks === 1 || reason !== 'policy'
+  const receipts: Message[] = []
+  const context = {
+    options: { tools: [] }, messages: [], getAppState: () => app, setAppState() {},
+    setAppStateForTasks() { registrations++; throw new Error('Simulated task registration failure') },
+    abortController: new AbortController(), readFileState: createFileStateCacheWithSizeLimit(10),
+    onCodeModeAudit: (message: Message) => receipts.push(message),
+    interruptedToolRun: {
+      isAttachedToSession: () => true,
+      publish: async (message: Message) => { receipts.push(message) },
+    },
+  } as unknown as ToolUseContext
+  const canUse = async () => { throw new Error('No tools expected') }
+  try {
+    const code = 'globalThis.attempts = (globalThis.attempts || 0) + 1; await sleep(50); attempts'
+    const response = await host.runResponsive({ code, description: 'Read counter' },
+      randomUUID(), context, canUse, policy, randomUUID())
+    expect(response.result.status).toBe('completed')
+    expect(response.result.output).toContain('1')
+    expect(checks).toBe(2)
+    expect(registrations).toBe(reason === 'registration' ? 1 : 0)
+    const after = await host.run({ code: 'if (attempts !== 1) throw Error("replayed")', description: 'Check counter' },
+      randomUUID(), context, canUse, () => true)
+    expect(after.result.status).toBe('completed')
+    await host.whenBackgroundDelivered()
+    expect(host.takePendingModelMessages([])).toEqual([])
+    expect(receipts).toEqual([])
+    expect(app.tasks).toEqual({})
+  } finally {
+    await host.close()
+  }
+})
+
+test.each(['interrupt', 'stop'] as const)('a slow task survives a submit cut but respects Stop (%s)', async reason => {
+  const host = new CodeModeHost({ foregroundMs: 1500, backgroundMs: 5000, runtimeMs: 5000, handoffMs: 10 })
+  let app = getDefaultAppState()
+  const setAppState: ToolUseContext['setAppState'] = update => { app = update(app) }
+  const receipts: Message[] = []
+  const context = {
+    options: { tools: [] }, messages: [], getAppState: () => app,
+    setAppState: () => {}, setAppStateForTasks: setAppState,
+    abortController: new AbortController(), readFileState: createFileStateCacheWithSizeLimit(10),
+    onCodeModeAudit: (message: Message) => receipts.push(message),
+    interruptedToolRun: {
+      isAttachedToSession: () => true,
+      publish: async (message: Message) => { receipts.push(message) },
+    },
+  } as unknown as ToolUseContext
+  try {
+    const code = 'await sleep(130); "handed-off-selection"'
+    const response = await host.runResponsive({ code, description: 'Timed read' }, randomUUID(), context,
+      async () => { throw new Error('No child tools expected') }, () => true, randomUUID())
+    expect(response.result.status).toBe('running')
+    context.abortController.abort(reason)
+    await host.whenBackgroundDelivered()
+    const task = app.tasks[response.result.taskId!]
+    expect(task).toMatchObject({ type: 'code_mode', delivery: 'delivered',
+      status: reason === 'interrupt' ? 'completed' : 'killed' })
+    expect(receipts).toHaveLength(1)
+    const receipt = receipts[0]!
+    if (receipt.type !== 'user') throw new Error('Expected a task receipt')
+    expect(JSON.stringify(receipt.message.content).includes('handed-off-selection')).toBe(reason === 'interrupt')
+  } finally {
+    await host.close()
+    resetCommandQueue()
+  }
+})

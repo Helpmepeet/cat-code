@@ -16,6 +16,13 @@ export function activeDeadline(durationMs: number, onExpiry: () => void) {
     onExpiry()
   }
   return {
+    extend(ms: number) {
+      if (ended || ms <= 0) return
+      const running = began !== undefined
+      if (!this.pause()) return
+      remaining += ms
+      if (running) this.resume()
+    },
     pause(): boolean {
       if (began === undefined) return !ended
       remaining -= performance.now() - began

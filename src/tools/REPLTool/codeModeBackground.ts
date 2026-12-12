@@ -28,7 +28,7 @@ export function backgroundCodeModeCell(options: {
   const { context, completion, ...identity } = options
   const handle = registerCodeModeTask({
     ...identity,
-    setAppState: context.setAppState,
+    setAppState: context.setAppStateForTasks ?? context.setAppState,
     completion: completion.then(value => ({ result: value.result, value })),
   })
   return {

@@ -1,3 +1,4 @@
+import { wasTurnStopped } from '../../utils/abortController.js'
 import { createSignal } from '../../utils/signal.js'
 import { activeDeadline } from './runtime/activeDeadline.js'
 import { randomUUID } from 'node:crypto'
@@ -38,6 +39,7 @@ import { bindToolActivity } from '../../app-runtime/toolActivity.js'
 
 const FOREGROUND_WALL_TIME_MS = 10 * 60_000
 const BACKGROUND_WALL_TIME_MS = 2 * 60 * 60_000
+const SLOW_SCRIPT_MS = 30_000
 const detachedReceipts = new WeakSet<object>()
 
 export function isDetachedCodeModeReceipt(message: unknown): message is Message {
@@ -67,6 +69,16 @@ type PendingCompletion = CodeModeHostCompletion & {
   backgroundDiagnostics?: string
   delivery?: CodeModeOutputDelivery
   media?: readonly UserMessage[]
+}
+type ScriptSource = { code: string; description: string; run_in_background?: boolean }
+type SlowScript = {
+  handoff: ReturnType<typeof activeDeadline>
+  detached: boolean
+  extendDeadline?: () => void
+}
+type ExistingRun = {
+  context: ToolUseContext
+  completion: Promise<PendingCompletion>
 }
 const sameMemoryContext = (a: MemoryFileInfo, b: MemoryFileInfo) =>
   a.path === b.path && a.type === b.type && a.content === b.content && a.parent === b.parent &&
@@ -136,7 +148,9 @@ export class CodeModeHost {
   private pendingMemoryMessages = new Map<string, AttachmentMessage>()
   private pendingContextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
 
-  constructor(private readonly timeLimits = {
+  constructor(private readonly timeLimits: {
+    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number
+  } = {
     foregroundMs: FOREGROUND_WALL_TIME_MS,
     backgroundMs: BACKGROUND_WALL_TIME_MS,
     runtimeMs: BACKGROUND_WALL_TIME_MS,
@@ -309,7 +323,7 @@ export class CodeModeHost {
     return task.generation === this.generation && this.controllers.has(task.cellId)
   }
 
-  run(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, background = false, onStart?: () => void): Promise<PendingCompletion> {
+  run(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, background: boolean | SlowScript = false, onStart?: () => void): Promise<PendingCompletion> {
     if (this.controllers.has(cellId)) return Promise.reject(new Error('This Code Mode cell identity is already in flight'))
     if (this.queued >= 8) return Promise.reject(new Error('Code Mode runtime queue is full'))
     const generation = this.generation
@@ -318,7 +332,7 @@ export class CodeModeHost {
     let started = false
     const beforeStart = (status: 'cancelled' | 'blocked', output: string): CodeModeHostCompletion => ({
       result: {
-        kind: 'code-mode', cellId, generation, ...input, status, output, receipt: output,
+        kind: 'code-mode', cellId, generation, code: input.code, description: input.description, status, output, receipt: output,
         calls: [], changedFiles: [],
       },
       messages: [],
@@ -354,7 +368,57 @@ export class CodeModeHost {
     return Promise.race([operation, cancellation])
   }
 
-  runBackground(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, assistantUuid: string): CodeModeResult {
+  /** Start once. A slow, still-authorized cell can hand off its live
+   * controller, audit sink and completion without replaying any source. */
+  runResponsive(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn,
+    policyIsCurrent: () => boolean, assistantUuid: string): Promise<CodeModeHostCompletion> {
+    const sessionId = getSessionId()
+    if (!context.onCodeModeAudit || !context.interruptedToolRun?.isAttachedToSession(sessionId)) {
+      return this.run(input, cellId, context, canUseTool, policyIsCurrent)
+    }
+    const controller = new AbortController()
+    const parent = context.abortController.signal
+    const launch = Promise.withResolvers<CodeModeHostCompletion>()
+    const handoff = activeDeadline(this.timeLimits.handoffMs ?? SLOW_SCRIPT_MS, () => {
+      try {
+        if (controller.signal.aborted || this.disposed || getSessionId() !== sessionId ||
+            !this.controllers.has(cellId) || !policyIsCurrent()) return
+        const result = this.runBackground(input, cellId, context, canUseTool, policyIsCurrent,
+          assistantUuid, { context: active, completion })
+        mode.detached = true
+        mode.extendDeadline?.()
+        launch.resolve({ result, messages: [] })
+      } catch (error) {
+        // A receipt-capacity or conversation fence must never cause a
+        // second evaluation. Finish under the original foreground owner.
+        logError(error)
+      }
+    })
+    const mode: SlowScript = { handoff, detached: false }
+    const abort = () => {
+      if (!mode.detached || wasTurnStopped(parent)) controller.abort(parent.reason)
+    }
+    parent.addEventListener('abort', abort, { once: true })
+    if (parent.aborted) abort()
+    const active: ToolUseContext = {
+      ...context, abortController: controller, launchingTurnSignal: context.launchingTurnSignal ?? parent,
+      setAppState: update => mode.detached && context.setAppStateForTasks
+        ? context.setAppStateForTasks(update) : context.setAppState(update),
+    }
+    const release = ownBackgroundToolLane(active)
+    const completion = (async () => {
+      try {
+        return await this.run(input, cellId, active, canUseTool, policyIsCurrent, mode, () => handoff.resume())
+      } finally {
+        parent.removeEventListener('abort', abort)
+        handoff.dispose()
+        release()
+      }
+    })()
+    return Promise.race([completion, launch.promise])
+  }
+
+  runBackground(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, assistantUuid: string, existing?: ExistingRun): CodeModeResult {
     const receiptOwner = context.interruptedToolRun
     if (!receiptOwner) throw new Error('Background scripts require a durable execution owner')
     const sessionId = getSessionId()
@@ -375,8 +439,7 @@ export class CodeModeHost {
         JSON.stringify(task.owner) === JSON.stringify(owner)).length >= 8) {
       throw new Error('Eight background cells in this incarnation still await delivery. Resolve their receipts before launching more.')
     }
-    this.backgroundOwners.set(JSON.stringify(owner), owner)
-    const detached: ToolUseContext = {
+    const detached: ToolUseContext = existing?.context ?? {
       ...context, abortController: new AbortController(), onCodeModeAudit: undefined,
       launchingTurnSignal: context.launchingTurnSignal ?? context.abortController.signal,
       setAppState: context.setAppStateForTasks ?? context.setAppState,
@@ -394,9 +457,10 @@ export class CodeModeHost {
     let auditDelivery: Promise<void> = Promise.resolve()
     let taskId = ''
     let task: ReturnType<typeof backgroundCodeModeCell>
-    const releaseToolLane = ownBackgroundToolLane(detached)
-    const completion = this.run(input, cellId, detached, canUseTool, policyIsCurrent, true,
-      () => task.markExecuting()).catch((error): PendingCompletion => ({
+    // Register the durable owner before attaching its delivery side effects.
+    // A failed registration leaves a foreground run and its audit sink intact.
+    const accepted = Promise.withResolvers<PendingCompletion>()
+    const completion = accepted.promise.catch((error): PendingCompletion => ({
       result: {
         kind: 'code-mode' as const, cellId, generation, ...input, status: 'failed' as const,
         output: 'Background script failed before execution.',
@@ -404,7 +468,7 @@ export class CodeModeHost {
       } as CodeModeResult,
       messages: [] as Message[],
       backgroundDiagnostics: boundRuntimeError(error instanceof Error ? error.message : String(error)),
-    })).finally(releaseToolLane).then(async ({ selectedOutput, backgroundDiagnostics, media, delivery, ...value }) => {
+    })).then(async ({ selectedOutput, backgroundDiagnostics, media, delivery, ...value }) => {
       // Settle the gate once, before any receipt, task snapshot, or archive
       // can observe selected text. Publication retries reuse this completion.
       let withheld = false
@@ -485,16 +549,25 @@ export class CodeModeHost {
       return fence
     }
     const cancel = () => { void retain(); rawCancel() }
-    try {
-      task = backgroundCodeModeCell({
-        owner, cellId, generation, description: input.description, toolUseId: cellId,
-        context: detached, completion, cancel,
-      })
-    } catch (error) {
-      rawCancel()
-      throw error
-    }
+    task = backgroundCodeModeCell({
+      owner, cellId, generation, description: input.description, toolUseId: cellId,
+      context: detached, completion, cancel,
+    })
     taskId = task.taskId
+    this.backgroundOwners.set(JSON.stringify(owner), owner)
+    if (existing) {
+      accepted.resolve(existing.completion)
+      try { task.markExecuting() } catch (error) { logError(error) }
+    } else {
+      const release = ownBackgroundToolLane(detached)
+      try {
+        accepted.resolve(this.run(input, cellId, detached, canUseTool, policyIsCurrent, true,
+          () => task.markExecuting()).finally(release))
+      } catch (error) {
+        release()
+        accepted.reject(error)
+      }
+    }
     detached.onCodeModeAudit = message => {
       detachedReceipts.add(message)
       bufferedAudit.push(message)
@@ -589,12 +662,16 @@ export class CodeModeHost {
     void publish().catch(logError)
     return {
       kind: 'code-mode', cellId, generation, taskId, ...input, status: 'running',
-      output: `Background Script accepted as task ${taskId}. It starts when the interpreter is free. Final output will be delivered separately.`,
+      output: existing
+        ? `Script is still running as task ${taskId}. Do not repeat it. Final output will be delivered separately.`
+        : `Background Script accepted as task ${taskId}. It starts when the interpreter is free. Final output will be delivered separately.`,
       calls: [], changedFiles: [],
     }
   }
 
-  private async execute(input: { code: string; description: string }, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, background: boolean, principals: ReadonlyMap<string, string>): Promise<PendingCompletion> {
+  private async execute(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, mode: boolean | SlowScript, principals: ReadonlyMap<string, string>): Promise<PendingCompletion> {
+    const adaptive = typeof mode === 'boolean' ? undefined : mode
+    const isBackground = () => mode === true || !!adaptive?.detached
     if (this.disposed) throw new Error('Code Mode runtime incarnation has ended')
     const audit: Message[] = []
     let auditBytes = 0
@@ -613,10 +690,14 @@ export class CodeModeHost {
     const scriptGrant = this.scriptReviewHistory.startCell(cellId, input.code)
     const completedReviewChildren = new Set<string>()
     const cellContext = {
-      ...context, abortController: controller, codeModeBackgroundCell: background,
+      ...context, abortController: controller, codeModeBackgroundCell: adaptive ? isBackground : mode === true,
       launchingTurnSignal: context.launchingTurnSignal ?? context.abortController.signal,
       contextualScriptGrant: scriptGrant,
-      onHumanPermissionWait: (waiting: boolean) => this.runtime?.setHumanWait(cellId, waiting),
+      onHumanPermissionWait: (waiting: boolean) => {
+        if (waiting) adaptive?.handoff.pause()
+        else adaptive?.handoff.resume()
+        this.runtime?.setHumanWait(cellId, waiting)
+      },
     }
     const dispatch = new CodeModeDispatch(cellContext, canUseTool, { cellId, generation: this.generation },
       async message => {
@@ -658,7 +739,7 @@ export class CodeModeHost {
         }
         auditBytes += Buffer.byteLength(JSON.stringify(receipt))
         audit.push(receipt)
-        if (background) {
+        if (isBackground()) {
           const normalized = this.normalizeContextMessage(receipt)
           if (normalized) this.pendingModelMessages.set(normalized.uuid, normalized)
         }
@@ -676,11 +757,13 @@ export class CodeModeHost {
     this.stopActive = stop
     this.fenceActive = reason => dispatch.stop(reason)
     let hostTimedOut = false
-    const deadline = activeDeadline(background ? this.timeLimits.backgroundMs : this.timeLimits.foregroundMs, () => {
+    const deadline = activeDeadline(isBackground() ? this.timeLimits.backgroundMs : this.timeLimits.foregroundMs, () => {
       hostTimedOut = true
       dispatch.stop('Script execution time limit reached')
       controller.abort('Script execution time limit reached')
     })
+    if (adaptive) adaptive.extendDeadline = () =>
+      deadline.extend(this.timeLimits.backgroundMs - this.timeLimits.foregroundMs)
     deadline.resume()
     context.abortController.signal.addEventListener('abort', stop, { once: true })
     if (context.abortController.signal.aborted) stop()
@@ -696,7 +779,7 @@ export class CodeModeHost {
     let reviewedMedia: readonly UserMessage[] = []
     let backgroundDiagnostics = ''
     const result: CodeModeResult = {
-      kind: 'code-mode', cellId, generation: this.generation, ...input,
+      kind: 'code-mode', cellId, generation: this.generation, code: input.code, description: input.description,
       status: 'running', output: '', calls: dispatch.calls, changedFiles: [],
     }
     try {
@@ -711,7 +794,7 @@ export class CodeModeHost {
         onHumanWaitChange: waiting => {
           if (waiting) deadline.pause()
           else deadline.resume()
-          if (context.agentId && !background && waiting !== waitingForWorkerPermission) {
+          if (context.agentId && !isBackground() && waiting !== waitingForWorkerPermission) {
             waitingForWorkerPermission = waiting
             context.onHumanPermissionWait?.(waiting)
           }
@@ -813,13 +896,15 @@ export class CodeModeHost {
       this.runtime = undefined
       this.generation = randomUUID()
     } finally {
+      adaptive?.handoff.dispose()
+      const background = isBackground()
       if (waitingForWorkerPermission) context.onHumanPermissionWait?.(false)
       scriptGrant.history.finishCell(Boolean(scriptGrant.granted), dispatch.calls, completedReviewChildren, dispatch.permissionFailures)
       dispatch.stop('Cell execution ended')
       result.changedFiles = [...changedFiles.values()]
       deadline.dispose()
       const review = await reviewCodeModeOutput(
-        background ? { ...input, run_in_background: true } : input,
+        mode === true ? { ...input, run_in_background: true } : input,
         cellId, cellContext, {
           result: selections.length <= 1 ? selections[0] : selections.map(value =>
             typeof value === 'string' ? value : JSON.stringify(value)).join('\n'),
@@ -862,9 +947,9 @@ export class CodeModeHost {
     }
     return {
       result,
-      ...(background && boundedSelectedOutput ? { selectedOutput: boundedSelectedOutput } : {}),
+      ...(isBackground() && boundedSelectedOutput ? { selectedOutput: boundedSelectedOutput } : {}),
       ...(backgroundDiagnostics ? { backgroundDiagnostics } : {}),
-      ...(background && outputDelivery ? { delivery: outputDelivery } : {}),
+      ...(isBackground() && outputDelivery ? { delivery: outputDelivery } : {}),
       ...(reviewedMedia.length ? { media: reviewedMedia } : {}),
       messages: context.onCodeModeAudit ? following : [...audit, ...following],
     }

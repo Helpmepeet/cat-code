@@ -89,7 +89,8 @@ export function createAppRuntimeCanUseTool({
     const updatedInput = permissionResult.updatedInput ?? input
     const scriptChild = assistantMessage.isVirtual ? assistantMessage.codeMode : undefined
     // This owner is for work accounting inside the controller, outside the wire request.
-    const backgroundScript = toolUseContext.codeModeBackgroundCell ? scriptChild : undefined
+    const background = toolUseContext.codeModeBackgroundCell
+    const backgroundScript = (typeof background === 'function' ? background() : background) ? scriptChild : undefined
     toolUseContext.onHumanPermissionWait?.(true)
     const result = await handler({
       requestId: createRequestId(),

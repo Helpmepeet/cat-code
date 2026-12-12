@@ -230,7 +230,7 @@ export type ToolUseContext = {
   publishCodeModeActivity?: (message: Message) => void | Promise<void>
   /** Checkout in which the provider authored this tool batch. Ordinary cd does not change it. */
   authoringWorkspace?: string
-  codeModeBackgroundCell?: boolean
+  codeModeBackgroundCell?: boolean | (() => boolean)
   /** Launching turn's signal when a Script cell has its own execution controller. */
   launchingTurnSignal?: AbortSignal
   /** Controller-owned foreground execution, never populated from tool input. */

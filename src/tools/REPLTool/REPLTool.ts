@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import { buildTool, findToolByName, type Tool, type ToolDef, type ToolResult } from '../../Tool.js'
-import { getDenyRuleForTool } from '../../utils/permissions/permissions.js'
+import { getDenyRuleForTool, getEffectiveAutoMode } from '../../utils/permissions/permissions.js'
 import { codeModeCapabilities } from './codeModeCapabilities.js'
 import { isScriptCodingTool } from './codeModeModelTools.js'
 import { describeScript } from './codeModePrompt.js'
@@ -34,7 +34,6 @@ export const REPLTool = buildTool({
   isReadOnly: () => false,
   toAutoClassifierInput: input => input.code,
   async checkPermissions(input, context) {
-    const { getEffectiveAutoMode } = await import('../../utils/permissions/permissions.js')
     return getEffectiveAutoMode(context.getAppState().toolPermissionContext) !== null
       ? { behavior: 'passthrough' as const, message: 'The submitted script requires automatic admission before execution.' }
       : { behavior: 'allow' as const, updatedInput: input }
@@ -54,7 +53,6 @@ export const REPLTool = buildTool({
     if (Buffer.byteLength(input.code) > 128 * 1024) return {
       result: false, errorCode: 3, message: 'Script source exceeds 128 KiB. Split it into smaller cells. No script code ran.',
     }
-    const { getEffectiveAutoMode } = await import('../../utils/permissions/permissions.js')
     const { contextualAutoReviewMode } = await import('../../utils/permissions/contextualAuthorization.js')
     if (getEffectiveAutoMode(context.getAppState().toolPermissionContext) !== null &&
         contextualAutoReviewMode() !== 'experimental') {
@@ -80,13 +78,23 @@ export const REPLTool = buildTool({
   async call(input, context, canUseTool, parentMessage) {
     if (!context.codeModeHost || !context.toolUseId) throw new Error('Code Mode requires an engine-owned runtime and cell identity')
     const policyIsCurrent = consumeCodeModeWrapperApproval(context, input)
-    const source = { code: input.code, description: input.description }
+    const source = {
+      code: input.code, description: input.description,
+      ...('run_in_background' in input && input.run_in_background === false && { run_in_background: false }),
+    }
     if ('run_in_background' in input && input.run_in_background === true) {
       if (backgroundTasksDisabled) throw new Error('Background scripts are disabled.')
       const data = context.codeModeHost.runBackground(source, context.toolUseId, context, canUseTool, policyIsCurrent, parentMessage.uuid)
       return { data }
     }
-    const completed = await context.codeModeHost.run(source, context.toolUseId, context, canUseTool, policyIsCurrent)
+    const policy = context.getAppState().toolPermissionContext
+    const canHandoff = !backgroundTasksDisabled && context.codeModePoll &&
+      (!('run_in_background' in input) || input.run_in_background === undefined) &&
+      (policy.mode === 'bypassPermissions' || getEffectiveAutoMode(policy) === 'auto') &&
+      codeModeCapabilities(context.options.tools, policy).hasPoll
+    const completed = canHandoff
+      ? await context.codeModeHost.runResponsive(source, context.toolUseId, context, canUseTool, policyIsCurrent, parentMessage.uuid)
+      : await context.codeModeHost.run(source, context.toolUseId, context, canUseTool, policyIsCurrent)
     const newMessages = completed.messages.filter(
       (message): message is NonNullable<ToolResult<CodeModeResult>['newMessages']>[number] =>
         message.type === 'assistant' || message.type === 'user' ||

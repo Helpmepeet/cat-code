@@ -65,6 +65,7 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
     'Await work you depend on. Detached rejections can go unreported. An uncaught failure stops new tool work. Completed effects and assignments remain. Reassign unfinished names before use. Resume, restart, fork, workspace change or an interpreter reset clears state without replaying cells.',
     'Permissions and hooks apply to every operation. Contextual Auto reviews the cell once when needed. Legacy Auto checks admission separately. New file instructions arrive on the next model request.',
     background && 'Use run_in_background:true for a task receipt and separate final delivery. Cells share one interpreter and queue behind the active cell.',
+    background && grants.hasPoll && 'In Auto or bypass mode, quick Scripts return inline. After about 30 seconds of active work, a longer Script may return a running task instead. Keep working or call Poll in the same reply to wait. Do not repeat the Script. Set run_in_background:false to stay foreground.',
     grants.hasTaskOutput && 'Use TaskOutput({task_id, block:false, timeout:0}) for task status. Collect a running shell command by task ID.',
     grants.hasPoll && 'Call Poll directly with {} to wait for a background result or incoming event. New messages and reviewed output follow through the conversation.',
   ].filter(Boolean).join('\n')
