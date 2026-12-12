@@ -37,7 +37,12 @@ import {
   fileIdentitiesEqual,
 } from '../../utils/file.js'
 import { formatMissingPathResult, suggestMissingPath } from '../../utils/missingPathSuggestions.js'
-import { createFileStateCacheWithSizeLimit, getCodeModeNotebookReads, isCodeModeRead } from '../../utils/fileStateCache.js'
+import {
+  createFileStateCacheWithSizeLimit,
+  getCodeModeNotebookReads,
+  isCodeModeFileTextRead,
+  isCodeModeRead,
+} from '../../utils/fileStateCache.js'
 import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
 import { formatFileSize } from '../../utils/format.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
@@ -1423,6 +1428,14 @@ export function isTruncatedFileRead(data: Extract<Output, { type: 'text' }>): bo
 /** Partial reads created to keep a token-overflow result usable. */
 const tokenTruncatedReads = new WeakSet<object>()
 
+// The serialized result echoes the input path and can omit a final newline at
+// the default line cap. Keep the bound source and full text proof here.
+const codeModeTextSources = new WeakMap<object, { path: string; text?: string }>()
+
+export function getCodeModeTextReadSource(data: object): { path: string; text?: string } | undefined {
+  return codeModeTextSources.get(data)
+}
+
 function memoryFileFreshnessPrefix(data: object): string {
   const mtimeMs = memoryFileMtimes.get(data)
   if (mtimeMs === undefined) return ''
@@ -1793,6 +1806,7 @@ async function callInner(
   // only way to tell a genuinely longer file from one that merely ends in a
   // newline, for which readFileInRange counts a phantom empty final line.
   const isDefaultRead = limit === undefined
+  const requireUtf8Text = isCodeModeFileTextRead(context.toolUseId)
   const {
     content: selected,
     lineCount: selectedLines,
@@ -1806,6 +1820,7 @@ async function callInner(
     isDefaultRead ? effectiveLimit + 1 : effectiveLimit,
     isDefaultRead ? maxSizeBytes : undefined,
     context.abortController.signal,
+    requireUtf8Text ? { requireUtf8Text } : undefined,
   )
 
   let content = selected
@@ -1913,6 +1928,16 @@ async function callInner(
       startLine: offset,
       totalLines,
     },
+  }
+  if (requireUtf8Text) {
+    // When the extra line is only the phantom at EOF, the probe contains the
+    // trailing newline that the normal line-capped display drops.
+    const endsAtLineCap = isDefaultRead && selectedLines > effectiveLimit && !truncated
+    const complete = lineOffset === 0 && !truncated && (lineCount === totalLines || endsAtLineCap)
+    codeModeTextSources.set(data, {
+      path: boundRead.originalPath,
+      ...(complete ? { text: endsAtLineCap ? selected : content } : {}),
+    })
   }
   if (isAutoMemFile(fullFilePath)) {
     memoryFileMtimes.set(data, mtimeMs)

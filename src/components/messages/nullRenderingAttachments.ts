@@ -37,6 +37,7 @@ const NULL_RENDERING_TYPES = [
   'ultrathink_effort',
   'max_turns_reached',
   'task_reminder',
+  'script_outcomes',
   'peer_coordination_state',
   'peer_roster_snapshot',
   'auto_mode',

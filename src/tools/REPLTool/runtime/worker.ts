@@ -8,9 +8,12 @@ const modulePromise = newQuickJSWASMModule(variant)
 let runtime: ReturnType<Awaited<typeof modulePromise>['newRuntime']>
 let ctx: ReturnType<typeof runtime.newContext>
 let flushSelected: QuickJSHandle
+let describeError: QuickJSHandle
 let limits: RuntimeLimits
 let current: string | undefined
 let hasBash = false
+let hasRead = false
+let hasEdit = false
 let deadline = 0
 let waitRevision: number | undefined
 let waitStarted: number | undefined
@@ -21,7 +24,10 @@ const pending = new Map<number, QuickJSDeferredPromise>()
 let running = false
 let settled = false
 let selectedFlushed = false
-let failure: string | undefined
+let failed = false
+let diagnostic: string | undefined
+const refusals = new Map<string, number>()
+let outputLimitReported = false
 let pumpScheduled = false
 let heapExceeded = false
 const watched = new Set<QuickJSHandle>()
@@ -45,6 +51,48 @@ function heapOverLimit(): boolean {
   return heapExceeded
 }
 function send(v: unknown) { scope.postMessage(v) }
+function closeAfterFailure() {
+  if (failed) return
+  failed = true
+  send({ type: 'failure', cellId: current })
+}
+function recordError(error: QuickJSHandle) {
+  closeAfterFailure()
+  const result = ctx.callFunction(describeError, ctx.undefined, error)
+  if (result.error) {
+    result.error.dispose()
+  } else {
+    const message = ctx.unwrapResult(result)
+    diagnostic = boundRuntimeError(ctx.getString(message))
+    message.dispose()
+  }
+  error.dispose()
+}
+function countRefusal(reason: string) {
+  // A suspended or fenced cell may never reach normal completion. Publish one
+  // aggregate per reason when this batch of guest jobs yields to the worker.
+  if (!refusals.size) queueMicrotask(flushRefusals)
+  refusals.set(reason, (refusals.get(reason) ?? 0) + 1)
+}
+function flushRefusals() {
+  for (const [reason, count] of refusals) send({ type: 'refusal', cellId: current, reason, count })
+  refusals.clear()
+}
+function fatal(error: string) {
+  flushRefusals()
+  send({ type: 'fatal', error })
+}
+function refuse(reason: string, detail = reason): never {
+  countRefusal(reason)
+  throw new Error(detail)
+}
+function rejectOutput(detail: string): never {
+  if (!outputLimitReported) {
+    send({ type: 'omission', cellId: current, reason: detail })
+    outputLimitReported = true
+  }
+  throw new Error(detail)
+}
 function pump() {
   if (pumpScheduled) return
   pumpScheduled = true
@@ -67,10 +115,9 @@ function pump() {
           if (unresolvedContinuations()) throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
           selectedFlushed = true
           const result = ctx.callFunction(flushSelected, ctx.undefined,
-            failure === undefined && outputBytes === 0 ? ctx.true : ctx.false)
+            !failed && outputBytes === 0 ? ctx.true : ctx.false)
           if (result.error) {
-            failure = String(ctx.dump(result.error)?.message ?? 'Guest exception').slice(0, 2048)
-            result.error.dispose()
+            recordError(result.error)
           } else ctx.unwrapResult(result).dispose()
           // Serialization can run guest code. Recheck jobs, limits and the
           // continuation fence before releasing the current owner.
@@ -81,17 +128,12 @@ function pump() {
         }
         if (unresolvedContinuations()) throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
         running = false
-        send({ type: 'done', cellId: current, error: failure })
+        flushRefusals()
+        send({ type: 'done', cellId: current, status: failed ? 'error' : 'ok', error: diagnostic })
         current = undefined
       }
-    } catch (e) { send({ type: 'fatal', error: String(e).slice(0, 2048) }) }
+    } catch (e) { fatal(String(e).slice(0, 2048)) }
   }, 0)
-}
-function readString(handle: Parameters<typeof ctx.getString>[0]): string {
-  const text = ctx.getString(handle)
-  if (new TextEncoder().encode(text).length > limits.messageBytes) throw new Error('Message byte limit')
-  encode(JSON.parse(text), limits.messageBytes)
-  return text
 }
 async function initialize(l: RuntimeLimits) {
   limits = l
@@ -118,27 +160,51 @@ async function initialize(l: RuntimeLimits) {
     return value.dup()
   })
   ctx.setProp(ctx.global, '__cmWatch', watch); watch.dispose()
+  const notifyFailure = ctx.newFunction('__cmFailure', discard => {
+    closeAfterFailure()
+    if (ctx.eq(discard, ctx.true)) fatal('Could not invalidate an unfinished assignment. Retained state discarded.')
+  })
+  ctx.setProp(ctx.global, '__cmFailure', notifyFailure); notifyFailure.dispose()
+  const omission = ctx.newFunction('__cmOmission', reason => {
+    if (running && selectedFlushed) send({ type: 'omission', cellId: current, reason: boundRuntimeError(ctx.getString(reason)) })
+  })
+  ctx.setProp(ctx.global, '__cmOmission', omission); omission.dispose()
+  const invalidInput = ctx.newFunction('__cmInvalidInput', () => countRefusal('Request input could not be serialized'))
+  ctx.setProp(ctx.global, '__cmInvalidInput', invalidInput); invalidInput.dispose()
   const bridge = ctx.newFunction('__bridge', (kindHandle, dataHandle, stackHandle) => {
     try {
       if (!current || !running) throw new Error('No active cell')
       const kind = ctx.getString(kindHandle)
-      const text = readString(dataHandle)
+      const display = kind === 'console' || kind === 'selected'
+      if (failed && !display) refuse('Cell had already failed')
+      const text = ctx.getString(dataHandle)
+      const bytes = new TextEncoder().encode(text).length
+      if (bytes > limits.messageBytes) {
+        const reason = `${display ? 'Selected output' : 'Request'} exceeds the ${limits.messageBytes}-byte bridge message limit`
+        const detail = `${reason} (${bytes} serialized bytes). ${display ? 'Select a smaller result.' : 'Reduce the input.'}`
+        if (!display) refuse(reason, detail)
+        rejectOutput(detail)
+      }
+      encode(JSON.parse(text), limits.messageBytes)
       const stack = ctx.getString(stackHandle)
       // Stack strings are diagnostics only, never evidence of admission. A new
       // owner is admitted only after all guest promises and jobs have drained.
       const match = stack.match(/cell-([a-zA-Z0-9_-]+)\.js:(\d+)/)
       const line = match ? Number(match[2]) : undefined
       const sourceCellId = match?.[1]
-      if (kind === 'console' || kind === 'selected') {
-        outputBytes += Math.max(64, new TextEncoder().encode(text).length)
-        if (outputBytes > limits.outputBytes) throw new Error('Output byte limit')
+      if (display) {
+        outputBytes += Math.max(64, bytes)
+        if (outputBytes > limits.outputBytes) rejectOutput(`Cell output used ${outputBytes} bytes against the ${limits.outputBytes}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
         send({ type: 'output', cellId: current, kind, text, line, sourceCellId })
         return ctx.undefined
       }
-      if (kind === 'shell' && !hasBash) throw new Error('sh requires a granted Bash tool')
-      if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell') throw new Error('Unknown bridge request')
+      if (kind === 'shell' && !hasBash) refuse('sh requires a granted Bash tool')
+      if (kind === 'file' && !hasRead) refuse('file requires a granted Read tool')
+      if (kind === 'edit' && !hasEdit) refuse('edit requires a granted Edit tool')
+      if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell' && kind !== 'file' && kind !== 'edit') throw new Error('Unknown bridge request')
       if (selectedFlushed) throw new Error('No tool calls after cell completion')
-      if (++requests > limits.totalRequests || pending.size >= limits.pendingRequests) throw new Error('Request limit')
+      if (++requests > limits.totalRequests) refuse(`Cell limit of ${limits.totalRequests} request attempts reached`)
+      if (pending.size >= limits.pendingRequests) refuse(`Cell limit of ${limits.pendingRequests} pending requests reached`)
       const id = ++nextRequest
       const promise = ctx.newPromise()
       pending.set(id, promise)
@@ -152,6 +218,8 @@ async function initialize(l: RuntimeLimits) {
   const bootstrap = ctx.evalCode(`(() => {
     "use strict";
     const bridge = __bridge, stringify = JSON.stringify, ErrorType = Error;
+    const failure = __cmFailure, omitted = __cmOmission, invalidInput = __cmInvalidInput, notebook = globalThis;
+    delete globalThis.__cmFailure; delete globalThis.__cmOmission; delete globalThis.__cmInvalidInput;
     const NativePromise = Promise, nativeThen = Promise.prototype.then;
     const watch = __cmWatch, apply = Reflect.apply, define = Object.defineProperty;
     delete globalThis.__cmWatch;
@@ -178,56 +246,126 @@ async function initialize(l: RuntimeLimits) {
     const keys = Reflect.ownKeys, descriptor = Object.getOwnPropertyDescriptor;
     const getPrototype = Object.getPrototypeOf, plainPrototype = Object.prototype;
     const isArray = Array.isArray, finite = Number.isFinite;
-    const validate = (value, display = true, ancestors = [], depth = 0) => {
+    const trim = String.prototype.trim, asString = String;
+    const describe = value => {
+      if (value === null) return 'Script threw null';
+      let message = value;
+      if (typeof value === 'object' || typeof value === 'function') {
+        message = descriptor(value, 'message')?.value;
+      } else if (typeof value !== 'string') {
+        return 'Script threw ' + asString(value);
+      }
+      return (typeof message === 'string' && apply(trim, message, [])) || 'Guest exception without a message';
+    };
+    const track = names => ({
+      done(index, value) { names[index] = null; return value; },
+      target(index, write) {
+        return { set value(next) { write(next); names[index] = null; } };
+      },
+      fail() {
+        // Close admission here, before the next guest job (including another
+        // reaction in the current QuickJS executePendingJobs batch) can run.
+        failure(false);
+        try {
+          for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            if (name === null) continue;
+            const enumerable = descriptor(notebook, name)?.enumerable ?? true;
+            define(notebook, name, { configurable: true, enumerable,
+              get() { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); },
+              set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable }); }
+            });
+          }
+        } catch { failure(true); }
+      }
+    });
+    const validate = (value, display = true, ancestors = [], depth = 0, field = 'value') => {
       if (depth > 64) throw new ErrorType('JSON nesting limit');
       if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
       if (typeof value === 'number' && finite(value)) return;
-      if (typeof value !== 'object' || ancestors.includes(value)) throw new ErrorType('Non-JSON data');
+      if (typeof value !== 'object' || ancestors.includes(value)) throw new ErrorType('Non-JSON data at ' + field);
       const array = isArray(value), proto = getPrototype(value);
-      if (!array && proto !== plainPrototype && proto !== null) throw new ErrorType('Non-plain data');
+      if (!array && proto !== plainPrototype && proto !== null) {
+        if (proto === NativePromise.prototype) throw new ErrorType('Promise at ' + field + '. Await it before selecting the result.');
+        throw new ErrorType('Non-plain data at ' + field);
+      }
       const next = [...ancestors, value];
       for (const key of keys(value)) {
         if (array && key === 'length') continue;
-        if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') throw new ErrorType('Unsafe JSON key');
+        if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') throw new ErrorType('Unsafe JSON key at ' + field + ': ' + asString(key));
         const d = descriptor(value, key);
-        if (!('value' in d) || !d.enumerable) throw new ErrorType('Non-data property');
+        if (!('value' in d) || !d.enumerable) throw new ErrorType('Non-data property at ' + key);
         if (display && !array && d.value === undefined) continue;
-        validate(d.value, display, next, depth + 1);
+        validate(d.value, display, next, depth + 1, key);
       }
     };
     delete globalThis.__bridge;
     let selected, selectedStack, serializingImplicit = false;
-    const sendValue = (kind, value, stack) => {
-      const text = stringify(value);
-      return bridge(kind, text, stack ?? new ErrorType().stack);
-    };
     const call = (kind, value) => {
       if (serializingImplicit) throw new ErrorType('Tool and output calls are not available while selecting an implicit result');
-      validate(value, kind === 'selected' || kind === 'console');
-      return sendValue(kind, value);
+      const display = kind === 'selected' || kind === 'console';
+      let text;
+      try { validate(value, display); text = stringify(value); } catch (error) {
+        if (!display) invalidInput();
+        throw error;
+      }
+      return bridge(kind, text, new ErrorType().stack);
     };
-    const shellTag = async (strings, ...values) => {
+    const runShell = async (strings, values) => {
       let request;
       try {
         request = { literals: strings?.raw, values };
         validate(request, false);
       } catch {
+        invalidInput();
         return { isError: true, content: 'Use sh as a tagged template with strings, finite numbers, or nonempty arrays of those values.' };
       }
       try { return await call('shell', request); } catch (error) {
         return { isError: true, content: typeof error?.message === 'string' ? error.message : 'Shell request failed' };
       }
     };
-    define(globalThis, '__cellBindings', { value: hasBash => {
+    const shellTag = (strings, ...values) => {
+      let text, unavailable;
+      const result = watch((async () => {
+        const response = await runShell(strings, values);
+        // Capture the delivery verdict before exposing the mutable full result.
+        if (response.isError === false && response.dataComplete === true && typeof response.data?.stdout === 'string') {
+          text = response.data.stdout;
+        } else {
+          unavailable = response.textUnavailable ||
+            (typeof response.content === 'string' && apply(trim, response.content, []) ? response.content : 'Complete shell output is unavailable.');
+        }
+        return response;
+      })());
+      define(result, 'text', { value: () => watch((async () => {
+        await result;
+        if (unavailable !== undefined) throw new ErrorType(unavailable);
+        return text;
+      })()) });
+      return result;
+    };
+    const readFile = path => ({ text: () => call('file', { path }) });
+    const editFile = (path, oldString, newString) => call('edit', { path, oldString, newString });
+    let canRead = false, canEdit = false;
+    // A guest assignment still creates an ordinary persistent notebook name.
+    const shortcut = (name, get) => define(notebook, name, {
+      configurable: true, get,
+      set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable: true }); },
+    });
+    shortcut('file', () => canRead ? readFile : undefined);
+    shortcut('edit', () => canEdit ? editFile : undefined);
+    define(globalThis, '__cellBindings', { value: (hasBash, hasRead, hasEdit) => {
+      canRead = hasRead;
+      canEdit = hasEdit;
       return {
-        sh: hasBash ? shellTag : undefined,
+        track, sh: hasBash ? shellTag : undefined,
         tools: Object.freeze({ call: value => call('tool', value), discover: value => call('discover', value) }),
         output: value => call('selected', value),
         console: Object.freeze({ log: (...args) => call('console', args), warn: (...args) => call('console', args), error: (...args) => call('console', args) }),
         __cmSelect: value => { selected = value; selectedStack = value === undefined ? undefined : new ErrorType().stack; }
       };
     } });
-    return emit => {
+    const flush = emit => {
       const value = selected, stack = selectedStack;
       selected = selectedStack = undefined;
       if (!emit || value === undefined) return;
@@ -238,14 +376,24 @@ async function initialize(l: RuntimeLimits) {
       serializingImplicit = true;
       try {
         let text;
-        try { validate(value); text = stringify(value); } catch { return; }
+        try { validate(value); text = stringify(value); } catch (error) {
+          let reason = 'Value could not be displayed';
+          try { reason = describe(error); } catch {}
+          omitted('Final result omitted: ' + reason);
+          return;
+        }
         if (text !== undefined) return bridge('selected', text, stack);
+        omitted('Final result omitted: value serialized to undefined.');
       } finally {
         serializingImplicit = false;
       }
     };
+    return { flush, describe };
   })()`)
-  flushSelected = ctx.unwrapResult(bootstrap)
+  const helpers = ctx.unwrapResult(bootstrap)
+  flushSelected = ctx.getProp(helpers, 'flush')
+  describeError = ctx.getProp(helpers, 'describe')
+  helpers.dispose()
 }
 scope.onmessage = async ({ data }) => {
   try {
@@ -254,30 +402,34 @@ scope.onmessage = async ({ data }) => {
       let source: string
       try {
         hasBash = data.hasBash === true
-        source = transform(data.source, hasBash)
+        hasRead = data.hasRead === true
+        hasEdit = data.hasEdit === true
+        source = transform(data.source, hasBash, hasRead, hasEdit)
       } catch (error) {
         // Parsing and profile validation run before guest state can change.
-        send({ type: 'done', cellId: data.cellId, error: String(error).slice(0, 2048) })
+        send({ type: 'failure', cellId: data.cellId })
+        send({ type: 'done', cellId: data.cellId, status: 'error', error: String(error).slice(0, 2048) })
         return
       }
       current = data.cellId
       deadline = performance.now() + limits.wallTimeMs
       waitRevision = undefined
       waitStarted = undefined
-      running = true; settled = false; selectedFlushed = false; failure = undefined; requests = 0; outputBytes = 0
+      running = true; settled = false; selectedFlushed = false; failed = false; diagnostic = undefined; requests = 0; outputBytes = 0
+      refusals.clear()
+      outputLimitReported = false
       const result = ctx.evalCode(source, `cell-${current}.js`, { type: 'global' })
       if (result.error) {
         if (performance.now() >= deadline || heapExceeded) {
           result.error.dispose()
-          send({ type: 'fatal', error: heapExceeded ? 'Retained heap limit' : 'Cell computation limit' })
+          fatal(heapExceeded ? 'Retained heap limit' : 'Cell computation limit')
           return
         }
-        failure = String(ctx.dump(result.error)?.message ?? 'Guest exception').slice(0, 2048)
-        result.error.dispose(); settled = true
+        recordError(result.error); settled = true
       } else {
         const handle = ctx.unwrapResult(result)
         void ctx.resolvePromise(handle).then(resolved => {
-          if (resolved.error) { failure = boundRuntimeError(String(ctx.dump(resolved.error)?.message ?? 'Guest exception')); resolved.error.dispose() }
+          if (resolved.error) recordError(resolved.error)
           else ctx.unwrapResult(resolved).dispose()
           settled = true; pump()
         })
@@ -298,10 +450,11 @@ scope.onmessage = async ({ data }) => {
       const promise = pending.get(data.id)
       if (!promise) return
       pending.delete(data.id)
-      const value = data.error ? ctx.newError(data.error) : ctx.unwrapResult(ctx.evalCode(`JSON.parse(${JSON.stringify(data.text)})`))
-      if (data.error) promise.reject(value)
+      const rejected = typeof data.error === 'string'
+      const value = rejected ? ctx.newError(data.error) : ctx.unwrapResult(ctx.evalCode(`JSON.parse(${JSON.stringify(data.text)})`))
+      if (rejected) promise.reject(value)
       else promise.resolve(value)
       value.dispose(); promise.dispose(); pump()
     }
-  } catch (e) { send({ type: 'fatal', error: String(e).slice(0, 2048) }) }
+  } catch (e) { fatal(String(e).slice(0, 2048)) }
 }

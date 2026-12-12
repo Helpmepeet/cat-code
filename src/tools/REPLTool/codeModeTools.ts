@@ -5,10 +5,30 @@ import { createHash } from 'node:crypto'
 import { RuntimeRequestError, encode } from './runtime/protocol.js'
 import { isCuaDriverToolCall } from '../../utils/cuaDriver/guard.js'
 import { getBashPrompt } from '../BashTool/prompt.js'
+import { BashTool } from '../BashTool/BashTool.js'
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
 import { AGENT_TOOL_NAME } from '../AgentTool/constants.js'
+import { FileReadTool } from '../FileReadTool/FileReadTool.js'
+import { FileEditTool } from '../FileEditTool/FileEditTool.js'
+import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
 
 export const MAX_CODE_MODE_TOOL_NAME_CHARS = 512
+
+function getScriptSyntax(tool: Tool): string | undefined {
+  if (tool === BashTool) return [
+    'In Script, await sh`command`.text() returns complete inline text, including merged stdout and stderr. If the command fails, is still running, or full text is unavailable inline, it throws. The error includes a verified saved-output path and size when available.',
+    'Use await sh`command` for the result object. Check isError and savedOutput before consuming data.stdout. A recognized search with no matches can succeed with empty text. A verified saved file has savedOutput:{path,bytes} and dataComplete:false for inline delivery.',
+    'Place interpolated strings, finite numbers or nonempty arrays of those values outside quotes as separate arguments after a literal command name. Each item becomes one quoted shell word. Put -- before values starting with - when the command supports that separator. Use a ./ prefix for relative paths where applicable.',
+    'Keep interpolated values out of command names, assignments, redirections, comments, substitutions and heredocs. Literal shell text keeps its backslashes except for JavaScript template escapes for backticks and ${.',
+  ].join('\n')
+  if (tool === FileReadTool) return 'In Script, await file(path).text() returns the complete text of the exact requested file without line numbers. Pass an absolute path. An empty file returns an empty string. Partial, missing, unchanged, substituted and non-text results throw. Use tools.call with Read and offset or limit for selected lines.'
+  if (tool === FileEditTool) return 'In Script, await edit(path, oldText, newText) uses Edit for one replacement and returns the usual tool result. Pass an absolute path and the text as it appears in the file. Use tools.call with Edit and replace_all for every match.'
+  if (tool === FilePatchTool) return [
+    'In Script, build the patch envelope as ordinary quoted JavaScript lines joined with "\\n", then await tools.call({name:"apply_patch",input:{input:patch}}).',
+    'Escape the quote delimiting the JavaScript string and double each literal backslash. Backticks and ${...} are literal in ordinary quoted strings.',
+  ].join('\n')
+  return undefined
+}
 
 type DescriptionEntry = {
   policy: ReturnType<ToolUseContext['getAppState']>['toolPermissionContext']
@@ -184,6 +204,8 @@ export async function describeCodeModeTool(context: ToolUseContext, name: string
   let descriptionError: string | undefined
   try {
     description = await currentToolDescription(tool, context)
+    const syntax = getScriptSyntax(tool)
+    if (syntax) description += `\n\n${syntax}`
   } catch (error) { descriptionError = error instanceof Error ? error.message.slice(0, 512) : 'Description is unavailable' }
   return {
     name: tool.name,

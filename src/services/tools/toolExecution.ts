@@ -4,6 +4,7 @@ import { basename } from 'path'
 import { bindCodeModeWrapperApproval, captureCodeModePermissionPolicy } from '../../tools/REPLTool/codeModeAdmission.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
+import { deliverCodeModeOutput, scriptReceiptForTool } from '../../tools/REPLTool/codeModeReceipt.js'
 import { acquireCodeModeToolLane } from './codeModeToolScheduling.js'
 import { UNRESOLVED_TOOL_MESSAGE } from './interruptedToolRun.js'
 import type { CodeModeTaskState } from '../../tasks/CodeModeTask.js'
@@ -149,6 +150,7 @@ import {
   formatZodValidationError,
 } from '../../utils/toolErrors.js'
 import {
+  getPersistenceThreshold,
   processPreMappedToolResultBlock,
   processToolResultBlock,
 } from '../../utils/toolResultStorage.js'
@@ -2191,15 +2193,27 @@ async function checkPermissionsAndCallTool(
       recordAutoModeOutcome(toolUseID, 'ok')
       // Use the pre-mapped block when available (non-MCP tools where hooks
       // don't modify the output), otherwise map from scratch.
-      const toolResultBlock = preMappedBlock
-        ? await processPreMappedToolResultBlock(
-            preMappedBlock,
-            tool.name,
-            tool.name === BASH_TOOL_NAME && toolUseContext.codeModeUntrimmedBashOutput
-              ? Infinity // Script children are virtual and Bash already applied the guest budget.
-              : tool.maxResultSizeChars,
-          )
-        : await processToolResultBlock(tool, toolUseResult, toolUseID)
+      const scriptReceipt = !tool.isMcp && !tool.mcpInfo
+        ? scriptReceiptForTool(tool.name, toolUseID, toolUseResult) : undefined
+      let toolResultBlock: ToolResultBlockParam
+      if (!preMappedBlock) {
+        toolResultBlock = await processToolResultBlock(tool, toolUseResult, toolUseID)
+      } else if (scriptReceipt && tool.name === REPL_TOOL_NAME) {
+        // The host already persisted its selection independently of this receipt.
+        toolResultBlock = preMappedBlock
+      } else if (scriptReceipt && typeof preMappedBlock.content === 'string' &&
+                 preMappedBlock.content.endsWith(`\n\n${scriptReceipt.text}`)) {
+        const body = preMappedBlock.content.slice(0, -(scriptReceipt.text.length + 2))
+        const content = await deliverCodeModeOutput(
+          body, scriptReceipt.text, toolUseID, getPersistenceThreshold(tool.name, tool.maxResultSizeChars),
+        )
+        toolResultBlock = { ...preMappedBlock, content }
+      } else {
+        toolResultBlock = await processPreMappedToolResultBlock(
+          preMappedBlock, tool.name, tool.name === BASH_TOOL_NAME && toolUseContext.codeModeUntrimmedBashOutput
+            ? Infinity : tool.maxResultSizeChars,
+        )
+      }
 
       const pairedMessage = createUserMessage({
         content: [toolResultBlock, ...approvalBlocks],
@@ -2214,6 +2228,7 @@ async function checkPermissionsAndCallTool(
         sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         toolExecutionEvidence,
       })
+      if (scriptReceipt) pairedMessage.codeModeReceipt = scriptReceipt
       resultingMessages.push({
         message: pairedMessage,
         contextModifier: toolContextModifier && !deferNativeSkill

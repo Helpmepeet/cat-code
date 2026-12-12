@@ -26,6 +26,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     waitRevision: number
     waiting: boolean
     requestedWait: boolean
+    failed: boolean
     deadline: ReturnType<typeof activeDeadline>
   } | undefined
   let readyResolve: () => void
@@ -57,10 +58,22 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
           owner.waiting = true
           owner.cell.onHumanWaitChange?.(true)
         }
+      } else if (data.type === 'failure') {
+        if (!owner.failed) {
+          owner.failed = true
+          owner.cell.onFailure?.()
+        }
+      } else if (data.type === 'omission') {
+        owner.cell.onOmission?.(boundRuntimeError(data.reason))
+      } else if (data.type === 'refusal') {
+        owner.cell.onRefusal?.(data.count, boundRuntimeError(data.reason))
       } else if (data.type === 'done') {
         if (owner.pending) throw new Error('Runtime completed with pending requests')
         owner.controller.abort()
-        owner.finish({ cellId: owner.cell.cellId, status: data.error ? 'error' : 'ok', ...(data.error ? { error: boundRuntimeError(String(data.error)) } : {}) })
+        const outcome = data.status === 'ok' && !owner.failed
+          ? { status: 'ok' as const }
+          : { status: 'error' as const, error: boundRuntimeError(data.error || 'Guest exception') }
+        owner.finish({ cellId: owner.cell.cellId, ...outcome })
         active = undefined
       } else if (data.type === 'output' || data.type === 'request') {
         if (typeof data.text !== 'string' || new TextEncoder().encode(data.text).length > limits.messageBytes) throw new Error('Message byte limit')
@@ -73,6 +86,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
           if (owner.output > limits.outputBytes) throw new Error('Output byte limit')
           owner.cell.onOutput?.({ cellId: owner.cell.cellId, kind: data.kind, value: payload, line, sourceCellId })
         } else {
+          if (owner.failed) throw new Error('Request after cell failure')
           if (++owner.calls > limits.totalRequests || ++owner.pending > limits.pendingRequests) throw new Error('Request limit')
           let response: { text?: string; error?: string }
           try {
@@ -102,14 +116,17 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
         const abort = () => stop('cancelled', 'Cell cancelled')
         const owner = {
           cell, controller: new AbortController(), calls: 0, pending: 0, output: 0,
-          waitRevision: 0, waiting: false, requestedWait: false, deadline,
+          waitRevision: 0, waiting: false, requestedWait: false, failed: false, deadline,
           finish(outcome: RuntimeOutcome) { deadline.dispose(); cell.signal.removeEventListener('abort', abort); resolve(outcome) },
         }
         active = owner
         deadline.resume()
         cell.signal.addEventListener('abort', abort, { once: true })
         void ready.then(() => {
-          if (!dead && active === owner) worker.postMessage({ type: 'run', cellId: cell.cellId, source: cell.source, hasBash: cell.hasBash === true })
+          if (!dead && active === owner) worker.postMessage({
+            type: 'run', cellId: cell.cellId, source: cell.source,
+            hasBash: cell.hasBash === true, hasRead: cell.hasRead === true, hasEdit: cell.hasEdit === true,
+          })
         }).catch(() => stop('error', 'Runtime unavailable'))
       })
     },

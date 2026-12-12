@@ -27,6 +27,7 @@
 //   'error' → reject (passed directly to .once('error')).
 //
 // Both paths strip UTF-8 BOM and \r (CRLF → LF).
+// requireUtf8Text rejects decoding errors and NUL bytes before returning text.
 //
 // mtime comes from fstat/stat on the already-open fd — no extra open().
 //
@@ -76,10 +77,13 @@ export async function readFileInRange(
   maxLines?: number,
   maxBytes?: number,
   signal?: AbortSignal,
-  options?: { truncateOnByteLimit?: boolean },
+  options?: { truncateOnByteLimit?: boolean; requireUtf8Text?: boolean },
 ): Promise<ReadFileRangeResult> {
   signal?.throwIfAborted()
   const truncateOnByteLimit = options?.truncateOnByteLimit ?? false
+  const utf8Decoder = options?.requireUtf8Text
+    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    : undefined
 
   // stat to decide the code path and guard against OOM.
   // For regular files under 10 MB: readFile + in-memory split (fast).
@@ -101,7 +105,9 @@ export async function readFileInRange(
       throw new FileTooLargeError(stats.size, maxBytes)
     }
 
-    const text = await readFile(filePath, { encoding: 'utf8', signal })
+    const text = utf8Decoder
+      ? decodeUtf8Text(utf8Decoder, await readFile(filePath, { signal }))
+      : await readFile(filePath, { encoding: 'utf8', signal })
     return readFileInRangeFast(
       text,
       stats.mtimeMs,
@@ -118,7 +124,19 @@ export async function readFileInRange(
     maxBytes,
     truncateOnByteLimit,
     signal,
+    utf8Decoder,
   )
+}
+
+function decodeUtf8Text(decoder: TextDecoder, bytes?: Uint8Array, stream = false): string {
+  let text: string
+  try {
+    text = decoder.decode(bytes, { stream })
+  } catch {
+    throw new Error('Read returned a non-text result because the file contains invalid UTF-8.')
+  }
+  if (text.includes('\0')) throw new Error('Read returned a non-text result because the file contains a NUL byte.')
+  return text
 }
 
 // ---------------------------------------------------------------------------
@@ -199,11 +217,13 @@ function readFileInRangeFast(
 
 type StreamState = {
   stream: ReturnType<typeof createReadStream>
+  utf8Decoder?: TextDecoder
   offset: number
   endLine: number
   maxBytes: number | undefined
   truncateOnByteLimit: boolean
   resolve: (value: ReadFileRangeResult) => void
+  reject: (reason: unknown) => void
   totalBytesRead: number
   selectedBytes: number
   truncatedByBytes: boolean
@@ -221,7 +241,17 @@ function streamOnOpen(this: StreamState, fd: number): void {
   })
 }
 
-function streamOnData(this: StreamState, chunk: string): void {
+function streamOnData(this: StreamState, chunk: string | Buffer): void {
+  if (typeof chunk !== 'string') {
+    try {
+      chunk = decodeUtf8Text(this.utf8Decoder!, chunk, true)
+    } catch (error) {
+      this.stream.destroy(error as Error)
+      return
+    }
+    // The first decoded chunk can be empty when a multibyte character is split.
+    if (chunk === '') return
+  }
   if (this.isFirstChunk) {
     this.isFirstChunk = false
     if (chunk.charCodeAt(0) === 0xfeff) {
@@ -304,6 +334,14 @@ function streamOnData(this: StreamState, chunk: string): void {
 }
 
 function streamOnEnd(this: StreamState): void {
+  if (this.utf8Decoder) {
+    try {
+      decodeUtf8Text(this.utf8Decoder) // Detect a partial final character at EOF.
+    } catch (error) {
+      this.reject(error)
+      return
+    }
+  }
   let line = this.partial
   if (line.endsWith('\r')) {
     line = line.slice(0, -1)
@@ -348,19 +386,22 @@ function readFileInRangeStreaming(
   maxBytes: number | undefined,
   truncateOnByteLimit: boolean,
   signal?: AbortSignal,
+  utf8Decoder?: TextDecoder,
 ): Promise<ReadFileRangeResult> {
   return new Promise((resolve, reject) => {
     const state: StreamState = {
       stream: createReadStream(filePath, {
-        encoding: 'utf8',
+        encoding: utf8Decoder ? undefined : 'utf8',
         highWaterMark: 512 * 1024,
         ...(signal ? { signal } : undefined),
       }),
+      utf8Decoder,
       offset,
       endLine: maxLines !== undefined ? offset + maxLines : Infinity,
       maxBytes,
       truncateOnByteLimit,
       resolve,
+      reject,
       totalBytesRead: 0,
       selectedBytes: 0,
       truncatedByBytes: false,

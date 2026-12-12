@@ -14,17 +14,23 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
   wallTimeMs: 10 * 60_000, sourceBytes: 128 * 1024, messageBytes: 256 * 1024,
   outputBytes: 256 * 1024, pendingRequests: 16, totalRequests: 256,
 }
-export interface RuntimeRequest { cellId: string; kind: 'tool' | 'discover' | 'shell'; payload: JsonValue; line?: number; sourceCellId?: string }
+export interface RuntimeRequest { cellId: string; kind: 'tool' | 'discover' | 'shell' | 'file' | 'edit'; payload: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutput { cellId: string; kind: 'console' | 'selected'; value: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutcome { cellId: string; status: 'ok' | 'error' | 'cancelled' | 'limit' | 'disposed'; error?: string }
 export interface RuntimeCell {
   cellId: string
   source: string
   hasBash?: boolean
+  hasRead?: boolean
+  hasEdit?: boolean
   signal: AbortSignal
   dispatch: (request: RuntimeRequest, signal: AbortSignal) => Promise<JsonValue>
   onOutput?: (output: RuntimeOutput) => void
   onHumanWaitChange?: (waiting: boolean) => void
+  /** Revoke queued work as soon as an uncaught guest failure is observed. */
+  onFailure?: () => void
+  onRefusal?: (count: number, reason: string) => void
+  onOmission?: (reason: string) => void
 }
 // Host scheduling owns background receipts and worker/session identity. A runtime
 // admits only one active cell, requires unique IDs, and drains unawaited host calls.

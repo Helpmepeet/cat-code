@@ -629,6 +629,11 @@ export type Attachment =
     }
   | AgentMentionAttachment
   | {
+      type: 'script_outcomes'
+      receipts: { cellId: string; text: string }[]
+      omitted: number
+    }
+  | {
       type: 'task_status'
       taskId: string
       taskType: TaskType

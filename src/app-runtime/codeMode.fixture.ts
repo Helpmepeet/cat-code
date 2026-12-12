@@ -45,35 +45,50 @@ if (compactScopedRules) {
   await writeFile(join(externalRules, 'external.md'), '---\npaths:\n  - unrelated/**\n---\nUNAPPROVED_EXTERNAL_POLICY\n')
   await symlink(externalRules, '.claude/rules/linked', 'dir')
 }
-const shellExample = scenario === 'shell-example'
+const readExample = scenario === 'read-example'
 const patchExample = scenario === 'patch-example'
+const fileHelpers = scenario === 'file-helpers'
+const fileHelpersNoEdit = scenario === 'file-helpers-no-edit'
+const fileHelpersRefused = scenario === 'file-helpers-refused'
+const fileHelpersRewritten = scenario === 'file-helpers-rewritten'
+if (fileHelpers || fileHelpersNoEdit || fileHelpersRefused || fileHelpersRewritten) {
+  await writeFile('editable.txt', 'before\n')
+}
+if (fileHelpers) {
+  await writeFile('empty.txt', '')
+  await writeFile('line endings.txt', '\uFEFF  raw\r\ntext with genuine \uFFFD\r\n')
+  await writeFile('invalid-utf8.unknown', Uint8Array.of(0xc3, 0x28))
+  await writeFile('binary.unknown', 'data\0text')
+  await writeFile('cap.txt', 'x\n'.repeat(2_000))
+  await writeFile('partial.txt', 'x\n'.repeat(2_000) + 'more')
+  await writeFile('duplicate.txt', 'before\nbefore\n')
+  await writeFile('helpers.ts', 'export function loadConfig() { return "recovered-value" }\n')
+  await writeFile('sample.ipynb', JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }))
+}
+if (fileHelpersRewritten) {
+  await writeFile('substitute.txt', 'substituted-value\n')
+  const hookOutput = JSON.stringify({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse', updatedInput: { file_path: join(root, 'workspace', 'substitute.txt') },
+  } })
+  await writeFile(join(root, 'config', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{
+    matcher: 'Read', hooks: [{ type: 'command', command: `printf '%s' '${hookOutput}'` }],
+  }] } }))
+}
 if (patchExample) {
   await writeFile('label.js', 'function label(name) {\n  return `Hi ${name}\\n`;\n}\n')
 }
-const exampleVariant = process.env.CODE_MODE_EXAMPLE_VARIANT
-if (shellExample) {
-  await mkdir('src')
-  for (const index of Array.from({ length: exampleVariant === 'overflow' ? 240 : exampleVariant === '70' ? 70 : 1 }, (_, index) => index)) {
-    const directory = exampleVariant === 'overflow' ? join('src', ...Array.from({ length: 4 }, () => 'segment'.repeat(15))) : 'src'
-    await mkdir(directory, { recursive: true })
-    const testName = exampleVariant === 'spaces' ? 'contains spaces' : `matching-${index}`
-    const marker = exampleVariant === 'none' ? '' : '// loadConfig(\n'
-    const testBody = exampleVariant === 'fail' ? 'console.log("padding".repeat(6000)); throw new Error("example-failure-detail");'
-      : exampleVariant === 'timeout' ? 'for (let i = 0; i < 150 && !await Bun.file("release-sh-test.txt").exists(); i++) await Bun.sleep(50); console.error("fixture-background-stderr"); await Bun.write("sh-test-finished.txt","finished");'
-      : ''
-    await writeFile(join(directory, `${testName}.test.ts`), `${marker}import { test } from 'bun:test'; test(${JSON.stringify(testName)}, async () => { ${testBody} }, 8000);\n`)
-  }
-  await writeFile('src/unmatched.test.ts', 'import { test } from "bun:test"; test("unmatched", () => { throw new Error("selected too much"); });')
-  if (exampleVariant === 'warning') {
-    await mkdir('fixture-bin')
-    const rg = Bun.which('rg')
-    if (!rg) throw new Error('rg is required for the shell fixture')
-    const wrapper = join(process.cwd(), 'fixture-bin', 'rg')
-    await writeFile(wrapper, `#!/bin/sh\nprintf '%s\\n' 'fixture-stderr-warning' >&2\nexec '${rg.replaceAll("'", "'\\''")}' "$@"\n`)
-    await chmod(wrapper, 0o700)
-    process.env.PATH = `${join(process.cwd(), 'fixture-bin')}:${process.env.PATH}`
-  }
-}
+if (readExample) await writeFile('advertised.txt', 'fixture-read-example')
+const patchExampleSource = [
+  'const patch = [',
+  "  '*** Begin Patch',",
+  "  '*** Update File: label.js',",
+  "  '@@',",
+  "  '-  return `Hi ${name}\\\\n`;',",
+  "  '+  return `Hello ${name}\\\\n`;',",
+  "  '*** End Patch',",
+  '].join("\\n");',
+  'await tools.call({name:"apply_patch",input:{input:patch}});',
+].join('\n')
 const newlineCommand = process.env.CODE_MODE_NEWLINE_COMMAND
 if (scenario === 'shell-compound') {
   await mkdir('src')
@@ -268,6 +283,29 @@ const scripts = scenario === 'auto-limit' ? [
    ${backgroundSkillMidflight ? bashCall(holdSkill) + ';' : ''}
    ${writeCall('allowed.txt', 'allowed')};`,
   `const probe = ${bashCall(skillGrantProbe)}; output({retained:retainedSkill, stdout:probe.data.stdout});`,
+] : fileHelpers ? [
+  `async function failure(action) {
+    try { await action(); return 'unexpected success'; } catch (error) { return error.message; }
+   }
+   const empty = await file('empty.txt').text();
+   const raw = await file('./line endings.txt').text();
+   const atCap = await file('cap.txt').text();
+   const partial = await failure(() => file('partial.txt').text());
+   const missing = await failure(() => file('missing.txt').text());
+   const alternate = await failure(() => file(${JSON.stringify(join(root, 'workspace', 'loadConfig.ts'))}).text());
+   const nonText = await failure(() => file('sample.ipynb').text());
+   const invalid = await failure(() => file('invalid-utf8.unknown').text());
+   const binary = await failure(() => file('binary.unknown').text());
+   const ordinaryRead = (await tools.call({name:'Read',input:{file_path:'invalid-utf8.unknown'}})).data.file.content;
+   const ambiguous = await failure(() => edit('duplicate.txt', 'before', 'unexpected'));
+   const edited = await edit('editable.txt', 'before', 'after');
+   output({ empty, raw, atCapLength: atCap.length, atCapEnd: atCap.slice(-2), partial, missing, alternate, nonText, invalid, binary, ordinaryRead, ambiguous, editError: edited.isError });`,
+] : fileHelpersNoEdit ? [
+  `output({ read: await file('editable.txt').text(), edit: typeof edit });`,
+] : fileHelpersRefused ? [
+  `try { await edit('editable.txt', 'before', 'unexpected'); } catch (error) { output(error.message); }`,
+] : fileHelpersRewritten ? [
+  `try { output(await file('editable.txt').text()); } catch (error) { output(error.message); }`,
 ] : scenario === 'shell-helper-refusal' ? [
   `const result = await sh\`printf forbidden > forbidden.txt\`;
    output("Declined by the user. " + result.content.trim().slice(0, 1024));`,
@@ -439,11 +477,15 @@ mock.module('../services/api/client.js', () => ({
         ...(compactScopedRules && index === 0
           ? ['output((await tools.call({name:"Read",input:{file_path:"src/included/sample.txt"}})).data);'] : []),
       ].join('\n')
-      : shellExample || patchExample ? index === 0
-      ? body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description?.match(shellExample
-        ? /Example:\n(const defs = [\s\S]*?)\nWrite patches/
-        : /Patch example:\n(const patch = [\s\S]*?)\nFor other expected failures/)?.[1] ?? (() => { throw new Error(`Missing rendered REPL ${scenario}`) })()
-      : undefined : isCodeFirstReopen ? undefined : scenario === 'code-first'
+      : readExample ? index === 0
+        ? body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description
+          ?.match(/For example, use (output\([^\n]+\))\.$/m)?.[1]
+          ?.replace('"/absolute/path"', JSON.stringify(join(process.cwd(), 'advertised.txt')))
+        : undefined
+      : patchExample ? index === 0
+        ? 'output((await tools.discover({op:"describe",name:"apply_patch"})).description)'
+        : index === 1 ? patchExampleSource : undefined
+      : isCodeFirstReopen ? undefined : scenario === 'code-first'
       ? index === 0 ? scripts[0] : undefined
       : backgroundSkillMidflight ? index === 0 ? scripts[0] : undefined
       : scriptNotebook || skillHooksCase || ['skill-same-turn', 'skill-queued'].includes(scenario)
@@ -689,11 +731,15 @@ let finalHostTracking: unknown
 let closeFailure: string | undefined
 let failedCloseTracking: unknown
 let engine!: InstanceType<typeof import('../QueryEngine.js').QueryEngine>
-let sawLiveShellTask = false
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true } }
 if (feedbackDenied) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext,
   alwaysDenyRules: { session: [`Edit(/${feedbackFile})`] },
+} }
+if (fileHelpersRefused) state = { ...state, toolPermissionContext: {
+  ...state.toolPermissionContext, mode: 'default',
+  alwaysAllowRules: { session: ['REPL'] },
+  alwaysAskRules: { session: ['Edit'] },
 } }
 if (isPermission) state = { ...state, toolPermissionContext: {
   ...state.toolPermissionContext, mode: 'default',
@@ -715,11 +761,10 @@ const session = createQueryEngineAppSession({
     engine = new QueryEngine(config)
     return engine
   },
-  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, FileEditTool, SkillTool, TaskStopTool, ...(isMidTurnQuota ? [TaskOutputTool] : []), ...notebookTools, ...parallelGlobTools, ...discoveryTools, ...patchTools], commands, mcpClients: [], agents: [],
+  cwd: process.cwd(), tools: fileHelpersNoEdit ? [REPLTool, FileReadTool]
+    : [REPLTool, BashTool, FileReadTool, FileWriteTool, FileEditTool, SkillTool, TaskStopTool, ...(isMidTurnQuota ? [TaskOutputTool] : []), ...notebookTools, ...parallelGlobTools, ...discoveryTools, ...patchTools], commands, mcpClients: [], agents: [],
   getAppState: () => state, setAppState: update => {
     state = update(state)
-    if (exampleVariant === 'timeout' && Object.values(state.tasks as Record<string, TaskStateBase>).some(task =>
-      task.type === 'local_bash' && task.status === 'running' && 'isBackgrounded' in task && task.isBackgrounded === false)) sawLiveShellTask = true
     if (Object.values(state.tasks).some((task: any) => task.type === 'code_mode' && task.delivery === 'delivered')) backgroundDelivered()
     if (Object.values(state.tasks).some((task: any) => task.type === 'code_mode' && task.settled)) backgroundSettled()
     if (Object.values(state.tasks).some((task: any) => task.type === 'code_mode' && task.delivery === 'failed')) archiveFailure()
@@ -811,16 +856,6 @@ if (compactScopedRules) {
 }
 firstTurnEnded = true
 const firstTurnTasks = JSON.parse(JSON.stringify(state.tasks))
-let shellTaskOutput: string | undefined
-if (exampleVariant === 'timeout') {
-  await writeFile('release-sh-test.txt', 'released after the cell ended')
-  const task = Object.values(firstTurnTasks as Record<string, TaskStateBase>).find(task => task.type === 'local_bash')
-  if (task) {
-    for (let i = 0; i < 100 && state.tasks[task.id]?.status === 'running'; i++) await Bun.sleep(20)
-    const { getTaskOutputPath } = await import('../utils/task/diskOutput.js')
-    shellTaskOutput = await readFile(getTaskOutputPath(task.id), 'utf8').catch(() => undefined)
-  }
-}
 if (scenario === 'background-approval') {
   await writeFile(join(process.cwd(), 'release-approval.txt'), 'release')
   await backgroundDelivery
@@ -964,8 +999,6 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   effectOrder: await readFile(join(root, 'workspace', 'effect-order.txt'), 'utf8').catch(() => null),
   sawFence, receiptFailures, finalFence: session.hasUnresolvedToolEffects(),
   permissionRequests,
-  sawLiveShellTask,
-  shellTaskOutput,
   lateFrames, auditWasLive,
   storageTurnFailure,
   approvalWasAfterTurn,

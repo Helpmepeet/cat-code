@@ -85,6 +85,7 @@ export type PersistedToolResult = {
   preview: string
   hasMore: boolean
   previewKind?: 'test-failures' | 'tail'
+  partialOutput?: true
 }
 
 // Error result when persistence fails
@@ -191,7 +192,8 @@ export function buildLargeToolResultMessage(
   result: PersistedToolResult,
 ): string {
   let message = `${PERSISTED_OUTPUT_TAG}\n`
-  message += `Output too large (${formatFileSize(result.originalSize)}). Full output saved to: ${result.filepath}\n\n`
+  const extent = result.partialOutput ? 'Partial' : 'Full'
+  message += `Output too large (${formatFileSize(result.originalSize)}). ${extent} output saved to: ${result.filepath}\n\n`
   const previewLabel = result.previewKind === 'test-failures' ? 'test failures'
     : `${result.previewKind === 'tail' ? 'last' : 'first'} ${formatFileSize(PREVIEW_SIZE_BYTES)}`
   message += `Preview (${previewLabel}):\n`
@@ -488,6 +490,7 @@ export type ToolResultReplacementRecord = Extract<
 
 type ToolResultCandidate = {
   toolUseId: string
+  scriptReceipt?: string
   content: NonNullable<ToolResultBlockParam['content']>
   size: number
 }
@@ -565,13 +568,17 @@ function collectCandidatesFromMessage(message: Message): ToolResultCandidate[] {
     if (block.type !== 'tool_result' || !block.content) return []
     if (isContentAlreadyCompacted(block.content)) return []
     if (hasImageBlock(block.content)) return []
-    return [
-      {
-        toolUseId: block.tool_use_id,
-        content: block.content,
-        size: contentSize(block.content),
-      },
-    ]
+    const script = message.codeModeReceipt
+    const receipt = script && (script.toolUseId ?? script.cellId) === block.tool_use_id ? script.text : undefined
+    if (receipt && block.content === receipt) return []
+    const selected = receipt && typeof block.content === 'string' && block.content.endsWith(`\n\n${receipt}`)
+      ? block.content.slice(0, -(receipt.length + 2)) : undefined
+    return [{
+      toolUseId: block.tool_use_id,
+      content: selected ?? block.content,
+      size: contentSize(block.content),
+      ...(selected !== undefined ? { scriptReceipt: receipt } : {}),
+    }]
   })
 }
 
@@ -732,9 +739,16 @@ async function buildReplacement(
   candidate: ToolResultCandidate,
 ): Promise<{ content: string; originalSize: number } | null> {
   const result = await persistToolResult(candidate.content, candidate.toolUseId)
-  if (isPersistError(result)) return null
+  if (isPersistError(result)) {
+    if (!candidate.scriptReceipt || typeof candidate.content !== 'string') return null
+    const { preview } = generatePreview(candidate.content, PREVIEW_SIZE_BYTES)
+    return {
+      content: `Selected output could not be saved at the message budget; ${candidate.content.length - preview.length} characters omitted.\n${preview}\n\n${candidate.scriptReceipt}`,
+      originalSize: candidate.size,
+    }
+  }
   return {
-    content: buildLargeToolResultMessage(result),
+    content: [buildLargeToolResultMessage(result), candidate.scriptReceipt].filter(Boolean).join('\n\n'),
     originalSize: result.originalSize,
   }
 }

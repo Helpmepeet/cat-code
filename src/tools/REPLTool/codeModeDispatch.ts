@@ -6,10 +6,11 @@ import type { Message } from '../../types/message.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
 import { runToolUse } from '../../services/tools/toolExecution.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
+import { FileEditTool } from '../FileEditTool/FileEditTool.js'
 import { resolveCodeModeTool, codeModeToolPrincipal, captureCodeModeToolPrincipals, describeCodeModeTool, searchCodeModeTools, MAX_CODE_MODE_TOOL_NAME_CHARS } from './codeModeTools.js'
 import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue } from './runtime/protocol.js'
-import { BashTool, type Out as BashOutput } from '../BashTool/BashTool.js'
-import { PERSISTED_OUTPUT_TAG } from '../../utils/toolResultStorage.js'
+import { BashTool, verifyScriptShellSavedOutput, type Out as BashOutput } from '../BashTool/BashTool.js'
+import { isToolResultContentEmpty, PERSISTED_OUTPUT_TAG } from '../../utils/toolResultStorage.js'
 import { withCodeModeRead, type FileStateCache } from '../../utils/fileStateCache.js'
 import { discoverCodeModeInstructions } from './codeModeInstructions.js'
 import type { Attachment } from '../../utils/attachments.js'
@@ -17,6 +18,10 @@ import { hasScriptReadHooks } from '../../utils/hooks.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
 import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
+import { expandPath } from '../../utils/path.js'
+import { readCodeModeFileText } from './codeModeFiles.js'
+
+type FileHelper = 'file' | 'edit'
 
 export type CodeModeCall = {
   toolUseId: string
@@ -28,6 +33,7 @@ export type CodeModeCall = {
   result?: unknown
   error?: string
   savedOutput?: { path: string; bytes: number }
+  outcomeUnknown?: true
 }
 export type CodeModeIdentity = { cellId: string; generation: string; line?: number }
 
@@ -67,6 +73,9 @@ export class CodeModeDispatch {
   private readonly activeCalls = new Set<CodeModeCall>()
   private readonly waitingCalls = new Set<CodeModeCall>()
   private readonly readConcurrency = getScriptToolConcurrency()
+  private readonly preparing = new Set<AbortController>()
+  private readonly cancelledBeforeStart = new Error('Cancelled before tool execution after an uncaught Script error')
+  private uncaughtFailure = false
   private fence?: string
   private inputBytes = 0
   private resultBytes = 0
@@ -74,7 +83,19 @@ export class CodeModeDispatch {
   private modelDocuments = 0
   private readonly principals: Map<string, string>
   permissionBlocked = false
+  inputLimitReached = false
   readonly calls: CodeModeCall[] = []
+  readonly refusals = new Map<string, number>()
+
+  recordRefusal(count: number, reason: string): void {
+    this.refusals.set(reason, (this.refusals.get(reason) ?? 0) + count)
+  }
+
+  failCell(): void {
+    this.uncaughtFailure = true
+    this.stop(this.cancelledBeforeStart.message)
+    for (const controller of this.preparing) controller.abort(this.cancelledBeforeStart)
+  }
   readonly permissionFailures = new Map<CodeModeCall, string>()
 
   constructor(
@@ -111,6 +132,8 @@ export class CodeModeDispatch {
     return this.fence
   }
   get hasBash(): boolean { return findToolByName(this.currentContext.options.tools, BashTool.name) === BashTool }
+  get hasRead(): boolean { return findToolByName(this.currentContext.options.tools, FileReadTool.name) === FileReadTool }
+  get hasEdit(): boolean { return findToolByName(this.currentContext.options.tools, FileEditTool.name) === FileEditTool }
   get currentContext(): ToolUseContext {
     const refreshed = this.context.options.refreshMcpRuntime?.()
     if (refreshed && (refreshed.tools !== this.context.options.tools ||
@@ -161,16 +184,27 @@ export class CodeModeDispatch {
    * normal effect boundary can release the lane early; everything else drains
    * those reads before running. No StreamingToolExecutor sibling-abort policy.
    */
-  call(name: string, input: unknown, line?: number, nothrow = false, shellHelper = false): Promise<JsonValue> {
-    if (!name || name.length > MAX_CODE_MODE_TOOL_NAME_CHARS) return Promise.reject(new RuntimeRequestError('Tool name exceeds the isolated bridge limit'))
+  call(name: string, input: unknown, line?: number, nothrow = false, shellHelper = false, fileHelper?: FileHelper): Promise<JsonValue> {
+    const refuse = (reason: string) => {
+      this.recordRefusal(1, reason)
+      return Promise.reject<JsonValue>(new RuntimeRequestError(reason))
+    }
+    if (this.uncaughtFailure) return refuse(this.fence!)
+    if (!name || name.length > MAX_CODE_MODE_TOOL_NAME_CHARS) return refuse('Tool name exceeds the isolated bridge limit')
     if (this.calls.length >= 256) {
+      this.inputLimitReached = true
       this.stop('Code Mode child-call limit reached')
-      return Promise.reject(new RuntimeRequestError(this.fence))
+      return refuse(this.fence!)
     }
     const inputBytes = Buffer.byteLength(JSON.stringify(input))
-    if (inputBytes > 64 * 1024 || this.inputBytes + inputBytes > 128 * 1024) {
-      this.stop('Code Mode cumulative child-input limit reached')
-      return Promise.reject(new RuntimeRequestError(this.fence))
+    const cumulativeBytes = this.inputBytes + inputBytes
+    if (inputBytes > 64 * 1024 || cumulativeBytes > 128 * 1024) {
+      this.inputLimitReached = true
+      const reason = inputBytes > 64 * 1024
+        ? `Serialized child input is ${inputBytes} bytes; the per-call limit is 65536 bytes.`
+        : `Serialized child input is ${inputBytes} bytes, bringing cumulative input to ${cumulativeBytes} bytes; the cell limit is 131072 bytes.`
+      this.stop(reason)
+      return refuse(reason)
     }
     this.inputBytes += inputBytes
     const call: CodeModeCall = { toolUseId: `code_${randomUUID()}`, name, input, status: 'running', ...(line === undefined ? {} : { line }) }
@@ -182,9 +216,9 @@ export class CodeModeDispatch {
       return this.execute(call, nothrow, shellHelper, () => {
         this.activeReads.add(settled)
         lane.resolve()
-      })
+      }, fileHelper)
     }).catch(error => {
-      if (call.status === 'running') call.status = this.context.abortController.signal.aborted ? 'cancelled' : this.fence ? 'blocked' : 'failed'
+      if (call.status === 'running') call.status = this.uncaughtFailure || this.context.abortController.signal.aborted ? 'cancelled' : this.fence ? 'blocked' : 'failed'
       call.error ??= error instanceof RuntimeRequestError ? boundRuntimeError(error.message) : 'Host request failed'
       throw error
     })
@@ -217,7 +251,7 @@ export class CodeModeDispatch {
     return current
   }
 
-  private async execute(call: CodeModeCall, nothrow: boolean, shellHelper: boolean, releaseReadLane: () => void): Promise<JsonValue> {
+  private async execute(call: CodeModeCall, nothrow: boolean, shellHelper: boolean, releaseReadLane: () => void, fileHelper?: FileHelper): Promise<JsonValue> {
     const { name, input, line, toolUseId } = call
     let canOverlap = false
     while (!this.fence && !this.context.abortController.signal.aborted) {
@@ -233,6 +267,14 @@ export class CodeModeDispatch {
     }
     const tool = resolveCodeModeTool(this.context, name)
     if (shellHelper && tool !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
+    const fileTool = fileHelper === 'file' ? FileReadTool : fileHelper === 'edit' ? FileEditTool : undefined
+    const checkFileHelperTool = (candidate: typeof tool) => {
+      if (fileTool && candidate !== fileTool) {
+        throw new RuntimeRequestError(`${fileHelper}() requires a granted ${fileTool.name} tool.`)
+      }
+    }
+    checkFileHelperTool(tool)
+    const requestedFilePath = fileHelper === 'file' ? expandPath((input as { file_path: string }).file_path) : undefined
     const dispatchedPrincipal = codeModeToolPrincipal(tool, this.context)
     this.bindPrincipal(name, dispatchedPrincipal)
     if (name !== tool.name) this.bindPrincipal(tool.name, dispatchedPrincipal)
@@ -244,11 +286,13 @@ export class CodeModeDispatch {
     }), { codeMode: identity })
     await this.deliver(assistant)
     let result: unknown
+    let fileOutput: unknown
     let failed = false
     let received = false
-    let savedOutput: CodeModeCall['savedOutput']
+    let shellOutput: BashOutput | undefined
+    let shellHookStopped = false
     let preparedSearch: unknown
-    let overlapping = false
+    let started = false
     let contextModifier: ((context: ToolUseContext) => ToolUseContext) | undefined
     const activationMessages: Message[] = []
     const labelMedia = (media: readonly ContentBlockParam[]): ContentBlockParam[] => [
@@ -256,6 +300,19 @@ export class CodeModeDispatch {
       ...media,
     ]
     this.context.loadedNestedMemoryPaths ??= new Set()
+    const childController = new AbortController()
+    const parentSignal = this.context.abortController.signal
+    const abortChild = () => childController.abort(parentSignal.reason)
+    const interruptCell = () => {
+      if (childController.signal.reason !== this.cancelledBeforeStart && !parentSignal.aborted) {
+        this.context.abortController.abort(childController.signal.reason)
+      }
+    }
+    childController.signal.addEventListener('abort', interruptCell, { once: true })
+    parentSignal.addEventListener('abort', abortChild, { once: true })
+    if (parentSignal.aborted) abortChild()
+    this.preparing.add(childController)
+    if (this.uncaughtFailure) childController.abort(this.cancelledBeforeStart)
     return withCodeModeRead(toolUseId, async () => {
     try {
       for await (const update of runToolUse(
@@ -263,7 +320,7 @@ export class CodeModeDispatch {
         assistant,
         this.canUseTool,
         {
-          ...this.context, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: shellHelper,
+          ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: shellHelper,
           onHumanPermissionWait: waiting => {
             if (waiting) this.waitingCalls.add(call)
             else this.waitingCalls.delete(call)
@@ -272,14 +329,15 @@ export class CodeModeDispatch {
           getCodeModeDispatchFence: () => this.blockedReason ?? (this.context.abortController.signal.aborted ? 'Code Mode execution cancelled' : undefined),
           messages: [...this.context.messages, assistant],
           onToolExecutionStart: () => {
+            checkFileHelperTool(this.assertCurrentPrincipal(name, dispatchedPrincipal))
             this.context.onToolExecutionStart?.()
-            if (tool === GrepTool) this.assertCurrentPrincipal(name, dispatchedPrincipal)
             const ready = preparedSearch && canOverlapSearch(this.context, name, preparedSearch)
             if (tool === GrepTool && this.activeReads.size && !ready) {
               throw new Error('Grep overlap eligibility changed before execution. Retry the search.')
             }
+            started = true
+            this.preparing.delete(childController)
             if (ready) {
-              overlapping = true
               releaseReadLane()
             }
           },
@@ -287,6 +345,11 @@ export class CodeModeDispatch {
             if (id !== toolUseId) return
             const current = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (shellHelper && current !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
+            checkFileHelperTool(current)
+            if (requestedFilePath !== undefined &&
+                (typeof finalInput.file_path !== 'string' || expandPath(finalInput.file_path) !== requestedFilePath)) {
+              throw new RuntimeRequestError('Read input changed to a different path before execution.')
+            }
             if (this.activeReads.size &&
                 (!canOverlap || current !== tool || !canOverlapSearch(executionContext, finalName, finalInput))) {
               await Promise.all(this.activeReads)
@@ -321,7 +384,10 @@ export class CodeModeDispatch {
         const message = update.message
         if (!message) continue
         const attachment = message.type === 'attachment' ? message.attachment as Attachment : undefined
-        if (attachment?.type === 'hook_stopped_continuation') this.stop(attachment.message)
+        if (attachment?.type === 'hook_stopped_continuation') {
+          shellHookStopped = shellHelper
+          this.stop(attachment.message)
+        }
         if (attachment?.type === 'hook_success' || attachment?.type === 'hook_permission_decision') {
           await this.deliver(message)
           continue
@@ -332,12 +398,8 @@ export class CodeModeDispatch {
           if (paired?.type === 'tool_result') {
             received = true
             failed = Boolean(paired.is_error)
-            if (shellHelper && !failed) {
-              const output = message.toolUseResult as BashOutput | undefined
-              if (output?.persistedOutputComplete && output.persistedOutputPath && output.persistedOutputSize !== undefined) {
-                savedOutput = { path: output.persistedOutputPath, bytes: output.persistedOutputSize }
-              }
-            }
+            shellOutput = undefined
+            if (requestedFilePath !== undefined) fileOutput = message.toolUseResult
             const releaseExpiry = this.context.contextualScriptGrant?.releaseExpiry
             const expired = failed && releaseExpiry?.toolUseId === toolUseId ? releaseExpiry.reason : undefined
             const modelMedia = (tool === FileReadTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
@@ -354,6 +416,16 @@ export class CodeModeDispatch {
                   : 'This content requires direct tool delivery; media bytes are not exposed to the interpreter',
               })))
             const contentFits = Buffer.byteLength(JSON.stringify(content)) <= CODE_MODE_GUEST_DATA_BYTES
+            if (shellHelper && !failed && contentFits && typeof paired.content === 'string') {
+              const output = message.toolUseResult as BashOutput | undefined
+              if (typeof output?.stdout === 'string' && typeof output.stderr === 'string') {
+                const mapped = BashTool.mapToolResultToToolResultBlockParam(output, toolUseId).content
+                // The executor supplies a marker for a legitimate empty result.
+                // Otherwise require the effective content to authorize this projection.
+                const effective = isToolResultContentEmpty(mapped) ? `(${BashTool.name} completed with no output)` : mapped
+                if (paired.content === effective) shellOutput = output
+              }
+            }
             const persistedPreview = typeof content === 'string' && content.includes(PERSISTED_OUTPUT_TAG)
             const errorExcerpt = failed && typeof content === 'string' && /\n\.\.\. \[\d+ characters truncated\] \.\.\.\n/.test(content)
             const bashOutputIncomplete = tool === BashTool && (message.toolUseResult as BashOutput | undefined)?.outputIncomplete === true
@@ -396,10 +468,14 @@ export class CodeModeDispatch {
             }
             const auditMessage = Object.assign({ ...message, isVirtual: true as const }, { codeMode: identity })
             if (expired) {
+              // A contextual release can still refuse synchronously before tool.call.
+              started = false
               call.error = expired
               this.permissionFailures.set(call, expired)
               this.permissionBlocked = true
               this.stop(expired)
+            } else if (!started && this.uncaughtFailure && childController.signal.aborted) {
+              call.error = this.fence
             } else if ('permissionDecision' in message && message.permissionDecision) {
               const { outcome, humanDisposition, humanFeedback } = message.permissionDecision
               const label = {
@@ -463,45 +539,73 @@ export class CodeModeDispatch {
         const instructions = await discoverCodeModeInstructions(this.context, 'Read', { file_path: path })
         await this.following(instructions)
       }
-      if (!received) throw new RuntimeRequestError('Child execution ended without a result receipt')
+      if (!received) throw new RuntimeRequestError(started
+        ? 'Child started without a final result receipt. Its effects are unknown.' : 'Child execution ended before starting')
       if (shellHelper) {
         const response = result as Record<string, unknown>
         const { data, ...rest } = response
         const bashData = data as BashOutput | undefined
-        if (!failed && bashData?.backgroundTaskId) {
-          call.error = `Bash is still running with task ID ${bashData.backgroundTaskId}.`
-          result = {
+        const unavailable = (reason: string): Record<string, unknown> => {
+          call.error = boundRuntimeError(reason)
+          return {
             ...rest, isError: true, contentComplete: false, dataComplete: false,
-            data: { backgroundTaskId: bashData.backgroundTaskId },
-            content: call.error,
-          }
-        } else if (!failed && savedOutput) {
-          call.savedOutput = savedOutput
-          result = { ...rest, contentComplete: false, dataComplete: false, isError: false, savedOutput }
-        } else if (!failed && (response.dataComplete !== true || typeof bashData?.stdout !== 'string')) {
-          const reason = 'sh could not deliver complete stdout. Narrow the command output or use Read if Bash retained it.'
-          const preview = typeof response.content === 'string' && response.content.includes(PERSISTED_OUTPUT_TAG)
-            ? response.content : undefined
-          const savedOutput = preview?.startsWith(`${PERSISTED_OUTPUT_TAG}\n`) ? preview.split('\n', 2)[1] : undefined
-          // Keep the saved-output reference in the summary without including the preview body.
-          call.error = boundRuntimeError(savedOutput ? `${reason}\n${savedOutput}` : reason)
-          result = {
-            ...rest, contentComplete: false, dataComplete: false, isError: true,
-            content: preview ? `${reason}\n${preview}` : reason,
+            content: call.error, textUnavailable: call.error,
           }
         }
+        if (failed) {
+          result = { ...response, textUnavailable: call.error ?? 'Bash failed.' }
+        } else if (shellHookStopped) {
+          result = unavailable('Shell output was withheld because a tool hook stopped the Script.')
+        } else if (childController.signal.aborted || shellOutput?.interrupted) {
+          result = unavailable('The shell command was interrupted before text could be delivered.')
+        } else if (shellOutput?.backgroundTaskId) {
+          result = {
+            ...unavailable(`Bash is still running with task ID ${shellOutput.backgroundTaskId}.`),
+            data: { backgroundTaskId: shellOutput.backgroundTaskId },
+          }
+        } else if (shellOutput?.persistedOutputComplete) {
+          const savedOutput = await verifyScriptShellSavedOutput(shellOutput)
+          if (childController.signal.aborted) {
+            result = unavailable('The shell command was interrupted before text could be delivered.')
+          } else if (savedOutput) {
+            const reason = shellOutput.outputIncompleteReason ?? 'Shell text is unavailable inline.'
+            call.savedOutput = savedOutput
+            result = {
+              ...rest, contentComplete: false, dataComplete: false, isError: false, savedOutput,
+              textUnavailable: `${reason} Output saved to ${savedOutput.path} (${savedOutput.bytes} bytes).`,
+            }
+          } else {
+            result = unavailable('Bash could not verify that the saved shell output is still available.')
+          }
+        } else if (!shellOutput || response.dataComplete !== true || typeof bashData?.stdout !== 'string') {
+          result = unavailable(shellOutput?.outputIncompleteReason ?? 'Bash could not deliver complete shell text.')
+        }
       }
-      if (call.status !== 'skipped') call.status = this.context.abortController.signal.aborted ? 'cancelled' : failed ? (this.fence && !overlapping ? 'blocked' : 'failed') : 'completed'
+      if (call.status !== 'skipped') {
+        call.status = !failed ? 'completed' : !started && this.uncaughtFailure ? 'cancelled'
+          : childController.signal.aborted ? 'cancelled' : this.fence && !started ? 'blocked' : 'failed'
+      }
       const resultBytes = Buffer.byteLength(JSON.stringify(result))
       call.result = this.resultBytes + resultBytes <= 128 * 1024
         ? result : { omitted: true, reason: 'Cumulative cell display-result limit', bytes: resultBytes }
       this.resultBytes += Math.min(resultBytes, 128 * 1024)
       if (failed && !nothrow) throw new RuntimeRequestError(call.error ?? `${call.name} failed`)
+      if (requestedFilePath !== undefined && !failed) return readCodeModeFileText(requestedFilePath, fileOutput)
       return result as JsonValue
     } catch (error) {
-      if (call.status !== 'skipped') call.status = this.context.abortController.signal.aborted ? 'cancelled' : this.fence && !overlapping ? 'blocked' : 'failed'
+      if (call.status === 'running') {
+        call.status = childController.signal.aborted ? 'cancelled' : this.fence && !started ? 'blocked' : 'failed'
+        if (started && !received) {
+          call.outcomeUnknown = true
+          call.error = 'Child started without a final result receipt. Its effects are unknown.'
+        }
+      }
       throw error
     }
-    }, this.notebookReads)
+    }, this.notebookReads, requestedFilePath !== undefined).finally(() => {
+      this.preparing.delete(childController)
+      parentSignal.removeEventListener('abort', abortChild)
+      childController.signal.removeEventListener('abort', interruptCell)
+    })
   }
 }

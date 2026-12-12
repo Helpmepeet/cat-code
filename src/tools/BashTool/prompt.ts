@@ -196,7 +196,7 @@ function getSimpleSandboxSection(): string {
 }
 
 export const SCRIPT_BASH_DIRECTORY_GUIDANCE =
-  'Do not prepend cd when already in the target directory. Run the command directly. Use absolute paths for files outside the current directory, or change directories with a standalone Bash call. Script rejects compound directory changes.'
+  'Use `cd <directory> && <command>` when a command needs another directory. Main-session foreground commands can update the cwd for later tools. In workers, `cd` lasts only for that command.'
 
 export function getBashPrompt(
   provider: APIProvider = getAPIProvider(),
@@ -215,17 +215,22 @@ export function getBashPrompt(
       : []),
   ]
   const backgroundNote = getBackgroundUsageNote()
-  const workingDirectoryNote =
-    "The main session's working directory persists between commands and is used by later tools. A foreground Bash command updates it to the command's final `pwd`, but shell state does not persist. In agent threads, a `cd` applies only to the current Bash call; the next call starts in the agent's assigned working directory. The shell environment is initialized from the user's profile (bash or zsh)."
+  const workingDirectoryNote = scope === 'script'
+    ? SCRIPT_BASH_DIRECTORY_GUIDANCE
+    : "The main session's working directory persists between commands and is used by later tools. A foreground Bash command updates it to the command's final `pwd`, but shell state does not persist. In agent threads, a `cd` applies only to the current Bash call; the next call starts in the agent's assigned working directory. The shell environment is initialized from the user's profile (bash or zsh)."
 
   const instructionItems: Array<string | string[]> = [
     scope === 'script'
-      ? `Always quote file paths that contain spaces. ${SCRIPT_BASH_DIRECTORY_GUIDANCE}`
+      ? 'Always quote literal file paths that contain spaces. Prefer explicit file tools when nested project instructions may apply to dynamically constructed paths.'
       : 'Always quote file paths that contain spaces. Relative paths are fine from the current working directory; prefer absolute paths for locations outside it. Do not `cd` to the directory you are already in. When a command needs a different working directory, use `cd <directory> && <command>`.',
-    'If a command fails or returns no output, do not assume success: check the exit status and stderr, then retry with a corrected command or report the failure with its output. Empty output is a result to interpret, not a completion signal.',
+    scope === 'script'
+      ? 'Use the tagged shell result or catch the text helper error to distinguish a failed command from empty output. For shell options such as timeout, use tools.call with Bash.'
+      : 'If a command fails or returns no output, do not assume success: check the exit status and stderr, then retry with a corrected command or report the failure with its output. Empty output is a result to interpret, not a completion signal.',
     `You may specify an optional foreground timeout in milliseconds (up to ${getMaxTimeoutMs()}ms / ${getMaxTimeoutMs() / 60000} minutes; default ${getDefaultTimeoutMs()}ms). At that limit, foreground execution stops or the command moves to the background when auto-backgrounding is enabled. Background commands have no duration timeout, including services; stop them explicitly when no longer needed.`,
     ...(backgroundNote !== null ? [backgroundNote] : []),
-    `Send independent commands as parallel ${BASH_TOOL_NAME} calls in one message; chain dependent ones with \`&&\`.`,
+    scope === 'script'
+      ? 'Script runs Bash calls in submission order. Group independent commands in one cell to save model turns and await each result before using it.'
+      : `Send independent commands as parallel ${BASH_TOOL_NAME} calls in one message; chain dependent ones with \`&&\`.`,
     ...sleepItems,
     ...(embedded
       ? [

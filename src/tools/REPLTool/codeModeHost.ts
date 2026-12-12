@@ -8,8 +8,12 @@ import { createRuntime, type JsonValue, type PersistentRuntime } from './runtime
 import { RuntimeRequestError } from './runtime/protocol.js'
 import { ScriptReviewHistory } from './scriptReviewHistory.js'
 import { CodeModeDispatch, type CodeModeCall } from './codeModeDispatch.js'
+import { deliverCodeModeOutput, formatCodeModeReceipt } from './codeModeReceipt.js'
 import { buildCodeModeShellCommand } from './codeModeShell.js'
+import { editInput, fileTextInput } from './codeModeFiles.js'
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
+import { FILE_EDIT_TOOL_NAME } from '../FileEditTool/constants.js'
+import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
 import type { Out as BashOutput } from '../BashTool/BashTool.js'
 import { codeModeChangedFilePaths } from './codeModeChangedFiles.js'
 import { captureCodeModeToolPrincipals } from './codeModeTools.js'
@@ -72,6 +76,7 @@ export type CodeModeResult = {
   code: string
   status: 'completed' | 'failed' | 'cancelled' | 'blocked' | 'yielded' | 'running'
   output: string
+  receipt?: string
   calls: CodeModeCall[]
   changedFiles: { path: string; additions?: number; deletions?: number }[]
   error?: string
@@ -287,7 +292,7 @@ export class CodeModeHost {
     let started = false
     const beforeStart = (status: 'cancelled' | 'blocked', output: string): CodeModeHostCompletion => ({
       result: {
-        kind: 'code-mode', cellId, generation, ...input, status, output,
+        kind: 'code-mode', cellId, generation, ...input, status, output, receipt: output,
         calls: [], changedFiles: [],
       },
       messages: [],
@@ -387,11 +392,12 @@ export class CodeModeHost {
         value.result.status = 'cancelled'
         value.result.output = value.result.output.replace(`[Code Mode] ${status};`, '[Code Mode] cancelled;')
       }
-      value.result.output = [
+      value.result.receipt = value.result.output
+      value.result.output = await deliverCodeModeOutput(
         outputStopped ? 'Stopped before background Script output was delivered.'
-          : withheld ? 'Selected output was withheld by a UserPromptSubmit hook.' : selectedOutput,
-        value.result.output,
-      ].filter(Boolean).join('\n\n')
+          : withheld ? 'Selected output was withheld by a UserPromptSubmit hook.' : selectedOutput ?? '',
+        value.result.receipt, cellId,
+      )
       value.result.taskId = taskId
       // Keep guest-selected text inside a JSON string, including tag delimiters.
       // Provider normalization drops provenance metadata, so the body must carry
@@ -407,6 +413,7 @@ export class CodeModeHost {
         }),
         sourceToolAssistantUUID: assistantUuid as `${string}-${string}-${string}-${string}-${string}`,
       })
+      notification.codeModeReceipt = { cellId, text: value.result.receipt }
       detachedReceipts.add(notification)
       selectedReceipt = notification
       if (!needsSavedReceipt) {
@@ -639,6 +646,8 @@ export class CodeModeHost {
     context.abortController.signal.addEventListener('abort', stop, { once: true })
     if (context.abortController.signal.aborted) stop()
     const output: string[] = []
+    const omissions: string[] = []
+    let uncaughtFailure = false
     let boundedSelectedOutput = ''
     const result: CodeModeResult = {
       kind: 'code-mode', cellId, generation: this.generation, ...input,
@@ -649,35 +658,60 @@ export class CodeModeHost {
       const call = dispatch.call.bind(dispatch)
       const callTool = context.contextualAutoAttempt?.mode === 'experimental' ? bindToolActivity(call) : call
       const outcome = await this.runtime.run({
-        cellId, source: input.code, signal: controller.signal, hasBash: dispatch.hasBash,
+        cellId, source: input.code, signal: controller.signal,
+        hasBash: dispatch.hasBash, hasRead: dispatch.hasRead, hasEdit: dispatch.hasEdit,
         onHumanWaitChange: waiting => {
           if (waiting) deadline.pause()
           else deadline.resume()
         },
         onOutput: event => { output.push(typeof event.value === 'string' ? event.value : JSON.stringify(event.value)) },
+        onFailure: () => {
+          uncaughtFailure = !dispatch.blockedReason || dispatch.inputLimitReached
+          dispatch.failCell()
+        },
+        onRefusal: (count, reason) => dispatch.recordRefusal(count, reason),
+        onOmission: reason => omissions.push(reason),
         dispatch: async (request, signal) => {
           if (request.cellId !== cellId) throw new RuntimeRequestError('Cell identity has ended')
+          const refuse = (reason: string) => {
+            dispatch.recordRefusal(1, reason)
+            return new RuntimeRequestError(reason)
+          }
           const payload = request.payload
-          if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw new RuntimeRequestError('Expected a request object')
-          if (request.kind === 'tool' || request.kind === 'shell') {
+          if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw refuse('Expected a request object')
+          if (request.kind !== 'discover') {
             const abortChild = () => stop()
             signal.addEventListener('abort', abortChild, { once: true })
             if (signal.aborted) stop()
+            let submitted = false
+            const submit: typeof callTool = (...args) => {
+              submitted = true
+              return callTool(...args)
+            }
             try {
               const line = request.sourceCellId && request.sourceCellId !== cellId ? undefined : request.line
               if (request.kind === 'shell') {
                 if (!dispatch.hasBash) throw new RuntimeRequestError('sh requires a granted Bash tool')
                 const command = buildCodeModeShellCommand(payload)
-                return await callTool(BASH_TOOL_NAME, { command }, line, true, true)
+                return await submit(BASH_TOOL_NAME, { command }, line, true, true)
+              }
+              if (request.kind === 'file') {
+                return await submit(FILE_READ_TOOL_NAME, fileTextInput(payload), line, false, false, 'file')
+              }
+              if (request.kind === 'edit') {
+                return await submit(FILE_EDIT_TOOL_NAME, editInput(payload), line, false, false, 'edit')
               }
               if (typeof payload.name !== 'string' || !('input' in payload)) throw new RuntimeRequestError('Tool request requires name and input')
-              return await callTool(payload.name, payload.input, line, payload.nothrow === true)
+              return await submit(payload.name, payload.input, line, payload.nothrow === true)
+            } catch (error) {
+              if (!submitted && error instanceof RuntimeRequestError) dispatch.recordRefusal(1, error.message)
+              throw error
             } finally { signal.removeEventListener('abort', abortChild) }
           }
-          if (dispatch.blockedReason || controller.signal.aborted) throw new RuntimeRequestError(dispatch.blockedReason ?? 'Cell has ended')
+          if (dispatch.blockedReason || controller.signal.aborted) throw refuse(dispatch.blockedReason ?? 'Cell has ended')
           if (payload.op === 'describe' && typeof payload.name === 'string') return JSON.parse(JSON.stringify(await dispatch.describe(payload.name))) as JsonValue
           if (payload.op === 'search' && typeof payload.query === 'string') return JSON.parse(JSON.stringify(await dispatch.search(payload.query, typeof payload.max === 'number' ? payload.max : 5))) as JsonValue
-          throw new RuntimeRequestError('Unknown discovery operation')
+          throw refuse('Unknown discovery operation')
         },
       })
       // VM termination is not settlement of host effects. Keep consuming original
@@ -687,11 +721,13 @@ export class CodeModeHost {
         result.status = 'failed'
         result.error = hostTimedOut ? 'Script execution time limit reached' : outcome.error ?? 'Script runtime limit reached'
       } else {
-        result.status = dispatch.blockedReason
+        result.status = uncaughtFailure && !controller.signal.aborted
+          ? dispatch.permissionBlocked ? 'blocked' : 'failed'
+          : dispatch.blockedReason
           ? (controller.signal.aborted ? 'cancelled' : dispatch.permissionBlocked ? 'blocked' : 'yielded')
           : outcome.status === 'ok' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled'
           : outcome.status === 'error' && dispatch.permissionBlocked ? 'blocked' : 'failed'
-        result.error = dispatch.blockedReason ?? outcome.error
+        result.error = uncaughtFailure ? outcome.error ?? 'Uncaught Script error' : dispatch.blockedReason ?? outcome.error
       }
       if (outcome.status !== 'ok' && outcome.status !== 'error') {
         this.runtime?.dispose()
@@ -714,40 +750,12 @@ export class CodeModeHost {
       result.calls = structuredClone(dispatch.calls)
       result.changedFiles = [...changedFiles.values()]
       deadline.dispose()
-      const guestOutput = output.join('\n')
-      const failed = result.calls.filter(call => call.status !== 'completed')
-      const permissionDetails = [...dispatch.permissionFailures]
-        .map(([call, reason]) => `${call.name}: ${reason}`).join('\n')
-      const reportedError = [...dispatch.permissionFailures.values()].includes(result.error ?? '') ? undefined : result.error
-      const visibleGuestOutput = guestOutput.slice(0, 240 * 1024)
-      const childProblems = new Set<string>()
-      for (const call of dispatch.calls) {
-        if (!call.error || dispatch.permissionFailures.has(call) || call.error === reportedError ||
-            visibleGuestOutput.includes(call.error)) continue
-        const label = call.status === 'completed' ? `${call.name} output` : call.name
-        childProblems.add(`${label}: ${call.error}`)
-      }
-      const childDetails = [...childProblems].slice(-4)
-      if (childProblems.size > childDetails.length) childDetails.unshift('Earlier child errors omitted. See the call ledger.')
-      childDetails.push(...dispatch.calls.flatMap(call => call.savedOutput
-        ? [`Output saved to file: ${call.savedOutput.path} (${call.savedOutput.bytes} bytes)`] : []).slice(-4))
-      // Background tool content goes through the same output hook as guest-selected data.
-      const selectedOutput = background ? [...childDetails, guestOutput].filter(Boolean).join('\n') : guestOutput
-      const notice = [
-        `[Code Mode] ${result.status}; cell ${cellId}; generation ${result.generation}.`,
-        ...(selectedOutput.length > 240 * 1024 ? ['Selected output was truncated at the cell delivery limit.'] : []),
-        `${result.calls.filter(call => call.status === 'completed').length} child calls completed; ${failed.length} failed, blocked, or cancelled.`,
-        ...(reportedError ? [reportedError.slice(0, 4096)] : []),
-        ...(!background ? childDetails : []),
-        ...(permissionDetails ? [permissionDetails] : []),
-        ...(failed.length ? [`Non-successful calls: ${failed.map(call => `${call.name} (${call.status})`).join(', ')}. Earlier effects were not rolled back.`] : []),
-        ...(result.changedFiles.length ? [`Structured file-change receipts: ${result.changedFiles.map(file => file.path).join(', ')}. Bash effects are not enumerated here.`] : []),
-      ].join('\n')
-      const boundedNotice = notice.length <= 16_384 ? notice : `${notice.slice(0, 16_256)}\n[Additional receipt details omitted from output; see the call ledger.]`
-      boundedSelectedOutput = selectedOutput.slice(0, 240 * 1024)
-      result.output = background
-        ? boundedNotice
-        : [boundedSelectedOutput, boundedNotice].filter(Boolean).join('\n\n')
+      const { receipt, selected } = formatCodeModeReceipt(
+        result, output.join('\n'), background, dispatch.permissionFailures, dispatch.refusals, omissions,
+      )
+      boundedSelectedOutput = selected
+      result.receipt = receipt
+      result.output = background ? receipt : await deliverCodeModeOutput(selected, receipt, cellId)
       context.abortController.signal.removeEventListener('abort', stop)
       this.stopActive = undefined
       this.fenceActive = undefined

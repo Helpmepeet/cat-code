@@ -6,6 +6,7 @@ import type { FileIdentity } from './file.js'
 const codeModeReadScope = new AsyncLocalStorage<{
   toolUseId: string
   notebookReads?: FileStateCache
+  fileTextRead: boolean
 }>()
 
 /** Host-only invocation scope. Guest inputs must never select delivery provenance. */
@@ -13,12 +14,17 @@ export function withCodeModeRead<T>(
   toolUseId: string,
   callback: () => T,
   notebookReads?: FileStateCache,
+  fileTextRead = false,
 ): T {
-  return codeModeReadScope.run({ toolUseId, notebookReads }, callback)
+  return codeModeReadScope.run({ toolUseId, notebookReads, fileTextRead }, callback)
 }
 
 export function isCodeModeRead(toolUseId: string | undefined): boolean {
   return toolUseId !== undefined && codeModeReadScope.getStore()?.toolUseId === toolUseId
+}
+
+export function isCodeModeFileTextRead(toolUseId: string | undefined): boolean {
+  return isCodeModeRead(toolUseId) && codeModeReadScope.getStore()?.fileTextRead === true
 }
 
 export function getCodeModeNotebookReads(

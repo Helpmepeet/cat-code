@@ -1,4 +1,4 @@
-import type { Tools, ToolUseContext } from '../../Tool.js'
+import type { Tool, Tools, ToolUseContext } from '../../Tool.js'
 import { REPL_TOOL_NAME } from './constants.js'
 import { isScriptFirstMcpToolEligible } from './codeModeTools.js'
 
@@ -7,8 +7,12 @@ const scriptFirstTools = new Set([
   'apply_patch', 'NotebookEdit',
 ])
 
+function isNativeScriptTool(tool: Tool): boolean {
+  return tool.name === REPL_TOOL_NAME && !tool.isMcp && !tool.mcpInfo
+}
+
 export function hasScriptTool(tools: Tools): boolean {
-  return tools.some(tool => tool.name === REPL_TOOL_NAME && !tool.isMcp && !tool.mcpInfo)
+  return tools.some(isNativeScriptTool)
 }
 
 /** Project declarations, not permissions or the pool used inside Script. */
@@ -22,7 +26,11 @@ export function codeModeModelTools(context: ToolUseContext, enabled: boolean): T
     return !isScriptFirstMcpToolEligible(tool, context, (identity, { config }) =>
       (config.scope === 'user' || config.scope === 'managed') &&
       'scriptFirstTools' in config && config.scriptFirstTools?.includes(identity.toolName) === true)
-  })
+  }).map(tool => isNativeScriptTool(tool)
+    // Script advertises shortcuts for its executable pool, including tools
+    // removed from standalone declarations above.
+    ? { ...tool, prompt: options => tool.prompt({ ...options, tools }) }
+    : tool)
 }
 
 export function usesScriptForCodingTools(tools: Tools): boolean {

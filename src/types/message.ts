@@ -126,6 +126,8 @@ export type UserMessage = {
     userContext?: string
     direction?: PartialCompactDirection
   }
+  /** Host-owned model-visible Script status, retained separately from selected output. */
+  codeModeReceipt?: { cellId: string; text: string; toolUseId?: string }
   toolUseResult?: unknown
   /**
    * Terminal state for a tool result that is deliberately not a tool failure.

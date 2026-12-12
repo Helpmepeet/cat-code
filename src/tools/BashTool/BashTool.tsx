@@ -6,6 +6,7 @@ import { feature } from 'bun:bundle';
 import { recordThreadGoalCommandEvidence } from '../../utils/threadGoalEvidenceRecorder.js'
 import { saveThreadGoal } from '../../utils/sessionStorage.js'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
+import type { BigIntStats } from 'fs';
 import { copyFile, stat as fsStat, truncate as fsTruncate, link } from 'fs/promises';
 import * as React from 'react';
 import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js';
@@ -306,6 +307,7 @@ const outputSchema = lazySchema(() => z.object({
   returnCodeInterpretation: z.string().optional().describe('Semantic interpretation for non-error exit codes with special meaning'),
   noOutputExpected: z.boolean().optional().describe('Whether the command is expected to produce no output on success'),
   outputIncomplete: z.literal(true).optional().describe('Whether the command output is partial or unavailable'),
+  outputIncompleteReason: z.string().optional().describe('Why complete shell text could not be delivered to Script'),
   persistedOutputComplete: z.literal(true).optional().describe('Whether the retained file contains the complete command output'),
   structuredContent: z.array(z.any()).optional().describe('Structured content blocks'),
   persistedOutputPath: z.string().optional().describe('Path to the persisted full output in tool-results dir (set when output is too large for inline)'),
@@ -313,6 +315,19 @@ const outputSchema = lazySchema(() => z.object({
 }));
 type OutputSchema = ReturnType<typeof outputSchema>;
 export type Out = z.infer<OutputSchema>;
+
+const savedOutputVersions = new WeakMap<Out, BigIntStats>();
+
+/** Recheck the captured file after hooks, before Script publishes a reference. */
+export async function verifyScriptShellSavedOutput(output: Out): Promise<{ path: string; bytes: number } | undefined> {
+  const expected = savedOutputVersions.get(output);
+  const path = output.persistedOutputPath;
+  if (!expected || !path) return;
+  const current = await fsStat(path, { bigint: true }).catch(() => undefined);
+  if (!current?.isFile() || current.dev !== expected.dev || current.ino !== expected.ino ||
+      current.size !== expected.size || current.mtimeNs !== expected.mtimeNs || current.ctimeNs !== expected.ctimeNs) return;
+  return { path, bytes: Number(expected.size) };
+}
 
 // Re-export BashProgress from centralized types to break import cycles
 export type { BashProgress } from '../../types/tools.js';
@@ -672,6 +687,8 @@ export const BashTool = buildTool({
     backgroundedByUser,
     assistantAutoBackgrounded,
     structuredContent,
+    outputIncompleteReason,
+    persistedOutputComplete,
     persistedOutputPath,
     persistedOutputSize
   }, toolUseID): ToolResultBlockParam {
@@ -706,7 +723,8 @@ export const BashTool = buildTool({
         originalSize: persistedOutputSize ?? 0,
         isJson: false,
         preview: preview.preview,
-        hasMore: preview.hasMore
+        hasMore: preview.hasMore,
+        ...(outputIncompleteReason && !persistedOutputComplete ? { partialOutput: true as const } : {})
       });
     }
     let errorMessage = stderr.trim();
@@ -946,10 +964,13 @@ export const BashTool = buildTool({
           ? { preview: failurePreview, hasMore: true, previewKind: 'test-failures' as const }
           : tail?.content ? { preview: tail.content, hasMore: true, previewKind: 'tail' as const }
           : generatePreview(commandError.stderr, PREVIEW_SIZE_BYTES);
+        const partialOutput = untrimmedOutput && (result.interrupted || result.backgroundTaskId ||
+          !persistedOutputSize || persistedOutputSize > MAX_PERSISTED_SIZE || persistedOutputSize !== result.outputFileSize);
         throw new ShellError('', buildLargeToolResultMessage({
           filepath: persistedOutputPath,
           originalSize: persistedOutputSize ?? 0,
           isJson: false,
+          ...(partialOutput ? { partialOutput: true as const } : {}),
           ...preview
         }), result.code, result.interrupted);
       }
@@ -957,10 +978,15 @@ export const BashTool = buildTool({
     }
     // Keep the ordinary Bash capture and failure diagnostics. A completed
     // sh call can also read exact stdout from the bounded saved file.
-    const fullOutput = untrimmedOutput && !wasInterrupted && !result.backgroundTaskId &&
-      persistedOutputPath && persistedOutputSize !== undefined && persistedOutputSize === result.outputFileSize &&
-      persistedOutputSize <= CODE_MODE_GUEST_DATA_BYTES
-      ? await readFileRange(persistedOutputPath, 0, CODE_MODE_GUEST_DATA_BYTES).catch(() => null)
+    // A non-redundant capture must have observed a positive size. An empty
+    // capture is returned inline; a failed capture can leave the size at zero.
+    const completedCapture = untrimmedOutput && !wasInterrupted && !result.backgroundTaskId;
+    const retainedCapture = completedCapture && persistedOutputPath && persistedOutputSize !== undefined &&
+      persistedOutputSize > 0 && persistedOutputSize === result.outputFileSize && persistedOutputSize <= MAX_PERSISTED_SIZE
+      ? { path: persistedOutputPath, bytes: persistedOutputSize }
+      : undefined;
+    const fullOutput = retainedCapture && retainedCapture.bytes <= CODE_MODE_GUEST_DATA_BYTES
+      ? await readFileRange(retainedCapture.path, 0, CODE_MODE_GUEST_DATA_BYTES).catch(() => null)
       : null;
     const recovered = fullOutput !== null && !fullOutput.invalidUtf8 &&
       fullOutput.bytesRead === fullOutput.bytesTotal && fullOutput.bytesTotal === persistedOutputSize;
@@ -1018,9 +1044,6 @@ export const BashTool = buildTool({
       wasInterrupted || result.backgroundTaskId ||
       (untrimmedOutput && (stdout !== compressedStdout || (!recovered && result.stdoutInvalidUtf8)));
     const needsSavedOutput = !recovered || outputIncomplete;
-    const savedComplete = untrimmedOutput && needsSavedOutput && !wasInterrupted && !result.backgroundTaskId &&
-      persistedOutputPath && persistedOutputSize !== undefined && persistedOutputSize <= MAX_PERSISTED_SIZE &&
-      persistedOutputSize === result.outputFileSize;
     const data: Out = {
       stdout: compressedStdout,
       stderr: stderrForShellReset,
@@ -1029,7 +1052,6 @@ export const BashTool = buildTool({
       returnCodeInterpretation: interpretationResult?.message,
       noOutputExpected: isSilentBashCommand(input.command),
       ...(outputIncomplete ? { outputIncomplete: true as const } : {}),
-      ...(savedComplete ? { persistedOutputComplete: true as const } : {}),
       backgroundTaskId: result.backgroundTaskId,
       backgroundedByUser: result.backgroundedByUser,
       assistantAutoBackgrounded: result.assistantAutoBackgrounded,
@@ -1039,21 +1061,52 @@ export const BashTool = buildTool({
     };
     // JSON escaping and metadata can push a fully captured result over the
     // guest limit. Save the original text before replacing it with a preview.
+    let persistedExactText = false;
     if (untrimmedOutput && !data.outputIncomplete &&
         Buffer.byteLength(JSON.stringify(data)) > CODE_MODE_GUEST_DATA_BYTES) {
       data.outputIncomplete = true;
-      if (persistedOutputPath) {
-        data.persistedOutputPath = persistedOutputPath;
-        data.persistedOutputSize = persistedOutputSize;
+      data.outputIncompleteReason = 'Shell output exceeds the 96 KiB inline delivery limit.';
+      if (retainedCapture) {
+        data.persistedOutputPath = retainedCapture.path;
+        data.persistedOutputSize = retainedCapture.bytes;
       } else {
         const saved = await persistToolResult(stdout, toolUseContext.toolUseId ?? randomUUID());
         if ('filepath' in saved) {
-          data.persistedOutputPath = saved.filepath;
-          data.persistedOutputSize = Buffer.byteLength(stdout);
-          data.persistedOutputComplete = true;
+          // The persistence helper also reports an existing path for an ID.
+          // Compare the bytes before treating that path as this command's output.
+          const bytes = Buffer.byteLength(stdout);
+          const check = await readFileRange(saved.filepath, 0, bytes).catch(() => null);
+          if (check && check.bytesRead === bytes && check.bytesTotal === bytes && !check.invalidUtf8 && check.content === stdout) {
+            data.persistedOutputPath = saved.filepath;
+            data.persistedOutputSize = bytes;
+            persistedExactText = true;
+          }
         }
       }
       data.stdout = generatePreview(stdout, PREVIEW_SIZE_BYTES).preview;
+    }
+    if (completedCapture && data.outputIncomplete) {
+      if (data.persistedOutputPath && data.persistedOutputSize !== undefined &&
+          (persistedExactText || retainedCapture?.path === data.persistedOutputPath && stdout === compressedStdout)) {
+        const version = await fsStat(data.persistedOutputPath, { bigint: true }).catch(() => undefined);
+        if (version?.isFile() && version.size === BigInt(data.persistedOutputSize)) {
+          data.persistedOutputComplete = true;
+          savedOutputVersions.set(data, version);
+        }
+      }
+      if (!data.outputIncompleteReason) {
+        if (fullOutput?.invalidUtf8 || (!result.outputFilePath && result.stdoutInvalidUtf8)) {
+          data.outputIncompleteReason = 'Shell output contains invalid UTF-8.';
+        } else if (stdout !== compressedStdout) {
+          data.outputIncompleteReason = 'Bash filtered or transformed the captured output.';
+        } else if (persistedOutputSize !== undefined && persistedOutputSize > MAX_PERSISTED_SIZE) {
+          data.outputIncompleteReason = 'Shell output was truncated at the retained file limit.';
+        } else if (data.persistedOutputComplete && retainedCapture && retainedCapture.bytes > CODE_MODE_GUEST_DATA_BYTES) {
+          data.outputIncompleteReason = 'Shell output exceeds the 96 KiB inline delivery limit.';
+        } else {
+          data.outputIncompleteReason = 'Bash could not verify a complete capture of the shell output.';
+        }
+      }
     }
     return {
       data

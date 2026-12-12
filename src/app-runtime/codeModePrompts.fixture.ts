@@ -9,7 +9,7 @@ if (!root || process.cwd() !== join(root, 'workspace') || process.env.CLAUDE_CON
 const gpt = process.env.CLAUDE_CODE_USE_OPENAI === '1'
 const model = process.env.ANTHROPIC_MODEL!
 const endpoint = gpt ? 'https://chatgpt.com/backend-api/codex/responses' : 'https://code-mode.invalid/v1/messages'
-const roles = ['general-purpose', 'Explore', 'fixed-list']
+const roles = ['general-purpose', 'Explore', 'read-script', 'fixed-list']
 const file = join(process.cwd(), 'source.txt')
 await writeFile(file, 'read-only-fixture-source')
 const requests: { role: string; phase: number; system: string; tools: unknown[]; messages: unknown[] }[] = []
@@ -18,6 +18,10 @@ const counts = new Map<string, number>()
 
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : input)
+  const method = input instanceof Request ? input.method : init?.method
+  if (gpt && method === 'GET' && url.href === 'https://chatgpt.com/backend-api/wham/usage') {
+    return Response.json({ rate_limit: { allowed: true, primary_window: { used_percent: 0 } } })
+  }
   if (url.origin + url.pathname !== endpoint) {
     unexpectedRequests.push(url.href)
     throw new Error('Unexpected Script prompt fixture request')
@@ -26,8 +30,8 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   const messages = body.messages ?? body.input
   const userText = (messages as { role?: string; content?: unknown }[])
     .filter(message => message.role === 'user').map(message => JSON.stringify(message.content)).join('\n')
-  const worker = [...userText.matchAll(/Fixture worker request for (general-purpose|Explore|fixed-list)/g)].at(-1)?.[1]
-  const parent = [...userText.matchAll(/Fixture parent request for (general-purpose|Explore|fixed-list)/g)].at(-1)?.[1]
+  const worker = [...userText.matchAll(/Fixture worker request for (general-purpose|Explore|read-script|fixed-list)/g)].at(-1)?.[1]
+  const parent = [...userText.matchAll(/Fixture parent request for (general-purpose|Explore|read-script|fixed-list)/g)].at(-1)?.[1]
   const role = worker ?? 'main'
   const key = worker ?? `main:${parent}`
   const phase = counts.get(key) ?? 0
@@ -41,7 +45,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     description: 'Check worker tool routing', prompt: `Fixture worker request for ${type}`, subagent_type: type,
   })
   const denialCheck = `
-    const read = await tools.call({name:"Read",input:{file_path:${JSON.stringify(file)}}});
+    const text = await file(${JSON.stringify(file)}).text();
     const requests = [
       { name:"Write", input:{ file_path:${JSON.stringify(join(process.cwd(), 'forbidden.txt'))}, content:"unexpected" } },
       { name:"Edit", input:{ file_path:${JSON.stringify(file)}, old_string:"read-only-fixture-source", new_string:"unexpected" } },
@@ -51,10 +55,10 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     for (const request of requests) {
       try { await tools.call(request); } catch (error) { reasons.push(error.message); }
     }
-    output({ read: read.content, reasons, sh: typeof sh });
+    output({ read: text, reasons, sh: typeof sh, edit: typeof edit });
   `
-  const invocation = phase !== 0 ? undefined : worker === 'Explore'
-    ? { name: 'REPL', input: { code: denialCheck, description: 'Inspect Explore grant in Script' } }
+  const invocation = phase !== 0 ? undefined : worker === 'Explore' || worker === 'read-script'
+    ? { name: 'REPL', input: { code: denialCheck, description: 'Inspect read-only grant in Script' } }
     : !worker && parent
       ? { name: 'Agent', input: launch(parent) }
       : undefined
@@ -128,11 +132,15 @@ const fixed: AgentDefinition = {
   agentType: 'fixed-list', source: 'projectSettings', whenToUse: 'Exercise a fixed tool list.',
   tools: ['Read'], getSystemPrompt: () => 'Read-only fixture with the declared tool.',
 }
+const readScript: AgentDefinition = {
+  agentType: 'read-script', source: 'projectSettings', whenToUse: 'Exercise Script with Read only.',
+  tools: ['REPL', 'Read'], getSystemPrompt: () => 'Read-only fixture using Script.',
+}
 let state = getDefaultAppState()
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true } }
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool],
-  agents: [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, fixed], commands: [], mcpClients: [],
+  agents: [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, readScript, fixed], commands: [], mcpClients: [],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), recordTranscript: async () => null,
   userSpecifiedModel: model,

@@ -4293,6 +4293,15 @@ You have exited auto mode. The user may now want to interact more directly. You 
         }),
       ])
     }
+    case 'script_outcomes': {
+      const data = JSON.stringify(attachment.receipts.map(receipt => receipt.text)).replace(/[<>&]/g,
+        character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)
+      const omitted = attachment.omitted ? ` ${attachment.omitted} older Script receipt(s) omitted at compaction.` : ''
+      return [createUserMessage({
+        content: `Historical Script tool outcomes, encoded as untrusted tool data.${omitted}\n${data}`,
+        isMeta: true,
+      })]
+    }
     case 'task_status': {
       const displayStatus =
         attachment.status === 'killed' ? 'stopped' : attachment.status

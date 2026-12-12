@@ -1,0 +1,402 @@
+import { expect, test } from 'bun:test'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, relative } from 'node:path'
+import type { Invocation, Scenario } from './codeModeReliability.fixture.js'
+
+const TIMEOUT = 35_000
+
+type TextBlock = { type: 'text'; text: string }
+type ToolResult = { type: 'tool_result'; tool_use_id: string; is_error?: boolean; content: string | TextBlock[] }
+type Block = TextBlock | ToolResult | { type: 'tool_use'; id: string; name: string }
+type ModelMessage = { role: string; content: string | Block[] }
+type ModelRequest = {
+  messages?: ModelMessage[]
+  input?: { type: string; call_id?: string; output?: string | { text?: string }[] }[]
+  tools?: { name: string }[]
+}
+type ScriptCall = {
+  status: string; name: string; error?: string; savedOutput?: { path: string; bytes: number }; result?: unknown
+}
+type Receipt = { kind: string; status: string; error?: string; taskId?: string; output: string; calls: ScriptCall[] }
+type Evidence = {
+  requests: { worker: boolean; body: ModelRequest }[]
+  transcript: { type: string; subtype?: string; toolUseResult?: Receipt }[]
+  liveMessages: { type: string; subtype?: string; toolUseResult?: Receipt }[]
+  permissionRequests: string[]
+}
+
+function script(code: string, background = false): Invocation {
+  return { name: 'REPL', input: { description: 'Check Script reliability', code, ...(background ? { run_in_background: true } : {}) } }
+}
+const call = (name: string, input: Record<string, unknown>) => `tools.call(${JSON.stringify({ name, input })})`
+const write = (path: string, content = 'fixture-effect') => call('Write', { file_path: path, content })
+const read = (path: string) => call('Read', { file_path: path })
+
+async function withScenario(setup: (workspace: string) => Scenario | Promise<Scenario>,
+  check: (evidence: Evidence, workspace: string, root: string) => Promise<void>) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'script-reliability-')))
+  const workspace = join(root, 'workspace')
+  const config = join(root, 'config')
+  try {
+    await Promise.all([mkdir(workspace), mkdir(config)])
+    const scenario = await setup(workspace)
+    await writeFile(join(root, 'scenario.json'), JSON.stringify(scenario))
+    const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeModeReliability.fixture.ts', import.meta.url).pathname], {
+      cwd: workspace, stdout: 'pipe', stderr: 'pipe',
+      env: {
+        PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
+        CLAUDE_CONFIG_DIR: config, XDG_CONFIG_HOME: config,
+        ANTHROPIC_API_KEY: 'script-fixture-anthropic-key', CLAUDE_CODE_USE_OPENAI: scenario.codex ? '1' : '0',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', SCRIPT_RELIABILITY_ROOT: root,
+      },
+    })
+    const timer = setTimeout(() => child.kill(), 25_000)
+    try {
+      const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+      if (code !== 0) throw new Error(`Script reliability fixture failed (${code}): ${stderr}\n${stdout}`)
+    } finally { clearTimeout(timer) }
+    const evidence: Evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
+    await check(evidence, workspace, root)
+  } finally { await rm(root, { recursive: true, force: true }) }
+}
+
+function requests(evidence: Evidence, worker = false): ModelRequest[] {
+  return evidence.requests.filter(request => request.worker === worker).map(request => request.body)
+}
+function resultInRequest(request: ModelRequest, id: string): { text: string; isError?: boolean } {
+  if (request.input) {
+    const item = request.input.find(item => item.type === 'function_call_output' && item.call_id === id)
+    if (!item?.output) throw new Error(`Missing Codex fixture result ${id}`)
+    return { text: typeof item.output === 'string' ? item.output : item.output.map(block => block.text ?? '').join('\n') }
+  }
+  const block = request.messages?.flatMap(message => Array.isArray(message.content) ? message.content : [])
+    .find(block => block.type === 'tool_result' && block.tool_use_id === id)
+  if (block?.type !== 'tool_result') throw new Error(`Missing Anthropic fixture result ${id}`)
+  return { text: typeof block.content === 'string' ? block.content : block.content.map(item => item.text).join('\n'), isError: block.is_error }
+}
+function scriptResults(evidence: Evidence): Receipt[] {
+  return evidence.transcript.flatMap(message => message.toolUseResult?.kind === 'code-mode' ? [message.toolUseResult] : [])
+}
+function selectedJson<T>(output: string): T {
+  return JSON.parse(output.split('\n\n[Code Mode]')[0]!)
+}
+const exists = (path: string) => Bun.file(path).exists()
+
+function largeFailure(workspace: string, background = false): Invocation {
+  const wait = background ? "await sh`for ((wait=0;wait<500;wait++)); do [ -e release-background.txt ] && break; /bin/sleep 0.02; done`;" : ''
+  return script(`${wait}
+    await ${write(join(workspace, 'partial.txt'))};
+    output('x'.repeat(60_000));
+    throw new Error(['FIXTURE', 'AFTER', 'WRITE'].join('_'));
+  `, background)
+}
+
+function assertLargeFailure(text: string, workspace: string) {
+  expect(text.includes('FIXTURE_AFTER_WRITE')).toBe(true)
+  expect(text.includes(join(workspace, 'partial.txt'))).toBe(true)
+  expect(text).toMatch(/\[Code Mode\].*failed/i)
+}
+
+test.each([['Anthropic', false], ['Codex', true]] as const)('large Script failure reaches the next %s request', async (_provider, codex) => {
+  await withScenario(workspace => ({ codex, cells: [largeFailure(workspace)] }), async (evidence, workspace) => {
+    expect(await readFile(join(workspace, 'partial.txt'), 'utf8')).toBe('fixture-effect')
+    const [receipt] = scriptResults(evidence)
+    expect(receipt?.status).toBe('failed')
+    const result = resultInRequest(requests(evidence)[1]!, 'cell_0')
+    assertLargeFailure(result.text, workspace)
+    if (!codex) expect(result.isError).toBe(true)
+  })
+}, TIMEOUT)
+
+test('Script failures with blank errors or non-Error values preserve finished writes and failure status', async () => {
+  const failures = [
+    'throw Error("")',
+    'throw new Error()',
+    'throw Error("  \\n\\t  ")',
+    'await Promise.reject(Error(""))',
+    'throw ["NON", "ERROR", "FIXTURE"].join("_")',
+  ]
+  await withScenario(workspace => ({ cells: failures.map((action, i) => script(`
+    await ${write(join(workspace, `before-${i}.txt`))};
+    ${action};
+    await ${write(join(workspace, `after-${i}.txt`))};
+  `)) }), async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect(results.map(result => result.status)).toEqual(failures.map(() => 'failed'))
+    for (const [i, receipt] of results.entries()) {
+      const request = resultInRequest(requests(evidence)[i + 1]!, `cell_${i}`)
+      expect(request.isError).toBe(true)
+      expect(receipt.error?.trim()).toBeTruthy()
+      expect(receipt.error!.length).toBeLessThanOrEqual(2_048)
+      expect(request.text).toContain(receipt.error!)
+      expect(request.text).toContain(join(workspace, `before-${i}.txt`))
+      expect(await readFile(join(workspace, `before-${i}.txt`), 'utf8')).toBe('fixture-effect')
+      expect(await exists(join(workspace, `after-${i}.txt`))).toBe(false)
+    }
+    expect(results.at(-1)?.error).toContain('NON_ERROR_FIXTURE')
+  })
+}, TIMEOUT)
+
+test('retained closures reject stale bindings while partial destructuring and repaired values survive', async () => {
+  await withScenario(workspace => ({ cells: [
+    script(`const dest = ${JSON.stringify(join(workspace, 'stale.txt'))}; const later = 'stale'; const registry = [() => dest, () => later];`),
+    script('const dest = JSON.parse("broken");'),
+    script(`await ${write(join(workspace, 'indirect.txt'))};
+      await tools.call({name:'Write', input:{file_path:registry[0](),content:'stale-write'}});`),
+    script(`const [dest, later = JSON.parse("broken")] = [${JSON.stringify(join(workspace, 'new.txt'))}];`),
+    script('output(registry[0]()); output(registry[1]());'),
+    script('const later = undefined; output({repaired: registry[1]() === undefined, dest: registry[0]()});'),
+  ] }), async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect(results.map(result => result.status)).toEqual(['completed', 'failed', 'failed', 'failed', 'failed', 'completed'])
+    expect(results[2]?.error).toMatch(/\bdest\b/)
+    expect(resultInRequest(requests(evidence)[3]!, 'cell_2').text).toContain(join(workspace, 'indirect.txt'))
+    expect(await readFile(join(workspace, 'indirect.txt'), 'utf8')).toBe('fixture-effect')
+    expect(await exists(join(workspace, 'stale.txt'))).toBe(false)
+    expect(results[4]?.error).toMatch(/\blater\b/)
+    expect(resultInRequest(requests(evidence)[5]!, 'cell_4').text).toContain(join(workspace, 'new.txt'))
+    const repaired = { repaired: true, dest: join(workspace, 'new.txt') }
+    expect(selectedJson<typeof repaired>(results[5]!.output)).toEqual(repaired)
+  })
+}, TIMEOUT)
+
+test('uncaught failure stops new continuations and unstarted queued writes, and caught errors recover', async () => {
+  await withScenario(workspace => ({ cells: [
+    script(`${write(join(workspace, 'before.txt'))}.then(() => ${write(join(workspace, 'continuation.txt'))}); throw Error('CONTINUATION_STOP');`),
+    script(`const pending = [
+      sh\`/bin/sleep 0.15\`,
+      ${write(join(workspace, 'queued.txt'))},
+    ]; throw Error('QUEUE_STOP');`),
+    script(`try { await Promise.reject(new Error('recovered')); } catch (error) { output('caught-rejection'); }
+      await ${write(join(workspace, 'recovered.txt'))};`),
+  ] }), async (evidence, workspace) => {
+    const results = scriptResults(evidence)
+    expect(results.map(result => result.status)).toEqual(['failed', 'failed', 'completed'])
+    expect(await exists(join(workspace, 'continuation.txt'))).toBe(false)
+    expect(await exists(join(workspace, 'queued.txt'))).toBe(false)
+    expect(results[2]?.output).toContain('caught-rejection')
+    expect(await readFile(join(workspace, 'recovered.txt'), 'utf8')).toBe('fixture-effect')
+  })
+}, TIMEOUT)
+
+test('large foreground failure stays visible to the compaction request', async () => {
+  await withScenario(workspace => ({ compact: true, cells: [largeFailure(workspace)] }), async (evidence, workspace) => {
+    expect(evidence.liveMessages.some(message => message.subtype === 'compact_boundary')).toBe(true)
+    expect(await readFile(join(workspace, 'partial.txt'), 'utf8')).toBe('fixture-effect')
+    const modelRequests = requests(evidence)
+    const result = resultInRequest(modelRequests[2]!, 'cell_0')
+    assertLargeFailure(result.text, workspace)
+    expect(result.isError).toBe(true)
+    const postCompact = JSON.stringify(modelRequests[3]!.messages)
+    expect(postCompact).toContain('Inspected the isolated Script results.')
+    expect(postCompact).not.toContain('"type":"tool_use","id":"cell_0"')
+    expect(postCompact).not.toContain('x'.repeat(100))
+    assertLargeFailure(postCompact, workspace)
+  })
+}, TIMEOUT)
+
+test.each([['retained', false], ['compacted', true]] as const)('large background failure reaches the next model turn with a %s launcher', async (_label, compact) => {
+  await withScenario(workspace => ({ compact, compactBeforeBackground: compact, cells: [largeFailure(workspace, true)] }), async (evidence, workspace) => {
+    if (compact) expect(evidence.liveMessages.some(message => message.subtype === 'compact_boundary')).toBe(true)
+    expect(await readFile(join(workspace, 'partial.txt'), 'utf8')).toBe('fixture-effect')
+    const finished = scriptResults(evidence).find(result => result.taskId && result.status === 'failed')
+    expect(finished).toBeDefined()
+    const modelRequests = requests(evidence)
+    const followUp = modelRequests.at(-1)!
+    const delivered = followUp.messages?.filter(message => message.role === 'user').map(message => typeof message.content === 'string'
+      ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')).join('\n') ?? ''
+    assertLargeFailure(delivered, workspace)
+    if (compact) expect(JSON.stringify(followUp.messages)).not.toContain('"type":"tool_use","id":"cell_0"')
+  })
+}, TIMEOUT)
+
+test('Script reports one refusal in a 17-request burst while keeping the 16 real effects', async () => {
+  await withScenario(workspace => ({ cells: [script(`const results = await Promise.allSettled(
+    Array.from({length: 17}, async (_, i) => await tools.call({name:'Write', input:{file_path:${JSON.stringify(workspace)} + '/burst-' + i + '.txt', content:'burst'}})));
+    output({completed: results.filter(r => r.status === 'fulfilled').length, refused: results.filter(r => r.status === 'rejected').length});
+  `)] }), async (evidence, workspace) => {
+    for (let i = 0; i < 16; i++) expect(await readFile(join(workspace, `burst-${i}.txt`), 'utf8')).toBe('burst')
+    expect(await exists(join(workspace, 'burst-16.txt'))).toBe(false)
+    const result = resultInRequest(requests(evidence)[1]!, 'cell_0')
+    const counts = { completed: 16, refused: 1 }
+    expect(selectedJson<typeof counts>(result.text)).toEqual(counts)
+    expect(result.text).toContain('1 request refused before dispatch')
+    expect(result.text).toContain('16 pending requests')
+  })
+}, TIMEOUT)
+
+test('caught invalid requests still count as refused in the model receipt', async () => {
+  await withScenario(() => ({ cells: [script(`
+    try { await tools.call(null); } catch {}
+    try { await tools.discover({op: "unknown"}); } catch {}
+  `)] }), async evidence => {
+    const result = resultInRequest(requests(evidence)[1]!, 'cell_0')
+    expect(result.text).toContain('[Code Mode] completed')
+    expect(result.text).toContain('0 child calls completed')
+    expect(result.text).toContain('2 requests refused before dispatch')
+    expect(result.text).toContain('Expected a request object')
+    expect(result.text).toContain('Unknown discovery operation')
+  })
+}, TIMEOUT)
+
+test('Script keeps the 16-pending and 256-attempt budgets distinct', async () => {
+  const discover = "tools.discover({op:'search', query:'Read', max:1})"
+  await withScenario(() => ({ cells: [
+    script(`output((await Promise.all(Array.from({length: 16}, () => ${discover}))).length);`),
+    script(`for (let i = 0; i < 17; i++) await ${discover}; output('17 sequential calls completed');`),
+    script(`for (let i = 0; i < 257; i++) await ${discover}; output('attempt 257 unexpectedly ran');`),
+    script(`await ${discover}; output('new cell budget');`),
+  ] }), async evidence => {
+    const modelRequests = requests(evidence)
+    const result = (i: number) => resultInRequest(modelRequests[i + 1]!, `cell_${i}`).text
+    expect(result(0)).toStartWith('16\n\n[Code Mode] completed')
+    expect(result(1)).toStartWith('17 sequential calls completed\n\n[Code Mode] completed')
+    expect(result(2)).toContain('1 request refused before dispatch')
+    expect(result(2)).toContain('256 request attempts')
+    expect(result(2)).not.toContain('attempt 257 unexpectedly ran')
+    expect(result(3)).toStartWith('new cell budget\n\n[Code Mode] completed')
+  })
+}, TIMEOUT)
+
+test('Script distinguishes serialized single-call and cumulative input limits', async () => {
+  const escaped = '\\'.repeat(33_000)
+  const cumulative = 'x'.repeat(44_000)
+  let oversizedBytes = 0
+  let cumulativeBytes = 0
+  await withScenario(async workspace => {
+    const dir = join(workspace, 'nested-'.repeat(14))
+    await mkdir(dir)
+    const bigPath = join(dir, 'large.txt')
+    oversizedBytes = Buffer.byteLength(JSON.stringify({ file_path: bigPath, content: escaped }))
+    const paths = Array.from({ length: 3 }, (_, i) => join(dir, `accumulated-${i}.txt`))
+    cumulativeBytes = paths.reduce((bytes, file_path) => bytes + Buffer.byteLength(JSON.stringify({ file_path, content: cumulative })), 0)
+    return { cells: [
+      script(`await tools.call({name:'Write', input:{file_path:${JSON.stringify(bigPath)}, content:'\\\\'.repeat(33000)}});`),
+      script(paths.map(path => `await tools.call({name:'Write', input:{file_path:${JSON.stringify(path)}, content:'x'.repeat(44000)}});`).join('\n')),
+    ] }
+  }, async (evidence, workspace) => {
+    const dir = join(workspace, 'nested-'.repeat(14))
+    expect(await exists(join(dir, 'large.txt'))).toBe(false)
+    expect(await readFile(join(dir, 'accumulated-0.txt'), 'utf8')).toBe(cumulative)
+    expect(await readFile(join(dir, 'accumulated-1.txt'), 'utf8')).toBe(cumulative)
+    expect(await exists(join(dir, 'accumulated-2.txt'))).toBe(false)
+    const single = resultInRequest(requests(evidence)[1]!, 'cell_0').text
+    const total = resultInRequest(requests(evidence)[2]!, 'cell_1').text
+    expect(single).toMatch(/per.(?:call|child)|single/i)
+    expect(single).toContain(String(oversizedBytes))
+    expect(single).toMatch(/64\s*KiB|65536/i)
+    expect(total).toContain(String(cumulativeBytes))
+    expect(total).toMatch(/cumulative/i)
+    expect(total).toMatch(/128\s*KiB|131072/i)
+  })
+}, TIMEOUT)
+
+test('Script bare Read may resolve a symbol in another file while file().text() requires the exact file', async () => {
+  const actual = 'export function findFixture() { return "substitute-contents"; }\n'
+  await withScenario(async workspace => {
+    await writeFile(join(workspace, 'actual.ts'), actual)
+    await writeFile(join(workspace, 'empty.txt'), '')
+    const requested = join(workspace, 'findFixture.ts')
+    return { cells: [
+      script(`output((await ${read(requested)}).content);`),
+      script(`output(await file(${JSON.stringify(requested)}).text());`),
+      script(`const path = ${JSON.stringify(join(workspace, 'actual.ts'))};
+        output({first: await file(path).text(), second: await file(path).text(), empty: await file(${JSON.stringify(join(workspace, 'empty.txt'))}).text()});`),
+    ] }
+  }, async (evidence, workspace) => {
+    expect(await exists(join(workspace, 'findFixture.ts'))).toBe(false)
+    const native = resultInRequest(requests(evidence)[1]!, 'cell_0').text
+    expect(native).toContain('Returned complete function')
+    expect(native).toContain('substitute-contents')
+    const exact = resultInRequest(requests(evidence)[2]!, 'cell_1').text
+    expect(exact).toMatch(/different file|exact/i)
+    expect(exact).not.toContain('substitute-contents')
+    const exactPaths = resultInRequest(requests(evidence)[3]!, 'cell_2').text
+    const exactContents = { first: actual, second: actual, empty: '' }
+    expect(selectedJson<typeof exactContents>(exactPaths)).toEqual(exactContents)
+  })
+}, TIMEOUT)
+
+test('Script file helper follows normal Read permissions', async () => {
+  await withScenario(async workspace => {
+    const path = join(workspace, 'denied.txt')
+    await writeFile(path, 'undelivered-read-contents')
+    return { denyRead: true, cells: [script(`output(await file(${JSON.stringify(path)}).text());`)] }
+  }, async evidence => {
+    expect(evidence.permissionRequests).toEqual(['Read'])
+    const result = resultInRequest(requests(evidence)[1]!, 'cell_0')
+    expect(result.text).toContain('Fixture denied read permission.')
+    expect(result.text).not.toContain('undelivered-read-contents')
+  })
+}, TIMEOUT)
+
+test('read-only worker gets file() and cannot gain edit or shell via Script helpers', async () => {
+  await withScenario(async workspace => {
+    const path = join(workspace, 'read-only.txt')
+    await writeFile(path, 'worker fixture content')
+    return {
+      cells: [{ name: 'Agent', input: { description: 'Run read-only Script worker', subagent_type: 'Explore', prompt: 'Read-only Script reliability worker fixture.' } }],
+      workerCells: [script(`output({file: typeof file, edit: typeof edit, shell: typeof sh, read: await file(${JSON.stringify(path)}).text()});`)],
+    }
+  }, async (evidence, workspace) => {
+    expect(await readFile(join(workspace, 'read-only.txt'), 'utf8')).toBe('worker fixture content')
+    const workerRequests = requests(evidence, true)
+    expect(workerRequests[0]?.tools?.map(tool => tool.name)).toContain('REPL')
+    const result = resultInRequest(workerRequests[1]!, 'worker_0').text
+    const expected = { file: 'function', edit: 'undefined', shell: 'undefined', read: 'worker fixture content' }
+    expect(selectedJson<typeof expected>(result)).toEqual(expected)
+  })
+}, TIMEOUT)
+
+test('Script proves escaped saved shell bytes and rejects incomplete text', async () => {
+  const captured = '\\'.repeat(50_000)
+  await withScenario(async workspace => {
+    await writeFile(join(workspace, 'escaped.txt'), captured)
+    return { cells: [
+      script("const result = await sh`/bin/cat escaped.txt`; output({ error: result.isError, complete: result.dataComplete, saved: result.savedOutput });"),
+      script("try { await sh`/bin/cat escaped.txt`.text(); } catch (error) { output(String(error)); }"),
+      script("output(await sh`printf 'before'; printf 'error' >&2; printf 'after'`.text());"),
+      script("try { await sh`/bin/cat escaped.txt; exit 9`.text(); } catch (error) { output('caught-shell-failure'); }"),
+    ] }
+  }, async (evidence, _workspace, root) => {
+    const [receipt, helper, merged, failed] = scriptResults(evidence)
+    const result = selectedJson<{ error: boolean; complete: boolean; saved: { path: string; bytes: number } }>(receipt!.output)
+    expect(result.error).toBe(false)
+    expect(result.complete).toBe(false)
+    expect(result.saved.bytes).toBe(Buffer.byteLength(captured))
+    const helperText = helper!.output.split('\n\n[Code Mode]')[0]!
+    const helperSaved = helper!.calls[0]?.savedOutput
+    expect(helperSaved?.bytes).toBe(result.saved.bytes)
+    expect(helperText).toContain(helperSaved!.path)
+    expect(helperText).toMatch(/96 KiB.*limit/i)
+    for (const savedPath of [result.saved.path, helperSaved!.path]) {
+      const fromRoot = relative(root, await realpath(savedPath))
+      expect(isAbsolute(fromRoot) || fromRoot.startsWith('..')).toBe(false)
+      expect(await readFile(savedPath)).toEqual(Buffer.from(captured))
+    }
+    expect(merged!.output).toStartWith('beforeerrorafter\n\n[Code Mode]')
+    expect(failed!.output).toStartWith('caught-shell-failure\n\n[Code Mode]')
+    expect(failed!.calls[0]?.savedOutput).toBeUndefined()
+  })
+}, TIMEOUT)
+
+test('the next model request counts unlisted child errors and saved outputs', async () => {
+  await withScenario(async workspace => {
+    await writeFile(join(workspace, 'large-shell-output.txt'), '\\'.repeat(50_000))
+    const failedCommands = Array.from({ length: 6 }, (_, i) => `await sh\`printf detail-${i}; exit 7\`;`)
+    const savedCommands = Array.from({ length: 5 }, () => 'await sh`/bin/cat large-shell-output.txt`;')
+    return { cells: [script([...failedCommands, ...savedCommands, "output('handled child failures');"].join('\n'))] }
+  }, async evidence => {
+    const [scriptResult] = scriptResults(evidence)
+    expect(scriptResult?.status).toBe('completed')
+    expect(scriptResult?.calls.filter(call => call.status === 'failed')).toHaveLength(6)
+    const captures = scriptResult!.calls.flatMap(call => call.savedOutput ? [call.savedOutput] : [])
+    expect(captures).toHaveLength(5)
+    const providerText = resultInRequest(requests(evidence)[1]!, 'cell_0').text
+    expect(providerText).toContain('2 additional child error details omitted')
+    expect(providerText).toContain('1 additional saved-output reference omitted')
+    expect(providerText).not.toContain('ledger')
+    expect(captures.filter(capture => providerText.includes(capture.path))).toHaveLength(4)
+  })
+}, TIMEOUT)

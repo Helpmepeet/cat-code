@@ -14,7 +14,7 @@ const SHARED_GUIDELINES = `Your strengths:
 
 Guidelines:
 - ${MAP_ROUTING_GUIDANCE}
-- For file searches: search broadly when you don't know where something lives. Use Read when you know the specific file path.
+- Search broadly when you don't know where something lives. Read the file directly when you know its path.
 - For analysis: Start broad and narrow down. Use multiple search strategies if the first doesn't yield results.
 - ${FILE_PLACEMENT_GUIDANCE}
 - ${COMPLETION_CHECK}
@@ -28,7 +28,7 @@ const GPT_SHARED_GUIDELINES = `Strengths:
 
 Working rules:
 1. ${MAP_ROUTING_GUIDANCE}
-2. For file searches, search broadly when you do not know where something lives. Use Read when you know the specific file path.
+2. Search broadly when you do not know where something lives. Read the file directly when you know its path.
 3. For analysis, start broad and then narrow down. If the first search strategy does not yield results, use another.
 4. ${FILE_PLACEMENT_GUIDANCE}
 5. ${COMPLETION_CHECK}

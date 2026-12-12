@@ -26,6 +26,7 @@ import {
 import { FileWriteTool } from 'src/tools/FileWriteTool/FileWriteTool.js'
 import { FILE_PATCH_TOOL_NAME } from 'src/tools/FilePatchTool/constants.js'
 import { FILE_PATCH_LARK_GRAMMAR } from 'src/tools/FilePatchTool/grammar.js'
+import { REPL_TOOL_NAME } from 'src/tools/REPLTool/constants.js'
 import { getTools } from 'src/tools.js'
 import type { AgentId } from 'src/types/ids.js'
 import type { z } from 'zod/v4'
@@ -169,8 +170,8 @@ export async function toolToAPISchema(
   // eager_input_streaming. These are computed once per session and cached to
   // prevent mid-session GrowthBook flips (tengu_tool_pear, tengu_fgts) or
   // tool.prompt() drift from churning the serialized tool array bytes.
-  // Authoritative MCP description changes are refreshed without recomputing
-  // session-stable flags. See toolSchemaCache.ts for rationale.
+  // Authoritative MCP and Script description changes are refreshed without
+  // recomputing session-stable flags. See toolSchemaCache.ts for rationale.
   //
   // Cache key includes inputJSONSchema when present. StructuredOutput instances
   // share the name 'StructuredOutput' but carry different schemas per workflow
@@ -194,10 +195,11 @@ export async function toolToAPISchema(
     allowedAgentTypes: options.allowedAgentTypes,
     provider: resolvedProvider,
   }
-  const mcpDescription = tool.isMcp ? await tool.prompt(promptOptions) : undefined
+  const hasDynamicDescription = tool.isMcp || (tool.name === REPL_TOOL_NAME && !tool.mcpInfo)
+  const dynamicDescription = hasDynamicDescription ? await tool.prompt(promptOptions) : undefined
   let base = cache.get(cacheKey)
-  if (base && mcpDescription !== undefined && base.description !== mcpDescription) {
-    base = { ...base, description: mcpDescription }
+  if (base && dynamicDescription !== undefined && base.description !== dynamicDescription) {
+    base = { ...base, description: dynamicDescription }
     cache.set(cacheKey, base)
   }
   if (!base) {
@@ -222,7 +224,7 @@ export async function toolToAPISchema(
       ) as Anthropic.Tool.InputSchema
     }
 
-    const description = mcpDescription ?? (await tool.prompt(promptOptions))
+    const description = dynamicDescription ?? (await tool.prompt(promptOptions))
 
     base = {
       name: tool.name,

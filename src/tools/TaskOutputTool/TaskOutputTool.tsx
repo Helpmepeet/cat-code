@@ -44,6 +44,7 @@ type TaskOutput = {
   status: string;
   description: string;
   output: string;
+  scriptReceipt?: { cellId: string; text: string };
   exitCode?: number | null;
   error?: string;
   // For agents
@@ -88,6 +89,9 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
     const output = task.outputArchived
       ? await readArchivedCodeModeOutput(task) ?? ''
       : JSON.stringify(projectCodeModeTaskOutput(task));
+    // Archived projections have passed the digest check above. Only that
+    // projection or a live host receipt can supply a separately retained status.
+    const projection = output ? jsonParse(output) as { receipt?: string } : undefined;
     return {
       task_id: task.id,
       task_type: task.type,
@@ -96,6 +100,7 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
       // TaskOutput is model-visible. Child inputs/results and internal errors stay
       // in the owned audit; selected guest output is not authenticated refusal evidence.
       output,
+      ...(typeof projection?.receipt === 'string' ? { scriptReceipt: { cellId: task.cellId, text: projection.receipt } } : {}),
       error: task.outputArchived && !output
         ? 'Archived Code Mode output is unavailable.'
         : task.error ? 'Code Mode host execution failed.' : undefined,
@@ -349,14 +354,23 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
         parts.push(`<exit_code>${data.task.exitCode}</exit_code>`);
       }
       if (data.task.output?.trim()) {
-        const {
-          content
-        } = formatTaskOutput(data.task.output, data.task.task_id);
+        // The complete projection remains available to the task owner. Its
+        // file list and JSON overhead must not displace the model-facing receipt.
+        const receipt = data.task.scriptReceipt?.text;
+        let output = data.task.output;
+        if (receipt) {
+          const projection = jsonParse(output) as { output: string; receipt?: string };
+          const selected = projection.output === receipt ? ''
+            : projection.output.endsWith(`\n\n${receipt}`) ? projection.output.slice(0, -(receipt.length + 2)) : projection.output;
+          output = JSON.stringify({ ...projection, output: selected, receipt: undefined });
+        }
+        const { content } = formatTaskOutput(output, data.task.task_id);
         parts.push(`<output>\n${content.trimEnd()}\n</output>`);
       }
       if (data.task.error) {
         parts.push(`<error>${data.task.error}</error>`);
       }
+      if (data.task.scriptReceipt) parts.push(data.task.scriptReceipt.text);
     }
     return {
       tool_use_id: toolUseID,

@@ -30,7 +30,7 @@ import { REJECT_MESSAGE } from '../../../utils/messages.js'
 import type { PermissionDecision } from '../../../utils/permissions/PermissionResult.js'
 import type { PermissionUpdate } from '../../../utils/permissions/PermissionUpdateSchema.js'
 import { hasPermissionsToUseTool } from '../../../utils/permissions/permissions.js'
-import { markHumanPermissionRefusal } from '../../../utils/permissions/permissionDecisionContext.js'
+import { markHumanPermissionRefusal, markPermissionRequestCancelled } from '../../../utils/permissions/permissionDecisionContext.js'
 import type { PermissionContext } from '../PermissionContext.js'
 import { createResolveOnce } from '../PermissionContext.js'
 
@@ -71,12 +71,23 @@ function handleInteractivePermission(
   } = params
 
   const humanOnly = result.humanOnly === true
-  const mainScriptChild = !ctx.toolUseContext.agentId &&
-    ctx.assistantMessage.isVirtual && ctx.assistantMessage.codeMode
+  const scriptSignal = ctx.assistantMessage.isVirtual && ctx.assistantMessage.codeMode
+    ? ctx.toolUseContext.abortController.signal : undefined
+  const mainScriptChild = !ctx.toolUseContext.agentId && !!scriptSignal
   const bridgeCallbacks = humanOnly ? undefined : bridgeRoute
   const channelCallbacks = humanOnly ? undefined : channelRoute
+  const cancelledDecision = () => markPermissionRequestCancelled({
+    behavior: 'ask' as const, message: 'Script permission request cancelled.',
+  })
+  if (scriptSignal?.aborted) {
+    resolve(cancelledDecision())
+    return
+  }
+  let unsubscribeScriptBridge: (() => void) | undefined
   ctx.toolUseContext.onHumanPermissionWait?.(true)
   const { resolve: resolveOnce, isResolved, claim } = createResolveOnce<PermissionDecision>(decision => {
+    scriptSignal?.removeEventListener('abort', cancelScriptPrompt)
+    unsubscribeScriptBridge?.()
     ctx.toolUseContext.onHumanPermissionWait?.(false)
     resolve(decision)
   })
@@ -91,6 +102,15 @@ function handleInteractivePermission(
   // phone, and a stale "yes abc123" after local-resolve falls through
   // tryConsumeReply (entry gone) and gets enqueued as normal chat.
   let channelUnsubscribe: (() => void) | undefined
+
+  function cancelScriptPrompt(): void {
+    if (!claim()) return
+    clearClassifierChecking(ctx.toolUseID)
+    if (bridgeCallbacks && bridgeRequestId) bridgeCallbacks.cancelRequest(bridgeRequestId)
+    channelUnsubscribe?.()
+    ctx.removeFromQueue()
+    resolveOnce(cancelledDecision())
+  }
 
   const permissionPromptStartTimeMs = Date.now()
   const displayInput = result.updatedInput ?? ctx.input
@@ -328,7 +348,8 @@ function handleInteractivePermission(
       },
     )
 
-    signal.addEventListener('abort', unsubscribe, { once: true })
+    if (scriptSignal) unsubscribeScriptBridge = unsubscribe
+    else signal.addEventListener('abort', unsubscribe, { once: true })
   }
 
   // Channel permission relay — races alongside the bridge block above. Send a
@@ -437,10 +458,20 @@ function handleInteractivePermission(
         channelSignal.removeEventListener('abort', channelUnsubscribe!)
       }
 
-      channelSignal.addEventListener('abort', channelUnsubscribe, {
+      if (!scriptSignal) channelSignal.addEventListener('abort', channelUnsubscribe, {
         once: true,
       })
     }
+  }
+
+  // A failed Script can cancel this child while the terminal is waiting for
+  // its answer. Settle its own prompt without recording an operator refusal.
+  if (scriptSignal && !isResolved()) {
+    if (scriptSignal.aborted) {
+      cancelScriptPrompt()
+      return
+    }
+    scriptSignal.addEventListener('abort', cancelScriptPrompt, { once: true })
   }
 
   // Skip hooks if they were already awaited in the coordinator branch above

@@ -156,7 +156,7 @@ test('ordinary child failure details reach the Script catch and uncaught cell re
 test('Script reads oversized saved stdout without rerunning the successful command', async () => {
   await withCodingEvidence('shell-result-errors', async (evidence, workspace) => {
     const prompt = evidence.modelBodies[0].tools.find((tool: { name: string }) => tool.name === 'REPL').description
-    expect(prompt).toContain('Do not prepend cd when already in the target directory')
+    expect(prompt).toContain('cd <directory> && <command>')
     const searches = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
     expect(JSON.parse(searches.split('\n\n[Code Mode]')[0]!)).toEqual({ a: '', b: '', empty: '', emptyFailed: false })
     expect(searches).toContain('3 child calls completed; 0 failed')
@@ -241,51 +241,24 @@ test('a real path after a quoted heredoc loads scoped instructions without stopp
   })
 }, 35_000)
 
-for (const variant of ['pass', 'fail', 'none', 'spaces', '70', 'overflow', 'warning', 'timeout']) {
-  test(`the rendered sh example runs through the real engine with ${variant}`, async () => {
-    await withCodingEvidence('shell-example', async (evidence, workspace) => {
-      const result = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
-      const script = evidence.transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode').toolUseResult
-      expect(script.status).toBe('completed')
-      expect(script.calls.map((call: any) => call.name)).toEqual(variant === 'none' || variant === 'overflow' ? ['Bash', 'Bash'] : ['Bash', 'Bash', 'Bash'])
-      expect(script.calls[0].input.command).toBe("rg -l 'function loadConfig' src")
-      expect(script.calls[1].input.command).toBe("rg -l 'loadConfig\\(' src -g '*.test.ts'")
-      if (variant === 'overflow') {
-        expect(result).toContain('Output saved to file')
-        expect(script.calls[1].result.dataComplete).toBe(false)
-        expect(script.calls[1].result.isError).toBe(false)
-      } else if (variant === 'none') {
-        expect(JSON.parse(result.split('\n\n[Code Mode]')[0]!).files).toBe('none found')
-      } else {
-        const selected = JSON.parse(result.split('\n\n[Code Mode]')[0]!)
-        expect(selected.files.split('\n')).toHaveLength(variant === '70' ? 70 : variant === 'warning' ? 2 : 1)
-        if (variant === 'spaces') expect(selected.files).toBe('src/contains spaces.test.ts')
-        if (variant === 'warning') expect(selected.files).toBe('fixture-stderr-warning\nsrc/matching-0.test.ts')
-        if (variant === 'fail') expect(selected.tests).toContain('example-failure-detail')
-        else if (variant === 'timeout') {
-          expect(selected.tests).toContain('still running')
-          const taskId = script.calls[2].result.data?.backgroundTaskId
-          expect(taskId).toBeString()
-          expect(selected.tests).toContain(taskId)
-          expect(evidence.firstTurnTasks[taskId]).toMatchObject({ type: 'local_bash', isBackgrounded: true })
-          expect(evidence.sawLiveShellTask).toBe(true)
-          expect(await readFile(join(workspace, 'sh-test-finished.txt'), 'utf8')).toBe('finished')
-          expect(evidence.shellTaskOutput).toContain('fixture-background-stderr')
-        }
-        else expect(selected.tests).toBe('passed')
-      }
-    }, {
-      CODE_MODE_EXAMPLE_VARIANT: variant,
-      ...(variant === 'timeout' ? { BASH_DEFAULT_TIMEOUT_MS: '3400' } : {}),
-      PATH: [dirname(process.execPath), ...(process.env.PATH ?? '').split(':')].join(':'),
-    })
-  }, 35_000)
-}
+test('the advertised file example selects text through the real engine', async () => {
+  await withCodingEvidence('read-example', async ({ modelBodies, transcript }) => {
+    const result = scriptResultInRequest(modelBodies[1].messages, 'cell-0')
+    expect(result).toStartWith('fixture-read-example')
+    expect(result).toContain('[Code Mode] completed')
+    const script = transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
+    expect(script?.calls.map((call: any) => [call.name, call.status])).toEqual([['Read', 'completed']])
+  })
+}, 35_000)
 
-test('the rendered patch example preserves literal bytes through the Script worker', async () => {
+test('the discovered patch syntax preserves literal bytes through the Script worker', async () => {
   await withCodingEvidence('patch-example', async ({ modelBodies, transcript }, workspace) => {
     expect(modelBodies[0].tools.map((tool: { name: string }) => tool.name)).not.toContain('apply_patch')
-    const script = transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
+    const description = scriptResultInRequest(modelBodies[1].messages, 'cell-0')
+    expect(description).toContain('ordinary quoted JavaScript lines joined with "\\n"')
+    expect(description).toContain('double each literal backslash')
+    const script = transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode' &&
+      message.toolUseResult.calls.some((call: any) => call.name === 'apply_patch'))?.toolUseResult
     expect(script?.status).toBe('completed')
     expect(script.calls.map((call: any) => [call.name, call.status])).toEqual([['apply_patch', 'completed']])
 

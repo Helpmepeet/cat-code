@@ -4,6 +4,7 @@ import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { getPostCompactTaskAttachments } from './taskRestoration.js'
+import { compactCodeModeReceipts } from './codeModeReceipts.js'
 import { positionPermissionDecisionContexts } from '../../utils/permissions/permissionDecisionContext.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -399,6 +400,7 @@ export async function appendPostCompactRuntimeAttachments(
       logError(error)
     }
   }
+  attachments.push(...compactCodeModeReceipts(messages, [...(result.messagesToKeep ?? []), ...result.attachments]))
   try {
     attachments.push(...await getPostCompactTaskAttachments(
       messages, [...(result.messagesToKeep ?? []), ...result.attachments], context,

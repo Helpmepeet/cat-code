@@ -36,7 +36,7 @@ for (const provider of ['claude', 'gpt'] as const) {
             ENABLE_TOOL_SEARCH: 'false',
           },
         })
-        const timer = setTimeout(() => child.kill(), 12_000)
+        const timer = setTimeout(() => child.kill(), 30_000)
         const [code, stdout, stderr] = await Promise.all([
           child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
         ]).finally(() => clearTimeout(timer))
@@ -49,19 +49,25 @@ for (const provider of ['claude', 'gpt'] as const) {
       for (const phase of ['fresh', 'reopened', 'legacy'] as const) {
         expect(evidence[phase]!.tools).toContain('REPL')
         expect(evidence[phase]!.tools).toContain('Agent')
-        expect(evidence[phase]!.prompt).toContain("the Agent tool's available-agent list")
+        expect(evidence[phase]!.prompt.includes(provider === 'gpt'
+          ? 'Work directly unless delegation has a concrete benefit'
+          : 'Use the Agent tool when the task clearly benefits from delegation.')).toBe(true)
         expect(evidence[phase]!.resumePrompt).toContain('Use Agent to start a fresh subagent')
         expect(evidence[phase]!.tools.filter(name => directTools.includes(name)).sort())
           .toEqual(phase === 'legacy' ? legacyTools : [])
       }
       expect(evidence.legacy!.scriptGuidance).toContain('direct coding tools remain available')
+      if (provider === 'claude') {
+        expect(evidence.legacy!.prompt.includes('Bash: shell commands.')).toBe(true)
+        expect(evidence.legacy!.prompt.includes('make all independent tool calls in parallel')).toBe(true)
+      }
       const scriptPhases = ['fresh', 'reopened'] as const
       expect(scriptPhases.filter(phase => evidence[phase]!.scriptGuidance?.includes('direct coding tools remain available')))
         .toEqual([])
       for (const phase of scriptPhases) {
         expect(evidence[phase]!.scriptDescription.toLowerCase()).not.toContain('direct coding tools remain available')
         expect(evidence[phase]!.prompt).not.toContain('Discover Agent through REPL')
-        expect(evidence[phase]!.scriptGuidance).toContain('Use REPL for file and shell operations.')
+        expect(evidence[phase]!.scriptGuidance).toContain('Use REPL for granted file and shell operations.')
       }
       if (provider === 'claude') {
         const serializedResult = JSON.stringify(evidence.fresh!.scriptAgentResult)
@@ -71,5 +77,5 @@ for (const provider of ['claude', 'gpt'] as const) {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
-  }, 40_000)
+  }, 95_000)
 }

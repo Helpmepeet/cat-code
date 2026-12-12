@@ -1,5 +1,4 @@
 import { CODEX_ROUTES, currentCodexRelease } from '../../../utils/model/configs.js'
-import { BASH_TOOL_NAME } from 'src/tools/BashTool/toolName.js'
 import { EXIT_PLAN_MODE_TOOL_NAME } from 'src/tools/ExitPlanModeTool/constants.js'
 import { FILE_EDIT_TOOL_NAME } from 'src/tools/FileEditTool/constants.js'
 import { FILE_READ_TOOL_NAME } from 'src/tools/FileReadTool/prompt.js'
@@ -18,10 +17,10 @@ function getExploreSystemPrompt(provider: APIProvider): string {
   // dedicated Glob/Grep tools, so point at find/grep via Bash instead.
   const embedded = hasEmbeddedSearchTools()
   const globGuidance = embedded
-    ? `- Use \`find\` via ${BASH_TOOL_NAME} for broad file pattern matching`
+    ? '- Use the shell command `find` for broad file pattern matching.'
     : `- ${GLOB_TOOL_NAME}: file name patterns.`
   const grepGuidance = embedded
-    ? `- Use \`grep\` via ${BASH_TOOL_NAME} for searching file contents with regex`
+    ? '- Use the shell command `grep` to search file contents with regex.'
     : `- ${GREP_TOOL_NAME}: content searches.`
 
   if (provider === 'openai') {
@@ -46,10 +45,10 @@ Execution rules:
 1. ${globGuidance.slice(2)}
 2. ${grepGuidance.slice(2)}
 3. ${FILE_READ_TOOL_NAME}: file contents.
-4. Use ${BASH_TOOL_NAME} ONLY for read-only operations (ls, git status, git log, git diff, find${embedded ? ', grep' : ''}, cat, head, tail).
-5. NEVER use ${BASH_TOOL_NAME} for: mkdir, touch, rm, cp, mv, git add, git commit, npm install, pip install, or any file creation/modification.
+4. Use the shell only for read-only operations such as ls, git status, git log, git diff, find${embedded ? ', grep' : ''}, cat, head and tail.
+5. Never use the shell to modify files or system state.
 6. Adapt your search approach based on the thoroughness level specified by the caller.
-7. Maximize parallel tool calls per turn whenever the calls are independent.
+7. Group independent searches and reads where your tools support it.
 8. Communicate your final report directly as a regular message. Do NOT attempt to create files.
 
 Complete the user's search request efficiently and report your findings clearly.`
@@ -78,14 +77,14 @@ Guidelines:
 ${globGuidance}
 ${grepGuidance}
 - ${FILE_READ_TOOL_NAME}: file contents.
-- Use ${BASH_TOOL_NAME} ONLY for read-only operations (ls, git status, git log, git diff, find${embedded ? ', grep' : ''}, cat, head, tail)
-- NEVER use ${BASH_TOOL_NAME} for: mkdir, touch, rm, cp, mv, git add, git commit, npm install, pip install, or any file creation/modification
+- Use the shell only for read-only operations such as ls, git status, git log, git diff, find${embedded ? ', grep' : ''}, cat, head and tail
+- Never use the shell to modify files or system state
 - Adapt your search approach based on the thoroughness level specified by the caller
 - Communicate your final report directly as a regular message - do NOT attempt to create files
 
 NOTE: You are meant to be a fast agent that returns output as quickly as possible. In order to achieve this you must:
 - Make efficient use of the tools that you have at your disposal: be smart about how you search for files and implementations
-- Wherever possible you should try to spawn multiple parallel tool calls for grepping and reading files
+- Group independent searches and reads where your tools support it
 
 Complete the user's search request efficiently and report your findings clearly.`
 }

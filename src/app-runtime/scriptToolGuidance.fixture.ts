@@ -23,6 +23,7 @@ const endpoint = gpt
 const requests: Array<{
   tools: Array<{ name: string; description?: string; defer_loading?: boolean }>
   system?: Array<{ text: string }>
+  instructions?: string
   input?: Array<{ role?: string; content?: Array<{ text?: string }> }>
   messages?: unknown[]
 }> = []
@@ -84,7 +85,7 @@ const historyPath = join(root, 'history.json')
 const history = phase === 'reopened'
   ? JSON.parse(await readFile(historyPath, 'utf8')) as { sessionId: SessionId; messages: Message[] }
   : undefined
-if (phase !== 'fresh') switchSession(history?.sessionId ?? getSessionId())
+switchSession(history?.sessionId ?? getSessionId(), null, { fresh: phase === 'fresh' })
 const sessionId = getSessionId()
 
 if (gpt) {
@@ -101,10 +102,7 @@ if (gpt) {
   } }))) throw new Error('Could not seed the synthetic Codex credential')
 }
 
-// The in-memory mode selector is the valid configuration on revisions that
-// predate the persisted session preference.
-const mode = { codeModeFirstSessionId: phase === 'legacy' ? undefined : sessionId }
-let state: AppState = { ...getDefaultAppState(), ...mode }
+let state: AppState = getDefaultAppState()
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), initialMessages: history?.messages, userSpecifiedModel: model,
   tools: [REPLTool, FileReadTool, BashTool, FilePatchTool, AgentTool, ResumeAgentTool], commands: [], mcpClients: [], agents: [],
@@ -123,11 +121,12 @@ try {
   }
   const body = requests[0]!
   const prompt = gpt
-    ? body.input?.[0]?.content?.map(block => block.text).join('\n') ?? ''
+    ? [body.instructions, ...(body.input ?? []).filter(message => message.role === 'developer')
+      .flatMap(message => (message.content ?? []).map(block => block.text))].filter(Boolean).join('\n')
     : body.system?.map(block => block.text).join('\n') ?? ''
   console.log(JSON.stringify({
     tools: body.tools.filter(tool => !tool.defer_loading).map(tool => tool.name),
-    scriptGuidance: prompt.split('\n').find(line => line.includes('REPL runs JavaScript')),
+    scriptGuidance: prompt.split('\n').find(line => /REPL runs JavaScript|Use REPL for granted/.test(line)),
     prompt,
     scriptDescription: body.tools.find(tool => tool.name === 'REPL')?.description,
     resumePrompt: body.tools.find(tool => tool.name === 'ResumeAgent')?.description,

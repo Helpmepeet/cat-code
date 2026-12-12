@@ -62,6 +62,7 @@ export function projectCodeModeTaskOutput(task: CodeModeTaskState) {
     generation: task.generation,
     status: receipt?.status ?? task.status,
     output: receipt?.output ?? '',
+    ...(receipt?.receipt ? { receipt: receipt.receipt } : {}),
     partial: !task.settled || receipt?.status !== 'completed',
     changedFiles: receipt?.changedFiles.map(file => ({
       path: file.path,

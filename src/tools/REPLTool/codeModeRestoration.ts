@@ -4,6 +4,7 @@ import { createUserMessage } from '../../utils/messages.js'
 import { toTaskNotificationOrigin } from '../../utils/taskNotification.js'
 import { codeModeChangedFilePaths } from './codeModeChangedFiles.js'
 import type { CodeModeResult } from './codeModeHost.js'
+import { formatCodeModeReceipt } from './codeModeReceipt.js'
 
 const UNKNOWN_OUTCOME = 'This runtime incarnation does not own or continue the prior background execution, which has no terminal receipt here. Its final outcome is unknown; recorded completed effects remain valid. No continuation was resumed or replayed.'
 
@@ -80,15 +81,18 @@ export function restoreCodeModeHistory(
     }
     const restored: CodeModeResult = {
       ...result, status: 'failed', error: UNKNOWN_OUTCOME,
-      output: `[Code Mode] Prior background execution is no longer owned. ${UNKNOWN_OUTCOME}`,
-      calls: [...auditCalls.values()].map(call => call.status === 'running' ? { ...call, status: 'failed', error: 'Outcome unknown in this runtime incarnation; effects may have occurred' } : call),
+      output: '',
+      calls: [...auditCalls.values()].map(call => call.status === 'running' ? { ...call, status: 'failed', outcomeUnknown: true, error: 'Outcome unknown in this runtime incarnation; effects may have occurred' } : call),
       changedFiles: [...changedFiles.values()],
     }
-    additions.push(createUserMessage({
+    const { receipt } = formatCodeModeReceipt(restored, '', true, new Map(), new Map(), [])
+    restored.output = receipt
+    restored.receipt = receipt
+    additions.push({ ...createUserMessage({
       content: restored.output, isMeta: true, toolUseResult: restored,
       ...(restored.taskId ? { origin: unknownOutcomeOrigin(restored) } : {}),
       sourceToolAssistantUUID: source as `${string}-${string}-${string}-${string}-${string}`,
-    }))
+    }), codeModeReceipt: { cellId: result.cellId, text: receipt } })
   }
   if (includeRuntimeReset) additions.push(createUserMessage({
     content: '[Code Mode] A new runtime incarnation has empty interpreter variables and functions. Prior scripts were not replayed, and no prior background continuation was resumed. Retained audit and file-change receipts are historical evidence, not live interpreter state.',

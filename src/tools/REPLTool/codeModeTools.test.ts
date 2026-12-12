@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
 import { BashTool } from '../BashTool/BashTool.js'
 import { AskParentSessionTool } from '../AskParentSessionTool/AskParentSessionTool.js'
+import { FileEditTool } from '../FileEditTool/FileEditTool.js'
+import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
+import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { codeModeExclusion, describeCodeModeTool, isScriptFirstMcpToolEligible, resolveCodeModeTool, searchCodeModeTools } from './codeModeTools.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 
@@ -10,14 +13,38 @@ test('ToolSearch recovery text names the actual guest discovery API', () => {
   expect(reason).toContain('tools.discover({op:"describe",name:"..."})')
 })
 
-test('Bash discovery gives directory guidance that Script accepts', async () => {
+test('Bash discovery describes working directories, serial execution, and text delivery', async () => {
   const context = { options: {
     tools: [BashTool], mcpClients: [],
     agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
   }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
   const discovered = await describeCodeModeTool(context, BashTool.name)
-  expect(discovered).toMatchObject({ description: expect.stringContaining('change directories with a standalone Bash call') })
-  expect(JSON.stringify(discovered)).not.toContain('cd <directory> && <command>')
+  const description = 'description' in discovered ? discovered.description : undefined
+  expect(description).toContain('cd <directory> && <command>')
+  expect(description).toContain('In workers, `cd` lasts only for that command.')
+  expect(description).toContain('Main-session foreground commands can update the cwd for later tools.')
+  expect(description).toContain('Script runs Bash calls in submission order.')
+  expect(description).toContain('await sh`command`.text() returns complete inline text, including merged stdout and stderr.')
+  expect(description).toContain('savedOutput:{path,bytes}')
+  expect(description).not.toContain('parallel Bash calls')
+  expect(description).not.toContain('Script rejects')
+})
+
+test('discovered file tools include the exact Script helper or patch syntax', async () => {
+  const context = { options: {
+    tools: [FileReadTool, FileEditTool, FilePatchTool], mcpClients: [],
+    agentDefinitions: { activeAgents: [], allowedAgentTypes: [] },
+  }, getAppState: () => ({ toolPermissionContext: { mode: 'default' } }) } as unknown as ToolUseContext
+  const [read, edit, patch] = await Promise.all([FileReadTool, FileEditTool, FilePatchTool]
+    .map(async tool => {
+      const discovered = await describeCodeModeTool(context, tool.name)
+      return 'description' in discovered ? discovered.description : undefined
+    }))
+  expect(read).toContain('await file(path).text()')
+  expect(edit).toContain('await edit(path, oldText, newText)')
+  expect(patch).toContain('await tools.call({name:"apply_patch",input:{input:patch}})')
+  expect(patch).toContain('double each literal backslash')
+  expect(patch).not.toContain('await edit(')
 })
 
 test('computer compatibility uses current MCP identity even with unprefixed names and aliases', () => {

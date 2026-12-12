@@ -1,0 +1,37 @@
+import { getCodeModeTextReadSource } from '../FileReadTool/FileReadTool.js'
+import { CODE_MODE_GUEST_DATA_BYTES } from './constants.js'
+import { RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
+
+export function fileTextInput(payload: Record<string, JsonValue>): { file_path: string } {
+  if (typeof payload.path !== 'string') throw new RuntimeRequestError('file() requires a string path.')
+  return { file_path: payload.path }
+}
+
+export function editInput(payload: Record<string, JsonValue>): { file_path: string; old_string: string; new_string: string } {
+  const { path, oldString, newString } = payload
+  if (typeof path !== 'string' || typeof oldString !== 'string' || typeof newString !== 'string') {
+    throw new RuntimeRequestError('edit() requires a string path, old text, and new text.')
+  }
+  return { file_path: path, old_string: oldString, new_string: newString }
+}
+
+export function readCodeModeFileText(requestedPath: string, output: unknown): string {
+  if (!output || typeof output !== 'object' || !('type' in output)) {
+    throw new RuntimeRequestError('Read did not deliver a text result.')
+  }
+  if (output.type === 'not_found') throw new RuntimeRequestError('Read could not find the requested file.')
+  if (output.type === 'file_unchanged') throw new RuntimeRequestError('Read returned an unchanged-file receipt without text.')
+  if (output.type !== 'text') throw new RuntimeRequestError('Read returned a non-text result.')
+  if ('file' in output && output.file && typeof output.file === 'object' && 'functionResolution' in output.file) {
+    throw new RuntimeRequestError('Read found a matching function in a different file.')
+  }
+  const source = getCodeModeTextReadSource(output)
+  if (source?.path !== requestedPath) {
+    throw new RuntimeRequestError('Read could not verify that the result came from the requested file.')
+  }
+  if (source.text === undefined) throw new RuntimeRequestError('Read returned only part of the requested file.')
+  if (Buffer.byteLength(JSON.stringify(source.text)) > CODE_MODE_GUEST_DATA_BYTES) {
+    throw new RuntimeRequestError('File text exceeds the 96 KiB Script delivery limit. Use Read with a smaller range.')
+  }
+  return source.text
+}

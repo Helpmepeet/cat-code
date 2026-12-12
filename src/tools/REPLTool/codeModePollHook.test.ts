@@ -186,3 +186,35 @@ test('stopping a background Script settles it while the output hook is still wai
     void server.stop(true)
   }
 })
+
+test('background implicit display diagnostics keep guest property names behind the output hook', async () => {
+  const host = new CodeModeHost()
+  let app = getDefaultAppState()
+  const setAppState: ToolUseContext['setAppState'] = update => { app = update(app) }
+  const inputLog = join(fixture, 'omission-hook.jsonl')
+  addSessionHook(setAppState, state.getSessionId(), 'UserPromptSubmit', '', {
+    type: 'command', async: true,
+    command: `cat > '${inputLog}'; printf '%s' '{"decision":"block","reason":"omit"}'`,
+  })
+  const accepted: Message[] = []
+  const context = {
+    options: { tools: [] }, messages: [], getAppState: () => app, setAppState,
+    abortController: new AbortController(), readFileState: createFileStateCacheWithSizeLimit(10),
+    interruptedToolRun: {
+      isAttachedToSession: () => true,
+      publish: async (message: Message) => { accepted.push(message) },
+    },
+  } as unknown as ToolUseContext
+  try {
+    const running = host.runBackground({ code: '({["private-" + "guest-property"]: Promise.resolve(1)})', description: 'Omission' },
+      randomUUID(), context, async () => { throw new Error('No child tools expected') }, () => true, randomUUID())
+    await host.whenBackgroundDelivered()
+    expect(JSON.parse(readFileSync(inputLog, 'utf8')).prompt).toContain('private-guest-property')
+    expect(JSON.stringify(accepted)).toContain('Selected output was withheld')
+    expect(JSON.stringify(accepted)).toContain('1 display diagnostic')
+    expect(JSON.stringify(accepted)).not.toContain('private-guest-property')
+    const task = app.tasks[running.taskId!]
+    expect(task?.type).toBe('code_mode')
+    if (task?.type === 'code_mode') expect(await readArchivedCodeModeOutput(task)).not.toContain('private-guest-property')
+  } finally { await host.close() }
+})
