@@ -25,6 +25,7 @@ import {
   noteLongContextEntitlementRefused,
 } from './context.js'
 import { saveGlobalConfig } from './config.js'
+import { currentCodexRelease } from './model/configs.js'
 import {
   formatContextWindowProvenance,
   MAX_OUTPUT_TOKENS_FOR_SUMMARY,
@@ -40,6 +41,7 @@ const ENV_KEYS = [
 ] as const
 
 const envSnapshot = new Map<string, string | undefined>()
+const astra = currentCodexRelease('astra')
 
 beforeEach(() => {
   for (const key of ENV_KEYS) {
@@ -260,7 +262,7 @@ describe('long-context entitlement clamp', () => {
     noteLongContextEntitlementRefused()
 
     for (const [model, window] of [
-      ['gpt-6.3-astra', 500_000],
+      [astra.id, astra.context.window],
       ['gpt-6.2-sol', 500_000],
       ['gpt-6-luna', 1_050_000],
     ] as const) {
@@ -273,7 +275,7 @@ describe('long-context entitlement clamp', () => {
   })
 
   test.each([
-    ['gpt-6.3-astra', 500_000],
+    [astra.id, astra.context.window],
     ['gpt-6.2-sol', 500_000],
   ] as const)('%s keeps its native context window with a [1m] pin', (model, window) => {
     expect(getContextWindowForModel(model + '[1m]')).toBe(window)

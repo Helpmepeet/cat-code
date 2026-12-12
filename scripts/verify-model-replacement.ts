@@ -25,11 +25,22 @@ try {
 
   const catalog = join(fixture, catalogPath)
   const original = readFileSync(catalog, 'utf8')
+  const activeAstra = '  astra: [\n'
   const activeSol = '  sol: [\n'
-  if (original.split(activeSol).length !== 2) {
-    throw new Error('Cannot locate the Sol family in the catalog')
+  if ([activeAstra, activeSol].some(anchor => original.split(anchor).length !== 2)) {
+    throw new Error('Cannot locate the Astra and Sol families in the catalog')
   }
-  writeFileSync(catalog, original.replace(activeSol, activeSol + `    {
+  writeFileSync(catalog, original.replace(activeAstra, activeAstra + `    {
+      ...codex6,
+      id: 'gpt-catalog-fixture-astra', wireId: 'Catalog-Fixture.Astra',
+      label: 'Catalog Fixture Astra',
+      pickerDescription: 'Synthetic Astra replacement',
+      agentDescription: 'Synthetic Astra replacement',
+      context: codexWindow(640_000), efforts: ['low', 'high', 'max'],
+      minimalOnWire: 'none', maxOnWire: 'max', ultraOnWire: 'max',
+    },
+    { id: 'gpt-catalog-prior-astra', label: 'Catalog Prior Astra', promptFamily: 'gpt-6', usage: 'retired' },
+`).replace(activeSol, activeSol + `    {
       ...codex6,
       id: 'gpt-catalog-fixture-sol',
       wireId: 'Catalog-Fixture.Responses',
@@ -80,6 +91,11 @@ try {
     'app/shared/usageModelStatus.test.ts', 'app/sidecar/usageSummary.test.ts',
   ]
   const codexTests = run('codex-tests', unchangedSuites)
+  const astraTests = run('astra-tests', [
+    'test', '--isolate',
+    'src/utils/contextWindowPolicy.test.ts', 'src/services/compact/autoCompact.test.ts',
+    'src/migrations/runEngineMigrations.probe.test.ts',
+  ])
 
   const cloudSonnet = /sonnet: \{ current: '[^']+', cloud: '([^']+)' \}/
   if (!cloudSonnet.test(original)) throw new Error('Cannot locate the Claude Sonnet default')
@@ -126,7 +142,7 @@ try {
 
   if (before !== JSON.stringify(snapshotContents())) throw new Error('Prompt snapshots changed during verification')
   console.log('Replacement proof used unchanged tests and prompt snapshots')
-  process.exitCode = codex && codexTests && claude && claudeTests && startup && terra && reviewer ? 0 : 1
+  process.exitCode = codex && codexTests && astraTests && claude && claudeTests && startup && terra && reviewer ? 0 : 1
 } finally {
   rmSync(fixture, { recursive: true, force: true })
 }

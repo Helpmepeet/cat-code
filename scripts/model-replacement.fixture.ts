@@ -5,15 +5,17 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isCurrentUsageModel, isRetiredUsageModel } from '../app/shared/usageModelStatus.js'
-import { buildRunControlsSnapshot } from '../app/sidecar/runControlsDomain.js'
-import { setMainLoopModelOverride, setSessionProvider } from '../src/bootstrap/state.js'
+import { buildRunControlsSnapshot, createSidecarRunControlsDomain } from '../app/sidecar/runControlsDomain.js'
+import { setIsInteractive, setMainLoopModelOverride, setSessionProvider } from '../src/bootstrap/state.js'
 import { getEmptyToolPermissionContext } from '../src/Tool.js'
 import { getSystemPrompt } from '../src/constants/prompts.js'
 import { CURRENT_MIGRATION_VERSION, runEngineMigrations } from '../src/migrations/runEngineMigrations.js'
 import { queryModelWithStreaming } from '../src/services/api/claude.js'
 import { mapClaudeModelToCodex, requireExactCodexModel, translateToCodexBody } from '../src/services/api/codex-fetch-adapter.js'
+import { getAutoCompactThreshold } from '../src/services/compact/autoCompact.js'
 import { inputSchema as agentInputSchema } from '../src/tools/AgentTool/AgentTool.js'
-import { getDefaultAppState } from '../src/state/AppStateStore.js'
+import { getDefaultAppState, type AppState } from '../src/state/AppStateStore.js'
+import { createStore } from '../src/state/store.js'
 import { enableConfigs } from '../src/utils/config.js'
 import { getVertexRegionForModel } from '../src/utils/envUtils.js'
 import { getGlobalClaudeFile } from '../src/utils/env.js'
@@ -150,6 +152,47 @@ async function verifyCodex() {
     assert.match(historical, /You are powered by the model named GPT-6\.2 Sol\. The exact model ID is gpt-6\.2-sol\./)
   })
 
+  await check('Astra replacement controls selection, effort, compaction, and the exact wire request', () => {
+    const successor = 'gpt-catalog-fixture-astra'
+    const successorWire = 'Catalog-Fixture.Astra'
+    const retired = 'gpt-catalog-prior-astra'
+    assert.deepEqual(getModelOptions().slice(1, 2).map(({ value, label }) => [value, label]), [
+      [successor, 'Catalog Fixture Astra'],
+    ])
+    assert.equal(parseUserSpecifiedModel(retired + '[1m]'), successor)
+    assert.equal(getMarketingNameForModel(retired), 'Catalog Prior Astra')
+    assert.equal(getAutoCompactThreshold(successor), 567_400)
+
+    const agent = { prompt: 'Offline child', description: 'Offline child' }
+    assert.ok(agentInputSchema().safeParse({ ...agent, model: successor }).success)
+    assert.equal(agentInputSchema().safeParse({ ...agent, model: retired }).success, false)
+
+    assert.equal(request(retired).model, successorWire)
+    assert.deepEqual(request(retired).reasoning, { effort: 'none' })
+    const { codexBody } = translateToCodexBody({
+      model: retired,
+      output_config: { effort: 'ultra' },
+      _openaiInstructionAssembly: { instructions: 'Offline fixture', inputMessages: [] },
+    })
+    assert.equal(codexBody.model, successorWire)
+    assert.deepEqual(codexBody.reasoning, { effort: 'max', summary: 'auto' })
+    assert.throws(() => requireExactCodexModel(retired), /routes it to Catalog-Fixture\.Astra/)
+    requireExactCodexModel(successorWire)
+
+    setIsInteractive(false)
+    const store = createStore<AppState>({ ...getDefaultAppState(), effortValue: 'ultra' })
+    const domain = createSidecarRunControlsDomain(store)
+    assert.ok(domain.setModel(retired).ok)
+    assert.equal(domain.getSnapshot().model.current, successor)
+    assert.equal(domain.getSnapshot().model.contextWindow, 620_000)
+    assert.deepEqual(domain.getSnapshot().effort.options, ['low', 'high', 'max'])
+    assert.equal(store.getState().effortValue, undefined)
+    assert.ok(domain.getSnapshot().fast.supportedByModel)
+    assert.ok(domain.setFast(true).ok)
+    assert.equal(domain.getSnapshot().model.current, successor)
+    assert.ok(domain.getSnapshot().fast.active)
+  })
+
   await check('retired selections and persisted settings on current migration version', async () => {
     const file = join(configDir, 'settings.json')
     writeFileSync(file, JSON.stringify({
@@ -173,6 +216,22 @@ async function verifyCodex() {
     requireExactCodexModel('gpt-5.1-codex')
   })
 
+  await check('Astra synthetic saved selection migrates on current startup version', async () => {
+    const successor = 'gpt-catalog-fixture-astra'
+    const retired = 'gpt-catalog-prior-astra'
+    const file = join(configDir, 'settings.json')
+    writeFileSync(file, JSON.stringify({
+      model: retired + '[1m]',
+      availableModels: [retired, 'gpt-6.2-astra', successor],
+      modelOverrides: { [retired]: 'old-override', [successor]: 'keep-override' },
+    }))
+    await runEngineMigrations()
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
+      model: successor,
+      availableModels: [successor],
+      modelOverrides: { [successor]: 'keep-override' },
+    })
+  })
 }
 
 async function verifyClaude() {

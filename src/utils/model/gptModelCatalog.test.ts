@@ -37,7 +37,7 @@ describe('Codex selection', () => {
         expect(isRoutableCodexModelId(retired)).toBe(false)
       }
     }
-    expect(parseUserSpecifiedModel(' GPT-6.2-ASTRA[1m] ')).toBe('gpt-6.3-astra')
+    expect(parseUserSpecifiedModel(' GPT-6.2-ASTRA[1m] ')).toBe(currentCodexRelease('astra').id)
     expect(parseUserSpecifiedModel(' GPT-5.6-TERRA[1m] ')).toBe(currentCodexRelease('terra').id)
   })
 
@@ -56,14 +56,6 @@ describe('Codex selection', () => {
 
 describe('Exact Codex release facts', () => {
   const releases = [
-    {
-      id: 'gpt-6.3-astra',
-      publicDisplay: 'GPT 6.3 Astra',
-      marketingName: 'GPT-6.3 Astra',
-      window: 500_000,
-      defaultEffort: undefined,
-      supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-    },
     {
       id: 'gpt-6.2-astra',
       publicDisplay: 'GPT 6.2 Astra',

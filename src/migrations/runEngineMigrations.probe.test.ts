@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
+import { currentCodexRelease } from '../utils/model/configs.js'
 
 const probeRoots: string[] = []
 
@@ -298,13 +299,13 @@ describe('runEngineMigrations process ownership', () => {
     expect(userSettings).toMatchObject({
       model: 'claude-fable-5-2',
       availableModels: [
-        'gpt-6.2-sol',
-        'gpt-6.3-astra',
+        currentCodexRelease('sol').id,
+        currentCodexRelease('astra').id,
         'claude-fable-5-2',
         'custom-model',
       ],
       modelOverrides: {
-        'gpt-6.3-astra': 'legacy-override',
+        [currentCodexRelease('astra').id]: 'legacy-override',
         'claude-fable-5-2': 'keep-current-fable-override',
         'custom-model': 'keep-override',
       },

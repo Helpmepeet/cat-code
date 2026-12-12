@@ -10,6 +10,7 @@ import stripAnsi from 'strip-ansi'
 import * as React from 'react'
 import { resetStateForTests, setSessionProvider, switchSession } from '../../bootstrap/state.js'
 import { getCwd } from '../../utils/cwd.js'
+import { currentCodexRelease } from '../../utils/model/configs.js'
 import { readSessionState } from '../../utils/workerState.js'
 import { asSessionId } from '../../types/ids.js'
 import {
@@ -283,12 +284,13 @@ describe('AgentTool effort input', () => {
   })
 
   test('accepts current Astra but not retired Astra as a new model override', () => {
+    const astra = currentCodexRelease('astra').id
     const parsed = inputSchema().safeParse({
       ...baseInput,
-      model: 'gpt-6.3-astra',
+      model: astra,
     })
     expect(parsed.success).toBe(true)
-    expect(parsed.success && parsed.data.model).toBe('gpt-6.3-astra')
+    expect(parsed.success && parsed.data.model).toBe(astra)
     expect(inputSchema().safeParse({ ...baseInput, model: 'gpt-6.2-astra' }).success).toBe(false)
   })
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
+import { currentCodexRelease } from '../utils/model/configs.js'
 import {
   getSettingsForSource,
   updateSettingsForSource,
@@ -144,12 +145,13 @@ describe('migrateRetiredGptModels', () => {
   })
 
   test('migrates the runtime main-loop override and is idempotent on a second startup', () => {
+    const astra = currentCodexRelease('astra').id
     setUserSettings({
       model: 'gpt-6.2-astra',
-      availableModels: ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.2-sol'],
+      availableModels: ['gpt-6-astra', 'gpt-6.2-astra', astra, 'custom-model'],
       modelOverrides: {
         'gpt-6.2-astra': 'old-astra',
-        'gpt-6.3-astra': 'keep-current-astra',
+        [astra]: 'keep-current-astra',
       },
     })
     mainLoopOverride = 'gpt-6.2-astra[1m]'
@@ -160,12 +162,12 @@ describe('migrateRetiredGptModels', () => {
     expect(readFileSync(join(settingsDir, 'settings.json'), 'utf8')).toBe(migrated)
 
     expect(getSettingsForSource('userSettings')).toEqual({
-      model: 'gpt-6.3-astra',
-      availableModels: ['gpt-6.3-astra', 'gpt-6.2-sol'],
-      modelOverrides: { 'gpt-6.3-astra': 'keep-current-astra' },
+      model: astra,
+      availableModels: [astra, 'custom-model'],
+      modelOverrides: { [astra]: 'keep-current-astra' },
     })
-    expect(mainLoopOverrideWrites).toEqual(['gpt-6.3-astra'])
-    expect(mainLoopOverride).toBe('gpt-6.3-astra')
+    expect(mainLoopOverrideWrites).toEqual([astra])
+    expect(mainLoopOverride).toBe(astra)
   })
 
   test('migrates Terra pins while preserving successor overrides and unrelated settings', () => {

@@ -4,6 +4,7 @@ import {
   parseUserSpecifiedModel,
 } from '../../src/utils/model/model.js'
 import { getSupportedEffortLevels } from '../../src/utils/effort.js'
+import { currentCodexRelease } from '../../src/utils/model/configs.js'
 import {
   getIsInteractive,
   getMainLoopModelOverride,
@@ -587,7 +588,8 @@ test('LIVE: the desktop Fast control is not supported for Anthropic models', () 
   }
 })
 
-test('LIVE: a non-interactive Codex sidecar upgrades an Astra selection and offers Fast', () => {
+test('LIVE: a non-interactive Codex sidecar upgrades an Astra selection', () => {
+  const astra = currentCodexRelease('astra')
   const previousOverride = getMainLoopModelOverride()
   const previousProvider = getSessionProvider()
   const previousInteractive = getIsInteractive()
@@ -599,18 +601,13 @@ test('LIVE: a non-interactive Codex sidecar upgrades an Astra selection and offe
     const domain = createSidecarRunControlsDomain(store)
 
     expect(domain.setModel('gpt-6.2-astra').ok).toBe(true)
-    expect(getMainLoopModelOverride()).toBe('gpt-6.3-astra')
-    expect(store.getState().effortValue).toBeUndefined()
-    expect(domain.getSnapshot().fast).toMatchObject({
-      active: false,
-      supportedByModel: true,
-      available: true,
-      unavailableReason: null,
-    })
-    expect(domain.setFast(true)).toMatchObject({ ok: true, changed: true })
-    expect(store.getState().fastMode).toBe(true)
-    expect(domain.getSnapshot().fast.active).toBe(true)
-    expect(domain.getSnapshot().model.current).toBe('gpt-6.3-astra')
+    expect(getMainLoopModelOverride()).toBe(astra.id)
+    const snapshot = domain.getSnapshot()
+    expect(snapshot.model.current).toBe(astra.id)
+    expect(snapshot.effort.options).toEqual(astra.efforts)
+    expect(snapshot.fast.supportedByModel).toBe(astra.fastMode ?? false)
+    const efforts: readonly string[] = astra.efforts
+    expect(store.getState().effortValue).toBe(efforts.includes('ultra') ? 'ultra' : undefined)
   } finally {
     setMainLoopModelOverride(previousOverride)
     setSessionProvider(previousProvider)

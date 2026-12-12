@@ -11,6 +11,7 @@ import {
 } from '../../bootstrap/state.js'
 import { resetSettingsCache } from '../settings/settingsCache.js'
 import { getDefaultCodexModel } from './model.js'
+import { currentCodexRelease } from './configs.js'
 import { getModelStrings } from './modelStrings.js'
 
 test('legacy model override keys keep source precedence and leave settings files intact', () => {
@@ -39,7 +40,7 @@ test('legacy model override keys keep source precedence and leave settings files
         'gpt-6.1-sol': 'gpt-6.1-terra',
         'gpt-6-astra': 'gpt-6-luna',
         'gpt-6.2-astra': 'gpt-6-luna',
-        'gpt-6.3-astra': 'gpt-6.2-sol',
+        [currentCodexRelease('astra').id]: 'gpt-6.2-sol',
       },
     })
     writeFileSync(projectSettingsPath, projectSettings)
