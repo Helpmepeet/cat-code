@@ -382,3 +382,39 @@ test('a scoped Edit deny remains effective in the patch-only provider pool', asy
     expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('old\nold\n')
   })
 }, 35_000)
+
+test('file methods handle empty and large CRLF ranges and retain the original path and BOM JSON semantics across edits', async () => {
+  await withFileHelpers('file-parity-method-edges', async (first, workspace, evidence) => {
+    expect(first.error ?? first.status).toBe('completed')
+    expect(JSON.parse(first.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      originalName: 'bom.json',
+      rawBom: 0xfeff,
+      empty: { lines: [''], whole: '', beyond: '' },
+      uniform: { length: 125_002, first: 'row', last: 'last', tail: '' },
+      firstRange: 'row\nrow',
+      lastRange: 'last\n',
+      beyond: '',
+      zero: '',
+      oversized: expect.stringContaining('Read returned only part'),
+      oversizedTail: 'larger file tail',
+    })
+    const results = evidence.transcript.flatMap(message =>
+      message.toolUseResult?.kind === 'code-mode' ? [message.toolUseResult as CodeModeResult] : [],
+    )
+    expect(results).toHaveLength(2)
+    const last = results[1]!
+    expect(last.error ?? last.status).toBe('completed')
+    expect(JSON.parse(last.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      before: { name: 'author', marker: '\uFEFF' },
+      after: { name: 'editor', marker: '\uFEFF' },
+      edits: { ok: true, replacements: 2 },
+      failed: { ok: false, replacements: 0, error: expect.stringContaining('Exact anchor not found') },
+      malformed: 'SyntaxError',
+      rawBom: 0xfeff,
+    })
+    expect(last.calls.map(call => call.name)).toEqual(['Read', 'Read', 'Edit', 'Edit', 'Read', 'Read', 'Read', 'Read'])
+    expect(last.changedFiles).toEqual([{ path: 'bom.json' }])
+    expect(await readFile(join(workspace, 'bom.json'), 'utf8')).toBe('\uFEFF' + JSON.stringify({ name: 'editor', marker: '\uFEFF' }))
+    expect(await readFile(join(workspace, 'decoy.json'), 'utf8')).toBe('{"name":"wrong"}')
+  })
+}, 35_000)

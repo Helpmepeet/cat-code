@@ -12,6 +12,32 @@ output({name:doc.name,before,after:await doc.text(),lines:await file('lines.txt'
   data:await file('author.json').json(),large:await file('large.txt').slice(4002,1),
   max: (await file('million.txt').text()).length});
 `],
+  'file-parity-method-edges': [`
+const documentRef = file('bom.json');
+const originalName = documentRef.name;
+documentRef.name = 'decoy.json';
+const emptyRef = file('empty.txt'), uniformRef = file('uniform.txt'), oversizedRef = file('oversized-crlf.txt');
+let oversized;
+try { await oversizedRef.lines(); } catch (error) { oversized = error.message; }
+output({originalName,rawBom:(await documentRef.text()).charCodeAt(0),
+  empty:{lines:await emptyRef.lines(),whole:await emptyRef.slice(),beyond:await emptyRef.slice(2,1)},
+  uniform:await (async () => {
+    const lines = await uniformRef.lines();
+    return {length:lines.length,first:lines[0],last:lines.at(-2),tail:lines.at(-1)};
+  })(),
+  firstRange:await uniformRef.slice(undefined,2),lastRange:await uniformRef.slice(125001,2),
+  beyond:await uniformRef.slice(125003,3),zero:await uniformRef.slice(1,0),
+  oversized,oversizedTail:await oversizedRef.slice(125001,1)});
+`, `
+const before = await documentRef.json();
+const edits = await edit('bom.json', [['author','writer'],['writer','editor']]);
+const after = await documentRef.json();
+const failed = await edit('bom.json', [['editor','would-change'],['missing','lost']], {all:true,soft:true});
+let malformed;
+try { await file('double-bom.json').json(); } catch (error) { malformed = error.name; }
+output({before,after,edits:{ok:edits.ok,replacements:edits.replacements},
+  failed:{ok:failed.ok,replacements:failed.replacements,error:failed.error},malformed,rawBom:(await documentRef.text()).charCodeAt(0)});
+`],
   'file-parity-mutations': [`
 const written = await write('new/deep.txt', 'hé🙂\\n');
 const utf16 = await write('encoded.txt', 'é\\n');
@@ -91,6 +117,15 @@ export async function setupFileParityScenario(scenario: string): Promise<void> {
       writeFile('author.json', '{"answer":42}'),
       writeFile('large.txt', 'many\n'.repeat(4001) + 'selected\n' + 'x'.repeat(10 * 1024 * 1024)),
       writeFile('million.txt', 'x'.repeat(1_000_000)),
+    ])
+  } else if (scenario === 'file-parity-method-edges') {
+    await Promise.all([
+      writeFile('bom.json', '\uFEFF' + JSON.stringify({ name: 'author', marker: '\uFEFF' })),
+      writeFile('double-bom.json', '\uFEFF\uFEFF{"name":"bad"}'),
+      writeFile('decoy.json', '{"name":"wrong"}'),
+      writeFile('empty.txt', ''),
+      writeFile('uniform.txt', 'row\r\n'.repeat(125_000) + 'last\r\n'),
+      writeFile('oversized-crlf.txt', 'wide-row-0123456789\r\n'.repeat(125_000) + 'larger file tail\r\n'),
     ])
   } else if (scenario === 'file-parity-single-edit-growth') {
     await Promise.all([
