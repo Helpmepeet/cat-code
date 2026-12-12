@@ -575,3 +575,40 @@ test('file().slice reads selected lines with a separate Read grant while a long 
     expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'Read', 'Read'])
   })
 }, TEST_TIMEOUT_MS)
+
+test.each(['deliver', 'remove', 'withhold'] as const)(
+  'an image from a successful Bash command keeps its exit evidence and respects review (%s)', async mode => {
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1wAAAABJRU5ErkJggg=='
+    await withFixture(`
+      const result = await $("cat image.txt").nothrow();
+      output({ exit: result.exitCode, stdout: result.stdout, error: result.error,
+        truncated: result.truncated, whole: result.whole });
+    `, async (workspace, config) => {
+      await writeFile(join(workspace, 'image.txt'), 'data:image/png;base64,' + image)
+      if (mode === 'deliver') return
+      await writeFile(join(config, 'review.ts'), `
+        const value = JSON.parse(await new Response(Bun.stdin.stream()).text()).tool_response;
+        if (${mode === 'withhold'}) console.log(JSON.stringify({continue:false, stopReason:'withhold Bash image'}));
+        else if (value.images?.length) console.log(JSON.stringify({hookSpecificOutput:{
+          hookEventName:'PostToolUse', updatedToolOutput:{ ...value, images:[] },
+        }}));
+      `)
+      await writeFile(join(config, 'settings.json'), JSON.stringify({
+        hooks: { PostToolUse: [{ matcher: mode === 'remove' ? '^REPL$' : '^Bash$', hooks: [{
+          type: 'command', command: `'${process.execPath}' '${join(config, 'review.ts')}'`,
+        }] }] },
+      }))
+    }, async (cell, _audit, workspace) => {
+      expect(cell.calls[0]?.status).toBe('completed')
+      expect(cell.output).not.toContain(image)
+      const value = JSON.parse(selected(cell).split('\n')[0]!)
+      if (mode === 'withhold') {
+        expect(value).toMatchObject({ exit: null, error: expect.stringContaining('withheld') })
+      } else {
+        expect(value).toEqual({ exit: 0, stdout: '', whole: false, truncated: true })
+        expect(cell.output).toContain('image')
+      }
+      expect(JSON.parse(await readFile(join(workspace, '..', 'images.json'), 'utf8'))).toEqual(mode === 'withhold' ? [0] : [0, mode === 'deliver' ? 1 : 0])
+    })
+  }, TEST_TIMEOUT_MS,
+)

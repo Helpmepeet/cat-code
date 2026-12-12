@@ -164,6 +164,10 @@ export async function projectShellResult(
     const result = { ...receipt, textUnavailable: call.error ?? 'Bash failed.' }
     return { receipt: result, guest: { ...result, ...evidence, stdout, stderr } }
   }
+  if (output?.isImage) {
+    const result = { ...receipt, textUnavailable: 'Bash returned an image. Text is unavailable.' }
+    return { receipt: result, guest: { ...result, ...evidence, stdout, stderr } }
+  }
   if (!output || receipt.dataComplete !== true || typeof output.stdout !== 'string') {
     return unavailable(output?.outputIncompleteReason ?? 'Bash could not deliver complete shell text.')
   }

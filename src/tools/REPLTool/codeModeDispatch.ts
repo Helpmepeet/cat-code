@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import { findToolByName, type Tool, type ToolUseContext } from '../../Tool.js'
@@ -505,7 +506,7 @@ export class CodeModeDispatch {
             if (fileHelper) fileOutput = message.toolUseResult
             const releaseExpiry = this.context.contextualScriptGrant?.releaseExpiry
             const expired = failed && releaseExpiry?.toolUseId === toolUseId ? releaseExpiry.reason : undefined
-            const modelMedia = (tool === FileReadTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
+            const modelMedia = (tool === FileReadTool || tool === BashTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
               ? this.takeMedia(paired.content)
               : []
             // Effective content is produced after applicable PostToolUse replacement.
@@ -519,14 +520,17 @@ export class CodeModeDispatch {
                   : 'This content requires direct tool delivery; media bytes are not exposed to the interpreter',
               })))
             const contentFits = Buffer.byteLength(JSON.stringify(content)) <= CODE_MODE_GUEST_DATA_BYTES
-            if (shellHelper && !failed && contentFits && typeof paired.content === 'string') {
+            if (shellHelper && !failed && contentFits) {
               const output = message.toolUseResult as BashOutput | undefined
               if (typeof output?.stdout === 'string' && typeof output.stderr === 'string') {
                 const mapped = BashTool.mapToolResultToToolResultBlockParam(output, toolUseId).content
                 // The executor supplies a marker for a legitimate empty result.
                 // Otherwise require the effective content to authorize this projection.
                 const effective = isToolResultContentEmpty(mapped) ? `(${BashTool.name} completed with no output)` : mapped
-                if (paired.content === effective) shellOutput = output
+                if (typeof effective === 'string' ? paired.content === effective
+                  : output.isImage && Array.isArray(effective) && isDeepStrictEqual(paired.content, effective)) {
+                  shellOutput = output
+                }
               }
             }
             const persistedPreview = typeof content === 'string' && content.includes(PERSISTED_OUTPUT_TAG)
@@ -539,8 +543,9 @@ export class CodeModeDispatch {
               contentComplete, isError: failed,
               contentPolicy: 'text-only; annotations and protocol metadata are not transferred; non-text blocks are explicitly direct-only',
             }
-            const mediaData = message.toolUseResult && typeof message.toolUseResult === 'object' &&
-              'type' in message.toolUseResult && ['image', 'pdf', 'parts', 'notebook'].includes(String(message.toolUseResult.type))
+            const mediaData = (tool === BashTool && (message.toolUseResult as BashOutput | undefined)?.isImage) ||
+              (message.toolUseResult && typeof message.toolUseResult === 'object' && 'type' in message.toolUseResult &&
+                ['image', 'pdf', 'parts', 'notebook'].includes(String(message.toolUseResult.type)))
             if (mediaData) result = {
               ...(result as Record<string, unknown>),
               dataComplete: false,
@@ -645,7 +650,7 @@ export class CodeModeDispatch {
       if (!received) throw new RuntimeRequestError(started
         ? 'Child started without a final result receipt. Its effects are unknown.' : 'Child execution ended before starting')
       let shellGuest: JsonValue | undefined
-      if (!withheld) this.media.push(...childMedia)
+      if (!withheld && !shellWithheld) this.media.push(...childMedia)
       if (shellHelper) {
         const projected = await projectShellResult(
           call, shellHelper, result as Record<string, JsonValue>, shellOutput, shellFailure,

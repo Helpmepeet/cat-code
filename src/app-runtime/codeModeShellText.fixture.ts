@@ -14,11 +14,13 @@ globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-shell-text-test' } })
 
 let requests = 0
+const sentImages: number[] = []
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
-  getAnthropicClient: async () => ({ beta: { messages: { create: () => {
+  getAnthropicClient: async () => ({ beta: { messages: { create: (body: { messages: unknown[] }) => {
     const index = requests++
+    sentImages.push(JSON.stringify(body.messages).match(/"type":"image","source":/g)?.length ?? 0)
     if (index > cells.length) throw new Error('Unexpected provider request')
     const source = cells[index]
     const stream = Object.assign((async function* () {
@@ -72,4 +74,5 @@ const session = createQueryEngineAppSession({
 })
 await createQueryEngineSessionController(session).submit('Run the isolated shell text fixture.')
 await writeFile(join(root, 'evidence.json'), JSON.stringify(transcript))
+await writeFile(join(root, 'images.json'), JSON.stringify(sentImages))
 process.exit(0)
