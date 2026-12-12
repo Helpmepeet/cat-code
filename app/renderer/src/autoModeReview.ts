@@ -3,7 +3,7 @@ import { AUTO_MODE_REJECTION_PREFIX, SCRIPT_APPROVAL_STOP_REASONS, type AutoMode
 import { duration } from './focusedLive.js'
 
 export const AutoModeReviewContext = createContext<AutoModeReview | undefined>(undefined)
-export type ReviewSummary = { outcome: AutoModeReview['outcome']; count: number; text: string }
+export type ReviewSummary = { outcome: AutoModeReview['outcome']; count: number; text: string; retryAttempt?: 2 | 3 }
 
 export const AUTO_MODE_DECISION_LABELS = {
   blocked: 'Blocked by Auto mode',
@@ -36,6 +36,8 @@ export function summarizeAutoModeReviews(reviews: readonly (AutoModeReview | und
   if (!calls.length) return null
   const blocked = calls.find(review => review.outcome === 'blocked')
   if (blocked) return { outcome: 'blocked', count: 1, text: `Blocked after ${duration((blocked.completedAt ?? blocked.startedAt) - blocked.startedAt)}` }
+  const retryAttempt = calls.find(review => review.outcome === 'reviewing' && review.reviewer?.retryAttempt)?.reviewer?.retryAttempt
+  if (retryAttempt) return { outcome: 'reviewing', count: calls.length, retryAttempt, text: `Auto mode is retrying the review (attempt ${retryAttempt})` }
   if (calls.some(review => review.outcome === 'reviewing')) return { outcome: 'reviewing', count: calls.length, text: 'Auto mode is reviewing this' }
   if (calls.some(review => review.outcome === 'asking')) return { outcome: 'asking', count: calls.length, text: AUTO_MODE_DECISION_LABELS.asking }
   const inconclusive = calls.find(review => review.outcome === 'inconclusive' && review.reviewer?.verdict) ??

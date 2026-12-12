@@ -403,6 +403,60 @@ test('a credential assembled after the review is checked at release', async () =
   expect(proof.scripts[0].output).toContain('could not safely redact credentials from this Script action')
 }, 30_000)
 
+test('DNS recovery retries one held review without replaying earlier Script steps or queued effects', async () => {
+  const edit = 'await tools.call({name:"Read",input:{file_path:"a.txt"}});' +
+    'await tools.call({name:"Edit",input:{file_path:"a.txt",old_string:"old",new_string:"new"}});'
+  const proof = await run('trial-dns', {
+    ...cells(edit + queued), CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES: '1',
+  })
+  expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash', 'Bash'])
+  expect(proof.requests[1].content).toEqual(proof.requests[0].content)
+  expect(proof.reviewEvents.map((event: any) => [event.outcome, event.reviewer.retryAttempt])).toEqual([
+    ['reviewing', undefined], ['reviewing', 2], ['allowed', undefined],
+  ])
+  expect(new Set(proof.reviewEvents.map((event: any) => event.attemptId)).size).toBe(1)
+  expect(proof.savedReviews).toEqual([proof.reviewEvents[2]])
+  expect(proof.scripts[0].calls.map((call: any) => call.name)).toEqual(['Read', 'Edit', 'Bash', 'Bash'])
+  expect(proof.files.a).toBe('new')
+  expect(proof.effect).toBe('effectqueued')
+  expect(proof.prompts).toHaveLength(0)
+}, 30_000)
+
+test('disabling contextual Auto during backoff cancels recovery before a second send', async () => {
+  const proof = await run('native-script-disable-during-retry', {
+    ...cells(queued), CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES: '1',
+  })
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.effect).toBeNull()
+  expect(proof.reviewEvents.at(-1).outcome).toBe('inconclusive')
+}, 30_000)
+
+test('a persistent outage offers one action only and leaves the next Script child subject to review', async () => {
+  const proof = await run('native-script-children', {
+    ...cells(queued), CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES: '3', CONTEXTUAL_AUTO_TEST_OVERSIZE_REPLY: 'approve',
+  })
+  expect(proof.requests).toHaveLength(4)
+  expect(proof.requests[3].content.action.input.command).toContain('printf queued')
+  expect(proof.prompts).toEqual([expect.objectContaining({
+    human_only: true, input: expect.objectContaining({ command: 'printf effect >> effects.txt' }),
+    decision_reason: expect.stringMatching(/could not reach the reviewer.*Approval applies to this action only/),
+  })])
+  expect(proof.prompts[0].decision_reason).not.toContain(coverNote)
+  expect(proof.observedBeforeReply).toBeNull()
+  expect(proof.effect).toBe('effectqueued')
+}, 30_000)
+
+test('a persistent outage without an approver holds all queued effects', async () => {
+  const proof = await run('native-script-no-human', {
+    ...cells(queued), CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES: '3',
+  })
+  expect(proof.requests).toHaveLength(3)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.reviewEvents.at(-1)).toMatchObject({ outcome: 'inconclusive', reason: expect.stringContaining('after retrying') })
+  expect(proof.effect).toBeNull()
+}, 30_000)
+
 test('a retry after an unavailable reviewer needs a fresh decision', async () => {
   const proof = await run('native-script-retry', cells(queued, queued))
   expect(proof.requests).toHaveLength(2)

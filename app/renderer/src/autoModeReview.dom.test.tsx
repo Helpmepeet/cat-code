@@ -19,6 +19,17 @@ const source = (id: string) => ({ id, sessionId: 'review', messageId: id, frameI
 const tool = (id: string, evidence?: AutoModeReview, toolName = 'Bash'): Extract<NestedTranscriptRow, { kind: 'tool-use' }> => ({ ...source(id), kind: 'tool-use', toolUseId: id, toolName, toolFamily: toolName === 'Read' ? 'read' : 'bash', input: toolName === 'Read' ? { file_path: `/repo/${id}.ts` } : { command: `echo ${id}` }, status: 'success', result: { content: 'Raw output stays intact', isError: false, diff: null }, agentCompletion: null, autoModeReview: evidence })
 async function click(element: Element | null) { expect(element).not.toBeNull(); await act(async () => { (element as HTMLElement).click() }) }
 
+test('a held review shows retry progress until the decision arrives', async () => {
+  const retry: AutoModeReview = { ...review, outcome: 'reviewing', reason: undefined, completedAt: undefined,
+    reviewer: { kind: 'contextual', version: 'fixture', retryAttempt: 2 } }
+  const tree = await harness.mount(<AutoModeReviewMark review={retry} />)
+  expect(tree.container.textContent).toBe('Retry 1')
+  expect(tree.container.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toContain('attempt 2')
+  await tree.render(<AutoModeReviewMark review={review} />)
+  expect(tree.container.textContent).not.toContain('Retry')
+  expect(tree.container.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Reviewed for 12s')
+})
+
 for (const mode of ['full', 'focused'] as const) for (const style of ['cards', 'lines'] as const) {
   test(`${mode}/${style} shows the review mark and output without approval prose`, async () => {
     const rows: NestedTranscriptRow[] = [

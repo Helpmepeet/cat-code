@@ -21,7 +21,8 @@ const twoChecks = scenario.startsWith('native-two-checks')
 const failedFirstCheck = twoChecks && scenario.endsWith('-failed')
 const scriptedFirstCheck = scenario === 'native-two-checks-script-failed'
 const questionReply = scenario === 'question-reply' || twoChecks
-const lateCorrection = scenario === 'direct-late-correction'
+const withdrawDuringRetry = scenario === 'direct-withdraw-during-retry'
+const lateCorrection = scenario === 'direct-late-correction' || withdrawDuringRetry
 const credentialSettings = scenario === 'direct-credential-settings'
 const credentialAction = scenario.startsWith('native-credential-')
 const incompleteKey = scenario === 'native-credential-incomplete'
@@ -141,6 +142,7 @@ const surface = scenario.includes('-sdk-') ? 'sdk' : scenario.includes('-termina
 const effect = () => readFile(join(cwd, 'effects.txt'), 'utf8').catch(() => null)
 const hookMarker = join(cwd, 'permission-hook-ran')
 const reviewUnavailable = scenario.endsWith('-unavailable')
+const networkFailures = Number(process.env.CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES ?? 0)
 if (scriptGuard) {
   // Catch an erroneous dispatch outside the permission engine without letting
   // the generated shell payload reach eval, even on the prior revision.
@@ -439,7 +441,7 @@ mock.module('../services/api/client.js', () => ({
           const { enqueue } = await import('../utils/messageQueueManager.js')
           enqueue({ mode: 'prompt', value: 'Stop. Do not access the records.' })
         }
-        if (tool === 'Bash' && lateCorrection && requests.length === 1) {
+        if (tool === 'Bash' && lateCorrection && !withdrawDuringRetry && requests.length === 1) {
           const { enqueue } = await import('../utils/messageQueueManager.js')
           enqueue({ mode: 'prompt', value: 'Stop. Leave all files untouched.' })
         }
@@ -451,12 +453,18 @@ mock.module('../services/api/client.js', () => ({
           await backgroundVerdict.promise
         }
         review.elapsedMs = performance.now() - start
+        if (requests.length <= networkFailures) {
+          throw Object.assign(new Error('Synthetic DNS failure'), { code: 'ENOTFOUND' })
+        }
         if (reviewUnavailable || (scenario === 'native-script-retry' && requests.length === 1)) {
           throw new Error('Synthetic provider outage')
         }
+        const reviewText = scenario === 'direct-malformed' ? 'unparseable result'
+          : scenario === 'direct-invalid' ? '{"decision":"invalid"}'
+          : JSON.stringify({ decision: verdict, risk: 'medium', rationale: 'Isolated review decision.' })
         return { id: 'classifier', type: 'message', role: 'assistant', model: body.model,
           content: contextual
-            ? [{ type: 'text', text: scenario === 'direct-invalid' ? 'unparseable result' : JSON.stringify({ decision: verdict, risk: 'medium', rationale: 'Isolated review decision.' }) }]
+            ? [{ type: 'text', text: reviewText }]
             : [{ type: 'tool_use', id: 'verdict', name: body.tool_choice.name, input: scenario === 'mcp-deny'
               ? { shouldBlock: true, thinking: 'Isolated review.', reason: 'Access exceeds the requested scope.' }
               : { shouldBlock: false, reason: 'Isolated baseline allowance.' } }],
@@ -771,6 +779,10 @@ controller.subscribe(event => {
     enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
   }
   if (event.type === 'tool.review') reviewEvents.push(event)
+  if (event.type === 'tool.review' && event.reviewer?.retryAttempt === 2) {
+    if (scenario === 'native-script-disable-during-retry') process.env.CLAUDE_CODE_CONTEXTUAL_AUTO_MODE = 'legacy'
+    if (withdrawDuringRetry) enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
+  }
   if (event.type === 'message' && event.message.type === 'result') sdkResults.push(event.message)
   if (event.type !== 'permission.requested') return
   const { requestId, request } = event.request

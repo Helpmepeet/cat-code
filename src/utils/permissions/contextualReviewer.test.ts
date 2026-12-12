@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
+import { APIConnectionError } from '@anthropic-ai/sdk'
+import { CodexAccountAuthError, CodexAccountCapError, CodexResponseFailedError } from '../../services/api/codex-fetch-adapter.js'
 import { currentCodexRelease } from '../model/configs.js'
 import { getPromptCache1hEligible, setPromptCache1hEligible } from '../../bootstrap/state.js'
 import * as debug from '../debug.js'
@@ -209,7 +211,7 @@ test('only the final answer supplies a verdict when Codex tags its text phases',
         cache_creation: null, inference_geo: null, server_tool_use: null, service_tier: null, speed: null, iterations: null },
     }))
 
-  const valid = { status: 'valid', verdict }
+  const valid = { status: 'valid', verdict } as const
   expect(await review([block('Checking.', 'commentary'), block(json, 'final_answer')])).toEqual(valid)
   expect(await review([block(json)])).toEqual(valid)
   expect(await review([block(json, 'commentary'), block(json)])).toEqual({ status: 'invalid' })
@@ -255,4 +257,94 @@ test('distinguishes a review deadline from an immediate provider error', async (
     timeout.mockRestore()
     log.mockRestore()
   }
+})
+
+test('a review timeout gets one retry with a fresh deadline', async () => {
+  const deadlines: AbortController[] = []
+  const timeout = spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const deadline = new AbortController()
+    deadlines.push(deadline)
+    return deadline.signal
+  })
+  const retries: number[] = []
+  const signals: AbortSignal[] = []
+  try {
+    const result = await sendContextualReview(reviewOptions, new AbortController().signal, async request => {
+      signals.push(request.signal!)
+      deadlines.at(-1)!.abort()
+      throw new Error('deadline')
+    }, { current: () => true, retrying: attempt => retries.push(attempt) })
+    expect(signals).toHaveLength(2)
+    expect(signals[1]).not.toBe(signals[0])
+    expect(timeout.mock.calls).toEqual([[45_000], [45_000]])
+    expect(retries).toEqual([2])
+    expect(result).toEqual({ status: 'unavailable', exhausted: 'timeout' })
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+const denial = { decision: 'deny', risk: 'high', rationale: 'Out of scope.' } as const
+const deniedReply = () => ({
+  id: 'fixture', model: profile.model, role: 'assistant' as const, type: 'message' as const,
+  content: [{ type: 'text' as const, text: JSON.stringify(denial), citations: null }],
+  stop_reason: 'end_turn' as const, stop_sequence: null, container: null, context_management: null,
+  usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: null, cache_read_input_tokens: null,
+    cache_creation: null, inference_geo: null, server_tool_use: null, service_tier: null, speed: null, iterations: null },
+})
+
+test('a completed verdict that races the deadline cannot trigger another send', async () => {
+  const deadline = new AbortController()
+  const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+  try {
+    const result = await sendContextualReview(reviewOptions, new AbortController().signal, async () => {
+      deadline.abort()
+      return deniedReply()
+    }, { current: () => true, retrying: () => { throw new Error('unexpected retry') } })
+    expect(result).toEqual({ status: 'unavailable' })
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+test('a wrapped DNS error retries, then a temporary server error retries, and a denial ends recovery', async () => {
+  const retries: number[] = []
+  let sends = 0
+  const result = await sendContextualReview(reviewOptions, new AbortController().signal, async () => {
+    if (++sends === 1) throw new APIConnectionError({ cause: Object.assign(new Error(), { code: 'ENOTFOUND' }) })
+    if (sends === 2) throw Object.assign(new Error(), { status: 503 })
+    return deniedReply()
+  }, { current: () => true, retrying: attempt => retries.push(attempt) })
+  expect(retries).toEqual([2, 3])
+  expect(result).toEqual({ status: 'valid', verdict: denial })
+}, 10_000)
+
+test('cancellation during backoff for a provider overload prevents the next send and manual fallback', async () => {
+  const controller = new AbortController()
+  let sends = 0
+  const result = await sendContextualReview(reviewOptions, controller.signal, async () => {
+    sends++
+    throw new APIConnectionError({ cause: new CodexResponseFailedError({ code: 'overloaded_error', message: 'busy' }) })
+  }, { current: () => true, retrying: () => queueMicrotask(() => controller.abort()) })
+  expect(result).toEqual({ status: 'cancelled' })
+  expect(sends).toBe(1)
+})
+
+test('single-send evaluations and wrapped permanent provider failures never retry', async () => {
+  const signal = new AbortController().signal
+  let sends = 0
+  const fail = (error: Error) => async () => { sends++; throw error }
+  await sendContextualReview(reviewOptions, signal, fail(new APIConnectionError({})))
+  expect(sends).toBe(1)
+  for (const cause of [
+    new CodexAccountAuthError('fixture', 401), new CodexAccountCapError('fixture'),
+    new CodexResponseFailedError({ code: 'invalid_request', message: 'bad input' }),
+    Object.assign(new Error(), { status: 400 }),
+  ]) {
+    const result = await sendContextualReview(reviewOptions, signal, fail(new APIConnectionError({ cause })), {
+      current: () => true, retrying: () => { throw new Error('unexpected retry') },
+    })
+    expect(result).toEqual({ status: 'unavailable' })
+  }
+  expect(sends).toBe(5)
 })

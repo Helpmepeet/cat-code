@@ -254,7 +254,7 @@ export async function createContextualAttempt(
   let actionAllowed = false
   let requiresHuman = false
   let humanAllowed = false
-  let oversizeHumanApproval = false
+  let singleActionApproval = false
   let coveringGrant: ContextualScriptGrant | undefined
   let used = false
   let lastOutcome: AutoModeReview['outcome'] | undefined
@@ -276,6 +276,8 @@ export async function createContextualAttempt(
   }
 
   function unchangedAction(candidate: Input, releasedContext: ToolUseContext): boolean {
+    if (contextualAutoReviewMode() !== mode || getEffectiveAutoMode(policy) === null ||
+        (releasedContext.launchingTurnSignal && wasTurnStopped(releasedContext.launchingTurnSignal))) return false
     const liveMcp = mcp && releasedContext.options.getMcpRuntimeSnapshot?.()
     const principalContext = liveMcp ? { ...releasedContext, options: { ...releasedContext.options, mcpClients: [...liveMcp.clients] } } : releasedContext
     return isDeepStrictEqual(candidate, snapshot) &&
@@ -318,11 +320,11 @@ export async function createContextualAttempt(
       !isDeepStrictEqual(readAuthority(context), authority)
   }
 
-  function emit(outcome: AutoModeReview['outcome'], reason?: string) {
+  function emit(outcome: AutoModeReview['outcome'], reason?: string, retryAttempt?: 2 | 3) {
     lastOutcome = outcome
     if (mode !== 'experimental') return
     const event: AutoModeReview = { type: 'tool.review', toolUseId, attemptId, startedAt, outcome,
-      reviewer,
+      reviewer: retryAttempt ? { ...reviewer, retryAttempt } : reviewer,
       ...(outcome !== 'reviewing' && { completedAt: Math.max(startedAt, Date.now()) }),
       ...(reason && { reason }) }
     persistAutoModeReview(event)
@@ -422,13 +424,12 @@ export async function createContextualAttempt(
       decisionReason: { type: 'other', reason, scriptReviewExpired: true } }
   }
 
-  function askOnceForOversizeReview(reviewedAction: ContextualEvidence['action']): PermissionDecision {
-    reviewFailure = 'context_limit'
-    const reason = 'Auto Mode could not review this action because the request was too large.'
+  function askForOneAction(reviewedAction: ContextualEvidence['action'], reason: string): PermissionDecision {
     if (policy.shouldAvoidPermissionPrompts) {
+      if (scriptGrant) scriptGrant.releaseRefusal = reason
       return denyReview(`${reason} Approve this action in an interactive chat to continue.`, 'inconclusive')
     }
-    oversizeHumanApproval = true
+    singleActionApproval = true
     const execution = reviewedAction.execution
     const target = typeof execution?.target === 'string' ? `Target ${JSON.stringify(execution.target)}.`
       : Array.isArray(execution?.targets) ? `Targets ${execution.targets.map(({ resolved }) => JSON.stringify(resolved)).join(', ')}.`
@@ -513,11 +514,20 @@ export async function createContextualAttempt(
     }
     const profile = contextualReviewerProfile(getConfiguredAutoModeModel())
     const built = buildContextualReview(evidence, profile, reviewerInstructions, scriptChild, history)
-    if (!built) return askOnceForOversizeReview(evidence.action)
+    if (!built) {
+      reviewFailure = 'context_limit'
+      return askForOneAction(evidence.action, 'Auto Mode could not review this action because the request was too large.')
+    }
     reviewer = { kind: 'contextual', version: CONTEXTUAL_REVIEW_VERSION, profile: { provider: profile.provider, model: profile.model,
       effort: profile.effort, promptDigest: built.promptDigest } }
     emit('reviewing')
-    const result = await sendContextualReview({ ...built.options, agentId: context.agentId }, context.abortController.signal)
+    const result = await sendContextualReview(
+      { ...built.options, agentId: context.agentId }, context.abortController.signal, undefined,
+      mode === 'experimental' ? {
+        current: () => current(input, context),
+        retrying: attempt => emit('reviewing', undefined, attempt),
+      } : undefined,
+    )
     if (result.status === 'valid') reviewer = { ...reviewer, verdict: result.verdict.decision }
     if (!current(input, context)) {
       if (scriptChild) return scriptStale()
@@ -531,6 +541,14 @@ export async function createContextualAttempt(
     if (result.status !== 'valid') {
       if (result.status !== 'cancelled') {
         reviewFailure = result.status === 'invalid' ? 'invalid_response' : 'unavailable'
+        if (result.exhausted) {
+          const reason = {
+            connection: 'Auto Mode could not reach the reviewer after retrying.',
+            timeout: 'Auto Mode still had no decision when the review timed out.',
+            malformed: 'Auto Mode could not read the review decision after retrying.',
+          }[result.exhausted]
+          return askForOneAction(evidence.action, reason)
+        }
       }
       return denyReview(scriptChild
         ? 'Auto Mode could not complete the Script review. Submit a new Script cell when the reviewer is available.'
@@ -574,7 +592,7 @@ export async function createContextualAttempt(
       if ((scriptChild && (reviewStarted || requiresHuman || scriptGrant?.granted)) || (scriptWrapper && mode === 'experimental')) {
         return scriptStale(scriptGrant?.granted?.stopReason(context))
       }
-      if (oversizeHumanApproval) return stale('The action changed after approval. Review the current action in chat.')
+      if (singleActionApproval) return stale('The action changed after approval. Review the current action in chat.')
       renewReview()
       return reviewHeldAction()
     },

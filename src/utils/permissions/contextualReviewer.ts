@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { APIConnectionError, APIConnectionTimeoutError } from '@anthropic-ai/sdk'
 import { getCacheControl, getPromptCachingEnabled } from '../../services/api/claude.js'
-import { withCodexReviewDiagnostics, type CodexReviewDiagnostics } from '../../services/api/codex-fetch-adapter.js'
+import { CodexResponseFailedError, withCodexReviewDiagnostics, type CodexReviewDiagnostics } from '../../services/api/codex-fetch-adapter.js'
 import { getConfiguredAnthropicProvider, resolveRequestProvider, type APIProvider } from '../model/providers.js'
 import { normalizeModelStringForAPI, parseUserSpecifiedModel } from '../model/model.js'
 import { buildSideQueryRequest, sideQuery, type SideQueryOptions } from '../sideQuery.js'
 import { logForDebugging } from '../debug.js'
+import { sleep } from '../sleep.js'
 import {
   CONTEXTUAL_REVIEW_MAX_BYTES,
   CONTEXTUAL_REVIEW_MAX_OUTPUT,
@@ -216,6 +218,7 @@ export function buildContextualReview(
     querySource: 'auto_mode',
     skipSystemPromptPrefix: true,
     max_tokens: CONTEXTUAL_REVIEW_MAX_OUTPUT,
+    // The held action owns retries. SDK retries would skip its freshness check.
     maxRetries: 0,
     contextualAutoReview: true,
   }
@@ -225,20 +228,78 @@ export function buildContextualReview(
 
 export type ContextualReviewResult =
   | { status: 'valid'; verdict: ContextualVerdict }
-  | { status: 'invalid' | 'unavailable' | 'cancelled' }
+  | { status: 'invalid' | 'unavailable'; exhausted?: RetryCause }
+  | { status: 'cancelled' }
 
+type RetryCause = 'connection' | 'timeout' | 'malformed'
+type ReviewRecovery = {
+  current: () => boolean
+  retrying: (attempt: 2 | 3) => void
+}
+
+const networkErrors = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED',
+  'ENETDOWN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'UND_ERR_SOCKET',
+  'ConnectionClosed', 'ConnectionRefused', 'SocketError',
+])
+
+function retryableFailure(error: unknown): RetryCause | undefined {
+  // The SDK also wraps local failures, account caps and auth errors in
+  // APIConnectionError. Inspect the underlying cause before deciding.
+  for (let depth = 0; depth < 6 && error instanceof Error; depth++) {
+    const { code, status } = error as Error & { code?: string; status?: number }
+    if (error instanceof CodexResponseFailedError) {
+      return ['server_error', 'internal_server_error', 'overloaded_error', 'service_unavailable']
+        .includes(error.failure.code) ? 'connection' : undefined
+    }
+    if (error.name === 'AbortError' || error.name === 'CodexAccountUnavailableError') return undefined
+    if (error instanceof APIConnectionTimeoutError || code === 'ETIMEDOUT' ||
+        code === 'ETIMEOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' || status === 408) return 'timeout'
+    if (status !== undefined) return [500, 502, 503, 504, 529].includes(status) ? 'connection' : undefined
+    if (code && networkErrors.has(code)) return 'connection'
+    if (!error.cause) return error instanceof APIConnectionError ? 'connection' : undefined
+    error = error.cause
+  }
+  return undefined
+}
+
+// Only a live, held action can opt in. Evaluations reserve each send separately.
 export async function sendContextualReview(
   options: SideQueryOptions,
   signal: AbortSignal,
   send: typeof sideQuery = sideQuery,
+  recovery?: ReviewRecovery,
 ): Promise<ContextualReviewResult> {
-  if (signal.aborted) return { status: 'cancelled' }
+  let attempt: 1 | 2 | 3 = 1
+  let lastAttempt = 3
+  while (true) {
+    if (signal.aborted) return { status: 'cancelled' }
+    const { result, retry } = await reviewAttempt(options, signal, send, attempt)
+    if (signal.aborted) return { status: 'cancelled' }
+    if (!recovery || !retry || result.status === 'valid' || result.status === 'cancelled') return result
+    // A timeout or unreadable reply permits just one more send, even if
+    // that send encounters a different failure.
+    if (retry !== 'connection') lastAttempt = Math.min(lastAttempt, attempt + 1)
+    if (attempt >= lastAttempt) return { ...result, exhausted: retry }
+    if (!recovery.current()) return result
+    attempt = attempt === 1 ? 2 : 3
+    recovery.retrying(attempt)
+    await sleep(attempt === 2 ? 1_000 : 3_000, signal)
+    if (signal.aborted) return { status: 'cancelled' }
+    if (!recovery.current()) return result
+  }
+}
+
+async function reviewAttempt(
+  options: SideQueryOptions, signal: AbortSignal, send: typeof sideQuery, attempt: number,
+): Promise<{ result: ContextualReviewResult; retry?: RetryCause }> {
   const started = performance.now()
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
   const transport: CodexReviewDiagnostics = { phase: 'not_observed', terminalText: 'not_compared', droppedSseFrames: 0 }
   let failure: ContextualVerdictRejection | 'unexpected_stop_reason' | 'provider_error' | 'timeout' | undefined
   let stopReason: string | undefined
   let result: ContextualReviewResult
+  let retry: RetryCause | undefined
   try {
     const response = await withCodexReviewDiagnostics(transport, () => send({ ...options, signal: deadline }))
     switch (response.stop_reason) {
@@ -260,24 +321,28 @@ export async function sendContextualReview(
       if ('verdict' in parsed) result = { status: 'valid', verdict: parsed.verdict }
       else {
         failure = parsed.rejection
+        if (failure === 'empty_text' || failure === 'malformed_json') retry = 'malformed'
         result = { status: 'invalid' }
       }
     } else {
       failure = 'unexpected_stop_reason'
       result = { status: 'invalid' }
     }
-  } catch {
+  } catch (error) {
     failure = 'provider_error'
+    retry = retryableFailure(error)
     result = { status: 'unavailable' }
   }
   if (signal.aborted) result = { status: 'cancelled' }
   else if (deadline.aborted) {
     failure = 'timeout'
+    // Never resubmit a completed decision that raced the deadline.
+    retry = result.status === 'unavailable' ? 'timeout' : undefined
     result = { status: 'unavailable' }
   }
   const failureDetails = result.status === 'invalid' || result.status === 'unavailable'
     ? ` failure=${failure} stopReason=${stopReason ?? 'not_received'} codexPhase=${transport.phase} terminalText=${transport.terminalText} droppedSseFrames=${transport.droppedSseFrames}`
     : ''
-  logForDebugging(`[contextual-auto-review] model=${options.model} provider=${options.provider} version=${CONTEXTUAL_REVIEW_VERSION} effort=provider-default status=${result.status} durationMs=${Math.round(performance.now() - started)}${failureDetails}`)
-  return result
+  logForDebugging(`[contextual-auto-review] model=${options.model} provider=${options.provider} version=${CONTEXTUAL_REVIEW_VERSION} effort=provider-default status=${result.status} durationMs=${Math.round(performance.now() - started)}${failureDetails} attempt=${attempt}`)
+  return { result, retry }
 }

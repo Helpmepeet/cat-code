@@ -6,6 +6,9 @@ import type { AutoModeReview } from './autoModeReviewContract.js'
 test('review contract is closed, validates chronology, and retains arbitrarily long full reasons', () => {
   const start = { type: 'tool.review', toolUseId: 'tool', attemptId: 'attempt', startedAt: 10, outcome: 'reviewing' }
   expect(isAutoModeReview(start)).toBe(true)
+  const reviewer = { kind: 'contextual', version: 'fixture', retryAttempt: 2 }
+  expect(isAutoModeReview({ ...start, reviewer })).toBe(true)
+  expect(isAutoModeReview({ ...start, reviewer: { ...reviewer, retryAttempt: 4 } })).toBe(false)
   const end = { ...start, completedAt: 30, outcome: 'allowed', reason: 'full reason\n'.repeat(1000) }
   expect(isAutoModeReview(end)).toBe(true)
   expect(isAutoModeReview({ ...start, outcome: 'inconclusive' })).toBe(true)

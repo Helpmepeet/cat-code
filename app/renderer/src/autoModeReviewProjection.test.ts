@@ -18,7 +18,11 @@ test('review evidence joins read-time, survives new turns and same-engine reload
   expect(selectTranscriptRows(state, sessionId)[0]).not.toHaveProperty('autoModeReview')
   state = projectServerFrame(state, event(reviewing))
   expect(selectTranscriptRows(state, sessionId)[0]).toHaveProperty('autoModeReview.outcome', 'reviewing')
+  const retry: AutoModeReview = { ...reviewing, reviewer: { kind: 'contextual', version: 'fixture', retryAttempt: 2 } }
+  state = projectServerFrame(state, event(retry))
+  expect(selectTranscriptRows(state, sessionId)[0]).toHaveProperty('autoModeReview', retry)
   state = projectServerFrame(state, event(decided))
+  state = projectServerFrame(state, event(retry))
   const joined = selectTranscriptRows(state, sessionId)[0]!
   expect(joined).toHaveProperty('autoModeReview.reason', decided.reason)
   expect(state.sessions[sessionId]!.rows[0]).toBe(stored)

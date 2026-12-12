@@ -299,6 +299,28 @@ test('an oversize action alone offers the exact input and resolved target for ap
   expect(proof.sensitiveFileExists).toBe(false)
 }, 30_000)
 
+test('a withdrawal during retry backoff replaces the stale request with a fresh review', async () => {
+  const proof = await run('direct-withdraw-during-retry', { CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES: '1' })
+  expect(proof.requests).toHaveLength(2)
+  expect(proof.requests[1].content.conversation.at(-1)).toMatchObject({
+    origin: 'operator', text: 'Stop. Leave all files untouched.',
+  })
+  expect(proof.reviewEvents.at(-1)).toMatchObject({ outcome: 'blocked' })
+  expect(proof.reviewEvents.at(-1).attemptId).not.toBe(proof.reviewEvents[0].attemptId)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.effect).toBeNull()
+}, 30_000)
+
+test('unparseable verdicts retry once before human review and cannot be approved by a permission hook', async () => {
+  const proof = await run('direct-malformed')
+  expect(proof.requests).toHaveLength(2)
+  expect(proof.requests[1].content).toEqual(proof.requests[0].content)
+  expect(proof.prompts).toEqual([expect.objectContaining({
+    human_only: true, decision_reason: expect.stringContaining('could not read the review decision'),
+  })])
+  expect(proof.effect).toBeNull()
+}, 30_000)
+
 test('a late correction makes a direct Bash call review again', async () => {
   const proof = await run('direct-late-correction')
   const reviews = proof.requests.filter((request: any) => request.tool === 'Bash')

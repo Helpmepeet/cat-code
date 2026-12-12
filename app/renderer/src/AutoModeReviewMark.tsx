@@ -48,7 +48,7 @@ export function AutoModeReviewMark({ review, summary = review ? summarizeAutoMod
       onMouseEnter={() => setVisible(true)} onMouseLeave={() => setVisible(false)}
       onFocus={() => setVisible(true)} onBlur={() => setVisible(false)} onKeyDown={event => { if (event.key === 'Escape') setVisible(false) }}>
       <ReviewShield outcome={summary.outcome} />
-      {summary.count > 1 ? summary.count : null}
+      {summary.retryAttempt ? `Retry ${summary.retryAttempt - 1}` : summary.count > 1 ? summary.count : null}
     </span>
     {visible && typeof document !== 'undefined' ? createPortal(<span ref={tooltip} id={id} role="tooltip" className="auto-mode-review-tooltip">{text}</span>, document.body) : null}
   </>

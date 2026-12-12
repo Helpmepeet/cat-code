@@ -19,6 +19,7 @@ export type AutoModeReview = {
   reviewer?: {
     kind: 'contextual'
     version: string
+    retryAttempt?: 2 | 3
     profile?: { provider: string; model: string; effort: 'provider-default'; promptDigest: string }
     verdict?: 'allow' | 'ask' | 'deny'
   }
@@ -27,7 +28,8 @@ export type AutoModeReview = {
 function isReviewer(value: unknown): value is NonNullable<AutoModeReview['reviewer']> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const reviewer = value as Record<string, unknown>
-  if (Object.keys(reviewer).some(key => !['kind', 'version', 'profile', 'verdict'].includes(key))) return false
+  if (Object.keys(reviewer).some(key => !['kind', 'version', 'profile', 'verdict', 'retryAttempt'].includes(key))) return false
+  if (reviewer.retryAttempt !== undefined && reviewer.retryAttempt !== 2 && reviewer.retryAttempt !== 3) return false
   if (reviewer.kind !== 'contextual' || typeof reviewer.version !== 'string' || !reviewer.version || reviewer.version.length > 100) return false
   if (reviewer.verdict !== undefined && (!reviewer.profile || !['allow', 'ask', 'deny'].includes(reviewer.verdict as string))) return false
   if (reviewer.profile === undefined) return true
