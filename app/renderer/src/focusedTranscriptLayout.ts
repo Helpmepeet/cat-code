@@ -2,7 +2,7 @@ import { backgroundAgentState, focusedCallLine, isDeclinedQuestion, type Focused
 import { isPeerSpeechCall } from './peerSurfaces.js'
 import type { NestedToolUseRow, NestedTranscriptRow, ToolFamily } from './transcriptProjector.js'
 import { deriveToolFamily } from './transcriptProjector.js'
-import { codeModeCallCompleted, codeModeForRow, codeModeInput, type CodeModeEnvelope } from './codeMode.js'
+import { codeModeCallCompleted, codeModeCallExecuted, codeModeForRow, codeModeInput, type CodeModeEnvelope } from './codeMode.js'
 import { codeModeChildView } from './codeModeChildView.js'
 import { codeModeLiveView, codeModeReviewingChild } from './codeModeLiveView.js'
 import { codeModeStepAutoDenied, codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
@@ -159,7 +159,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   const reads = new Set<string>(), edits = new Set<string>(), searches = new Set<string>()
   const other: Partial<Record<ToolFamily, number>> = {}
   let commands = 0, toolCalls = 0, additions = 0, deletions = 0, errorCount = 0, stoppedCount = 0, blockedCount = 0, notRunCount = 0, questions = 0, recalls = 0
-  let runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
+  let scripts = 0, runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
   let scriptAutoDenied = false
   let activeCall: FocusedSummary['activeCall'] = null
   const failedEdits: NestedToolUseRow[] = [], attempted = new Set<string>()
@@ -170,7 +170,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     const cell = codeModeLiveView(row)
     if ((cell && cell.cellId === row.toolUseId) || row.toolName === 'REPL') {
       const calls = cell?.calls ?? []
-      toolCalls += calls.filter(codeModeCallCompleted).length
+      scripts++
       if (runningDetachedScript(cell)) {
         if (codeModeReviewingChild(row)) reviewingScripts++
         else runningScripts++
@@ -189,11 +189,16 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
         }
         else if (status === 'cancelled') innerStopped++
         else if (status !== 'unknown' && status !== 'skipped' && (call.error || status === 'failed')) innerErrors++
+        if (status !== 'not-run' && status !== 'blocked' && status !== 'skipped' &&
+          codeModeCallExecuted(call, child?.result?.isError ? child.result.content : undefined)) {
+          toolCalls++
+          if (call.name === 'Bash') commands++
+        }
         if (!codeModeCallCompleted(call)) continue
         const input = codeModeInput(call)
         const path = input.file_path ?? input.path
         if (call.name === 'Read' && typeof path === 'string') reads.add(path)
-        else if (call.name === 'Bash') commands++
+        else if (call.name === 'Bash') continue
         else if (call.name === 'Grep' && typeof input.pattern === 'string') searches.add(input.pattern)
         else {
           const family = deriveToolFamily(call.name)
@@ -323,7 +328,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     ? failedFamily : null
   const tried = `tried to ${failedFamily ?? 'change'}${attempted.size ? ` ${attempted.size} file${attempted.size === 1 ? '' : 's'}` : ''}`
   const summary = parts.join(', ') || (triedOnly ? tried : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
-    : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : 'Reasoned')
+    : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : scripts ? 'Script activity' : 'Reasoned')
   return { readPaths: [...reads], editedPaths: [...editedPaths], failedAs, triedOnly, searchedPatterns: [...searches], commands,
     otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
     compact: compact.join(' · ') || (refusedAll || triedOnly ? '' : summary), activeCall }

@@ -22,12 +22,12 @@ function fixture(sessionId: string) {
     writing() {
       for (const entry of [{ type: 'message_start', message: { id: 'phase-message', role: 'assistant', content: [] } }, { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'script', name: 'REPL', input: {} } }, { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"description":"Inspect phases","code":"await tools.call(' } }]) message({ type: 'stream_event', event: entry })
     },
-    submitted(toolUseId = 'script') { message({ type: 'assistant', message: { id: toolUseId === 'script' ? 'phase-message' : `phase-message:${toolUseId}`, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'REPL', input: { code, description: 'Inspect phases' } }] } }) },
+    submitted(toolUseId = 'script', description = 'Inspect phases') { message({ type: 'assistant', message: { id: toolUseId === 'script' ? 'phase-message' : `phase-message:${toolUseId}`, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'REPL', input: { code, description } }] } }) },
     activity(phase: 'reviewing' | 'executing', toolUseId = 'script', startedAt = 1000) { event({ type: 'tool.activity', toolUseId, phase, startedAt }) },
     review(toolUseId = 'script', outcome: 'reviewing' | 'allowed' = 'reviewing') { event({ type: 'tool.review', toolUseId, attemptId: `phase-review:${toolUseId}`, outcome, startedAt: 1000, ...(outcome === 'allowed' ? { completedAt: 2000 } : {}) }) },
     approval(toolUseId = 'script') { event({ type: 'permission.requested', request: { requestId: `approval-${toolUseId}`, request: { subtype: 'can_use_tool', tool_use_id: toolUseId, tool_name: toolUseId === 'script' ? 'REPL' : 'Read', input: toolUseId === 'script' ? { code } : { file_path: '/repo/a' } } } }) },
-    shell(toolUseId: string, generation = 'phase-generation') {
-      message({ type: 'assistant', isVirtual: true, code_mode: { cellId: 'script', generation, line: 1 },
+    shell(toolUseId: string, generation = 'phase-generation', cellId = 'script') {
+      message({ type: 'assistant', isVirtual: true, code_mode: { cellId, generation, line: 1 },
         message: { id: 'build-msg-' + toolUseId, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'npm run build' } }] } })
     },
     output(toolUseId: string, output: string) {
@@ -38,8 +38,9 @@ function fixture(sessionId: string) {
         message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'Done' }] } })
     },
     child(toolUseId = 'inner', line = 1) { message({ type: 'assistant', isVirtual: true, code_mode: { cellId: 'script', generation: 'phase-generation', line }, message: { id: `phase-child:${toolUseId}`, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: { file_path: '/repo/a' } }] } }) },
-    receipt(status: 'running' | 'completed' | 'failed' | 'unknown', taskId?: string, toolUseId = 'script', notification = false) {
-      const tool_use_result = { kind: 'code-mode', cellId: toolUseId, generation: 'phase-generation', code, description: 'Inspect phases', status, calls: [], changedFiles: [], output: '', ...(taskId ? { taskId } : {}), ...(status === 'failed' ? { error: 'SyntaxError: invalid script' } : {}) }
+    receipt(status: 'running' | 'completed' | 'failed' | 'unknown', taskId?: string, toolUseId = 'script', notification = false,
+      changes: { path: string; additions: number; deletions: number }[] = []) {
+      const tool_use_result = { kind: 'code-mode', cellId: toolUseId, generation: 'phase-generation', code, description: 'Inspect phases', status, calls: [], changedFiles: changes, output: '', ...(taskId ? { taskId } : {}), ...(status === 'failed' ? { error: 'SyntaxError: invalid script' } : {}) }
       message(notification
         ? { type: 'user', tool_use_result, isSynthetic: true, origin: { kind: 'task-notification', taskType: 'code_mode', toolUseId, taskId }, message: { role: 'user', content: 'Selected output' } }
         : { type: 'user', tool_use_result, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'Selected output' }] } })
@@ -214,6 +215,48 @@ test('Focused follows only the running Script command without changing the row g
   data.receipt('completed', 'task', 'script', true)
   await tree.render(view(data, 'focused'))
   expect(line()).toBeNull()
+})
+
+test('mixed Focused steps keep diffs, reviews and concurrent live output with their owners', async () => {
+  const data = fixture('focused-mixed-script-ownership')
+  data.submitted('previous', 'Edit the scroll script')
+  data.review('previous', 'allowed')
+  data.receipt('completed', undefined, 'previous', false, [{ path: '/repo/scroll.ts', additions: 1, deletions: 1 }])
+  data.submitted('script', 'Build the renderer')
+  data.activity('executing')
+  data.shell('build')
+  data.output('build', 'renderer output')
+  data.submitted('tests', 'Run browser tests')
+  data.activity('executing', 'tests')
+  data.shell('test', 'phase-generation', 'tests')
+  data.output('test', 'test output')
+  const rows = data.rows()
+  const tree = await harness.mount(view(data, 'focused'))
+  const head = tree.container.querySelector<HTMLButtonElement>('.focused-step-head')!
+  const previews = () => [...tree.container.querySelectorAll('.focused-live-out:not([aria-hidden])')]
+    .filter(preview => !preview.closest('[aria-hidden="true"]')).map(preview => preview.querySelector('.focused-ticker')?.textContent)
+  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Edited 1 file')
+  expect(head.querySelector('.focused-diff')?.textContent).toBe('+1−1')
+  expect(head.querySelector('[data-script-icon]')).toBeNull()
+  expect(previews()).toEqual(['renderer output', 'test output'])
+  await act(async () => head.click())
+  const cards = [...tree.container.querySelectorAll('.focused-step-body .code-mode')]
+  expect(cards).toHaveLength(3)
+  expect(cards.map(card => card.getAttribute('aria-label'))).toEqual(['Script: Inspect phases', 'Script: Build the renderer', 'Script: Run browser tests'])
+  expect(cards.slice(1).map(card => card.querySelector('.auto-mode-review'))).toEqual([null, null])
+  expect(cards.slice(1).map(card => card.parentElement?.querySelector('.focused-item-out .focused-ticker')?.textContent)).toEqual(['renderer output', 'test output'])
+  expect(previews()).toEqual(['renderer output', 'test output'])
+  data.output('build', 'renderer output updated')
+  expect(data.rows()).toBe(rows)
+  await tree.render(view(data, 'focused'))
+  expect(tree.container.querySelectorAll('.focused-step-body .code-mode')[0]).toBe(cards[0])
+  expect(tree.container.querySelectorAll('.focused-step-body .code-mode')[2]).toBe(cards[2])
+  expect(previews()).toEqual(['renderer output updated', 'test output'])
+  await act(async () => head.click())
+  expect(previews()).toEqual(['renderer output updated', 'test output'])
+  data.receipt('completed', undefined, 'script')
+  await tree.render(view(data, 'focused'))
+  expect(previews()).toEqual(['test output'])
 })
 
 test('Focused keeps a detached Script running after its launch turn finishes', async () => {

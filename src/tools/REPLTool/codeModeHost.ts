@@ -111,7 +111,7 @@ function restrictTerminalCalls(calls: CodeModeCall[], context: ToolUseContext): 
   const toolNames = new Set(context.options.tools.map(tool => tool.name))
   return calls.map(call => ({
     toolUseId: call.toolUseId, name: toolNames.has(call.name) ? call.name : 'Unknown tool',
-    input: {}, status: call.status, line: call.line, outcomeUnknown: call.outcomeUnknown,
+    input: {}, status: call.status, line: call.line, outcomeUnknown: call.outcomeUnknown, started: call.started,
   }))
 }
 

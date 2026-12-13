@@ -30,6 +30,7 @@ function observedCall(child: NestedToolUseRow): CodeModeCall {
     : child.status === 'cancelled' ? 'cancelled' : 'running'
   const call: CodeModeCall = {
     toolUseId: child.toolUseId, name: child.toolName, input: child.input, status,
+    ...(child.activity?.phase === 'executing' ? { started: true } : {}),
     ...(child.codeMode?.line !== undefined ? { line: child.codeMode.line } : {}),
     ...(child.result ? { result: { content: child.result.content, isError: child.result.isError } } : {}),
     ...(child.result?.isError ? { error: child.result.content } : {}),
@@ -67,10 +68,14 @@ export function codeModeLiveView(row: NestedToolUseRow): CodeModeEnvelope | unde
     if (previous && (previous.status !== 'running' || previous.name !== child.toolName)) continue
     const observed = observedCall(child)
     let merged = observed
-    if (previous && (previous.input !== observed.input || previous.inputOmission !== undefined)) {
+    if (previous && (previous.input !== observed.input || previous.inputOmission !== undefined ||
+      (previous.started === true && observed.started !== true))) {
       let byObserved = canonicalCalls.get(previous)
       if (!byObserved) { byObserved = new WeakMap(); canonicalCalls.set(previous, byObserved) }
-      merged = byObserved.get(observed) ?? { ...observed, input: previous.input, ...(previous.inputOmission ? { inputOmission: previous.inputOmission } : {}) }
+      merged = byObserved.get(observed) ?? { ...observed, input: previous.input,
+        ...(previous.inputOmission ? { inputOmission: previous.inputOmission } : {}),
+        ...(previous.started === true ? { started: true } : {}),
+      }
       byObserved.set(observed, merged)
     }
     calls.set(child.toolUseId, merged)

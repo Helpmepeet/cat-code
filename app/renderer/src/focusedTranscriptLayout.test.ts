@@ -337,6 +337,22 @@ describe('focused transcript layout', () => {
     expect(summarizeFocusedWork([script([denied, { ...held, status: 'failed', error: 'Command exited 1' }])]))
       .toMatchObject({ blockedCount: 1, errorCount: 1, hasErrors: true, notRunCount: 0 })
   })
+
+  test('Script activity counts executed failures without claiming unstarted or refused work', () => {
+    const calls: CodeModeCall[] = [
+      { toolUseId: 'exit', name: 'Bash', input: {}, started: true, status: 'failed' },
+      { toolUseId: 'legacy-exit', name: 'Bash', input: {}, status: 'failed', result: { isError: true, content: 'Exit code 1\nDiagnostic' } },
+      { toolUseId: 'validation', name: 'Bash', input: {}, started: false, status: 'failed', result: { isError: true, content: 'Exit code 1' } },
+      { toolUseId: 'refused', name: 'Bash', input: {}, status: 'failed', result: { isError: true, permission: 'denied', content: 'Exit code 1' } },
+      { toolUseId: 'queued', name: 'Bash', input: {}, started: false, status: 'running' },
+      { toolUseId: 'read', name: 'Read', input: { file_path: '/missing' }, started: true, status: 'failed' },
+    ]
+    const codeMode: CodeModeEnvelope = { kind: 'code-mode', cellId: 'script', generation: 'g', description: 'Run checks',
+      code: '', status: 'completed', output: '', changedFiles: [], calls }
+    const script: NestedToolUseRow = { ...base('script'), kind: 'tool-use', toolName: 'REPL', toolFamily: 'other',
+      toolUseId: 'script', input: {}, status: 'success', agentCompletion: null, result: { content: '', isError: false, diff: null, codeMode } }
+    expect(summarizeFocusedWork([script])).toMatchObject({ summary: 'ran 2 commands', commands: 2, toolCalls: 3, readPaths: [] })
+  })
   test('a failed background agent launch is an error even though the launch succeeded', () => {
     const agent = (completion: string | null) => ({ ...tool('agent', 'agent'), toolName: 'Agent', input: { description: 'd', run_in_background: true },
       agentCompletion: completion === null ? null : { status: completion, summary: null, result: null, usage: null } }) as NestedTranscriptRow

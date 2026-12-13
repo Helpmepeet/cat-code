@@ -1,5 +1,5 @@
 export type CodeModeStatus = 'completed' | 'failed' | 'cancelled' | 'blocked' | 'yielded' | 'running' | 'unknown'
-export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; line?: number; result?: unknown; error?: string; outcomeUnknown?: true; savedOutput?: { path: string; bytes?: number } }
+export type CodeModeCall = { toolUseId: string; name: string; input: unknown; inputOmission?: { bytes: number }; status: string; started?: boolean; line?: number; result?: unknown; error?: string; outcomeUnknown?: true; savedOutput?: { path: string; bytes?: number } }
 // Keep the host's error receipt intact for replay and recovery. Only the
 // presentation distinguishes uncertain effects from a known failure.
 const recoveryView = Symbol('Script recovery display')
@@ -55,6 +55,7 @@ export function parseCodeMode(value: unknown): CodeModeEnvelope | null {
   if (!value.calls.every(call => object(call) && typeof call.toolUseId === 'string' && !!call.toolUseId &&
     typeof call.name === 'string' && 'input' in call && typeof call.status === 'string' && callStatuses.has(call.status) && line(call.line) &&
     (call.error === undefined || typeof call.error === 'string') &&
+    (call.started === undefined || typeof call.started === 'boolean') &&
     (call.outcomeUnknown === undefined || call.outcomeUnknown === true) &&
     (call.savedOutput === undefined || (call.name === 'Bash' && object(call.savedOutput) &&
       typeof call.savedOutput.path === 'string' && !!call.savedOutput.path &&
@@ -77,6 +78,19 @@ const digestCache = new WeakMap<CodeModeEnvelope, string | null>()
 export function codeModeCallCompleted(call: CodeModeCall): boolean {
   return (call.status === 'completed' || call.status === 'success') && !call.error && !call.outcomeUnknown &&
     !(object(call.result) && call.result.isError === true)
+}
+export function codeModeCallExecuted(call: CodeModeCall, pairedError?: string): boolean {
+  if (call.status === 'blocked' || call.status === 'skipped') return false
+  const result = object(call.result) ? call.result : undefined
+  if (result?.permission === 'denied' || result?.permission === 'skipped') return false
+  if (call.started !== undefined) return call.started
+  if (call.status === 'completed' || call.status === 'success') return true
+  // Legacy Bash receipts can prove a real exit through their paired tool
+  // result. Validation and permission errors have no shell exit record.
+  return call.name === 'Bash' && call.status === 'failed' && !call.outcomeUnknown &&
+    (Number.isInteger(result?.exitCode) || /^Exit code \d+(?:\r?\n|$)/.test(
+      pairedError ?? (result?.isError === true && typeof result.content === 'string' ? result.content : ''),
+    ))
 }
 export function codeModeStepDigest(calls: readonly CodeModeCall[]): string | null {
   if (calls.length === 0) return null

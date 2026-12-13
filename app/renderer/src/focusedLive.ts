@@ -27,8 +27,9 @@ export function duration(ms: number): string {
 }
 export function rollingCalls(calls: readonly FocusedCall[]): FocusedCall[] {
   // A call waiting on the user's approval is never the one left out.
-  const rank = (c: FocusedCall) => c.status === 'pending' && (c.activity || c.awaitingApproval) ? 0 : c.preparing ? 1 : c.status !== 'pending' ? 2 : 3
-  const picked = calls.map((call, index) => ({ call, index })).sort((a, b) => rank(a.call) - rank(b.call) || (rank(a.call) === 2 ? b.index - a.index : a.index - b.index)).slice(0, 3)
+  const rank = (c: FocusedCall) => c.status === 'pending' && (c.activity || c.scriptOutput || c.awaitingApproval) ? 0 : c.preparing ? 1 : c.status !== 'pending' ? 2 : 3
+  const active = calls.filter(call => rank(call) === 0).length
+  const picked = calls.map((call, index) => ({ call, index })).sort((a, b) => rank(a.call) - rank(b.call) || (rank(a.call) === 2 ? b.index - a.index : a.index - b.index)).slice(0, Math.max(3, active))
   return picked.sort((a, b) => a.index - b.index).map(item => item.call)
 }
 

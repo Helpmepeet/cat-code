@@ -854,19 +854,9 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     () => layoutWithContextTransitions(displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive),
     [displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive],
   )
-  const renderFocusedRows = useCallback((focusedRows: readonly NestedTranscriptRow[], isNarration: boolean) => {
-    const items = groupUserImages(groupToolRuns(groupDisplayItems(groupAgentDelegates(focusedRows), reasoningMode)))
-    const renderItem = (item: TranscriptLayoutItem) => <div key={displayItemKey(item)} data-tool-row={isContainerlessToolItem(item) ? '' : undefined}>
-      <DisplayItemView item={item} narration={isNarration} onMessageAction={onMessageAction} />
-    </div>
-    if (isNarration) return items.map(renderItem)
-    const revealItem = revealAgent ? items.find(item => item.kind === 'single'
-      ? containsAgentTool([item.row], revealAgent.toolUseId)
-      : item.kind === 'agent-group' && containsAgentTool(item.members, revealAgent.toolUseId)) : null
-    return <BoundedChildList keys={items.map(displayItemKey)} estimatedChildHeight={48} childGap={6}
-      className="focused-step-rows" renderChild={index => renderItem(items[index]!)}
-      revealRequest={revealAgent && revealItem ? { key: displayItemKey(revealItem), sequence: revealAgent.sequence } : null} />
-  }, [reasoningMode, onMessageAction, revealAgent])
+  const renderFocusedRows = useCallback((focusedRows: readonly NestedTranscriptRow[], isNarration: boolean, output?: ReadonlyMap<string, ReactNode>) =>
+    <FocusedStepRows rows={focusedRows} narration={isNarration} output={output} reasoningMode={reasoningMode}
+      onMessageAction={onMessageAction} revealAgent={revealAgent} />, [reasoningMode, onMessageAction, revealAgent])
   const renderFocusedReasoning = useCallback((reasoningRows: readonly NestedTranscriptRow[], live: boolean) =>
     <FocusedReasoning rows={reasoningRows} live={live} />, [])
 
@@ -1314,7 +1304,33 @@ function isContainerlessToolItem(item: TranscriptLayoutItem): boolean {
   return item.kind === 'single' && item.row.kind === 'tool-use'
 }
 
-function DisplayItemView({
+const FocusedStepRows = memo(function FocusedStepRows({ rows, narration, output, reasoningMode, onMessageAction, revealAgent }: {
+  rows: readonly NestedTranscriptRow[]
+  narration: boolean
+  output?: ReadonlyMap<string, ReactNode>
+  reasoningMode: Parameters<typeof groupDisplayItems>[1]
+  onMessageAction?: MessageActionHandler
+  revealAgent?: { toolUseId: string; sequence: number } | null
+}) {
+  const items = useMemo(() => groupUserImages(groupToolRuns(groupDisplayItems(groupAgentDelegates(rows), reasoningMode))), [rows, reasoningMode])
+  const keys = useMemo(() => items.map(displayItemKey), [items])
+  const renderItem = (item: TranscriptLayoutItem) => {
+    const row = item.kind === 'single' && item.row.kind === 'tool-use' ? item.row : null
+    return <div key={displayItemKey(item)} data-tool-row={isContainerlessToolItem(item) ? '' : undefined}>
+      <DisplayItemView item={item} narration={narration} onMessageAction={onMessageAction} />
+      {row ? output?.get(row.toolUseId) : null}
+    </div>
+  }
+  if (narration) return items.map(renderItem)
+  const revealItem = revealAgent ? items.find(item => item.kind === 'single'
+    ? containsAgentTool([item.row], revealAgent.toolUseId)
+    : item.kind === 'agent-group' && containsAgentTool(item.members, revealAgent.toolUseId)) : null
+  return <BoundedChildList keys={keys} estimatedChildHeight={48} childGap={6}
+    className="focused-step-rows" renderChild={index => renderItem(items[index]!)}
+    revealRequest={revealAgent && revealItem ? { key: displayItemKey(revealItem), sequence: revealAgent.sequence } : null} />
+})
+
+const DisplayItemView = memo(function DisplayItemView({
   item,
   narration,
   onMessageAction,
@@ -1351,7 +1367,7 @@ function DisplayItemView({
       return null
     }
   }
-}
+})
 
 /**
  * Per-container height estimates, used only until the browser measures a child.

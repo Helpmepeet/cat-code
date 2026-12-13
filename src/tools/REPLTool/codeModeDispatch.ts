@@ -108,6 +108,7 @@ export type CodeModeCall = {
   input: unknown
   inputOmission?: { bytes: number }
   status: 'running' | 'completed' | 'failed' | 'cancelled' | 'blocked' | 'skipped'
+  started?: boolean
   line?: number
   result?: unknown
   error?: string
@@ -375,7 +376,7 @@ export class CodeModeDispatch {
     if (inputBytes > CHILD_INPUT_BYTES) {
       return refuse(`Serialized child tool input is ${inputBytes} bytes. The per-call limit is 2 MiB (${CHILD_INPUT_BYTES} bytes).`)
     }
-    const call: CodeModeCall = { toolUseId: `code_${randomUUID()}`, name, input: {}, status: 'running', ...(line === undefined ? {} : { line }) }
+    const call: CodeModeCall = { toolUseId: `code_${randomUUID()}`, name, input: {}, status: 'running', started: false, ...(line === undefined ? {} : { line }) }
     this.recordCallInput(call, input, inputBytes)
     this.calls.push(call)
     const lane = Promise.withResolvers<void>()
@@ -544,7 +545,7 @@ export class CodeModeDispatch {
             if (this.activeReads.size && !concurrentRead) {
               throw new Error('Read overlap eligibility changed before execution. Retry the read.')
             }
-            started = true
+            started = call.started = true
             this.executing.add(toolUseId)
             if (tool === BashTool && !this.context.agentId) this.shellStarted(toolUseId)
             this.preparing.delete(childController)
@@ -711,7 +712,7 @@ export class CodeModeDispatch {
             }
             if (expired) {
               // A contextual release can still refuse synchronously before tool.call.
-              started = false
+              started = call.started = false
               call.error = expired
               this.permissionFailures.set(call, expired)
               this.permissionBlocked = true
