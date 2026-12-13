@@ -91,6 +91,7 @@ describe('createAppRuntimeCanUseTool', () => {
         request: {
           subtype: 'can_use_tool',
           tool_name: 'Bash',
+          approval_scope: 'tool_use',
           input: { command: 'pwd' },
           permission_suggestions: [],
           blocked_path: '/tmp',
@@ -123,6 +124,24 @@ describe('createAppRuntimeCanUseTool', () => {
         'toolu_2',
       ),
     ).resolves.toBe(askDecision)
+  })
+
+  test('uses explicit chat presentation when no app handler is active', async () => {
+    const mandatory: PermissionDecision = {
+      behavior: 'ask', humanOnly: true, title: 'Check this action', message: 'Need approval',
+    }
+    for (const decision of [mandatory, { ...mandatory, title: undefined, approvalPresentation: 'chat' as const }]) {
+      const canUseTool = createAppRuntimeCanUseTool({
+        baseCanUseTool: async () => decision,
+        getPermissionRequestHandler: () => undefined,
+      })
+      const result = await canUseTool(
+        { name: 'Read' } as Tool, { file_path: '/tmp/demo.txt' },
+        {} as ToolUseContext, {} as AssistantMessage, 'toolu_2',
+      )
+      if (decision === mandatory) expect(result).toBe(mandatory)
+      else expect(result).toMatchObject({ behavior: 'deny', message: expect.stringContaining('interactive chat') })
+    }
   })
 
   test.each([

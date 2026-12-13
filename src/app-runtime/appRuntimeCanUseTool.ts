@@ -79,7 +79,7 @@ export function createAppRuntimeCanUseTool({
 
     const handler = getPermissionRequestHandler()
     if (!handler) {
-      if (permissionResult.humanOnly && permissionResult.title) {
+      if (permissionResult.approvalPresentation === 'chat') {
         return { behavior: 'deny', message: `${permissionResult.message} Approve this action in an interactive chat to continue.`,
           decisionReason: permissionResult.decisionReason }
       }
@@ -98,8 +98,11 @@ export function createAppRuntimeCanUseTool({
         subtype: 'can_use_tool',
         tool_name: tool.name,
         ...(permissionResult.humanOnly && { human_only: true }),
+        approval_scope: permissionResult.approvalScope ?? 'tool_use',
+        ...(permissionResult.approvalPresentation && { approval_presentation: permissionResult.approvalPresentation }),
+        ...(scriptChild && { script_source: scriptChild }),
         input: updatedInput,
-        permission_suggestions: permissionResult.suggestions,
+        permission_suggestions: permissionResult.humanOnly ? undefined : permissionResult.suggestions,
         blocked_path: permissionResult.blockedPath,
         decision_reason: permissionResult.message,
         ...(permissionResult.title && { title: permissionResult.title }),

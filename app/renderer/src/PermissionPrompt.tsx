@@ -24,6 +24,7 @@ import {
   permissionKickerForTool,
   permissionTitleIsInlineCommand,
   selectPermissionPreview,
+  selectPermissionSuggestions,
   summariseCommandForTitle,
   type PermissionOption,
   type PermissionPreview,
@@ -56,7 +57,6 @@ const PREVIEW_LINE_SIGN: Record<PermissionPreviewLine['kind'], string> = {
 export function PermissionPrompt({
   request,
   workers = [],
-  scriptSource,
   submitted,
   animateArrival = false,
   arrivalRef,
@@ -71,8 +71,6 @@ export function PermissionPrompt({
   request: PermissionRequest
   /** Engine-sourced worker snapshot used only to label a relayed request. */
   workers?: readonly LiveWorkerItem[]
-  /** Correlated by engine tool-use identity to a virtual child's SDK metadata. */
-  scriptSource?: { cellId: string; generation: string; line?: number }
   /** True while an answer for this card is in flight. */
   submitted?: boolean
   /** Request arrived after this pane's first committed render. */
@@ -99,15 +97,14 @@ export function PermissionPrompt({
   onSnooze?: () => void
 }) {
   const toolName = request.request.tool_name
+  const scriptSource = request.request.script_source
+  const scriptReview = request.request.approval_scope === 'script_review'
   const oneAction = isOneActionPermissionRequest(request.request)
-  // The command card shows the engine's reason in place of the generic title.
-  // Keep the title visible if it is the only explanation of the approval scope.
-  const commandCard = !denyOnly && (toolName === 'Bash' || toolName === 'PowerShell') &&
-    (!oneAction || Boolean(request.request.decision_reason?.trim()))
+  const commandCard = !denyOnly && (toolName === 'Bash' || toolName === 'PowerShell')
   const editCard = !oneAction && toolName === 'Edit'
   const compactCard = commandCard || editCard
   const [checkedSuggestions, setSelectedSuggestions] = useState<number[]>([])
-  const selectedSuggestions = oneAction ? [] : checkedSuggestions
+  const selectedSuggestions = selectPermissionSuggestions(request.request).length ? checkedSuggestions : []
 
   function changeSuggestion(index: number, checked: boolean) {
     setSelectedSuggestions(previous => {
@@ -381,9 +378,7 @@ export function PermissionPrompt({
         />
       ) : commandCard ? (
         <CommandPermissionContent
-          request={oneAction && request.request.permission_suggestions
-            ? { ...request.request, permission_suggestions: [] }
-            : request.request}
+          request={request.request}
           titleId={titleId}
           worker={relayed ? { name: workerName, role: workerRole, face: workerFace } : undefined}
           scriptSource={scriptSource}
@@ -470,6 +465,9 @@ export function PermissionPrompt({
         <p className="mt-1 text-xs text-text-subtle">
           {oneAction ? '' : 'Why: '}{request.request.decision_reason}
         </p>
+      ) : null}
+      {!denyOnly && scriptReview ? (
+        <p className="mt-1 text-xs text-text-subtle">Auto Mode review covers the rest of this Script. Tool permissions and required confirmations still apply.</p>
       ) : null}
       {request.request.blocked_path ? (
         <p className="mt-1 font-mono text-xs text-text-subtle">

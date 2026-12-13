@@ -552,6 +552,9 @@ export type SDKControlInterruptRequest = {
 export type SDKControlPermissionRequest = {
   subtype: 'can_use_tool'
   human_only?: true
+  approval_scope?: 'tool_use' | 'one_action' | 'script_review'
+  approval_presentation?: 'chat'
+  script_source?: { cellId: string; generation: string; line?: number }
   tool_name: string
   input: Record<string, unknown>
   permission_suggestions?: PermissionUpdate[]

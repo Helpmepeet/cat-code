@@ -49,7 +49,6 @@ const write = `await ${bash('printf effect >> effects.txt')};`
 const twoWrites = write + '\n' + write
 const queue = (first: string, second: string) => `await Promise.all([${bash(first)}, ${bash(second)}]);`
 const queued = queue('printf effect >> effects.txt', 'printf queued >> effects.txt')
-const coverNote = 'Yes covers the rest of this Script without another model review.'
 
 const backgroundCell = (code: string) => ({ code, run_in_background: true })
 const append = (marker: string) => `await ${bash(`printf ${marker} >> effects.txt`)};`
@@ -213,7 +212,10 @@ for (const answer of ['approve', 'decline', 'unavailable']) {
     })
     expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash'])
     expect(proof.prompts).toHaveLength(answer === 'unavailable' ? 0 : 1)
-    if (answer !== 'unavailable') expect(JSON.stringify(proof.prompts[0])).toContain(coverNote)
+    if (answer !== 'unavailable') expect(proof.prompts[0]).toMatchObject({
+      approval_scope: 'script_review', approval_presentation: 'chat', human_only: true,
+      script_source: { generation: proof.scripts[0].generation, line: 1 },
+    })
     expect(proof.effect).toBe(answer === 'approve' ? 'effectqueuedeffect' : null)
     expect(proof.scripts[0].status).toBe(answer === 'approve' ? 'completed' : 'blocked')
   }, 30_000)
@@ -233,7 +235,7 @@ test('a covering allow leaves the later mandatory ask in charge of dispatch', as
   const proof = await run('native-script-mandatory', cells(source))
   expect(proof.requests).toHaveLength(1)
   expect(proof.prompts).toHaveLength(1)
-  expect(JSON.stringify(proof.prompts[0])).not.toContain(coverNote)
+  expect(proof.prompts[0]).toMatchObject({ approval_scope: 'tool_use', human_only: true })
   expect(proof.effect).toBe('effect')
   expect(proof.scripts[0].calls.map((call: any) => call.status)).toEqual(['completed', 'blocked', 'blocked'])
 }, 30_000)
@@ -336,11 +338,10 @@ for (const reply of ['approve', 'decline', 'unavailable', 'changed']) {
       expect(proof.scripts[0].output).toContain('Approve this action in an interactive chat')
     } else {
       expect(proof.prompts).toEqual([expect.objectContaining({
-        tool_name: 'Write', human_only: true,
+        tool_name: 'Write', human_only: true, approval_scope: 'one_action', approval_presentation: 'chat',
         input: expect.objectContaining({ content: 'x'.repeat(60_000) }),
         decision_reason: expect.stringMatching(/could not review this action.*\.vscode\/settings\.json/),
       })])
-      expect(proof.prompts[0].decision_reason).not.toContain(coverNote)
     }
     expect(proof.sensitiveFileSize).toBe(approved ? 60_000 : 0)
     expect(proof.queuedFileExists).toBe(false)
@@ -518,10 +519,10 @@ test('a persistent outage offers one action only and leaves the next Script chil
   expect(proof.requests[3].content.action.input.command).toContain('printf queued')
   expect(proof.prompts).toEqual([expect.objectContaining({
     tool_name: 'Bash', title: 'Allow Bash once?', human_only: true,
+    approval_scope: 'one_action', approval_presentation: 'chat',
     input: expect.objectContaining({ command: 'printf effect >> effects.txt' }),
-    decision_reason: expect.stringMatching(/could not reach the reviewer.*Approval applies to this action only/),
+    decision_reason: expect.stringMatching(/could not reach the reviewer.*Working directory/),
   })])
-  expect(proof.prompts[0].decision_reason).not.toContain(coverNote)
   expect(proof.observedBeforeReply).toBeNull()
   expect(proof.effect).toBe('effectqueued')
 }, 30_000)

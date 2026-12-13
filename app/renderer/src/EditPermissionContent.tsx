@@ -6,7 +6,7 @@ import { PermissionReasonMark } from './AutoModeReviewMark.js'
 import { DiffRowView } from './DiffRowView.js'
 import { selectRowWordSegments, selectSnippetDiffRows } from './diffRowModel.js'
 import { basename, dirname } from './pathUtils.js'
-import { describeCommandSuggestion, selectPermissionPreview } from './permissionPromptModel.js'
+import { describeCommandSuggestion, selectPermissionPreview, selectPermissionSuggestions } from './permissionPromptModel.js'
 import type { PermissionRequest } from './permissionState.js'
 import { readSourceLanguage } from './readSource.js'
 import { selectHighlightedSourceRows } from './sourceHighlight.js'
@@ -36,8 +36,8 @@ export function EditPermissionContent({
   const { input, decision_reason, blocked_path } = request
   const path = typeof input?.file_path === 'string' ? input.file_path : ''
   const reason = decision_reason === DEFAULT_REASON ? undefined : decision_reason
-  // The contextual Auto mode handoff is the engine's sole producer of human_only.
-  const reasonHeading = request.human_only === true ? 'Auto mode requested your decision' : 'Why approval is needed'
+  const scriptReview = request.approval_scope === 'script_review'
+  const reasonHeading = scriptReview ? 'Auto Mode requested your Script review' : 'Why approval is needed'
   const { rows, adds, dels } = useMemo(() => {
     const preview = selectPermissionPreview('Edit', input)
     const lines = preview?.kind === 'change' ? preview.lines : []
@@ -49,8 +49,7 @@ export function EditPermissionContent({
     }
     return { rows: selectSnippetDiffRows(lines), adds, dels }
   }, [input])
-  const suggestions = !denyOnly && Array.isArray(request.permission_suggestions)
-    ? request.permission_suggestions : []
+  const suggestions = denyOnly ? [] : selectPermissionSuggestions(request)
   const atSelectionLimit = selectedSuggestions.length >= MAX_SUGGESTION_SELECTIONS
   return <>
     <div className="edit-permission-block" data-window-ground>
@@ -103,7 +102,7 @@ export function EditPermissionContent({
       <div className="edit-permission-actions">
         {onSnooze ? <button type="button" disabled={submitted} onClick={onSnooze}>Later</button> : null}
         <button type="button" title={denyOnly ? undefined : 'Esc'} disabled={submitted} onClick={onDeny}>Deny</button>
-        {denyOnly ? null : <button type="button" className="edit-permission-apply" title="Enter" disabled={submitted} onClick={onAllow}>Apply</button>}
+        {denyOnly ? null : <button type="button" className="edit-permission-apply" title="Enter" disabled={submitted} onClick={onAllow}>{scriptReview ? 'Approve Script review' : 'Apply'}</button>}
       </div>
     </div>
   </>

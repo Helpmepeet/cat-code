@@ -40,6 +40,9 @@ export type { AutoModeReview } from '../../src/app-runtime/autoModeReviewContrac
  *    its meaning — the resolved model id — because `selectContextUsage` matches
  *    it against `result.modelUsage` keys, so re-spelling it would break the
  *    live gauge.
+ *    Permission events and ready snapshots carry optional engine-owned
+ *    `approval_scope`, `approval_presentation`, and `script_source` fields on
+ *    the outbound SDK permission request. Responses do not carry them.
  *
  *  - **Breaking account logout target.** Version 2 introduced
  *    `account.logout` now requires an account id and its expected credential

@@ -11,6 +11,7 @@ const effortSnapshotPaths = [
 ]
 
 const schemas = readFileSync(schemasPath, 'utf-8')
+const controlSchemas = readFileSync(join(repoRoot, 'src/entrypoints/sdk/controlSchemas.ts'), 'utf-8')
 
 // The repository's SDK generator preserves the historical hand-maintained
 // declarations. Synchronize this additive result from its owning schema.
@@ -208,6 +209,21 @@ function syncCodeModeFields(contents: string): string {
     }), contents)
 }
 
+function syncPermissionApprovalFields(contents: string): string {
+  const scope = controlSchemas.match(/approval_scope:\s*z\.enum\(\[([^\]]+)\]\)\.optional\(\)/)?.[1]
+  const presentation = controlSchemas.match(/approval_presentation:\s*z\.literal\(([^)]+)\)\.optional\(\)/)?.[1]
+  const source = controlSchemas.includes('script_source: SDKCodeModeMetadataSchema().optional()')
+  return replaceTypeDeclaration(contents, 'SDKControlPermissionRequest', declaration => {
+    const clean = declaration.replace(/^  (approval_scope|approval_presentation|script_source)\?:.*\n/gm, '')
+    const fields = [
+      scope && `  approval_scope?: ${scope.split(', ').join(' | ')}\n`,
+      presentation && `  approval_presentation?: ${presentation}\n`,
+      source && '  script_source?: { cellId: string; generation: string; line?: number }\n',
+    ].filter(Boolean).join('')
+    return clean.replace('  human_only?: true\n', `  human_only?: true\n${fields}`)
+  })
+}
+
 function replaceTypeDeclaration(
   contents: string,
   typeName: string,
@@ -332,10 +348,10 @@ function syncDiscardedStreamId(contents: string): string {
 
 for (const path of effortSnapshotPaths) {
   const contents = readFileSync(path, 'utf-8')
-  const nextContents = syncCodeModeFields(syncAgentCwdField(syncAgentNameField(contents)))
+  const nextContents = syncPermissionApprovalFields(syncCodeModeFields(syncAgentCwdField(syncAgentNameField(contents))))
   if (nextContents !== contents) {
     writeFileSync(path, nextContents, 'utf-8')
-    console.log(`Synced subagent frame identity in ${path.slice(repoRoot.length + 1)}.`)
+    console.log(`Synced frame identity and approval metadata in ${path.slice(repoRoot.length + 1)}.`)
   }
 }
 

@@ -219,8 +219,8 @@ export function PermissionRequest(t0) {
     t5 = $[17];
   }
   const decision = toolUseConfirm.permissionResult;
-  if (decision.behavior === 'ask' && decision.humanOnly && decision.title) {
-    return <PermissionDialog title={decision.title} workerBadge={workerBadge}>
+  if (decision.behavior === 'ask' && decision.approvalScope === 'one_action') {
+    return <PermissionDialog title={decision.title ?? `Allow ${toolUseConfirm.tool.name} once?`} workerBadge={workerBadge}>
       <Text>{decision.message}</Text>
       <Text>{JSON.stringify(toolUseConfirm.input, null, 2)}</Text>
       <PermissionPrompt
@@ -236,6 +236,12 @@ export function PermissionRequest(t0) {
         onCancel={t1}
       />
     </PermissionDialog>;
+  }
+  if (decision.behavior === 'ask' && decision.approvalScope === 'script_review') {
+    return <>
+      <Text>Approval covers Auto Mode review for the rest of this Script. Tool permissions and required confirmations still apply.</Text>
+      {t5}
+    </>;
   }
   return t5;
 }

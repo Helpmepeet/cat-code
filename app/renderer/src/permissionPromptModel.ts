@@ -269,7 +269,12 @@ export type PermissionOption = {
 }
 
 export function isOneActionPermissionRequest(request: PermissionRequest['request']): boolean {
-  return request.human_only === true && Boolean(request.title)
+  return request.approval_scope === 'one_action'
+}
+
+export function selectPermissionSuggestions(request: PermissionRequest['request']) {
+  if (request.human_only || request.approval_scope === 'one_action' || request.approval_scope === 'script_review') return []
+  return Array.isArray(request.permission_suggestions) ? request.permission_suggestions : []
 }
 
 /**
@@ -286,17 +291,16 @@ export function buildPermissionOptions(
   denyOnly = false,
 ): PermissionOption[] {
   const oneAction = isOneActionPermissionRequest(request)
+  const scriptReview = request.approval_scope === 'script_review'
   const deny: PermissionOption = {
     id: 'deny',
-    pre: oneAction ? 'Decline' : 'No',
+    pre: oneAction || scriptReview ? 'Decline' : 'No',
     effect: 'deny',
     esc: true,
   }
   if (denyOnly) return [deny]
-  if (oneAction) return [{ id: 'allow', pre: 'Allow once', effect: 'allow' }, deny]
-  const suggestions = Array.isArray(request.permission_suggestions)
-    ? request.permission_suggestions
-    : []
+  if (oneAction || scriptReview) return [{ id: 'allow', pre: scriptReview ? 'Approve Script review' : 'Allow once', effect: 'allow' }, deny]
+  const suggestions = selectPermissionSuggestions(request)
   return [
     { id: 'allow', pre: 'Yes', effect: 'allow' },
     ...suggestions.map((suggestion, index): PermissionOption => {

@@ -671,7 +671,10 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
     if (mustAsk && result.behavior === 'ask') {
       // Dedicated interactive tools must continue to receive their typed answer.
       if (tool.requiresUserInteraction?.() && !(attempt.delegated && attempt.mayChangeState)) return result
-      return attempt.requireHuman(result.message)
+      const held = attempt.requireHuman(result.message)
+      if (held.behavior !== 'ask' || !result.humanOnly) return held
+      return { ...held, title: result.title, approvalScope: result.approvalScope,
+        approvalPresentation: result.approvalPresentation }
     }
     if (result.behavior === 'ask') {
       const notice = attempt.routineNoticeDecision()

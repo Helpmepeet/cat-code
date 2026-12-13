@@ -399,14 +399,13 @@ test('running receipt, cancellation and syntax errors remain distinct', async ()
   expect(tree.container.textContent).toContain('Stopped after edit')
   expect(tree.container.textContent).toContain('SyntaxError: unexpected token')
 })
-test('permission badge is correlated to host child identity, never tool input', async () => {
-  const parent = row('permission-source')
-  const child = { ...row('r'), result: null, status: 'pending' as const, codeMode: { cellId: parent.toolUseId, generation: 'g', line: 2 } }
-  parent.children = [child]
+test('a permission request uses engine Script origin even before transcript rows arrive', async () => {
+  const script_source = { cellId: 'permission-source', generation: 'g', line: 2 }
   const request = { requestId: 'approval', request: { subtype: 'can_use_tool' as const, tool_name: 'Bash', tool_use_id: 'r', input: { command: 'date' } } }
-  const tree = await harness.mount(<PermissionQueue items={[{ request, dismissed: false, submitted: false }]} transcriptRows={[parent]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
+  const child = { ...request, request: { ...request.request, script_source } }
+  const tree = await harness.mount(<PermissionQueue items={[{ request: child, dismissed: false, submitted: false }]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
   expect(tree.container.querySelector('.code-mode-permission-badge')?.textContent).toBe('from script · line 2')
-  await tree.render(<PermissionQueue items={[{ request: { ...request, request: { ...request.request, tool_use_id: 'unrelated', input: { command: 'date', codeMode: child.codeMode } } }, dismissed: false, submitted: false }]} transcriptRows={[parent]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
+  await tree.render(<PermissionQueue items={[{ request: { ...request, request: { ...request.request, tool_use_id: 'unrelated', input: { command: 'date', codeMode: script_source } } }, dismissed: false, submitted: false }]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
   expect(tree.container.querySelector('.code-mode-permission-badge')).toBeNull()
 })
 

@@ -466,18 +466,29 @@ describe('desktop notifications', () => {
     h.permission('plan', 'ExitPlanMode', { plan: 'Do it' }); h.handles.at(-1)!.emit('action', 1)
     expect(h.sent.at(-1)[1]).toEqual({ type: 'notification.planApprove', requestId: 'plan', optionIndex: 1 })
   })
-  test('one-action approval opens the chat to review the complete action', () => {
+  test.each(['one_action', 'script_review'] as const)('chat-only approval opens the chat to review the complete %s', approval_scope => {
     const h = harness()
     const pending = h.request()
     h.event({ type: 'permission.requested', request: { ...pending, request: {
-      ...pending.request, human_only: true, title: 'Allow Bash once?',
+      ...pending.request, human_only: true, approval_scope, approval_presentation: 'chat',
     } } })
     const notification = h.handles[0]!
     expect(notification.options.actions).toEqual([])
+    expect(notification.options.body).toContain(approval_scope === 'script_review' ? 'review the Script' : 'review the action')
     notification.emit('action', 0)
     expect(h.sent).toHaveLength(0)
     notification.emit('click')
     expect(h.opened).toEqual([['a']])
+  })
+  test('scope does not choose where to answer an approval', () => {
+    const h = harness()
+    const pending = h.request()
+    h.event({ type: 'permission.requested', request: { ...pending, request: {
+      ...pending.request, human_only: true, approval_scope: 'one_action', title: 'Choose whether to run',
+    } } })
+    expect(h.handles[0]!.options.actions).toEqual([{ type: 'button', text: 'Allow once' }, { type: 'button', text: 'Decline' }])
+    h.handles[0]!.emit('action', 0)
+    expect(h.sent[0][1].response).toMatchObject({ behavior: 'allow', updatedInput: {} })
   })
   test('question options and custom reply are atomic; multi-question and multiselect open only', () => {
     const h = harness(); const question = { question: 'Which?', header: 'Pick', options: [{ label: 'A', description: 'a' }, { label: 'B', description: 'b' }], multiSelect: false }

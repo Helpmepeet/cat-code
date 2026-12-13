@@ -4868,6 +4868,45 @@ test('T6b — sanitizePermissionResponse still strips updatedPermissions (defens
   void resolved // unused; sanitizer path does not resolve the turn
 })
 
+test('approval scope is restored from the engine and cannot be sent in a response', async () => {
+  const request: AppPermissionRequest = {
+    requestId: 'approval-scope',
+    request: {
+      subtype: 'can_use_tool', tool_use_id: 'held-child', tool_name: 'Bash',
+      input: { command: 'date' }, human_only: true, approval_scope: 'one_action', approval_presentation: 'chat',
+      script_source: { cellId: 'script-cell', generation: 'active', line: 2 },
+    },
+  }
+  let resolved: AppPermissionResponse | undefined
+  const controller = new AppSessionController({
+    async *runTurn({ onPermissionRequest }) {
+      resolved = await onPermissionRequest(request)
+    },
+  })
+  const { server, received } = connect(controller)
+  const turn = controller.submit('go')
+  await waitFor(() => received.some(f => f.kind === 'event' && f.event.type === 'permission.requested'))
+  const requested = received.find(f => f.kind === 'event' && f.event.type === 'permission.requested')
+  expect(requested).toMatchObject({ event: { request } })
+
+  const restored = makeSocket()
+  const restoredConnection = server.addConnection(restored.socket)
+  expect(restored.received.find(f => f.kind === 'ready')).toMatchObject({ payload: { pendingPermissionRequests: [request] } })
+  server.handleData(restoredConnection, rawFrame({
+    type: 'permission.response', requestId: request.requestId,
+    response: { behavior: 'allow', updatedInput: {}, approval_scope: 'script_review' },
+  }))
+  expect(restored.received.at(-1)).toMatchObject({ kind: 'error', code: 'bad_request' })
+  expect(controller.getPendingPermissionRequests()).toEqual([request])
+  expect(resolved).toBeUndefined()
+
+  server.handleData(restoredConnection, clientFrame({
+    type: 'permission.response', requestId: request.requestId, response: { behavior: 'allow', updatedInput: {} },
+  }))
+  await turn
+  expect(resolved).toMatchObject({ behavior: 'allow', updatedInput: request.request.input })
+})
+
 test('C1 — allow + applySuggestions attaches the ENGINE-minted suggestion as updatedPermissions', async () => {
   // "Always allow": the renderer SELECTS (by index) among the suggestions the
   // engine minted on this request; the sidecar re-attaches the engine's own

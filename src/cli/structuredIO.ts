@@ -589,7 +589,7 @@ export class StructuredIO {
 
       const humanOnly = mainPermissionResult.humanOnly === true
       if (humanOnly && !this.humanOnlyPermissionPrompts) return {
-        ...mainPermissionResult, message: mainPermissionResult.message + (mainPermissionResult.title
+        ...mainPermissionResult, message: mainPermissionResult.message + (mainPermissionResult.approvalPresentation === 'chat'
           ? ' Approve this action in an interactive chat to continue.'
           : ' This SDK host cannot resolve a human-only request.'),
       }
@@ -651,8 +651,11 @@ export class StructuredIO {
             tool_name: tool.name,
             input: heldInput,
             ...(humanOnly && { human_only: true }),
+            approval_scope: mainPermissionResult.approvalScope ?? 'tool_use',
+            ...(mainPermissionResult.approvalPresentation && { approval_presentation: mainPermissionResult.approvalPresentation }),
+            ...(assistantMessage.isVirtual && assistantMessage.codeMode && { script_source: assistantMessage.codeMode }),
             ...(mainPermissionResult.title && { title: mainPermissionResult.title }),
-            permission_suggestions: mainPermissionResult.suggestions,
+            permission_suggestions: humanOnly ? undefined : mainPermissionResult.suggestions,
             blocked_path: mainPermissionResult.blockedPath,
             decision_reason: humanOnly ? mainPermissionResult.message : serializeDecisionReason(
               mainPermissionResult.decisionReason,

@@ -202,6 +202,10 @@ export type PermissionAskDecision<
   behavior: 'ask'
   /** Only the engine's interactive reply path can authorize this held action. */
   humanOnly?: true
+  /** How far this confirmation reaches. Ordinary decisions cover the requested tool use. */
+  approvalScope?: 'one_action' | 'script_review'
+  /** Surface needed to show enough context for the decision. */
+  approvalPresentation?: 'chat'
   title?: string
   message: string
   updatedInput?: Input

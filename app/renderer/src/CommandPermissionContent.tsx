@@ -4,7 +4,7 @@ import { AgentFace } from './AgentChrome.js'
 import type { AgentFaceIdentity } from './agentFace.js'
 import { CodeCopyButton } from './CodeCopyButton.js'
 import { ActionCloseIcon, ActionRunIcon } from './SessionActionIcons.js'
-import { describeCommandSuggestion, formatPermissionInput } from './permissionPromptModel.js'
+import { describeCommandSuggestion, formatPermissionInput, selectPermissionSuggestions } from './permissionPromptModel.js'
 import type { PermissionRequest } from './permissionState.js'
 import { shellPromptLines } from './shellTokens.js'
 import { FAMILY_STYLE } from './toolCardPalette.js'
@@ -40,7 +40,8 @@ export function CommandPermissionContent({
   const command = typeof input?.command === 'string' ? input.command : undefined
   const sandboxOverride = request.tool_name === 'Bash' && input?.dangerouslyDisableSandbox === true
   const atSelectionLimit = selectedSuggestions.length >= MAX_SUGGESTION_SELECTIONS
-  const suggestions = request.permission_suggestions ?? []
+  const suggestions = selectPermissionSuggestions(request)
+  const runAction = request.approval_scope === 'script_review' ? 'Run script' : request.approval_scope === 'one_action' ? 'Run once' : 'Run'
   return <>
     <div className="command-permission-header">
       <span className={`command-permission-mark ${FAMILY_STYLE.bash.color}`} aria-hidden>{FAMILY_STYLE.bash.mark}</span>
@@ -88,7 +89,7 @@ export function CommandPermissionContent({
           <ActionCloseIcon /><span>Deny</span>{keysLive ? <span className="command-permission-key">esc</span> : null}
         </button>
         <button type="button" className="command-permission-button command-permission-run rounded-md bg-accent font-semibold text-on-fill disabled:opacity-40" disabled={submitted} onClick={onAllow}>
-          <ActionRunIcon /><span>Run</span>{keysLive ? <span className="command-permission-key">↵</span> : null}
+          <ActionRunIcon /><span>{runAction}</span>{keysLive ? <span className="command-permission-key">↵</span> : null}
         </button>
       </div>
     </div>

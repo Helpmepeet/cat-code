@@ -5,7 +5,6 @@ import { PermissionPrompt } from './PermissionPrompt.js'
 import { PermissionQueue } from './PermissionQueue.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { buildDenyResponse, type PermissionRequest } from './permissionState.js'
-import { deriveToolFamily, type NestedTranscriptRow } from './transcriptProjector.js'
 
 let harness: DomTestHarness
 beforeAll(async () => { harness = await createDomTestHarness() })
@@ -153,31 +152,14 @@ test('a mixed pending queue answers only the keyboard target and retains non-com
   expect(allowed).toEqual([[request.requestId, []], [read.requestId, []]])
 })
 
-test('a correlated main Script child can deny with a comment while Deny and Esc still send plain No', async () => {
+test('an engine-identified Script child can deny with a comment while Deny and Esc still send plain No', async () => {
+  const script_source = { cellId: 'script', generation: '1', line: 4 }
+  const child = { ...request, request: { ...request.request, script_source } }
   const other = { ...request, requestId: 'direct-approval', request: { ...request.request, tool_use_id: 'direct-1' } }
-  const worker = { ...request, requestId: 'worker-approval', request: { ...request.request, tool_use_id: 'worker-1', agent_id: 'worker' } }
-  const transcriptRows: NestedTranscriptRow[] = [request, worker].map(({ request: tool }) => ({
-    kind: 'tool-use',
-    toolUseId: tool.tool_use_id!,
-    toolName: tool.tool_name,
-    toolFamily: deriveToolFamily(tool.tool_name),
-    input: tool.input,
-    id: tool.tool_use_id!,
-    sessionId: 'session',
-    frameId: tool.tool_use_id!,
-    messageId: tool.tool_use_id!,
-    blockIndex: 0,
-    parentToolUseId: null,
-    status: 'pending',
-    result: null,
-    agentCompletion: null,
-    codeMode: { cellId: 'script', generation: '1', line: 4 },
-    children: [],
-  }))
+  const worker = { ...request, requestId: 'worker-approval', request: { ...request.request, tool_use_id: 'worker-1', agent_id: 'worker', script_source } }
   const answers: [string, ReturnType<typeof buildDenyResponse>][] = []
   const view = (submitted = false) => <PermissionQueue
-    items={[request, other, worker].map(item => ({ request: item, submitted: submitted && item === request, dismissed: false }))}
-    transcriptRows={transcriptRows}
+    items={[child, other, worker].map(item => ({ request: item, submitted: submitted && item === child, dismissed: false }))}
     keyboardTargetRequestId={request.requestId}
     onAllow={() => { throw new Error('Refusal controls must not approve a request') }}
     onDeny={(id, message) => answers.push([id, buildDenyResponse(message)])}
@@ -338,7 +320,7 @@ for (const tool_name of ['Bash', 'PowerShell']) {
     let declined = 0
     const reason = 'Auto Mode could not reach the reviewer after retrying. Working directory "/repo". Approval applies to this action only.'
     const approval: PermissionRequest = { ...request, request: {
-      ...request.request, tool_name, title: `Allow ${tool_name} once?`, human_only: true,
+      ...request.request, tool_name, title: `Allow ${tool_name} once?`, human_only: true, approval_scope: 'one_action',
       input: { command: 'bun run typecheck' }, decision_reason: reason,
     } }
     const view = (current: PermissionRequest) => <PermissionPrompt keyboardTarget request={current}
@@ -368,7 +350,7 @@ test('one-action approval shows the exact input and offers only one-time approva
   const { permission_suggestions: _suggestions, ...edit } = editRequest.request
   const reason = 'Auto Mode could not review this action because the request was too large. Target "/repo/src/server.ts". Approval applies to this action only.'
   const approval: PermissionRequest = { ...editRequest, request: {
-    ...edit, title: 'Allow Edit once?', human_only: true, decision_reason: reason,
+    ...edit, title: 'Allow Edit once?', human_only: true, approval_scope: 'one_action', decision_reason: reason,
   } }
   const { container } = await harness.mount(<PermissionPrompt request={approval}
     onAllow={indices => allowed.push(indices)} onDeny={() => { declined++ }} />)
@@ -490,10 +472,10 @@ test('Edit reasons open on hover and focus, pin on click, and Escape closes the 
   await key(host, 'Escape')
   expect(denied).toBe(1)
 
-  await tree.render(view({ ...requestWithReason, request: { ...requestWithReason.request, human_only: true } }))
-  const reviewed = tree.container.querySelector<HTMLButtonElement>('[aria-label="Auto mode requested your decision"]')!
+  await tree.render(view({ ...requestWithReason, request: { ...requestWithReason.request, human_only: true, approval_scope: 'script_review' } }))
+  const reviewed = tree.container.querySelector<HTMLButtonElement>('[aria-label="Auto Mode requested your Script review"]')!
   await act(async () => { reviewed.focus() })
-  expect(tip()?.textContent).toBe('Auto mode requested your decision' + reason)
+  expect(tip()?.textContent).toBe('Auto Mode requested your Script review' + reason)
   await tree.render(view(editRequest))
   expect(tree.container.querySelector('.permission-reason-mark')).toBeNull()
   expect(tip()).toBeNull()
@@ -546,8 +528,8 @@ test('a deny-only Edit still shows its worker, script, and blocked path but cann
     keyboardTarget
     request={{ ...editRequest, request: {
       ...editRequest.request, agent_id: 'worker-1', blocked_path: '/outside/server.ts',
+      script_source: { cellId: 'script-1', generation: '1', line: 4 },
     } }}
-    scriptSource={{ cellId: 'script-1', generation: '1', line: 4 }}
     onAllow={() => { allowed++ }}
     onDeny={() => { denied++ }}
   />)

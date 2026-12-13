@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { feature } from 'bun:bundle'
 import type { Tool, ToolPermissionContext, ToolUseContext } from '../../Tool.js'
 import type { AssistantMessage } from '../../types/message.js'
-import type { PermissionDecision, PermissionDenyDecision } from '../../types/permissions.js'
+import type { PermissionAskDecision, PermissionDecision, PermissionDenyDecision } from '../../types/permissions.js'
 import { recordToolReview } from '../../app-runtime/toolActivity.js'
 import { persistAutoModeReview } from '../../app-runtime/autoModeReviewPersistence.js'
 import { SCRIPT_APPROVAL_STOP_REASONS, type AutoModeReview, type ScriptApprovalStopReason } from '../../app-runtime/autoModeReviewContract.js'
@@ -356,7 +356,8 @@ export async function createContextualAttempt(
     return { behavior: 'allow', updatedInput: input, decisionReason: { type: 'mode', mode: 'auto' } }
   }
 
-  function ask(reason: string, title?: string): PermissionDecision {
+  function ask(reason: string, details: Pick<PermissionAskDecision,
+    'approvalScope' | 'approvalPresentation' | 'title'> = {}): PermissionDecision {
     requiresHuman = true
     humanAllowed = false
     emit('asking', reason)
@@ -365,7 +366,7 @@ export async function createContextualAttempt(
       behavior: 'deny', message: reason + ' Interactive approval is unavailable.',
       decisionReason: { type: 'asyncAgent', reason },
     }
-    return { behavior: 'ask', humanOnly: true, ...(title && { title }), message: reason, updatedInput: input,
+    return { behavior: 'ask', humanOnly: true, ...details, message: reason, updatedInput: input,
       decisionReason: { type: 'classifier', classifier: 'auto-mode', reason } }
   }
 
@@ -437,7 +438,9 @@ export async function createContextualAttempt(
       : typeof execution?.server === 'string' ? `Server ${JSON.stringify(execution.server)}.`
       : execution?.resolvedAction !== undefined ? `Target ${JSON.stringify(execution.resolvedAction)}.`
       : `Working directory ${JSON.stringify(reviewedAction.cwd)}.`
-    return ask(`${reason} ${target} Approval applies to this action only.`, `Allow ${tool.name} once?`)
+    return ask(`${reason} ${target}`, {
+      approvalScope: 'one_action', approvalPresentation: 'chat', title: `Allow ${tool.name} once?`,
+    })
   }
 
   async function reviewHeldAction(canRefresh = true): Promise<PermissionDecision> {
@@ -559,7 +562,7 @@ export async function createContextualAttempt(
     const reason = containsCredentialMaterial(rationale) ? 'Auto Mode reviewed the proposed action.' : rationale
     if (decision === 'ask') {
       coveringGrant = scriptGrant
-      return ask(coveringGrant ? `${reason} Yes covers the rest of this Script without another model review. Tool permissions and required confirmations still apply.` : reason)
+      return ask(reason, coveringGrant ? { approvalScope: 'script_review', approvalPresentation: 'chat' } : undefined)
     }
     const decisionReason = { type: 'classifier' as const, classifier: 'auto-mode', reason }
     if (decision === 'deny') {
