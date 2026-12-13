@@ -9,7 +9,7 @@ import { lazySchema } from '../../utils/lazySchema.js'
 import { getToolResultPath } from '../../utils/toolResultStorage.js'
 import { REPL_TOOL_NAME } from './constants.js'
 import { boundRuntimeError, DEFAULT_LIMITS, helperTransferLimit, type JsonValue } from './runtime/protocol.js'
-import { OUTPUT_FIELD_CHARS, previewCodeModeOutput, type CodeModeOutputDelivery } from './codeModeReceipt.js'
+import { codeModeSelectionBudget, OUTPUT_FIELD_CHARS, previewCodeModeOutput, type CodeModeOutputDelivery } from './codeModeReceipt.js'
 
 export type { HookExecutionMessage } from '../../utils/hooks.js'
 
@@ -50,20 +50,37 @@ function resultText(value: JsonValue | undefined): string | undefined {
 }
 
 function previewSelection(text: OutputText, result: JsonValue | undefined): string | undefined {
-  const originalResult = text.result ?? ''
-  const resultPreview = originalResult.length > OUTPUT_FIELD_CHARS && result && typeof result === 'object' && !Array.isArray(result)
-    ? JSON.stringify(Object.fromEntries(Object.entries(result).map(([key, value]) => {
-      const rendered = resultText(value)
-      const clipped = rendered === undefined ? undefined : previewCodeModeOutput(rendered, 'Result field')
-      return [key, clipped !== rendered ? clipped : value]
-    })))
-    : previewCodeModeOutput(originalResult, 'Result')
   const stdout = text.stdout ?? ''
   const stderr = text.stderr ?? ''
-  const logPreview = previewCodeModeOutput(stdout, 'Log')
-  const stderrPreview = previewCodeModeOutput(stderr, 'Stderr')
-  if (resultPreview === originalResult && logPreview === stdout && stderrPreview === stderr) return undefined
-  return previewCodeModeOutput([resultPreview, logPreview, stderrPreview].filter(Boolean).join('\n'), 'Combined selection', 240 * 1024)
+  const original = text.result ?? ''
+  const budget = codeModeSelectionBudget()
+  const full = [stdout, original, stderr].filter(Boolean).join('\n')
+  if (full.length <= Math.min(OUTPUT_FIELD_CHARS, budget)) return undefined
+
+  // Budget the fields together before review. Several medium properties can
+  // exceed the aggregate limit even if none needs an individual preview.
+  const entries = result && typeof result === 'object' && !Array.isArray(result)
+    ? Object.entries(result).map(([key, value]) => ({ key, value, text: resultText(value) ?? 'null' }))
+    : undefined
+  const weight = (value: string) => Math.min(value.length, OUTPUT_FIELD_CHARS)
+  const combined = weight(stdout) + weight(stderr) +
+    (entries?.reduce((total, field) => total + weight(field.text), 0) ?? weight(original))
+  const scale = budget / Math.max(combined, 1)
+  const clip = (value: string, label: string) => {
+    // Keep small values intact and make room for each omission marker.
+    const limit = scale >= 1 ? OUTPUT_FIELD_CHARS : Math.max(512, Math.floor(weight(value) * scale) - 128)
+    return previewCodeModeOutput(value, label, limit)
+  }
+  const resultPreview = entries
+    ? JSON.stringify(Object.fromEntries(entries.map(field => {
+      const clipped = clip(field.text, 'Result field')
+      return [field.key, clipped === field.text ? field.value : clipped]
+    })))
+    : clip(original, 'Result')
+  const preview = [clip(stdout, 'Log'), resultPreview, clip(stderr, 'Stderr')].filter(Boolean).join('\n')
+  // Keys, JSON escaping and many tiny fields can exceed the remaining space.
+  if (preview === full && preview.length <= budget) return undefined
+  return previewCodeModeOutput(preview, 'Combined selection', budget)
 }
 
 export async function reviewCodeModeOutput(
@@ -212,7 +229,7 @@ export async function reviewCodeModeOutput(
   const selected = stopped || selection.cancelled ? ''
     : !selectionFields.some(field => replacements.has(field)) && selection.orderedOutput !== undefined
     ? selection.orderedOutput
-    : [text('result'), text('stdout'), text('stderr')].filter(Boolean).join('\n')
+    : [text('stdout'), text('result'), text('stderr')].filter(Boolean).join('\n')
   const effectiveMedia = stopped || selection.cancelled ? []
     : removeImages || removeDocuments ? media.flatMap(message => {
       const { content } = message.message

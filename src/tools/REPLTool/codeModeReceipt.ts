@@ -19,6 +19,10 @@ export type CodeModeOutputDelivery = {
   artifactId: string
 }
 
+export function codeModeSelectionBudget(): number {
+  return Math.min(SELECTED_OUTPUT_CHARS, getPersistenceThreshold(REPL_TOOL_NAME, 300_000))
+}
+
 export function previewCodeModeOutput(text: string, label: string, limit = OUTPUT_FIELD_CHARS): string {
   if (text.length <= limit) return text
   let start = Math.floor(limit * 0.6)
@@ -135,9 +139,11 @@ export async function deliverCodeModeOutput(
   delivery?: CodeModeOutputDelivery,
 ): Promise<string> {
   if (!selected) return receipt
-  if (delivery && (delivery.preview !== undefined || selected.length + receipt.length + 2 > threshold)) {
-    const fallbackLimit = Math.max(0, Math.min(OUTPUT_FIELD_CHARS, threshold - receipt.length - 2))
-    const preview = delivery.preview ?? previewCodeModeOutput(selected, 'Selected output', fallbackLimit)
+  if (delivery) {
+    // Reviewed selections already have a budget. Adding a host receipt must
+    // not introduce a second cut or an unannounced artifact after review.
+    const { preview } = delivery
+    if (preview === undefined) return `${selected}\n\n${receipt}`
     if (!delivery.allowUncut) return `${preview}\n\n${receipt}`
     const saved = await persistToolResult(selected, delivery.artifactId)
     if (!isPersistError(saved) && await isCurrentSelectionFile(saved.filepath, selected)) {

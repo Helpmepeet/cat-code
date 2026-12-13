@@ -215,6 +215,26 @@ for (const mode of ['foreground-large-keep', 'foreground-large-omit', 'foregroun
   }, 15000)
 }
 
+test('several medium results keep each field and a complete saved selection on the provider path', async () => {
+  await execute('foreground-large-fields-keep', evidence => {
+    const response = evidence.inputs.find(input => input.tool_name === 'REPL')!.tool_response
+    const note = response.uncutOutputNote as string
+    expect(note).toMatch(/uncut-[a-f0-9-]+\.txt$/)
+    const { output } = finalResult(evidence)
+    expect(output).toContain(note)
+    expect(output.indexOf('before-fields')).toBeLessThan(output.indexOf('first-start'))
+    const preview = JSON.parse(output.split('before-fields\n')[1]!.split('\n')[0]!)
+    for (const field of ['first', 'middle', 'last']) {
+      expect(preview[field]).toStartWith(field + '-start ')
+      expect(preview[field]).toContain('characters omitted')
+      expect(preview[field]).toEndWith(' ' + field + '-end')
+    }
+    expect(evidence.persistedSelection).toBe('before-fields\n' + JSON.stringify(response.result))
+    expect(output.length).toBeLessThan(evidence.persistedSelection!.length)
+    expect(JSON.stringify(evidence.requests)).toContain('middle-start')
+  })
+}, 15000)
+
 for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit-large-copy', 'foreground-implicit-large-oversize', 'background-implicit-large-withheld']) {
   test(`a retained 2 MiB file reaches the REPL output hook before delivery in ${mode}`, async () => {
     await execute(mode, evidence => {
@@ -251,7 +271,7 @@ for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit
         expect(result.output).toContain('safe-console')
         expect(evidence.selectionFiles).toHaveLength(1)
         const selected = typeof original === 'string' ? text.replaceAll(secret, 'reviewed-and-redacted-middle') : JSON.stringify(original)
-        expect(evidence.persistedSelection).toBe(selected + '\nsafe-console')
+        expect(evidence.persistedSelection).toBe('safe-console\n' + selected)
       }
       expect(JSON.stringify([result, evidence.requests, evidence.hookEvents])).not.toContain(secret)
     })

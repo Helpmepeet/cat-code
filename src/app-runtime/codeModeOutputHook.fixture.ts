@@ -17,6 +17,7 @@ const media = mode.includes('-media-')
 const renderPages = mode.includes('-media-pages-')
 const large = mode.includes('-large-')
 const implicitLarge = mode.includes('-implicit-large-')
+const mixedFields = mode === 'foreground-large-fields-keep'
 const childHookProbe = mode.includes('-child-')
 const uncaughtMedia = mode === 'foreground-media-uncaught'
 const childPath = media ? 'pixel.png' : 'input.txt'
@@ -43,8 +44,9 @@ const code = childHookProbe || uncaughtMedia ? [
       : 'await tools.call({name:"Read",input:{file_path:"page.pdf"}});',
   ] : []),
   'console.log(marker + "-private-console");',
-  large && !implicitLarge ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
-  implicitLarge ? (mode.endsWith('-copy') ? 'return { retainedText, status: "read" };' : 'return retainedText;')
+  mixedFields ? 'log("before-fields");' : large && !implicitLarge ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
+  mixedFields ? 'return Object.fromEntries(["first", "middle", "last"].map(key => [key, key + "-start " + "x".repeat(20000) + " " + key + "-end"]));'
+    : implicitLarge ? (mode.endsWith('-copy') ? 'return { retainedText, status: "read" };' : 'return retainedText;')
     : large ? 'output({ alpha: "alpha-head" + "a".repeat(43000) + marker + "a".repeat(35000) + "alpha-tail", beta: "beta-head" + "b".repeat(31000) + marker + "b".repeat(20000) + "beta-tail" });'
     : mode === 'foreground-structured'
     ? 'output({ payload: marker, retained: [1, 2] });'
