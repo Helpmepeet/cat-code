@@ -91,6 +91,16 @@ function limitLine(line: string): string {
   return bytes.toString('utf8', 0, end) + '…'
 }
 
+// Start up to three bytes earlier so the first complete UTF-8 character
+// within the preview never depends on decoding a split character.
+export async function readFailureTail(path: string, maxBytes: number): Promise<string> {
+  const { content } = await tailFile(path, maxBytes + 3)
+  const bytes = Buffer.from(content)
+  let start = Math.max(0, bytes.length - maxBytes)
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++
+  return bytes.toString('utf8', start)
+}
+
 export async function readTestFailurePreview(
   command: string,
   path: string,

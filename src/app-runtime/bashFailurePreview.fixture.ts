@@ -18,6 +18,7 @@ const commands = [
   ['passing', 'bun test ./passing.test.ts'],
   ['unknown', 'python3 -m unittest unknown'],
   ['replay', 'cat unittest.log; exit 7'],
+  ['unicode', 'cat unicode.log; exit 7'],
 ] as const
 const receipts: Record<string, string> = {}
 let requests = 0

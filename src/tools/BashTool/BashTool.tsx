@@ -28,7 +28,7 @@ import { isEnvTruthy } from '../../utils/envUtils.js';
 import { ShellError } from '../../utils/errors.js';
 import { fileIdentitiesEqual } from '../../utils/file.js';
 import { truncate } from '../../utils/format.js';
-import { readFileRange, sameFileVersion, tailFile } from '../../utils/fsOperations.js';
+import { readFileRange, sameFileVersion } from '../../utils/fsOperations.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { expandPath } from '../../utils/path.js';
 import {
@@ -59,7 +59,7 @@ import { interpretCommandResult, SCRIPT_SEMANTIC_COMMAND_NAMES, SEMANTIC_COMMAND
 import { checkKillOwnership } from './killOwnership.js';
 import { getBashPrompt, getDefaultTimeoutMs, getMaxTimeoutMs } from './prompt.js';
 import { checkReadOnlyConstraints } from './readOnlyValidation.js';
-import { readTestFailurePreview } from './testFailurePreview.js';
+import { readFailureTail, readTestFailurePreview } from './testFailurePreview.js';
 import { applySedSubstitution, parseSedEditCommand } from './sedEditParser.js';
 import {
   consumeTrustedSedEditForExecution,
@@ -1011,11 +1011,11 @@ export const BashTool = buildTool({
           : undefined;
         const tail = toolUseContext.getCodeModeDispatchFence && failurePreview === undefined &&
           commandError.stderr === result.stdout && persistedOutputSize !== undefined && persistedOutputSize <= MAX_PERSISTED_SIZE
-          ? await tailFile(persistedOutputPath, PREVIEW_SIZE_BYTES).catch(() => undefined)
+          ? await readFailureTail(persistedOutputPath, PREVIEW_SIZE_BYTES).catch(() => undefined)
           : undefined;
         const preview = failurePreview !== undefined
           ? { preview: failurePreview, hasMore: true, previewKind: 'test-failures' as const }
-          : tail?.content ? { preview: tail.content, hasMore: true, previewKind: 'tail' as const }
+          : tail ? { preview: tail, hasMore: true, previewKind: 'tail' as const }
           : generatePreview(commandError.stderr, PREVIEW_SIZE_BYTES);
         const partialOutput = untrimmedOutput && (result.interrupted || result.backgroundTaskId ||
           !persistedOutputSize || persistedOutputSize > MAX_PERSISTED_SIZE || persistedOutputSize !== result.outputFileSize);

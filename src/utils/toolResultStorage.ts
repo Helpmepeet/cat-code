@@ -346,19 +346,15 @@ export function generatePreview(
   content: string,
   maxBytes: number,
 ): { preview: string; hasMore: boolean } {
-  if (content.length <= maxBytes) {
-    return { preview: content, hasMore: false }
-  }
+  // Include one extra code unit so a pair at the boundary is encoded whole.
+  // Only encode the candidate preview even if the saved output is very large.
+  const bytes = Buffer.from(content.slice(0, maxBytes + 1))
+  if (bytes.length <= maxBytes) return { preview: content, hasMore: false }
 
-  // Find the last newline within the limit to avoid cutting mid-line
-  const truncated = content.slice(0, maxBytes)
-  const lastNewline = truncated.lastIndexOf('\n')
-
-  // If we found a newline reasonably close to the limit, use it
-  // Otherwise fall back to the exact limit
-  const cutPoint = lastNewline > maxBytes * 0.5 ? lastNewline : maxBytes
-
-  return { preview: content.slice(0, cutPoint), hasMore: true }
+  const lastNewline = bytes.lastIndexOf(10, maxBytes - 1)
+  let end = lastNewline > maxBytes * 0.5 ? lastNewline : maxBytes
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--
+  return { preview: bytes.toString('utf8', 0, end), hasMore: true }
 }
 
 /**

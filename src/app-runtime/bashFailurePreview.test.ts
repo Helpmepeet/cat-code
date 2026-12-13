@@ -30,6 +30,7 @@ test('reports arbitrary text', () => {
   ${printPadding}
 })\n`),
         writeFile(join(workspace, 'unknown.log'), `ordinary unknown output\n(fail) fake failure marker\n${padding}unknown log ending\n`),
+        writeFile(join(workspace, 'unicode.log'), `A${'🐈'.repeat(12_000)}Z`),
         // Replay representative unittest output without requiring a Python installation.
         writeFile(join(root, 'python3'), `#!/bin/sh\nif [ "$3" = suite ]; then cat unittest.log; exit 1; fi\ncat unknown.log\nexit 7\n`, { mode: 0o755 }),
         writeFile(join(workspace, 'unittest.log'), `${padding}
@@ -65,7 +66,7 @@ FAILED (failures=1)
       if (exit !== 0) throw new Error(`Bash fixture failed (${exit}): ${stderr}\n${stdout}`)
 
       const receipts = JSON.parse(stdout) as Record<string, string>
-      expect(Object.keys(receipts)).toEqual(['bun', 'unittest', 'setup', 'passing', 'unknown', 'replay'])
+      expect(Object.keys(receipts)).toEqual(['bun', 'unittest', 'setup', 'passing', 'unknown', 'replay', 'unicode'])
       const previews: Record<string, string> = {}
       for (const [id, receipt] of Object.entries(receipts)) {
         const path = receipt.match(/Full output saved to: ([^\n]+)/)?.[1]
@@ -78,12 +79,25 @@ FAILED (failures=1)
         expect(preview).toBeDefined()
         expect(Buffer.byteLength(preview!)).toBeLessThanOrEqual(2000)
         previews[id] = preview!
-        if (id !== 'passing') expect(receipt).toContain(`Exit code ${id === 'unknown' || id === 'replay' ? 7 : 1}`)
+        const genericFailure = ['unknown', 'replay', 'unicode'].includes(id)
+        if (id !== 'passing') expect(receipt).toContain(`Exit code ${genericFailure ? 7 : 1}`)
+        if (genericFailure || id === 'passing') {
+          // Unrecognized Script failures keep the cause at the end of the log.
+          // Direct tools and passing checks retain the ordinary first lines.
+          const tail = mode === 'script' && genericFailure
+          expect(receipt, id).toContain(tail ? 'Preview (last ' : 'Preview (first ')
+          expect(preview!.length).toBeGreaterThan(0)
+          expect(tail ? fullLog.endsWith(preview!) : fullLog.startsWith(preview!), id).toBe(true)
+        }
       }
-      for (const id of ['unknown', 'passing', 'replay']) {
-        expect(receipts[id].includes('Preview (first '), id).toBe(true)
+      if (mode === 'script') {
+        expect(previews.unknown).toEndWith('unknown log ending\n')
+        expect(previews.replay).toContain('FAILED (failures=1)')
+      } else {
+        expect(previews.unknown).toStartWith('ordinary unknown output\n(fail) fake failure marker')
       }
-      expect(previews.unknown).toStartWith('ordinary unknown output\n(fail) fake failure marker')
+      expect(previews.unicode).not.toContain('\uFFFD')
+      expect(Buffer.byteLength(previews.unicode)).toBe(1997)
       expect(previews.passing).toContain('ordinary passing output\n(fail) misleading failure')
       expect(receipts.passing).not.toContain('Exit code')
       expect({
