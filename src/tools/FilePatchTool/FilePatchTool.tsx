@@ -141,6 +141,7 @@ export const FilePatchTool = buildTool({
   async preparePermissionMatcher(input) {
     return prepareFilePermissionMatcher(firstOperationPath(input) ?? '')
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input, context) {
     const operations = normalizeOperations(input)
     const appState = context.getAppState()

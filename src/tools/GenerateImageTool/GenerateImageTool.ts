@@ -1115,6 +1115,7 @@ For transparency, omit background and choose PNG or WebP. The interface displays
       : ''
     return `${destination}${reference}: ${input.prompt}`
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input, context): Promise<PermissionDecision> {
     const outputPath = ensureOutputPath(input)
     if (isDefaultGeneratedImagePath(outputPath)) {

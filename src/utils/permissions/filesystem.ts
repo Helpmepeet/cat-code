@@ -45,6 +45,7 @@ import { containsVulnerableUncPath } from '../shell/readOnlyCommandValidation.js
 import { getToolResultsDir } from '../toolResultStorage.js'
 import { windowsPathToPosixPath } from '../windowsPaths.js'
 import type {
+  PermissionAskDecision,
   PermissionDecision,
   PermissionResult,
 } from './PermissionResult.js'
@@ -1287,6 +1288,19 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
     }
   }
 
+  let explicitAsk: PermissionAskDecision | undefined
+  for (const pathToCheck of pathsToCheck) {
+    const askRule = matchingRuleForInput(pathToCheck, toolPermissionContext, 'edit', 'ask')
+    if (askRule) {
+      explicitAsk = {
+        behavior: 'ask',
+        message: `Permission to edit ${path} requires approval.`,
+        decisionReason: { type: 'rule', rule: askRule },
+      }
+      break
+    }
+  }
+
   // 1.5. Allow writes to internal editable paths (plan files, scratchpad)
   // This MUST come before isDangerousFilePathToAutoEdit check since .claude is a dangerous directory
   const absolutePathForEdit = expandPath(path)
@@ -1295,7 +1309,7 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
     input,
   )
   if (internalEditResult.behavior !== 'passthrough') {
-    return internalEditResult
+    return explicitAsk ?? internalEditResult
   }
 
   // 1.6. Check for .claude/** allow rules BEFORE safety checks
@@ -1339,7 +1353,7 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
       !ruleContent.includes('..') &&
       ruleContent.endsWith('/**')
     ) {
-      return {
+      return explicitAsk ?? {
         behavior: 'allow',
         updatedInput: input,
         decisionReason: {
@@ -1354,7 +1368,7 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
   // This MUST come before checking allow rules to prevent users from accidentally granting
   // permission to edit protected files
   const safetyCheck = checkPathSafetyForAutoEdit(path, pathsToCheck)
-  if (!safetyCheck.safe) {
+  if (safetyCheck.safe === false && (!explicitAsk || !safetyCheck.classifierApprovable)) {
     // SDK suggestion: if under .claude/skills/{name}/, emit the narrowed
     // session-scoped addRules that step 1.6 will honor on the next call.
     // Everything else (.claude/settings.json, .git/, .vscode/, .idea/) falls
@@ -1388,25 +1402,7 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
     }
   }
 
-  // 2. Check for ask rules - check both the original path and resolved symlink path
-  for (const pathToCheck of pathsToCheck) {
-    const askRule = matchingRuleForInput(
-      pathToCheck,
-      toolPermissionContext,
-      'edit',
-      'ask',
-    )
-    if (askRule) {
-      return {
-        behavior: 'ask',
-        message: `Claude requested permissions to write to ${path}, but you haven't granted it yet.`,
-        decisionReason: {
-          type: 'rule',
-          rule: askRule,
-        },
-      }
-    }
-  }
+  if (explicitAsk) return explicitAsk
 
   // 3. If in acceptEdits or sandboxBashMode mode, allow all writes in original cwd
   const isInWorkingDir = pathInAllowedWorkingPath(

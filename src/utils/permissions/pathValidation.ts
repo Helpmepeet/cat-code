@@ -143,23 +143,28 @@ export function isPathAllowed(
   context: ToolPermissionContext,
   operationType: FileOperationType,
   precomputedPathsToCheck?: readonly string[],
+  originalPath = resolvedPath,
 ): PathCheckResult {
   // Determine which permission type to check based on operation
   const permissionType = operationType === 'read' ? 'read' : 'edit'
 
   // 1. Check deny rules first (they take precedence)
-  const denyRule = matchingRuleForInput(
-    resolvedPath,
-    context,
-    permissionType,
-    'deny',
-  )
+  const findRestriction = (behavior: 'ask' | 'deny') =>
+    matchingRuleForInput(resolvedPath, context, permissionType, behavior) ??
+    (originalPath !== resolvedPath
+      ? matchingRuleForInput(originalPath, context, permissionType, behavior)
+      : null)
+  const denyRule = findRestriction('deny')
   if (denyRule !== null) {
     return {
       allowed: false,
       decisionReason: { type: 'rule', rule: denyRule },
     }
   }
+  const askRule = findRestriction('ask')
+  const explicitAsk: PathCheckResult | undefined = askRule
+    ? { allowed: false, decisionReason: { type: 'rule', rule: askRule } }
+    : undefined
 
   // 2. For write/create operations, check internal editable paths (plan files, scratchpad, agent memory, job dirs)
   // This MUST come before checkPathSafetyForAutoEdit since .claude is a dangerous directory
@@ -168,7 +173,7 @@ export function isPathAllowed(
   if (operationType !== 'read') {
     const internalEditResult = checkEditableInternalPath(resolvedPath, {})
     if (internalEditResult.behavior === 'allow') {
-      return {
+      return explicitAsk ?? {
         allowed: true,
         decisionReason: internalEditResult.decisionReason,
       }
@@ -183,7 +188,7 @@ export function isPathAllowed(
       resolvedPath,
       precomputedPathsToCheck,
     )
-    if (!safetyCheck.safe) {
+    if (safetyCheck.safe === false && (!explicitAsk || !safetyCheck.classifierApprovable)) {
       return {
         allowed: false,
         decisionReason: {
@@ -194,6 +199,8 @@ export function isPathAllowed(
       }
     }
   }
+
+  if (explicitAsk) return explicitAsk
 
   // 3. Check if path is in allowed working directory
   // For write/create operations, require acceptEdits mode to auto-allow
@@ -286,6 +293,7 @@ export function validateGlobPattern(
       toolPermissionContext,
       operationType,
       isCanonical ? [resolvedPath] : undefined,
+      absolutePath,
     )
     return {
       allowed: result.allowed,
@@ -307,6 +315,7 @@ export function validateGlobPattern(
     toolPermissionContext,
     operationType,
     isCanonical ? [resolvedPath] : undefined,
+    absoluteBasePath,
   )
   return {
     allowed: result.allowed,
@@ -494,6 +503,7 @@ export function validatePath(
     toolPermissionContext,
     operationType,
     isCanonical ? [resolvedPath] : undefined,
+    absolutePath,
   )
   return {
     allowed: result.allowed,

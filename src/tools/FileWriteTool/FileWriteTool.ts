@@ -152,6 +152,7 @@ export const FileWriteTool = buildTool({
   async preparePermissionMatcher({ file_path }) {
     return pattern => matchWildcardPattern(pattern, file_path)
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input, context): Promise<PermissionDecision> {
     const appState = context.getAppState()
     const originalDecision = checkWritePermissionForTool(

@@ -578,3 +578,12 @@ test('a denied output path holds the pipeline but not an independently permitted
   expect(proof.files.a).toBe('old')
   expect(proof.scripts[0].calls[1].error).toContain('Output redirection')
 }, 30_000)
+
+test('a covering allow cannot release a compound command with an explicit ask', async () => {
+  const command = 'printf mandatory >> effects.txt; printf second >> effects.txt'
+  const proof = await run('native-script-mandatory', cells(write + queue(command, 'printf queued >> effects.txt')))
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.prompts).toHaveLength(1)
+  expect(proof.prompts[0]).toMatchObject({ input: { command }, human_only: true })
+  expect(proof.effect).toBe('effect')
+}, 30_000)

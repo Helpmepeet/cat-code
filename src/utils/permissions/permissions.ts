@@ -20,7 +20,6 @@ import { shouldUseSandbox } from '../../tools/BashTool/shouldUseSandbox.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { POWERSHELL_TOOL_NAME } from '../../tools/PowerShellTool/toolName.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
-import { WEB_SEARCH_TOOL_NAME } from '../../tools/WebSearchTool/prompt.js'
 import type { AssistantMessage } from '../../types/message.js'
 import { extractOutputRedirections } from '../bash/commands.js'
 import { getCwd } from '../cwd.js'
@@ -41,6 +40,7 @@ import type {
   PermissionDenyDecision,
   PermissionResult,
 } from './PermissionResult.js'
+import { isExplicitPermissionAsk, isMandatorySafetyAsk } from './PermissionResult.js'
 import type {
   PermissionBehavior,
   PermissionRule,
@@ -642,12 +642,7 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
   _forceDecision,
   observation,
 ): Promise<PermissionDecision> => {
-  const result = await hasPermissionsToUseToolInner(
-    tool,
-    input,
-    context,
-    observation ?? null,
-  )
+  const result = await hasPermissionsToUseToolInner(tool, input, context)
   const attempt = context.contextualAutoAttempt?.id === toolUseID ? context.contextualAutoAttempt : undefined
   const isScriptWrapper = tool.name === REPL_TOOL_NAME && !tool.isMcp && !tool.mcpInfo
   const reviewContextually = async () => {
@@ -663,8 +658,8 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
   }
   if (attempt?.mode === 'experimental' && result.behavior !== 'deny') {
     const mustAsk = result.behavior === 'ask' && (
-      result.decisionReason?.type === 'rule' ||
-      (result.decisionReason?.type === 'safetyCheck' && !result.decisionReason.classifierApprovable) ||
+      isExplicitPermissionAsk(result) ||
+      isMandatorySafetyAsk(result) ||
       tool.requiresUserInteraction?.() ||
       (feature('POWERSHELL_AUTO_MODE') ? false : tool.name === POWERSHELL_TOOL_NAME)
     )
@@ -747,10 +742,7 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
       // auto. classifierApprovable safetyChecks (sensitive-file paths) fall
       // through to the classifier — the fast-paths below naturally don't fire
       // because the tool's own checkPermissions still returns 'ask'.
-      if (
-        result.decisionReason?.type === 'safetyCheck' &&
-        !result.decisionReason.classifierApprovable
-      ) {
+      if (isMandatorySafetyAsk(result)) {
         observation?.markRoute('guard')
         observation?.markPolicy('safety_policy')
         if (appState.toolPermissionContext.shouldAvoidPermissionPrompts) {
@@ -811,16 +803,14 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
         return result
       }
 
-      // An explicit ask still holds a Script child or built-in WebSearch for approval.
-      if (
-        (context.getCodeModeDispatchFence ||
-          (tool.name === WEB_SEARCH_TOOL_NAME && !tool.isMcp && !tool.mcpInfo)) &&
-        result.decisionReason?.type === 'rule'
-      ) {
+      // An explicit ask needs a permission response. Configured PermissionRequest
+      // hooks can answer that request for headless clients.
+      if (isExplicitPermissionAsk(result)) {
+        observation?.markRoute('guard')
         if (appState.toolPermissionContext.shouldAvoidPermissionPrompts) {
           const hookDecision = await runPermissionRequestHooksForHeadlessAgent(
             tool,
-            input,
+            result.updatedInput ?? input,
             toolUseID,
             context,
             appState.toolPermissionContext.mode,
@@ -863,16 +853,10 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
       // Before running the auto mode classifier, check if acceptEdits mode would
       // allow this action. This avoids expensive classifier API calls for safe
       // operations like file edits in the working directory.
-      // Skip for Agent and REPL — their checkPermissions returns 'allow' for
-      // acceptEdits mode. The legacy classifier reviews Script admission to
-      // QuickJS separately from the permissions for its child calls.
-      // Announce publishes peer text; file-edit approval cannot approve that text.
       if (
-        result.behavior === 'ask' &&
         !isAllowlisted &&
-        tool.name !== AGENT_TOOL_NAME &&
-        tool.name !== REPL_TOOL_NAME &&
-        tool.name !== 'Announce'
+        tool.retryPermissionsInAcceptEdits &&
+        !tool.isMcp && !tool.mcpInfo
       ) {
         try {
           const parsedInput = tool.inputSchema.parse(input)
@@ -1348,247 +1332,95 @@ function handleDenialLimitExceeded(
 }
 
 /**
- * Check only the rule-based steps of the permission pipeline — the subset
- * that bypassPermissions mode respects (everything that fires before step 2a).
- *
- * Returns a deny/ask decision if a rule blocks the tool, or null if no rule
- * objects. Unlike hasPermissionsToUseTool, this does NOT run the auto mode classifier,
- * mode-based transformations (dontAsk/auto/asyncAgent), PermissionRequest hooks,
- * or bypassPermissions / always-allowed checks.
- *
- * Caller must pre-check tool.requiresUserInteraction() — step 1e is not replicated.
+ * Evaluate the policy that applies before mode or tool-wide allows.
+ * The hook route handles interactive tool answers separately.
  */
-export async function checkRuleBasedPermissions(
+async function checkPermissionPolicy(
   tool: Tool,
-  input: { [key: string]: unknown },
+  input: Record<string, unknown>,
   context: ToolUseContext,
-): Promise<PermissionAskDecision | PermissionDenyDecision | null> {
-  const appState = context.getAppState()
+  requireToolInteraction: boolean,
+): Promise<
+  | { restriction: PermissionAskDecision | PermissionDenyDecision }
+  | { toolResult: PermissionResult }
+> {
+  if (context.abortController.signal.aborted) throw new AbortError()
+  const { toolPermissionContext } = context.getAppState()
 
-  // 1a. Entire tool is denied by rule
-  const denyRule = getDenyRuleForTool(appState.toolPermissionContext, tool)
+  const denyRule = getDenyRuleForTool(toolPermissionContext, tool)
   if (denyRule) {
-    return {
+    return { restriction: {
       behavior: 'deny',
-      decisionReason: {
-        type: 'rule',
-        rule: denyRule,
-      },
+      decisionReason: { type: 'rule', rule: denyRule },
       message: `Permission to use ${tool.name} has been denied.`,
-    }
+    } }
   }
 
-  // 1b. Entire tool has an ask rule. Hold it until tool.checkPermissions
-  // exposes content-specific denies and non-classifier-approvable safety
-  // checks, whose reasons must survive a generic ask.
-  let toolWideAskDecision: PermissionAskDecision | null = null
-  const askRule = getAskRuleForTool(appState.toolPermissionContext, tool)
-  if (askRule) {
-    const canSandboxAutoAllow =
-      tool.name === BASH_TOOL_NAME &&
-      SandboxManager.isSandboxingEnabled() &&
-      SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
-      shouldUseSandbox(input)
+  const askRule = getAskRuleForTool(toolPermissionContext, tool)
+  const sandboxAutoAllow = askRule &&
+    tool.name === BASH_TOOL_NAME &&
+    SandboxManager.isSandboxingEnabled() &&
+    SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
+    shouldUseSandbox(input)
 
-    if (!canSandboxAutoAllow) {
-      toolWideAskDecision = {
-        behavior: 'ask',
-        decisionReason: {
-          type: 'rule',
-          rule: askRule,
-        },
-        message: createPermissionRequestMessage(tool.name),
-      }
-    }
-    // Otherwise let tool.checkPermissions handle command-specific rules
-  }
-
-  // 1c. Tool-specific permission check (e.g. bash subcommand rules)
-  let toolPermissionResult: PermissionResult = {
+  let toolResult: PermissionResult = {
     behavior: 'passthrough',
     message: createPermissionRequestMessage(tool.name),
   }
   try {
-    const parsedInput = tool.inputSchema.parse(input)
-    toolPermissionResult = await tool.checkPermissions(parsedInput, context)
+    toolResult = await tool.checkPermissions(tool.inputSchema.parse(input), context)
   } catch (e) {
-    if (e instanceof AbortError || e instanceof APIUserAbortError) {
-      throw e
-    }
+    if (e instanceof AbortError || e instanceof APIUserAbortError) throw e
     logError(e)
   }
 
-  // 1d. Tool implementation denied (catches bash subcommand denies wrapped
-  // in subcommandResults — no need to inspect decisionReason.type)
-  if (toolPermissionResult?.behavior === 'deny') {
-    return toolPermissionResult
+  // A tool-wide ask must preserve any narrower denial or mandatory safety decision.
+  if (toolResult.behavior === 'deny' || isMandatorySafetyAsk(toolResult)) {
+    return { restriction: toolResult }
   }
-
-  // Preserve mandatory user approval so Auto cannot classify a generic ask
-  // in place of the tool's non-classifier-approvable safety decision.
-  if (
-    toolPermissionResult?.behavior === 'ask' &&
-    toolPermissionResult.decisionReason?.type === 'safetyCheck' &&
-    !toolPermissionResult.decisionReason.classifierApprovable
-  ) {
-    return toolPermissionResult
+  if (askRule && !sandboxAutoAllow) {
+    return { restriction: {
+      behavior: 'ask',
+      decisionReason: { type: 'rule', rule: askRule },
+      message: createPermissionRequestMessage(tool.name),
+    } }
   }
-
-  // Tool-wide ask rule from step 1b, after denies and mandatory safety checks
-  if (toolWideAskDecision) {
-    return toolWideAskDecision
+  if (isExplicitPermissionAsk(toolResult)) {
+    // A terminal Bash allow classifier can race an ordinary prompt.
+    const { pendingClassifierCheck: _, ...restriction } = toolResult
+    return { restriction }
   }
-
-  // 1f. Content-specific ask rules from tool.checkPermissions
-  // (e.g. Bash(npm publish:*) → {ask, type:'rule', ruleBehavior:'ask'})
-  if (
-    toolPermissionResult?.behavior === 'ask' &&
-    toolPermissionResult.decisionReason?.type === 'rule' &&
-    toolPermissionResult.decisionReason.rule.ruleBehavior === 'ask'
-  ) {
-    return toolPermissionResult
+  if (toolResult.behavior === 'ask' && (
+    toolResult.decisionReason?.type === 'safetyCheck' ||
+    (requireToolInteraction && tool.requiresUserInteraction?.())
+  )) {
+    return { restriction: toolResult }
   }
+  return { toolResult }
+}
 
-  // 1g. Safety checks (e.g. .git/, .claude/, .vscode/, shell configs) are
-  // bypass-immune — they must prompt even when a PreToolUse hook returned
-  // allow. checkPathSafetyForAutoEdit returns {type:'safetyCheck'} for these.
-  if (
-    toolPermissionResult?.behavior === 'ask' &&
-    toolPermissionResult.decisionReason?.type === 'safetyCheck'
-  ) {
-    return toolPermissionResult
-  }
-
-  // No rule-based objection
-  return null
+/** Policy restrictions a PreToolUse hook cannot override. */
+export async function checkRuleBasedPermissions(
+  tool: Tool,
+  input: Record<string, unknown>,
+  context: ToolUseContext,
+): Promise<PermissionAskDecision | PermissionDenyDecision | null> {
+  const policy = await checkPermissionPolicy(tool, input, context, false)
+  return 'restriction' in policy ? policy.restriction : null
 }
 
 async function hasPermissionsToUseToolInner(
   tool: Tool,
-  input: { [key: string]: unknown },
+  input: Record<string, unknown>,
   context: ToolUseContext,
-  _observation: AutoModePermissionObservationContext | null,
 ): Promise<PermissionDecision> {
-  if (context.abortController.signal.aborted) {
-    throw new AbortError()
-  }
-
-  let appState = context.getAppState()
-
-  // 1. Check if the tool is denied
-  // 1a. Entire tool is denied
-  const denyRule = getDenyRuleForTool(appState.toolPermissionContext, tool)
-  if (denyRule) {
-    return {
-      behavior: 'deny',
-      decisionReason: {
-        type: 'rule',
-        rule: denyRule,
-      },
-      message: `Permission to use ${tool.name} has been denied.`,
-    }
-  }
-
-  // 1b. Check if the entire tool should always ask for permission. Hold the
-  // decision until tool.checkPermissions exposes content-specific denies and
-  // non-classifier-approvable safety checks, whose reasons must survive a generic ask.
-  let toolWideAskDecision: PermissionDecision | null = null
-  const askRule = getAskRuleForTool(appState.toolPermissionContext, tool)
-  if (askRule) {
-    // When autoAllowBashIfSandboxed is on, sandboxed commands skip the ask rule and
-    // auto-allow via Bash's checkPermissions. Commands that won't be sandboxed (excluded
-    // commands, dangerouslyDisableSandbox) still need to respect the ask rule.
-    const canSandboxAutoAllow =
-      tool.name === BASH_TOOL_NAME &&
-      SandboxManager.isSandboxingEnabled() &&
-      SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
-      shouldUseSandbox(input)
-
-    if (!canSandboxAutoAllow) {
-      toolWideAskDecision = {
-        behavior: 'ask',
-        decisionReason: {
-          type: 'rule',
-          rule: askRule,
-        },
-        message: createPermissionRequestMessage(tool.name),
-      }
-    }
-    // Otherwise let Bash's checkPermissions handle command-specific rules
-  }
-
-  // 1c. Ask the tool implementation for a permission result
-  // Overridden unless tool input schema is not valid
-  let toolPermissionResult: PermissionResult = {
-    behavior: 'passthrough',
-    message: createPermissionRequestMessage(tool.name),
-  }
-  try {
-    const parsedInput = tool.inputSchema.parse(input)
-    toolPermissionResult = await tool.checkPermissions(parsedInput, context)
-  } catch (e) {
-    // Rethrow abort errors so they propagate properly
-    if (e instanceof AbortError || e instanceof APIUserAbortError) {
-      throw e
-    }
-    logError(e)
-  }
-
-  // 1d. Tool implementation denied permission
-  if (toolPermissionResult?.behavior === 'deny') {
-    return toolPermissionResult
-  }
-
-  // Preserve mandatory user approval so Auto cannot classify a generic ask
-  // in place of the tool's non-classifier-approvable safety decision.
-  if (
-    toolPermissionResult?.behavior === 'ask' &&
-    toolPermissionResult.decisionReason?.type === 'safetyCheck' &&
-    !toolPermissionResult.decisionReason.classifierApprovable
-  ) {
-    return toolPermissionResult
-  }
-
-  // Tool-wide ask rule from step 1b, after denies and mandatory safety checks
-  if (toolWideAskDecision) {
-    return toolWideAskDecision
-  }
-
-  // 1e. Tool requires user interaction even in bypass mode
-  if (
-    tool.requiresUserInteraction?.() &&
-    toolPermissionResult?.behavior === 'ask'
-  ) {
-    return toolPermissionResult
-  }
-
-  // 1f. Content-specific ask rules from tool.checkPermissions take precedence
-  // over bypassPermissions mode. When a user explicitly configures a
-  // content-specific ask rule (e.g. Bash(npm publish:*)), the tool's
-  // checkPermissions returns {behavior:'ask', decisionReason:{type:'rule',
-  // rule:{ruleBehavior:'ask'}}}. This must be respected even in bypass mode,
-  // just as deny rules are respected at step 1d.
-  if (
-    toolPermissionResult?.behavior === 'ask' &&
-    toolPermissionResult.decisionReason?.type === 'rule' &&
-    toolPermissionResult.decisionReason.rule.ruleBehavior === 'ask'
-  ) {
-    return toolPermissionResult
-  }
-
-  // 1g. Safety checks (e.g. .git/, .claude/, .vscode/, shell configs) are
-  // bypass-immune — they must prompt even in bypassPermissions mode.
-  // checkPathSafetyForAutoEdit returns {type:'safetyCheck'} for these paths.
-  if (
-    toolPermissionResult?.behavior === 'ask' &&
-    toolPermissionResult.decisionReason?.type === 'safetyCheck'
-  ) {
-    return toolPermissionResult
-  }
+  const policy = await checkPermissionPolicy(tool, input, context, true)
+  if ('restriction' in policy) return policy.restriction
+  const { toolResult: toolPermissionResult } = policy
 
   // 2a. Check if mode allows the tool to run
   // IMPORTANT: Call getAppState() to get the latest value
-  appState = context.getAppState()
+  const appState = context.getAppState()
   // Check if permissions should be bypassed:
   // - Direct bypassPermissions mode
   // - Plan mode when the user originally started with bypass mode. prePlanMode

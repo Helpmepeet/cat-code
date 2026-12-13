@@ -13,7 +13,12 @@ import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
 import { getPathsForPermissionCheck } from '../../utils/fsOperations.js'
 import { getDirectoryForPath } from '../../utils/path.js'
 import { allWorkingDirectories } from '../../utils/permissions/filesystem.js'
-import type { PermissionResult } from '../../utils/permissions/PermissionResult.js'
+import {
+  isExplicitPermissionAsk,
+  isMandatorySafetyAsk,
+  type PermissionAskDecision,
+  type PermissionResult,
+} from '../../utils/permissions/PermissionResult.js'
 import { createReadRuleSuggestion } from '../../utils/permissions/PermissionUpdate.js'
 import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateSchema.js'
 import {
@@ -867,6 +872,7 @@ function validateCommandPaths(
     }
   }
 
+  let pendingAsk: PermissionAskDecision | undefined
   for (const path of paths) {
     const { allowed, resolvedPath, decisionReason } = validatePath(
       path,
@@ -896,7 +902,7 @@ function validateCommandPaths(
           ? decisionReason.reason
           : `${command} in '${resolvedPath}' was blocked. For security, Cat Code may only ${ACTION_VERBS[command]} the allowed working directories for this session: ${dirListStr}.`
 
-      if (decisionReason?.type === 'rule') {
+      if (decisionReason?.type === 'rule' && decisionReason.rule.ruleBehavior === 'deny') {
         return {
           behavior: 'deny',
           message,
@@ -904,20 +910,34 @@ function validateCommandPaths(
         }
       }
 
-      return {
+      pendingAsk = preferPathAsk(pendingAsk, {
         behavior: 'ask',
-        message,
+        message: decisionReason?.type === 'rule'
+          ? `Permission to ${ACTION_VERBS[command]} '${resolvedPath}' requires approval.`
+          : message,
         blockedPath: resolvedPath,
         decisionReason,
-      }
+      })
     }
   }
 
   // All paths are valid - return passthrough
-  return {
+  return pendingAsk ?? {
     behavior: 'passthrough',
     message: `Path validation passed for ${command} command`,
   }
+}
+
+function preferPathAsk(
+  previous: PermissionAskDecision | undefined,
+  candidate: PermissionAskDecision,
+): PermissionAskDecision {
+  if (!previous) return candidate
+  if (isMandatorySafetyAsk(previous)) return previous
+  if (isMandatorySafetyAsk(candidate) || (isExplicitPermissionAsk(candidate) && !isExplicitPermissionAsk(previous))) {
+    return candidate
+  }
+  return previous
 }
 
 export function createPathChecker(
@@ -964,7 +984,7 @@ export function createPathChecker(
     }
 
     // If it's an ask decision, add suggestions based on the operation type
-    if (result.behavior === 'ask') {
+    if (result.behavior === 'ask' && !isExplicitPermissionAsk(result)) {
       const operationType =
         operationTypeOverride ?? COMMAND_OPERATION_TYPE[command]
       const suggestions: PermissionUpdate[] = []
@@ -1172,6 +1192,7 @@ function validateOutputRedirections(
       },
     }
   }
+  let pendingAsk: PermissionAskDecision | undefined
   for (const { target } of redirections) {
     // /dev/null is always safe - it discards output
     if (target === '/dev/null') {
@@ -1196,12 +1217,12 @@ function validateOutputRedirections(
         decisionReason?.type === 'other' ||
         decisionReason?.type === 'safetyCheck'
           ? decisionReason.reason
-          : decisionReason?.type === 'rule'
+          : decisionReason?.type === 'rule' && decisionReason.rule.ruleBehavior === 'deny'
             ? `Output redirection to '${resolvedPath}' was blocked by a deny rule.`
             : `Output redirection to '${resolvedPath}' was blocked. For security, Cat Code may only write to files in the allowed working directories for this session: ${dirListStr}.`
 
       // If denied by a deny rule, return 'deny' behavior
-      if (decisionReason?.type === 'rule') {
+      if (decisionReason?.type === 'rule' && decisionReason.rule.ruleBehavior === 'deny') {
         return {
           behavior: 'deny',
           message,
@@ -1209,23 +1230,25 @@ function validateOutputRedirections(
         }
       }
 
-      return {
+      pendingAsk = preferPathAsk(pendingAsk, {
         behavior: 'ask',
-        message,
+        message: decisionReason?.type === 'rule'
+          ? `Output redirection to '${resolvedPath}' requires approval.`
+          : message,
         blockedPath: resolvedPath,
         decisionReason,
-        suggestions: [
+        suggestions: decisionReason?.type === 'rule' ? undefined : [
           {
             type: 'addDirectories',
             directories: [getDirectoryForPath(resolvedPath)],
             destination: 'localSettings',
           },
         ],
-      }
+      })
     }
   }
 
-  return {
+  return pendingAsk ?? {
     behavior: 'passthrough',
     message: 'No unsafe redirections found',
   }
@@ -1295,9 +1318,10 @@ export function checkPathConstraints(
     toolPermissionContext,
     compoundCommandHasCd,
   )
-  if (redirectionResult.behavior !== 'passthrough') {
+  if (redirectionResult.behavior === 'deny') {
     return redirectionResult
   }
+  let pendingAsk = redirectionResult.behavior === 'ask' ? redirectionResult : undefined
 
   // SECURITY: When AST-derived commands are available, iterate them with
   // pre-parsed argv instead of re-parsing via splitCommand_DEPRECATED + shell-quote.
@@ -1313,9 +1337,8 @@ export function checkPathConstraints(
         compoundCommandHasCd,
         onOutsideRead,
       )
-      if (result.behavior === 'ask' || result.behavior === 'deny') {
-        return result
-      }
+      if (result.behavior === 'deny') return result
+      if (result.behavior === 'ask') pendingAsk = preferPathAsk(pendingAsk, result)
     }
   } else {
     const commands = splitCommand_DEPRECATED(input.command)
@@ -1327,14 +1350,13 @@ export function checkPathConstraints(
         compoundCommandHasCd,
         onOutsideRead,
       )
-      if (result.behavior === 'ask' || result.behavior === 'deny') {
-        return result
-      }
+      if (result.behavior === 'deny') return result
+      if (result.behavior === 'ask') pendingAsk = preferPathAsk(pendingAsk, result)
     }
   }
 
   // Always return passthrough to let other permission checks handle the command
-  return {
+  return pendingAsk ?? {
     behavior: 'passthrough',
     message: 'All path commands validated successfully',
   }

@@ -168,6 +168,7 @@ export const NotebookEditTool = buildTool({
   getPath(input): string {
     return input.notebook_path
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input, context): Promise<PermissionDecision> {
     const appState = context.getAppState()
     return checkWritePermissionForTool(

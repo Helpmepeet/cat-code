@@ -119,6 +119,7 @@ export const FileEditTool = buildTool({
   async preparePermissionMatcher({ file_path }) {
     return prepareFilePermissionMatcher(file_path)
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input, context) {
     const originalDecision = checkSingleFileWritePermissions(
       FileEditTool,

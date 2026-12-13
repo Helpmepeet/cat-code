@@ -269,3 +269,25 @@ describe('checkRuleBasedPermissions tool-wide ask vs content deny', () => {
     }
   })
 })
+
+test('a compound Bash ask outranks exact allows and permission modes', async () => {
+  const command = 'printf fixture>>out.txt; printf second'
+  const rules = {
+    alwaysAllowRules: { session: [`Bash(${command})`, 'Bash'] },
+    alwaysAskRules: { session: ['Bash(printf fixture >> out.txt)'] },
+  }
+  for (const mode of ['default', 'acceptEdits', 'bypassPermissions', 'dontAsk'] as const) {
+    const context = permissionContext({ ...rules, mode })
+    const input = { command }
+    expect(await checkRuleBasedPermissions(BashTool, input, toolUseContext(context))).toMatchObject({
+      behavior: 'ask', decisionReason: { type: 'rule', rule: { ruleBehavior: 'ask' } },
+    })
+    const decision = await decide(BashTool, input, context)
+    if (mode === 'dontAsk') {
+      expect(decision).toMatchObject({ behavior: 'deny', decisionReason: { type: 'mode', mode } })
+    } else {
+      expect(decision).toMatchObject({ behavior: 'ask', decisionReason: { type: 'rule' } })
+      expect(decision.behavior === 'ask' && decision.pendingClassifierCheck).toBeUndefined()
+    }
+  }
+})

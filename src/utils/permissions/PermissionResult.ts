@@ -20,6 +20,30 @@ export type {
   PermissionResult,
 }
 
+type RuleAsk = PermissionAskDecision & {
+  decisionReason: Extract<PermissionDecisionReason, { type: 'rule' }> & {
+    rule: { ruleBehavior: 'ask' }
+  }
+}
+
+type MandatorySafetyAsk = PermissionAskDecision & {
+  decisionReason: Extract<PermissionDecisionReason, { type: 'safetyCheck' }> & {
+    classifierApprovable: false
+  }
+}
+
+export function isExplicitPermissionAsk(result: PermissionResult): result is RuleAsk {
+  return result.behavior === 'ask' &&
+    result.decisionReason?.type === 'rule' &&
+    result.decisionReason.rule.ruleBehavior === 'ask'
+}
+
+export function isMandatorySafetyAsk(result: PermissionResult): result is MandatorySafetyAsk {
+  return result.behavior === 'ask' &&
+    result.decisionReason?.type === 'safetyCheck' &&
+    result.decisionReason.classifierApprovable === false
+}
+
 // Helper function to get the appropriate prose description for rule behavior
 export function getRuleBehaviorDescription(
   permissionResult: PermissionResult['behavior'],

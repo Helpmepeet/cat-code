@@ -11,6 +11,7 @@ import type {
 } from '../../types/permissions.js'
 import { getCwd } from '../../utils/cwd.js'
 import { isCurrentDirectoryBareGitRepo } from '../../utils/git.js'
+import { isExplicitPermissionAsk, isMandatorySafetyAsk } from '../../utils/permissions/PermissionResult.js'
 import type { PermissionRule } from '../../utils/permissions/PermissionRule.js'
 import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateSchema.js'
 import {
@@ -1351,14 +1352,15 @@ export async function powershellToolHasPermission(
     decisions.push(modeResult)
   }
 
-  // REDUCE: deny > ask > allow > passthrough. First of each behavior type
-  // wins (preserves step-order messaging for single-check cases). If nothing
-  // decided, fall through to step 5 per-sub-command approval collection.
+  // Preserve rule and mandatory safety asks even if an earlier check requested
+  // an ordinary prompt that Auto Mode could resolve.
   const deniedDecision = decisions.find(d => d.behavior === 'deny')
   if (deniedDecision !== undefined) {
     return deniedDecision
   }
-  const askDecision = decisions.find(d => d.behavior === 'ask')
+  const askDecision = decisions.find(isMandatorySafetyAsk) ??
+    decisions.find(isExplicitPermissionAsk) ??
+    decisions.find(d => d.behavior === 'ask')
   if (askDecision !== undefined) {
     return askDecision
   }

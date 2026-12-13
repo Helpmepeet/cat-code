@@ -256,6 +256,24 @@ export function filterControlOperators(
   )
 }
 
+/** Retain output targets for exact permission rules on subcommands. */
+export function splitCommandRetainingOutputRedirections(command: string): string[] {
+  const parts = splitCommandWithOperators(command)
+  const commands: string[] = []
+  for (let i = 0; i < parts.length; i++) {
+    let segment = parts[i]!
+    if (COMMAND_LIST_SEPARATORS.has(segment as ControlOperator)) continue
+    while (parts[i + 1] === '>' || parts[i + 1] === '>>' || parts[i + 1] === '>&') {
+      const target = parts[i + 2]
+      if (!target || COMMAND_LIST_SEPARATORS.has(target as ControlOperator)) break
+      segment += ` ${parts[i + 1]} ${target}`
+      i += 2
+    }
+    commands.push(segment)
+  }
+  return commands
+}
+
 /**
  * @deprecated Legacy regex/shell-quote path. Only used when tree-sitter is
  * unavailable. The primary gate is parseForSecurity (ast.ts).

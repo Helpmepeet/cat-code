@@ -698,6 +698,9 @@ export type Tool<
     context: ToolUseContext,
   ): Promise<PermissionResult>
 
+  /** Allow Auto Mode to try the tool's Accept Edits policy before model review. */
+  readonly retryPermissionsInAcceptEdits?: true
+
   // Optional method for tools that operate on a file path
   getPath?(input: z.infer<Input>): string
 

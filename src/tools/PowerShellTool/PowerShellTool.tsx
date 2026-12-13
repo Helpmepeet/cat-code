@@ -373,6 +373,7 @@ export const PowerShellTool = buildTool({
       result: true
     };
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input: PowerShellToolInput, context: Parameters<Tool['checkPermissions']>[1]): Promise<PermissionResult> {
     return await powershellToolHasPermission(input, context);
   },

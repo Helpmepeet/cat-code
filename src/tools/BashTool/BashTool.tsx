@@ -647,6 +647,7 @@ export const BashTool = buildTool({
       return { state: null, cleanup() {} };
     }
   },
+  retryPermissionsInAcceptEdits: true,
   async checkPermissions(input, context): Promise<PermissionResult> {
     // Runs ahead of bashToolHasPermission so a worker cannot reach a process it
     // did not start through an allow rule, auto mode, or bypassPermissions: a

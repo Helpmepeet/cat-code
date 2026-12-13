@@ -24,6 +24,8 @@ import {
   extractOutputRedirections,
   getCommandSubcommandPrefix,
   splitCommand_DEPRECATED,
+  splitCommandRetainingOutputRedirections,
+  splitCommandWithOperators,
 } from '../../utils/bash/commands.js'
 import { parseCommandRaw, type Node } from '../../utils/bash/parser.js'
 import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
@@ -44,9 +46,11 @@ import {
   isClassifierPermissionsEnabled,
 } from '../../utils/permissions/bashClassifier.js'
 import type {
+  PermissionAskDecision,
   PermissionDecisionReason,
   PermissionResult,
 } from '../../utils/permissions/PermissionResult.js'
+import { isExplicitPermissionAsk, isMandatorySafetyAsk } from '../../utils/permissions/PermissionResult.js'
 import type {
   PermissionRule,
   PermissionRuleValue,
@@ -878,6 +882,7 @@ function filterRulesByContentsMatchingInput(
     skipCompoundCheck = false,
   }: { stripAllEnvVars?: boolean; skipCompoundCheck?: boolean } = {},
 ): PermissionRule[] {
+  if (rules.size === 0) return []
   const command = input.command.trim()
 
   // Strip output redirections for permission matching
@@ -1400,81 +1405,66 @@ function checkExplicitBashRestrictions(
   toolPermissionContext: ToolPermissionContext,
 ): PermissionResult | undefined {
   const command = input.command.trim()
+  const denies = getRuleByContentsForTool(toolPermissionContext, BashTool, 'deny')
+  const asks = getRuleByContentsForTool(toolPermissionContext, BashTool, 'ask')
+  if (denies.size === 0 && asks.size === 0) return
 
-  // Check for explicit deny/ask rules on the full command (exact + prefix)
-  const { matchingDenyRules, matchingAskRules } = matchingRulesForInput(
-    input,
-    toolPermissionContext,
-    'prefix',
-  )
-
-  // Return immediately if there's an explicit deny rule on the full command
-  if (matchingDenyRules[0] !== undefined) {
+  // Match the original command and its recognizable segments. Denies in any
+  // segment must win even when syntax, a full-command allow or an ask would
+  // otherwise cause an early return. Normalized system tools keep both names.
+  const commands = new Set([command, ...splitCommand(command)])
+  for (const segment of commands) {
+    commands.add(normalizeSystemBinary(segment, undefined).cmd)
+  }
+  // The ordinary split strips static output destinations. Include those
+  // destinations when matching a literal restriction saved for one segment.
+  const hasOutputRule = command.includes('>') &&
+    [denies, asks].some(rules => Array.from(rules.keys()).some(rule => rule.includes('>')))
+  const redirectedCommands = hasOutputRule
+    ? splitCommandRetainingOutputRedirections(command)
+    : undefined
+  const restrictions = { stripAllEnvVars: true, skipCompoundCheck: true }
+  function findRule(rules: Map<string, PermissionRule>) {
+    if (rules.size === 0) return
+    for (const candidate of commands) {
+      const candidateInput = { command: candidate }
+      const rule = filterRulesByContentsMatchingInput(candidateInput, rules, 'exact', restrictions)[0] ??
+        filterRulesByContentsMatchingInput(candidateInput, rules, 'prefix', restrictions)[0]
+      if (rule) return rule
+    }
+    if (redirectedCommands) {
+      const redirectedRules = new Map<string, PermissionRule>()
+      for (const [content, rule] of rules) {
+        if (content.includes('>') && bashPermissionRule(content).type === 'exact') {
+          redirectedRules.set(splitCommandWithOperators(content).join(' '), rule)
+        }
+      }
+      for (const command of redirectedCommands) {
+        const normalized = normalizeSystemBinary(command, undefined).cmd
+        const rule = filterRulesByContentsMatchingInput({ command }, redirectedRules, 'exact', restrictions)[0] ??
+          (normalized !== command
+            ? filterRulesByContentsMatchingInput({ command: normalized }, redirectedRules, 'exact', restrictions)[0]
+            : undefined)
+        if (rule) return rule
+      }
+    }
+  }
+  const deny = findRule(denies)
+  if (deny) {
     return {
       behavior: 'deny',
       message: `Permission to use ${BashTool.name} with command ${command} has been denied.`,
-      decisionReason: {
-        type: 'rule',
-        rule: matchingDenyRules[0],
-      },
+      decisionReason: { type: 'rule', rule: deny },
     }
   }
-
-  // SECURITY: For compound commands, check each subcommand against deny/ask
-  // rules. Prefix rules like Bash(rm:*) won't match the full compound command
-  // (e.g., "echo hello && rm -rf /" doesn't start with "rm"), so we must
-  // check each subcommand individually.
-  // IMPORTANT: Subcommand deny checks must run BEFORE full-command ask returns.
-  // Otherwise a wildcard ask rule matching the full command (e.g., Bash(*echo*))
-  // would return 'ask' before a prefix deny rule on a subcommand (e.g., Bash(rm:*))
-  // gets checked, downgrading a deny to an ask.
-  const subcommands = splitCommand(command)
-  if (subcommands.length > 1) {
-    let firstAskRule: PermissionRule | undefined
-    for (const sub of subcommands) {
-      const subResult = matchingRulesForInput(
-        { command: sub },
-        toolPermissionContext,
-        'prefix',
-      )
-      // Deny takes priority — return immediately
-      if (subResult.matchingDenyRules[0] !== undefined) {
-        return {
-          behavior: 'deny',
-          message: `Permission to use ${BashTool.name} with command ${command} has been denied.`,
-          decisionReason: {
-            type: 'rule',
-            rule: subResult.matchingDenyRules[0],
-          },
-        }
-      }
-      // Stash first ask match; don't return yet (deny across all subs takes priority)
-      firstAskRule ??= subResult.matchingAskRules[0]
-    }
-    if (firstAskRule) {
-      return {
-        behavior: 'ask',
-        message: createPermissionRequestMessage(BashTool.name),
-        decisionReason: {
-          type: 'rule',
-          rule: firstAskRule,
-        },
-      }
-    }
-  }
-
-  // Full-command ask check (after all deny sources have been exhausted)
-  if (matchingAskRules[0] !== undefined) {
+  const ask = findRule(asks)
+  if (ask) {
     return {
       behavior: 'ask',
       message: createPermissionRequestMessage(BashTool.name),
-      decisionReason: {
-        type: 'rule',
-        rule: matchingAskRules[0],
-      },
+      decisionReason: { type: 'rule', rule: ask },
     }
   }
-
 }
 
 // Read-only tools that agents call by absolute path, often because a shell
@@ -1827,19 +1817,13 @@ export async function bashToolHasPermission(
     !input.dangerouslyDisableSandbox && !commandHasAnyCd(input.command) && BashTool.isReadOnly(input)
     ? () => { outsideRead = true } : undefined
   const result = await checkBashPermission(input, context, getCommandSubcommandPrefixFn, onOutsideRead)
-  if (attempt?.mode === 'experimental' && context.contextualScriptGrant && result.behavior !== 'deny') {
-    // Compound Bash checks can return before assembling all rule decisions.
-    // Resolve those rules before a Script can reuse its covering approval.
-    const policy = context.getAppState().toolPermissionContext
-    const exact = bashToolCheckExactMatchPermission(input, policy)
-    const restriction = checkExplicitBashRestrictions(input, policy)
-    if (exact.behavior === 'deny') return exact
-    if (restriction?.behavior === 'deny') return restriction
-    if (result.behavior === 'ask' && result.decisionReason?.type === 'safetyCheck' &&
-        !result.decisionReason.classifierApprovable) return result
-    if (restriction) return restriction
-    if (exact.behavior === 'ask') return exact
-  }
+  if (result.behavior === 'deny') return result
+  // Some syntax and operator checks return before regular subcommand rule
+  // matching. Apply explicit shell restrictions before any form of approval.
+  const restriction = checkExplicitBashRestrictions(input, context.getAppState().toolPermissionContext)
+  if (restriction?.behavior === 'deny') return restriction
+  if (isMandatorySafetyAsk(result)) return result
+  if (restriction) return restriction
   if (outsideRead && result.behavior === 'allow') attempt?.recordAllowedOutsideRead()
   if (feature('TRANSCRIPT_CLASSIFIER')) {
     const autoRead = checkAdditionalAutoRead(input, context, result)
@@ -1881,15 +1865,21 @@ function matchesBlockingAutoReadRule(command: string, policy: ToolPermissionCont
   return matchingDenyRules.length > 0 || matchingAskRules.length > 0
 }
 
-function mandatoryBashAsk(result: PermissionResult): PermissionResult | undefined {
-  if (result.behavior !== 'ask') return undefined
+function mandatoryBashAsk(results: readonly PermissionResult[]): PermissionAskDecision | undefined {
+  return results.find(isMandatorySafetyAsk) ?? results.find(isExplicitPermissionAsk)
+}
+
+function mandatoryPipelineAsk(result: PermissionResult): PermissionAskDecision | undefined {
   const reason = result.decisionReason
-  if (reason?.type === 'rule' || (reason?.type === 'safetyCheck' && !reason.classifierApprovable)) return result
-  if (reason?.type === 'subcommandResults') {
-    for (const subcommand of reason.reasons.values()) {
-      const ask = mandatoryBashAsk(subcommand)
-      if (ask) return ask
-    }
+  if (result.behavior !== 'ask' || reason?.type !== 'subcommandResults') return
+  const mandatory = mandatoryBashAsk(Array.from(reason.reasons.values()))
+  if (!mandatory) return
+  // The selected reason belongs to a segment. Approval still covers the
+  // original pipeline, so do not inherit the segment's input or suggestions.
+  return {
+    behavior: 'ask',
+    decisionReason: mandatory.decisionReason,
+    message: `${result.message}\n\n${mandatory.message}`,
   }
 }
 
@@ -1900,7 +1890,6 @@ async function checkBashPermission(
   onOutsideRead: (() => void) | undefined,
 ): Promise<PermissionResult> {
   let appState = context.getAppState()
-  const contextualScript = context.contextualAutoAttempt?.mode === 'experimental' && context.contextualScriptGrant
 
   // 0. AST-based security parse. This replaces both tryParseShellCommand
   // (the shell-quote pre-check) and the bashCommandIsSafe misparsing gate.
@@ -2110,13 +2099,10 @@ async function checkBashPermission(
       input,
       appState.toolPermissionContext,
     )
-    if (contextualScript && sandboxAutoAllowResult.behavior === 'allow') {
-      const pathResult = checkOriginalPaths()
-      if (pathResult.behavior === 'deny' || mandatoryBashAsk(pathResult)) return pathResult
-    }
-    if (sandboxAutoAllowResult.behavior !== 'passthrough') {
-      return sandboxAutoAllowResult
-    }
+    if (sandboxAutoAllowResult.behavior === 'deny') return sandboxAutoAllowResult
+    const pathResult = checkOriginalPaths()
+    if (pathResult.behavior === 'deny') return pathResult
+    return mandatoryBashAsk([pathResult, sandboxAutoAllowResult]) ?? sandboxAutoAllowResult
   }
 
   // Check exact match first
@@ -2265,13 +2251,14 @@ async function checkBashPermission(
     astRoot,
   )
   if (commandOperatorResult.behavior !== 'passthrough') {
-    // Pipeline segments drop the original output paths. Protect those paths
-    // before a contextual Script can release a combined ask.
-    const scriptPathResult = contextualScript && commandOperatorResult.behavior !== 'deny'
-      ? checkOriginalPaths() : undefined
-    if (scriptPathResult && (scriptPathResult.behavior === 'deny' || mandatoryBashAsk(scriptPathResult))) {
-      return scriptPathResult
-    }
+    if (commandOperatorResult.behavior === 'deny') return commandOperatorResult
+    // Pipeline segments drop original output paths. An ordinary ask cannot
+    // replace a restriction on those targets or on a constituent segment.
+    const pathResult = checkOriginalPaths()
+    if (pathResult.behavior === 'deny') return pathResult
+    const segmentAsk = mandatoryPipelineAsk(commandOperatorResult)
+    const mandatory = mandatoryBashAsk(segmentAsk ? [pathResult, segmentAsk] : [pathResult])
+    if (mandatory) return mandatory
     // SECURITY FIX: When pipe segment processing returns 'allow', we must still validate
     // the ORIGINAL command. The pipe segment processing strips redirections before
     // checking each segment, so commands like:
@@ -2326,7 +2313,6 @@ async function checkBashPermission(
         }
       }
 
-      const pathResult = scriptPathResult ?? checkOriginalPaths()
       if (pathResult.behavior !== 'passthrough') {
         return pathResult
       }
@@ -2338,9 +2324,6 @@ async function checkBashPermission(
       appState = context.getAppState()
       return {
         ...commandOperatorResult,
-        ...(contextualScript && {
-          decisionReason: mandatoryBashAsk(commandOperatorResult)?.decisionReason ?? commandOperatorResult.decisionReason,
-        }),
         ...(feature('BASH_CLASSIFIER')
           ? {
               pendingClassifierCheck: buildPendingClassifierCheck(
@@ -2566,10 +2549,8 @@ async function checkBashPermission(
 
   // Preserve mandatory asks that path validation or normalized
   // subcommands found before Bash combines their decisions.
-  if (contextualScript) {
-    const mandatory = [pathResult, ...subcommandPermissionDecisions].map(mandatoryBashAsk).find(Boolean)
-    if (mandatory) return mandatory
-  }
+  const mandatory = mandatoryBashAsk([pathResult, ...subcommandPermissionDecisions])
+  if (mandatory) return mandatory
 
   const askSubresult = subcommandPermissionDecisions.find(
     _ => _.behavior === 'ask',

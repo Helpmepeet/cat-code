@@ -82,12 +82,44 @@ for (const [name, runtimeArgs] of [
     expect(approvable.toolDecision).toMatchObject({
       behavior: 'ask', decisionReason: { type: 'safetyCheck', classifierApprovable: true },
     })
-    for (const item of [approvable, result('ordinary ask')]) {
+    for (const item of [approvable, result('ordinary ask'), result('local write with ask rule'),
+      result('allowlisted read with ask rule'), result('compound Bash with ask rule'),
+      result('piped Bash with ask rule'), result('Bash file argument with ask rule'),
+      result('Bash output path with ask rule'), result('hook allow with explicit ask')]) {
       expect(item.ruleDecision).toMatchObject({ behavior: 'ask', decisionReason: { type: 'rule' } })
-      expect(item.classifierRequests).toBeGreaterThan(0)
-      expect(item.requests).toHaveLength(0)
-      expect(item.decision.behavior).toBe('allow')
+      expect(item.classifierRequests).toBe(0)
+      expect(item.requests).toHaveLength(1)
+      expect(item.decision.behavior).toBe('deny')
     }
+
+    const hookedAsk = result('hook allow with explicit ask')
+    expect(hookedAsk.requests[0]?.request.input).toMatchObject({ command: 'printf review | cat' })
+    const hookedDeny = result('hook allow with explicit deny')
+    expect(hookedDeny.decision).toMatchObject({ behavior: 'deny' })
+    expect(hookedDeny.classifierRequests).toBe(0)
+    expect(hookedDeny.requests).toHaveLength(0)
+
+    const headlessRule = result('headless explicit ask')
+    expect(headlessRule.classifierRequests).toBe(0)
+    expect(headlessRule.requests).toHaveLength(0)
+    expect(headlessRule.decision).toMatchObject({ behavior: 'deny', decisionReason: { type: 'asyncAgent' } })
+
+    const headlessHook = result('headless permission request hook')
+    expect(headlessHook.classifierRequests).toBe(0)
+    expect(headlessHook.requests).toHaveLength(0)
+    expect(headlessHook.decision).toMatchObject({
+      behavior: 'allow', decisionReason: { type: 'hook', hookName: 'PermissionRequest' },
+    })
+
+    const outsideWrite = result('unruled outside write')
+    expect(outsideWrite.classifierRequests).toBeGreaterThan(0)
+    expect(outsideWrite.requests).toHaveLength(0)
+    expect(outsideWrite.decision.behavior).toBe('allow')
+
+    const localWrite = result('ordinary local write')
+    expect(localWrite.classifierRequests).toBe(0)
+    expect(localWrite.requests).toHaveLength(0)
+    expect(localWrite.decision).toMatchObject({ behavior: 'allow', decisionReason: { type: 'mode', mode: 'auto' } })
 
     for (const item of [result('content deny'), result('tool deny')]) {
       expect(item.ruleDecision).toMatchObject({ behavior: 'deny', decisionReason: { type: 'rule' } })
