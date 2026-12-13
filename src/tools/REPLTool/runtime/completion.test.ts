@@ -164,12 +164,14 @@ test('implicit string and object selections carry complete large Unicode values 
   } finally { h.runtime.dispose() }
 })
 
-test('large implicit output leaves explicit output and the serialized implicit budget bounded', async () => {
+test('explicit and implicit output span frames and enforce the same serialized budget', async () => {
   const h = completionHarness()
   try {
     expect((await h.run('output("x".repeat(260000)); "ignored".repeat(100000);')).status).toBe('ok')
-    expect(await h.run('output("x".repeat(300000));', 'explicit-overflow')).toMatchObject({
-      status: 'error', error: expect.stringContaining('262144-byte'),
+    expect((await h.run('output("x".repeat(300000));', 'explicit-large')).status).toBe('ok')
+    expect((await h.run('return "x".repeat(300000);', 'implicit-large')).status).toBe('ok')
+    expect(await h.run('output({ text: "\\u0001".repeat(400000) });', 'explicit-overflow')).toMatchObject({
+      status: 'error', error: expect.stringMatching(/limit/i),
     })
     expect(await h.run('return { text: "\\u0001".repeat(400000) };', 'implicit-overflow')).toMatchObject({
       status: 'error', error: expect.stringMatching(/limit/i),
@@ -178,7 +180,7 @@ test('large implicit output leaves explicit output and the serialized implicit b
       status: 'error', error: expect.stringContaining('inspection limit'),
     })
     expect((await h.run('return "next cell";', 'after-overflow')).status).toBe('ok')
-    expect(h.selected).toEqual(['x'.repeat(260_000), 'next cell'])
+    expect(h.selected).toEqual(['x'.repeat(260_000), 'x'.repeat(300_000), 'x'.repeat(300_000), 'next cell'])
   } finally { h.runtime.dispose() }
 })
 

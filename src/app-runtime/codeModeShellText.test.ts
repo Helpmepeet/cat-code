@@ -421,7 +421,37 @@ test('shell options and outcomes ignore inherited fields and serialization hooks
   })
 }, TEST_TIMEOUT_MS)
 
-test('$ streams the entire 64 MiB spill across bounded ranges without a second Bash call', async () => {
+test('8 MiB encoded file and shell reads are exact and larger encoded text remains recoverable by range', async () => {
+  const bytes = 8 * 1024 * 1024
+  const text = 'x'.repeat(bytes - 6) + '🐈'
+  await withFixture(`
+    const cmd = $("cat exact.txt");
+    const fileText = await file("exact.txt").text();
+    const [exact, repeat] = await Promise.all([cmd.text(), cmd.text()]);
+    const larger = $("cat larger.txt");
+    const preview = await larger.text();
+    const saved = await larger;
+    let error;
+    try { await file("larger.txt").text(); } catch (e) { error = e.message; }
+    output({length:exact.length, same:exact === fileText && repeat === exact, whole:cmd.whole, tail:exact.slice(-2),
+      error, preview:preview.length < exact.length, partial:!larger.whole,
+      last:await saved.readRange(saved.savedBytes - 5)});
+  `, async (workspace, config) => {
+    await writeFile(join(config, 'fixture-grant-read'), '')
+    await writeFile(join(workspace, 'exact.txt'), text)
+    await writeFile(join(workspace, 'larger.txt'), text + '!')
+  }, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell).split('\n')[0]!), cell.output).toEqual({
+      length: text.length, same: true, whole: true, tail: '🐈',
+      error: expect.stringContaining('8 MiB'), preview: true, partial: true,
+      last: { text: '🐈!', nextOffset: bytes - 1 },
+    })
+    expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'Read', 'Bash', 'Read'])
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ streams the entire 64 MiB spill twice without consuming tool requests', async () => {
   const size = 64 * 1024 * 1024
   const boundary = 320 * 1024
   await withFixture(`
@@ -429,20 +459,27 @@ test('$ streams the entire 64 MiB spill across bounded ranges without a second B
     const eager = await run.text();
     const out = await run;
     const exposed = Reflect.ownKeys(out).filter(key => /token/i.test(key));
-    const first = await out.readRange();
     let invalid;
-    try { await out.readRange(first.nextOffset + 1); } catch (error) { invalid = error.message; }
-    let offset = first.nextOffset, count = 1, chars = first.text.length, end = '';
-    while (offset < out.savedBytes) {
-      const next = await out.readRange(offset);
-      chars += next.text.length;
-      if (count === 1) end = next.text.slice(0, 2);
-      if (next.nextOffset === out.savedBytes) end += next.text.slice(-4);
-      offset = next.nextOffset;
-      count += 1;
+    const scans = [];
+    for (let pass = 0; pass < 2; pass++) {
+      let offset = 0, count = 0, chars = 0, first = 0, boundaryChar = '', tail = '';
+      while (offset < out.savedBytes) {
+        const next = await out.readRange(offset);
+        if (next.nextOffset <= offset) throw new Error('Range did not advance');
+        if (count === 0) first = next.nextOffset;
+        if (count === 1) boundaryChar = next.text.slice(0, 2);
+        if (next.nextOffset === out.savedBytes) tail = next.text.slice(-4);
+        offset = next.nextOffset;
+        chars += next.text.length;
+        count += 1;
+      }
+      scans.push({offset, count, chars, first, boundaryChar, tail});
     }
-    output({offset, count, chars, end, invalid, first: first.nextOffset, bytes: out.bytes,
-      complete: out.spillComplete, whole: run.whole, preview: eager.length < out.savedBytes, exposed});
+    try { await out.readRange(scans[0].first + 1, 4); } catch (error) { invalid = error.message; }
+    const tail = await out.readRange(out.savedBytes - 4);
+    const after = await $("printf ready").text();
+    output({scans, invalid, tail, after, bytes: out.bytes, complete: out.spillComplete,
+      whole: run.whole, preview: eager.length < out.savedBytes, exposed});
   `, async workspace => {
     const data = Buffer.alloc(size, 120)
     data.write('🙂', boundary - 1)
@@ -450,14 +487,47 @@ test('$ streams the entire 64 MiB spill across bounded ranges without a second B
     await writeFile(join(workspace, 'large.txt'), data)
   }, async (cell, audit, workspace) => {
     expect(cell.status, cell.output).toBe('completed')
+    const scan = { offset: size, count: 205, chars: size - 2, first: boundary - 1, boundaryChar: '🙂', tail: 'TAIL' }
     expect(JSON.parse(selected(cell).split('\n')[0]!)).toEqual({
-      offset: size, count: 205, chars: size - 2, end: '🙂TAIL',
-      invalid: expect.stringContaining('UTF-8 character'), first: boundary - 1, bytes: size,
+      scans: [scan, scan], invalid: expect.stringContaining('UTF-8 character'),
+      tail: { text: 'TAIL', nextOffset: size }, after: 'ready', bytes: size,
       complete: true, whole: false, preview: true, exposed: [],
     })
-    expect(cell.calls).toHaveLength(1)
+    expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'Bash'])
     expect(await readFile(join(workspace, 'runs.txt'), 'utf8')).toBe('x')
-    expect(JSON.stringify([cell, audit])).not.toContain('spillToken')
+    const recorded = JSON.stringify([cell, audit])
+    expect(recorded).not.toContain('spillToken')
+    expect(recorded.includes('x'.repeat(boundary))).toBeFalse()
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ range budget exhaustion leaves room for smaller reads and resets in the next cell', async () => {
+  const bytes = 128 * 1024 + 4
+  const fullRequests = Math.floor((256 * 1024 * 1024) / (320 * 1024))
+  await withFixture(`
+    const captured = await $("printf x >> runs.txt; cat large.txt");
+    const offset = captured.savedBytes - 4;
+    let accepted = 0, largeError, smallError;
+    for (; accepted <= ${fullRequests}; accepted++) {
+      try { await captured.readRange(offset); } catch (error) { largeError = error.message; break; }
+    }
+    const last = await captured.readRange(offset, 4);
+    try { await captured.readRange(offset, 4); } catch (error) { smallError = error.message; }
+    const after = await $("printf ready").text();
+// fixture-next-cell
+    const reset = await captured.readRange(offset);
+    output({accepted, largeError, last, smallError, after, reset});
+  `, async workspace => {
+    await writeFile(join(workspace, 'large.txt'), 'x'.repeat(bytes - 4) + 'TAIL')
+  }, async (cell, _audit, workspace) => {
+    expect(cell.status, cell.output).toBe('completed')
+    const tail = { text: 'TAIL', nextOffset: bytes }
+    const budgetError = expect.stringContaining('Saved shell range budget exceeded')
+    expect(JSON.parse(selected(cell))).toEqual({
+      accepted: fullRequests, largeError: budgetError, last: tail, smallError: budgetError, after: 'ready', reset: tail,
+    })
+    expect(cell.calls).toHaveLength(0)
+    expect(await readFile(join(workspace, 'runs.txt'), 'utf8')).toBe('x')
   })
 }, TEST_TIMEOUT_MS)
 
@@ -542,18 +612,30 @@ test.each(['withheld', 'failed-withheld', 'changed', 'late-invalid', 'late-hint'
   }, TEST_TIMEOUT_MS,
 )
 
-test('$ keeps the saved range reader in the same notebook across cells', async () => {
-  await withFixture(`const captured = await $("printf x >> runs.txt; cat large.txt");
+test('$ keeps earlier saved ranges after more than 16 small captures in the notebook', async () => {
+  const bytes = 128 * 1024 + 4
+  await withFixture(`
+    const captured = await $("printf x >> runs.txt; cat large.txt; printf HEAD");
 // fixture-next-cell
-    const tail = await captured.readRange(captured.savedBytes - 4);
-    output(tail);
+    const newer = [];
+    for (let index = 0; index < 17; index++) {
+      newer.push(await $("printf x >> runs.txt; cat large.txt; printf TAIL"));
+    }
+// fixture-next-cell
+    const earlierTail = await captured.readRange(captured.savedBytes - 4);
+    const newerTails = [];
+    for (const result of newer) newerTails.push(await result.readRange(result.savedBytes - 4));
+    output({earlierTail, newerTails});
   `, async workspace => {
-    await writeFile(join(workspace, 'large.txt'), 'x'.repeat(3 * 1024 * 1024) + 'TAIL')
+    await writeFile(join(workspace, 'large.txt'), 'x'.repeat(bytes - 4))
   }, async (cell, audit, workspace) => {
     expect(cell.status, cell.output).toBe('completed')
-    expect(JSON.parse(selected(cell))).toEqual({ text: 'TAIL', nextOffset: 3 * 1024 * 1024 + 4 })
+    expect(JSON.parse(selected(cell))).toEqual({
+      earlierTail: { text: 'HEAD', nextOffset: bytes },
+      newerTails: Array(17).fill({ text: 'TAIL', nextOffset: bytes }),
+    })
     expect(cell.calls).toHaveLength(0)
-    expect(await readFile(join(workspace, 'runs.txt'), 'utf8')).toBe('x')
+    expect(await readFile(join(workspace, 'runs.txt'), 'utf8')).toBe('x'.repeat(18))
     expect(JSON.stringify(audit)).not.toContain('spillToken')
   })
 }, TEST_TIMEOUT_MS)
@@ -596,7 +678,7 @@ test('$ revokes only the ranges from the cell whose selected output was replaced
 }, TEST_TIMEOUT_MS)
 
 test('file().slice reads selected lines with a separate Read grant while a long line needs $ ranges', async () => {
-  const bytes = 3 * 1024 * 1024
+  const bytes = 9 * 1024 * 1024
   await withFixture(`
     const retained = await $("cat output.log");
     let lineError;

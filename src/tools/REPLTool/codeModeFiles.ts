@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { FileIdentity } from '../../utils/file.js'
-import { CODE_MODE_NATIVE_BATCH_BYTES, codeModeBatchReadLimitMessage, getCodeModeTextReadSource, type FileReadOperation } from '../../utils/fileStateCache.js'
+import { CODE_MODE_NATIVE_BATCH_BYTES, CODE_MODE_PATCH_BATCH_BYTES, codeModeBatchReadLimitMessage, getCodeModeTextReadSource, type FileReadOperation } from '../../utils/fileStateCache.js'
 import { expandPath } from '../../utils/path.js'
 import { FILE_EDIT_TOOL_NAME } from '../FileEditTool/constants.js'
 import {
@@ -18,7 +18,7 @@ import { FILE_PATCH_TOOL_NAME } from '../FilePatchTool/constants.js'
 import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
 import { getCodeModeWriteBytes } from '../FileWriteTool/FileWriteTool.js'
 import { FILE_WRITE_TOOL_NAME } from '../FileWriteTool/prompt.js'
-import { boundRuntimeError, HELPER_TEXT_BYTES, RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
+import { boundRuntimeError, CHILD_INPUT_BYTES, HELPER_TEXT_BYTES, RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
 
 export { withCodeModePatchEditGuard } from '../FilePatchTool/codeModePatchEditGuard.js'
 export { withCodeModeEditGuard } from '../FileEditTool/codeModeEditGuard.js'
@@ -26,9 +26,8 @@ export { withCodeModeFileRead } from '../../utils/fileStateCache.js'
 
 export class CodeModeEditReceiptWithheldError extends RuntimeRequestError {}
 
-// Keep the previous upper bound of 255 full guest-sized snapshots worth of
-// preflight scans, even when a native batch can inspect a larger single file.
-const MAX_CODE_MODE_BATCH_SCAN_BYTES = 255 * HELPER_TEXT_BYTES
+// Bound total batch preflight work independently of guest text delivery.
+const MAX_CODE_MODE_BATCH_SCAN_BYTES = 255 * CODE_MODE_PATCH_BATCH_BYTES
 
 export type FileHelper =
   | { kind: 'file'; operation: FileReadOperation }
@@ -185,7 +184,7 @@ export function readCodeModeFileText(requestedPath: string, output: unknown, ope
     return { text: source.text, identity: source.identity, path: source.path }
   }
   if (Buffer.byteLength(JSON.stringify(source.text)) > HELPER_TEXT_BYTES) {
-    throw new RuntimeRequestError('File text exceeds the 2 MiB Script delivery limit. Use file().slice() with a smaller range.')
+    throw new RuntimeRequestError('File text exceeds the 8 MiB Script delivery limit. Use file().slice() with a smaller range.')
   }
   return source.text
 }
@@ -239,12 +238,14 @@ export async function runCodeModeFileHelper(
     let text = read.text
     const originalBytes = Buffer.byteLength(text)
     const verifiedPath = read.path
-    let patchInputBytes = 0
     let inspectedBytes = 0
-    const batchByteLimit = editBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : HELPER_TEXT_BYTES
+    const batchByteLimit = editBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : CODE_MODE_PATCH_BATCH_BYTES
     const snapshot = { identity: read.identity as FileIdentity }
-    const plan = edits.map((input, index) => {
+    const prepare = (input: typeof edits[number], index: number) => {
       try {
+        if (editBackend === 'edit' && Buffer.byteLength(JSON.stringify(input)) > CHILD_INPUT_BYTES) {
+          throw new RuntimeRequestError('The serialized Edit input exceeds the 2 MiB child input limit.')
+        }
         const before = text
         inspectedBytes += Buffer.byteLength(before)
         if (inspectedBytes > MAX_CODE_MODE_BATCH_SCAN_BYTES) {
@@ -257,10 +258,6 @@ export async function runCodeModeFileHelper(
         text = edit.text
         if (editBackend === 'patch') {
           const patch = planCodeModePatchEdit(verifiedPath, before, text, edit.replacements, snapshot)
-          patchInputBytes += Buffer.byteLength(JSON.stringify(patch.input))
-          if (patchInputBytes > 128 * 1024) {
-            throw new RuntimeRequestError('The exact edit batch would exceed the apply_patch cell input limit.')
-          }
           return { name: FILE_PATCH_TOOL_NAME, input: patch.input, helper: { kind: 'patchEdit', guard: patch.guard } as const }
         }
         const guard = { expectedDigest: digestCodeModeEditText(before), replacements: edit.replacements, snapshot, input }
@@ -269,8 +266,27 @@ export async function runCodeModeFileHelper(
         const message = error instanceof Error ? error.message : String(error)
         throw new RuntimeRequestError(batch ? `Batch edit ${index + 1}: ${message}` : message)
       }
-    })
-    for (const { name, input, helper } of plan) {
+    }
+    // Preflight every anchor before the first write. Generated patches can each
+    // contain nearly the full file. Replay large batches from the same verified
+    // snapshot instead of holding hundreds of expanded operations in memory.
+    const plan = []
+    let retainedPatchBytes = 0
+    let replayFrom: string | undefined
+    for (const [index, input] of edits.entries()) {
+      const before = text
+      const step = prepare(input, index)
+      if (replayFrom !== undefined) continue
+      if (step.helper.kind === 'patchEdit') retainedPatchBytes += Buffer.byteLength(JSON.stringify(step.input))
+      if (retainedPatchBytes > CHILD_INPUT_BYTES) replayFrom = before
+      else plan.push(step)
+    }
+    if (replayFrom !== undefined) {
+      text = replayFrom
+      inspectedBytes = 0
+    }
+    for (const [index, entry] of edits.entries()) {
+      const { name, input, helper } = plan[index] ?? prepare(entry, index)
       result = await submit(name, input, helper)
       replacements += helper.guard.replacements
     }

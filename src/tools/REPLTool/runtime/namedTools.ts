@@ -50,7 +50,9 @@ export const namedToolHelpers = String.raw`
       if (!mcp) {
         const data = namedField(result, 'data');
         if (namedField(result, 'dataComplete') === true) return data;
-        // Incomplete command output can still have a complete launch receipt.
+        // A mutation or command can succeed without returning the entire payload.
+        if ((name === 'Write' || name === 'Edit') && namedField(result, 'dataComplete') === false &&
+            namedField(data, 'outputIncomplete') === true) return data;
         if (name === 'Bash' && namedField(data, 'outputIncomplete') === true) return data;
         const media = namedField(result, 'media');
         if (media) return media;

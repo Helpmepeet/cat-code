@@ -5,20 +5,20 @@ export const guestOutput = String.raw`
     const maxConsoleChars = 64 * 1024, maxConsoleLines = 256;
     const lines = create(null);
     let firstLine = 0, lastLine = 0, storedChars = 0, droppedLines = 0;
-    const formatLine = args => {
+    const formatLine = (args, budget = 256 * 1024) => {
       let line = '';
       for (let i = 0; i < args.length; i++) {
         const value = args[i];
         let text;
         if (typeof value === 'object' && value !== null) {
-          try { text = encodeCompletion(value, 256 * 1024); }
+          try { text = encodeCompletion(value, budget, true, false, 256 * 1024); }
           catch { text = '[value unavailable]'; }
         }
         line += (i ? ' ' : '') + (text ?? asString(value));
       }
       return line;
     };
-    const logLine = (...args) => call('console', formatLine(args));
+    const logLine = (...args) => call('console', formatLine(args, selectionBudget));
     const consoleLine = (...args) => {
       const text = formatLine(args);
       const line = text.length > maxConsoleChars

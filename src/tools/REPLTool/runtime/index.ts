@@ -1,5 +1,10 @@
 import { activeDeadline } from './activeDeadline'
-import { DEFAULT_LIMITS, helperTransferLimit, textFrames, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId, type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeNamedTool, type RuntimeNamedToolUpdate, type RuntimeOptions, type RuntimeOutcome } from './protocol'
+import {
+  CHILD_INPUT_BYTES, DEFAULT_LIMITS, SHELL_RANGE_BUDGET_BYTES, shellRangeCharge,
+  helperTransferLimit, textFrames, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId,
+  type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeNamedTool,
+  type RuntimeNamedToolUpdate, type RuntimeOptions, type RuntimeOutcome,
+} from './protocol'
 export type * from './protocol'
 
 /** One instance per session/worker. Runs serialize unless the host first
@@ -13,12 +18,9 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     const ceiling = key === 'wallTimeMs' ? 2 * 60 * 60_000 : DEFAULT_LIMITS[key as keyof RuntimeLimits] * 8
     if (!Number.isSafeInteger(value) || value <= 0 || value > ceiling) throw new Error(`Invalid runtime limit: ${key}`)
   }
-  // Keep explicit embedder limits authoritative. An implicit selection
-  // can carry an exact helper read to the normal hook and preview boundary.
-  const implicitBytes = Math.min(
-    options.limits?.messageBytes ?? Math.max(limits.messageBytes, helperTransferLimit(limits)),
-    options.limits?.outputBytes ?? Infinity,
-  )
+  // Explicit embedder message limits still constrain whole logical payloads.
+  const requestBytes = options.limits?.messageBytes ?? CHILD_INPUT_BYTES + limits.messageBytes
+  const selectionBytes = Math.min(limits.outputBytes, options.limits?.messageBytes ?? Infinity)
   // The CLI and sidecar compile the Worker entry as worker.js beside the host
   // at the root of Bun's embedded filesystem.
   const worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url).href)
@@ -44,7 +46,8 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     calls: number
     pending: number
     output: number
-    finalParts: string[]
+    rangeBytes: number
+    partial?: { type: string; kind: string; id?: number; implicit?: boolean; bytes: number; parts: string[] }
     selected: boolean
     waitRevision: number
     waiting: boolean
@@ -120,10 +123,9 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
       return
     }
     try {
-      if (owner.finalParts.length && data.type !== 'selection-part' &&
-          !(data.type === 'output' && data.implicit && data.kind === 'selected')) {
-        throw new Error('Interrupted implicit output')
-      }
+      const partial = owner.partial
+      if (partial && (data.type !== partial.type || data.kind !== partial.kind ||
+          data.id !== partial.id || data.implicit !== partial.implicit)) throw new Error('Interrupted bridge payload')
       if (data.type === 'human-wait') {
         if (owner.requestedWait && data.revision === owner.waitRevision && !owner.waiting) {
           if (!owner.deadline.pause()) return
@@ -149,36 +151,40 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
           : { status: 'error' as const, error: boundRuntimeError(data.error || 'Guest exception') }
         owner.finish({ cellId: owner.cell.cellId, ...outcome })
         owners.delete(data.cellId)
-      } else if (data.type === 'output' || data.type === 'request' || data.type === 'selection-part') {
-        if (typeof data.text !== 'string' || Buffer.byteLength(data.text) > limits.messageBytes) throw new Error('Message byte limit')
-        const implicit = data.type === 'selection-part' ||
-          (data.type === 'output' && data.kind === 'selected' && data.implicit === true)
-        if (implicit) {
-          if (owner.selected || owner.failed || owner.pending) throw new Error('Invalid implicit output')
-          const bytes = Buffer.byteLength(data.text)
-          if (data.type === 'selection-part' && bytes < 63) throw new Error('Invalid selection frame')
-          owner.output += owner.finalParts.length ? bytes : Math.max(64, bytes)
-          if (owner.output > implicitBytes) throw new Error('Implicit output byte limit')
-          if (data.type === 'selection-part') {
-            owner.finalParts.push(data.text)
-            return
-          }
+      } else if (data.type === 'output' || data.type === 'request') {
+        if (typeof data.text !== 'string') throw new Error('Invalid bridge frame')
+        const frameBytes = Buffer.byteLength(data.text)
+        if (frameBytes > limits.messageBytes) throw new Error('Message byte limit')
+        const implicit = data.type === 'output' && data.kind === 'selected' && data.implicit === true
+        if (implicit && (owner.selected || owner.failed || owner.pending)) throw new Error('Invalid implicit output')
+        const cap = data.type === 'output' ? selectionBytes : data.kind === 'discover' ? limits.messageBytes : requestBytes
+        const bytes = (partial?.bytes ?? 0) + frameBytes
+        if (bytes > cap) throw new Error('Bridge payload byte limit')
+        if (data.more) {
+          if (frameBytes < 63) throw new Error('Invalid bridge frame')
+          const parts = partial?.parts ?? []
+          parts.push(data.text)
+          owner.partial = { type: data.type, kind: data.kind, id: data.id, implicit: data.implicit, bytes, parts }
+          return
         }
-        const payload = JSON.parse(owner.finalParts.length ? owner.finalParts.join('') + data.text : data.text)
-        owner.finalParts.length = 0
-        encode(payload, implicit ? implicitBytes : limits.messageBytes)
+        owner.partial = undefined
+        const payload = JSON.parse(partial ? partial.parts.join('') + data.text : data.text)
+        encode(payload, cap)
         const line = Number.isSafeInteger(data.line) && data.line > 0 ? data.line : undefined
         const sourceCellId = typeof data.sourceCellId === 'string' && usedCells.has(data.sourceCellId) ? data.sourceCellId : undefined
         if (data.type === 'output') {
           if (data.kind === 'selected') owner.selected = true
-          if (!implicit) {
-            owner.output += Math.max(64, Buffer.byteLength(data.text))
-            if (owner.output > limits.outputBytes) throw new Error('Output byte limit')
-          }
+          owner.output += Math.max(64, bytes)
+          if (owner.output > limits.outputBytes) throw new Error('Output byte limit')
           owner.cell.onOutput?.({ cellId: owner.cell.cellId, kind: data.kind, value: payload, line, sourceCellId })
         } else {
           if (owner.failed) throw new Error('Request after cell failure')
-          if (++owner.calls > limits.totalRequests || ++owner.pending > limits.pendingRequests) throw new Error('Request limit')
+          const charge = shellRangeCharge(data.kind, payload)
+          if (charge) {
+            if (owner.rangeBytes + charge > SHELL_RANGE_BUDGET_BYTES) throw new Error('Saved shell range budget exceeded')
+            owner.rangeBytes += charge
+          } else if (++owner.calls > limits.totalRequests) throw new Error('Request limit')
+          if (++owner.pending > limits.pendingRequests) throw new Error('Pending request limit')
           let response: { text?: string; error?: string; names?: string }
           try {
             let update: RuntimeNamedToolUpdate | undefined
@@ -253,7 +259,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
   // Explicit pendingRequests is a hard admission ceiling for embedders. In
   // normal cells bound the in-flight window and queue small bursts behind it.
   const queueBytes = options.limits?.pendingRequests === undefined ? Math.floor(limits.memoryBytes / 16) : 0
-  worker.postMessage({ type: 'init', limits, queueBytes, implicitBytes })
+  worker.postMessage({ type: 'init', limits, queueBytes, requestBytes, selectionBytes })
   return {
     async reserve(cellId, source, signal) {
       if (dead || signal.aborted || reservation || owners.size >= 8 ||
@@ -305,7 +311,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
         }
         const owner: Owner = {
           launched: false, cancelled: false,
-          cell, controller: new AbortController(), calls: 0, pending: 0, output: 0, finalParts: [] as string[], selected: false,
+          cell, controller: new AbortController(), calls: 0, pending: 0, output: 0, rangeBytes: 0, selected: false,
           waitRevision: 0, waiting: false, requestedWait: false, failed: false, deadline,
           namedEntries: new Set<string>(), discoveryBytes: limits.messageBytes,
           finish(outcome: RuntimeOutcome) {

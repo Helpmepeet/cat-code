@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import type { Invocation, Scenario } from './codeModeReliability.fixture.js'
+import type { Message } from '../types/message.js'
 
 const TIMEOUT = 35_000
 
@@ -18,11 +19,12 @@ type ModelRequest = {
 type ScriptCall = {
   toolUseId: string
   status: string; name: string; error?: string; savedOutput?: { path: string; bytes: number }; result?: unknown
+  input: unknown; inputOmission?: { bytes: number }
 }
-type Receipt = { kind: string; status: string; error?: string; taskId?: string; output: string; calls: ScriptCall[] }
+type Receipt = { kind: string; status: string; error?: string; taskId?: string; output: string; calls: ScriptCall[]; changedFiles: { path: string }[] }
 type Evidence = {
   requests: { worker: boolean; body: ModelRequest }[]
-  transcript: { type: string; subtype?: string; toolUseResult?: Receipt }[]
+  transcript: Message[]
   liveMessages: { type: string; subtype?: string; toolUseResult?: Receipt }[]
   permissionRequests: string[]
   sourcePath: string
@@ -82,7 +84,10 @@ function resultInRequest(request: ModelRequest, id: string): { text: string; isE
   return { text: typeof block.content === 'string' ? block.content : block.content.map(item => item.text).join('\n'), isError: block.is_error }
 }
 function scriptResults(evidence: Evidence): Receipt[] {
-  return evidence.transcript.flatMap(message => message.toolUseResult?.kind === 'code-mode' ? [message.toolUseResult] : [])
+  return evidence.transcript.flatMap(message => {
+    const result = message.type === 'user' ? message.toolUseResult as Receipt | undefined : undefined
+    return result?.kind === 'code-mode' ? [result] : []
+  })
 }
 function selectedJson<T>(output: string): T {
   return JSON.parse(output.split('\n\n[Code Mode]')[0]!)
@@ -420,36 +425,152 @@ test('Script keeps the 16-pending and 256-attempt budgets distinct', async () =>
   })
 }, TIMEOUT)
 
-test('Script distinguishes serialized single-call and cumulative input limits', async () => {
-  const escaped = '\\'.repeat(33_000)
-  const cumulative = 'x'.repeat(44_000)
-  let oversizedBytes = 0
-  let cumulativeBytes = 0
-  await withScenario(async workspace => {
-    const dir = join(workspace, 'nested-'.repeat(14))
-    await mkdir(dir)
-    const bigPath = join(dir, 'large.txt')
-    oversizedBytes = Buffer.byteLength(JSON.stringify({ file_path: bigPath, content: escaped }))
-    const paths = Array.from({ length: 3 }, (_, i) => join(dir, `accumulated-${i}.txt`))
-    cumulativeBytes = paths.reduce((bytes, file_path) => bytes + Buffer.byteLength(JSON.stringify({ file_path, content: cumulative })), 0)
+test('Script completes three 44 KB writes in one cell and bounds their display inputs', async () => {
+  const paths = Array.from({ length: 3 }, (_, i) => `accumulated-${i}.txt`)
+  const body = 'x'.repeat(44_000)
+  await withScenario(workspace => ({ cells: [script(`
+    const results = [];
+    ${paths.map(path => `results.push((await tools.call({name:'Write', input:{file_path:${JSON.stringify(join(workspace, path))}, content:'x'.repeat(44000)}})).isError);`).join('\n')}
+    output(results);
+  `)] }), async (evidence, workspace) => {
+    const pathsWritten = paths.map(path => join(workspace, path))
+    for (const path of pathsWritten) expect(await readFile(path, 'utf8')).toBe(body)
+    const [receipt] = scriptResults(evidence)
+    expect(receipt?.status).toBe('completed')
+    expect(receipt?.changedFiles.map(file => file.path)).toEqual(pathsWritten)
+    expect(receipt?.calls.map(call => call.status)).toEqual(['completed', 'completed', 'completed'])
+    expect(receipt?.calls[0]?.input).toEqual({ file_path: pathsWritten[0], content: body })
+    expect(receipt?.calls[2]).toMatchObject({
+      input: { file_path: pathsWritten[2], omitted: true },
+      inputOmission: { bytes: Buffer.byteLength(JSON.stringify({ file_path: pathsWritten[2], content: body })) },
+    })
+    const result = resultInRequest(requests(evidence)[1]!, 'cell_0').text
+    expect(selectedJson<boolean[]>(result)).toEqual([false, false, false])
+    expect(result).toContain('3 child calls completed')
+  })
+}, TIMEOUT)
+
+test('Script audit remains bounded when the whole attempt budget writes files', async () => {
+  const body = 'z'.repeat(50 * 1024)
+  await withScenario(workspace => ({ cells: [script(`
+    const path = ${JSON.stringify(workspace)} + '/many-';
+    for (let i = 0; i < 255; i++) {
+      await write(path + i + '.txt', 'z'.repeat(50 * 1024) + i);
+    }
+    await write(path + 'small.txt', 'small');
+  `)] }), async (evidence, workspace) => {
+    for (let i = 0; i < 255; i++) {
+      expect((await readFile(join(workspace, `many-${i}.txt`), 'utf8')) === body + i).toBe(true)
+    }
+    expect(await readFile(join(workspace, 'many-small.txt'), 'utf8')).toBe('small')
+    const [receipt] = scriptResults(evidence)
+    expect(receipt?.status).toBe('completed')
+    expect(receipt?.calls).toHaveLength(256)
+    expect(receipt?.changedFiles).toHaveLength(256)
+    expect(receipt?.calls.filter(call => call.inputOmission)).toHaveLength(253)
+    expect(receipt?.calls.at(-1)?.input).toEqual({ file_path: join(workspace, 'many-small.txt'), content: 'small' })
+    expect(Buffer.byteLength(JSON.stringify(evidence.transcript))).toBeLessThan(1024 * 1024)
+    expect(resultInRequest(requests(evidence)[1]!, 'cell_0').text).toContain('256 child calls completed')
+  })
+}, TIMEOUT)
+
+function exactWriteInput(filePath: string, inputBytes: number) {
+  const segment = '🧪\\\u0000\n'
+  const wrapperBytes = Buffer.byteLength(JSON.stringify({ file_path: filePath, content: '' }))
+  const segmentBytes = Buffer.byteLength(JSON.stringify(segment)) - 2
+  const repetitions = Math.floor((inputBytes - wrapperBytes) / segmentBytes)
+  const padding = 'x'.repeat((inputBytes - wrapperBytes) % segmentBytes)
+  return {
+    body: segment.repeat(repetitions) + padding,
+    expression: `${JSON.stringify(segment)}.repeat(${repetitions}) + ${JSON.stringify(padding)}`,
+  }
+}
+
+test('Script writes an exact 2 MiB serialized child input across frames and refuses the next byte', async () => {
+  const limit = 2 * 1024 * 1024
+  await withScenario(workspace => {
+    const named = join(workspace, 'named.txt')
+    const helper = join(workspace, 'helper.txt')
+    const refused = join(workspace, 'refused.txt')
     return { cells: [
-      script(`await tools.call({name:'Write', input:{file_path:${JSON.stringify(bigPath)}, content:'\\\\'.repeat(33000)}});`),
-      script(paths.map(path => `await tools.call({name:'Write', input:{file_path:${JSON.stringify(path)}, content:'x'.repeat(44000)}});`).join('\n')),
+      script(`output(await tools.Write({file_path:${JSON.stringify(named)}, content:${exactWriteInput(named, limit).expression}}));`),
+      script(`output(await write(${JSON.stringify(helper)}, ${exactWriteInput(helper, limit).expression}));`),
+      script(`
+        try { await tools.call({name:'Write', input:{file_path:${JSON.stringify(refused)}, content:${exactWriteInput(refused, limit + 1).expression}}}); }
+        catch (error) { output(error.message); }
+        await ${write(join(workspace, 'after-refusal.txt'))};
+      `),
     ] }
   }, async (evidence, workspace) => {
-    const dir = join(workspace, 'nested-'.repeat(14))
-    expect(await exists(join(dir, 'large.txt'))).toBe(false)
-    expect(await readFile(join(dir, 'accumulated-0.txt'), 'utf8')).toBe(cumulative)
-    expect(await readFile(join(dir, 'accumulated-1.txt'), 'utf8')).toBe(cumulative)
-    expect(await exists(join(dir, 'accumulated-2.txt'))).toBe(false)
-    const single = resultInRequest(requests(evidence)[1]!, 'cell_0').text
-    const total = resultInRequest(requests(evidence)[2]!, 'cell_1').text
-    expect(single).toMatch(/per.(?:call|child)|single/i)
-    expect(single).toContain(String(oversizedBytes))
-    expect(single).toMatch(/64\s*KiB|65536/i)
-    expect(total).toContain(String(cumulativeBytes))
-    expect(total).toMatch(/cumulative/i)
-    expect(total).toMatch(/128\s*KiB|131072/i)
+    const named = join(workspace, 'named.txt')
+    const helper = join(workspace, 'helper.txt')
+    const refused = join(workspace, 'refused.txt')
+    for (const file_path of [named, helper]) {
+      const { body } = exactWriteInput(file_path, limit)
+      expect(Buffer.byteLength(JSON.stringify({ file_path, content: body }))).toBe(limit)
+      expect((await readFile(file_path)).equals(Buffer.from(body))).toBe(true)
+    }
+    expect(await exists(refused)).toBe(false)
+    expect(await readFile(join(workspace, 'after-refusal.txt'), 'utf8')).toBe('fixture-effect')
+    const modelRequests = requests(evidence)
+    const namedReceipt = selectedJson(resultInRequest(modelRequests[1]!, 'cell_0').text)
+    expect(namedReceipt).toEqual({
+      type: 'create', filePath: named, bytesWritten: Buffer.byteLength(exactWriteInput(named, limit).body), outputIncomplete: true,
+    })
+    expect(selectedJson<number>(resultInRequest(modelRequests[2]!, 'cell_1').text)).toBe(Buffer.byteLength(exactWriteInput(helper, limit).body))
+    const rejection = resultInRequest(modelRequests[3]!, 'cell_2').text
+    expect(rejection).toContain(`Serialized child tool input is ${limit + 1} bytes. The per-call limit is 2 MiB (${limit} bytes).`)
+    expect(rejection).toContain('1 request refused before dispatch')
+    expect(scriptResults(evidence).map(receipt => receipt.calls.length)).toEqual([1, 1, 1])
+    expect(Buffer.byteLength(JSON.stringify(evidence.transcript))).toBeLessThan(128 * 1024)
+    expect(JSON.stringify(modelRequests)).not.toMatch(/(?:🧪[^🧪]{0,20}){8}/u)
+
+    // Assert the published SDK boundary here. The desktop projector is built
+    // and tested under its own module aliases and TypeScript configuration.
+    const { toSDKMessages } = await import('../utils/messages/mappers.js')
+    const sdk = toSDKMessages(evidence.transcript)
+    const receipt = scriptResults(evidence)[0]!
+    const omitted = { omitted: true, file_path: named, bytes: limit }
+    expect(sdk).toContainEqual(expect.objectContaining({
+      type: 'user', tool_use_result: expect.objectContaining({
+        cellId: 'cell_0', changedFiles: [{ path: named }],
+        calls: [expect.objectContaining({
+          name: 'Write', status: 'completed', inputOmission: { bytes: limit }, input: expect.objectContaining(omitted),
+        })],
+      }),
+    }))
+    expect(sdk).toContainEqual(expect.objectContaining({
+      type: 'assistant', message: expect.objectContaining({ content: [expect.objectContaining({
+        id: receipt.calls[0]!.toolUseId, name: 'Write', input: expect.objectContaining(omitted),
+      })] }),
+    }))
+    expect(Buffer.byteLength(JSON.stringify(sdk))).toBeLessThan(128 * 1024)
+  })
+}, TIMEOUT)
+
+test('a large named Edit reports the applied file once without echoing the full replacement', async () => {
+  await withScenario(async workspace => {
+    const path = join(workspace, 'large-edit.txt')
+    await writeFile(path, 'anchor\n')
+    return { cells: [script(`
+      const file_path = ${JSON.stringify(path)}
+      await tools.Read({file_path})
+      const receipt = await tools.Edit({file_path,old_string:"anchor",new_string:"x".repeat(400000)})
+      output({path:receipt.filePath, error:receipt.error ?? null, partial:receipt.outputIncomplete})
+    `)] }
+  }, async (evidence, workspace) => {
+    const path = join(workspace, 'large-edit.txt')
+    expect(await readFile(path, 'utf8') === 'x'.repeat(400_000) + '\n').toBe(true)
+    const edit = selectedJson<{ path: string; error: string | null; partial: boolean }>(
+      resultInRequest(requests(evidence)[1]!, 'cell_0').text,
+    )
+    expect(edit).toEqual({
+      path, error: null, partial: true,
+    })
+    const receipt = scriptResults(evidence)[0]!
+    expect(receipt.changedFiles).toEqual([{ path }])
+    expect(receipt.calls.map(call => call.name)).toEqual(['Read', 'Edit'])
+    expect(JSON.stringify(evidence.transcript)).not.toContain('x'.repeat(100_000))
   })
 }, TIMEOUT)
 

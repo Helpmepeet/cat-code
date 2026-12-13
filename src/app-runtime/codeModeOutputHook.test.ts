@@ -235,12 +235,20 @@ test('several medium results keep each field and a complete saved selection on t
   })
 }, 15000)
 
-for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit-large-copy', 'foreground-implicit-large-oversize', 'background-implicit-large-withheld']) {
+const retainedFileScenarios = ['implicit', 'explicit'].flatMap(selection => [
+  `foreground-${selection}-large-block-keep`,
+  `foreground-${selection}-large-copy`,
+  `foreground-${selection}-large-oversize`,
+  `background-${selection}-large-withheld`,
+])
+
+for (const mode of retainedFileScenarios) {
   test(`a retained 2 MiB file reaches the REPL output hook before delivery in ${mode}`, async () => {
     await execute(mode, evidence => {
       const response = evidence.inputs.find(input => input.tool_name === 'REPL')!.tool_response
-      if (response.result === undefined) throw new Error(`Missing implicit result. ${String(response.error)}`)
+      if (response.result === undefined) throw new Error(`Missing selected result. ${String(response.error)}`)
       const original = response.result as string | { retainedText: string; status: string }
+      if (mode.endsWith('-copy')) expect(original).toMatchObject({ status: 'read' })
       const text = typeof original === 'string' ? original : original.retainedText
       expect(Buffer.byteLength(JSON.stringify(text))).toBe(2 * 1024 * 1024)
       expect(text).toStartWith('file-head 🐈\né')
@@ -251,6 +259,7 @@ for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit
       expect(evidence.hookPathExisted).toBe('false')
       const result = finalResult(evidence)
       expect(result.status).toBe('completed')
+      expect(evidence.changedFile).toBe('effect')
       if (mode.includes('-block-')) expect(JSON.stringify(evidence.transcript)).toContain('Script output hook reported a block.')
       if (mode.endsWith('-withheld')) {
         expect(result.output).toContain('withheld by a UserPromptSubmit hook')
@@ -269,6 +278,9 @@ for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit
         expect(result.output).toContain('file-tail 🥳')
         expect(result.output).toContain('characters omitted')
         expect(result.output).toContain('safe-console')
+        const providerMessages = JSON.stringify(evidence.requests)
+        expect(providerMessages).toContain(note)
+        expect(providerMessages).toContain('file-tail 🥳')
         expect(evidence.selectionFiles).toHaveLength(1)
         const selected = typeof original === 'string' ? text.replaceAll(secret, 'reviewed-and-redacted-middle') : JSON.stringify(original)
         expect(evidence.persistedSelection).toBe('safe-console\n' + selected)
@@ -277,6 +289,28 @@ for (const mode of ['foreground-implicit-large-block-keep', 'foreground-implicit
     })
   }, 15000)
 }
+
+test('staged explicit selections keep their order in the saved output and let later tool calls run', async () => {
+  await execute('foreground-explicit-staged', evidence => {
+    const first = 'first-head 🐈\n' + 'é'.repeat(160_000) + '\nfirst-tail 🧪'
+    const second = 'second-head 🐈\n' + '🧪'.repeat(80_000) + '\nsecond-tail 🧪'
+    const response = evidence.inputs.find(input => input.tool_name === 'REPL')!.tool_response
+    if (response.result === undefined) throw new Error(`Missing selected result. ${String(response.error)}`)
+    expect(evidence.inputs.map(input => input.tool_name)).toEqual(['Write', 'REPL'])
+    expect(response.result).toBe(first + '\n' + second)
+    expect(response.stdout).toBe('before-output\nbetween-outputs')
+    expect(evidence.changedFile).toBe('continued after output')
+    expect(evidence.hookPathExisted).toBe('false')
+    const note = response.uncutOutputNote as string
+    const result = finalResult(evidence)
+    expect(result.status).toBe('completed')
+    expect(evidence.selectionFiles).toHaveLength(1)
+    expect(note).toEndWith(evidence.selectionFiles[0]!)
+    expect(result.output).toContain(note)
+    expect(evidence.persistedSelection).toBe(['before-output', first, 'between-outputs', second].join('\n'))
+    expect(JSON.stringify(evidence.requests)).toContain(note)
+  })
+}, 15000)
 
 test('a hook cannot add an uncut reference to an originally short result by making it large', async () => {
   await execute('foreground-short-replacement', evidence => {

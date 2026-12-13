@@ -323,6 +323,18 @@ test('a Read rewrite cannot substitute a different range in the verified file', 
   })
 }, 35_000)
 
+test('wide patch edits preflight every anchor and replay expanded batches without a cumulative input cutoff', async () => {
+  await withFileHelpers('file-parity-patch-edit-wide', async (result, workspace) => {
+    expect(result.error ?? result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toMatchObject({
+      failed: { ok: false, replacements: 0, error: expect.stringContaining('Batch edit 2') }, count: 3,
+    })
+    expect(result.calls.map(call => call.name)).toEqual(['Read', 'Read', 'apply_patch', 'apply_patch', 'apply_patch'])
+    expect(result.changedFiles).toEqual([{ path: join(workspace, 'wide.txt') }])
+    expect(await readFile(join(workspace, 'wide.txt'), 'utf8') === 'x'.repeat(400_000) + 'end\n').toBe(true)
+  })
+}, 35_000)
+
 test('a native patch-only pool supports exact literal Edit without granting Edit or Write', async () => {
   await withFileHelpers('file-parity-patch-edit', async (result, workspace, evidence) => {
     expect(result.error ?? result.status).toBe('completed')
@@ -469,14 +481,26 @@ test('a withheld batch Edit reports confirmed replacements and advises checking 
   })
 }, 35_000)
 
-test('native batch Edit uses a bounded host snapshot above the guest delivery limit', async () => {
+test('native batch Edit checks every serialized child input before publishing the first replacement', async () => {
+  await withFileHelpers('file-parity-large-batch-input', async (result, workspace) => {
+    expect(result.error ?? result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      ok: false, replacements: 0, error: expect.stringMatching(/Batch edit 2: .*2 MiB/),
+    })
+    expect(result.calls.map(call => call.name)).toEqual(['Read'])
+    expect(result.changedFiles).toEqual([])
+    expect(await readFile(join(workspace, 'large.txt'), 'utf8') === 'needle\n' + 'x'.repeat(3 * 1024 * 1024) + '\nTAIL\n').toBe(true)
+  })
+}, 35_000)
+
+test('native batch Edit bounds its snapshot independently of large guest text reads', async () => {
   await withFileHelpers('file-parity-large-batch', async (result, workspace) => {
     expect(result.error ?? result.status).toBe('completed')
     expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
       edited: { ok: true, replacements: 2 },
       over: { ok: false, replacements: 0, error: expect.stringContaining('Use a single edit() for an independently safe change') },
       growth: { ok: false, replacements: 0, error: expect.stringContaining('Batch edit 2: This batch would grow') },
-      guestLimit: expect.stringContaining('Use file().slice()'),
+      fullLength: 3 * 1024 * 1024 + 'changed\n\nEND\n'.length,
       tail: 'END',
     })
     expect(result.calls.map(call => [call.name, call.status])).toEqual([

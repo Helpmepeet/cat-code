@@ -741,11 +741,15 @@ test('the in-flight window has a bounded serialized backlog and recovers cleanly
     const result = await runtime.run({
       cellId: 'queue-bytes', signal: new AbortController().signal,
       source: `
-        const data = 'x'.repeat(240 * 1024)
+        const data = '🐈'.repeat(240 * 1024)
         const settled = await Promise.allSettled(Array.from({length:26}, async (_, i) => tools.call({i, data})))
         if (settled.filter(r => r.status === 'rejected').length !== 2) throw Error('wrong receipt count')
       `,
-      dispatch: async request => { admitted.push((request.payload as {i: number}).i); return null },
+      dispatch: async request => {
+        const { i, data } = request.payload as { i: number; data: string }
+        if (data === '🐈'.repeat(240 * 1024)) admitted.push(i)
+        return null
+      },
       onRefusal: (count, reason) => refusals.push([count, reason]),
     })
     expect(result.status).toBe('ok')

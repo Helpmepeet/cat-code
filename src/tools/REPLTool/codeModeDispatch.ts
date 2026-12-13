@@ -8,8 +8,9 @@ import type { Message, UserMessage } from '../../types/message.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
 import { runToolUse, withholdsScriptChildOutput } from '../../services/tools/toolExecution.js'
 import { FileReadTool, type Output as ReadOutput } from '../FileReadTool/FileReadTool.js'
+import type { FileEditOutput } from '../FileEditTool/types.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
-import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
+import { FileWriteTool, getCodeModeWriteBytes, type Output as WriteOutput } from '../FileWriteTool/FileWriteTool.js'
 import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
 import { parseFilePatch } from '../FilePatchTool/parser.js'
 import { FilePatchError } from '../FilePatchTool/types.js'
@@ -19,7 +20,7 @@ import {
   searchCodeModeTools, MAX_CODE_MODE_TOOL_NAME_CHARS, describeCodeModeNamedTool,
   listCodeModeNamedTools, searchCodeModeNamedTools, resolveCodeModeNamedTool,
 } from './codeModeTools.js'
-import { RuntimeRequestError, boundRuntimeError, encode, type JsonValue, type RuntimeNamedToolUpdate } from './runtime/protocol.js'
+import { CHILD_INPUT_BYTES, RuntimeRequestError, boundRuntimeError, encode, type JsonValue, type RuntimeNamedToolUpdate } from './runtime/protocol.js'
 import { BashTool, type Out as BashOutput } from '../BashTool/BashTool.js'
 import { getScriptShellOutcome, isScriptShellOutputWithheld, type ScriptShellOutcome } from '../BashTool/shellOutcome.js'
 import { projectShellResult, type ShellSpillStore } from './codeModeShellResult.js'
@@ -47,6 +48,11 @@ import {
 } from './codeModeFiles.js'
 
 type MediaBlock = Extract<ContentBlockParam, { type: 'image' | 'document' }>
+const INPUT_DISPLAY_BYTES = 64 * 1024
+const CELL_INPUT_DISPLAY_BYTES = 128 * 1024
+// The child-call cap bounds routine arguments even after the larger display budget is spent.
+const SMALL_INPUT_DISPLAY_BYTES = 1024
+const DISPLAY_PATH_BYTES = 4 * 1024
 
 // Named reads can succeed without returning the file's binary payload.
 // Keep ordinary native metadata, never base64 or temporary renderer paths.
@@ -108,11 +114,43 @@ export type CodeModeCall = {
   savedOutput?: { path: string; bytes: number }
   outcomeUnknown?: true
 }
-function recordCallInput(call: CodeModeCall, input: Record<string, unknown>): void {
-  const bytes = Buffer.byteLength(JSON.stringify(input))
-  call.input = bytes <= 64 * 1024 ? input : { omitted: true, reason: 'Final executable input display limit', bytes }
-  if (bytes > 64 * 1024) call.inputOmission = { bytes }
-  else delete call.inputOmission
+// Native success data can echo the entire file or replacement. Preserve the
+// actual published target and outcome, even when that echo cannot be sent.
+function fileMutationSummary(tool: Tool, published: unknown, toolUseId: string) {
+  if (!published || typeof published !== 'object') return
+  if (tool === FileWriteTool) {
+    const write = published as WriteOutput
+    const bytesWritten = getCodeModeWriteBytes(write)
+    if (bytesWritten === undefined) return
+    return {
+      data: { type: write.type, filePath: write.filePath, bytesWritten, outputIncomplete: true },
+      content: FileWriteTool.mapToolResultToToolResultBlockParam(write, toolUseId).content,
+      patch: write.structuredPatch,
+    }
+  }
+  if (tool === FileEditTool) {
+    const edit = published as FileEditOutput
+    return {
+      data: { filePath: edit.filePath, replaceAll: edit.replaceAll, userModified: edit.userModified,
+        ...(edit.noChange && { noChange: true }), outputIncomplete: true },
+      content: FileEditTool.mapToolResultToToolResultBlockParam(edit, toolUseId).content,
+      patch: edit.structuredPatch,
+    }
+  }
+}
+
+function omittedInput(input: unknown, bytes: number): Record<string, unknown> {
+  const display: Record<string, unknown> = { omitted: true, reason: 'Final executable input display limit', bytes }
+  if (input && typeof input === 'object') {
+    for (const key of ['file_path', 'notebook_path', 'path'] as const) {
+      const value = (input as Record<string, unknown>)[key]
+      if (typeof value === 'string' && Buffer.byteLength(JSON.stringify(value)) <= DISPLAY_PATH_BYTES) {
+        display[key] = value
+        break
+      }
+    }
+  }
+  return display
 }
 
 export type CodeModeIdentity = { cellId: string; generation: string; line?: number }
@@ -144,7 +182,7 @@ export class CodeModeDispatch {
   private readonly cancelledBeforeStart = new Error('Cancelled before tool execution after an uncaught Script error')
   private uncaughtFailure = false
   private fence?: string
-  private inputBytes = 0
+  private inputDisplayBytes = 0
   private resultBytes = 0
   private readonly mediaSlots = { image: 8, document: 4 }
   readonly mediaOmitted = { image: 0, document: 0 }
@@ -160,6 +198,18 @@ export class CodeModeDispatch {
 
   recordRefusal(count: number, reason: string): void {
     this.refusals.set(reason, (this.refusals.get(reason) ?? 0) + count)
+  }
+
+  private recordCallInput(call: CodeModeCall, input: unknown, bytes = Buffer.byteLength(JSON.stringify(input))): void {
+    if (bytes <= SMALL_INPUT_DISPLAY_BYTES ||
+        (bytes <= INPUT_DISPLAY_BYTES && this.inputDisplayBytes + bytes <= CELL_INPUT_DISPLAY_BYTES)) {
+      if (bytes > SMALL_INPUT_DISPLAY_BYTES) this.inputDisplayBytes += bytes
+      call.input = input
+      delete call.inputOmission
+    } else {
+      call.input = omittedInput(input, bytes)
+      call.inputOmission = { bytes }
+    }
   }
 
   get pendingAtFailure(): ReadonlySet<string> | undefined { return this.failureSnapshot }
@@ -322,23 +372,17 @@ export class CodeModeDispatch {
       return refuse(this.fence!)
     }
     const inputBytes = Buffer.byteLength(JSON.stringify(input))
-    const cumulativeBytes = this.inputBytes + inputBytes
-    if (inputBytes > 64 * 1024 || cumulativeBytes > 128 * 1024) {
-      this.inputLimitReached = true
-      const reason = inputBytes > 64 * 1024
-        ? `Serialized child input is ${inputBytes} bytes; the per-call limit is 65536 bytes.`
-        : `Serialized child input is ${inputBytes} bytes, bringing cumulative input to ${cumulativeBytes} bytes; the cell limit is 131072 bytes.`
-      this.stop(reason)
-      return refuse(reason)
+    if (inputBytes > CHILD_INPUT_BYTES) {
+      return refuse(`Serialized child tool input is ${inputBytes} bytes. The per-call limit is 2 MiB (${CHILD_INPUT_BYTES} bytes).`)
     }
-    this.inputBytes += inputBytes
-    const call: CodeModeCall = { toolUseId: `code_${randomUUID()}`, name, input, status: 'running', ...(line === undefined ? {} : { line }) }
+    const call: CodeModeCall = { toolUseId: `code_${randomUUID()}`, name, input: {}, status: 'running', ...(line === undefined ? {} : { line }) }
+    this.recordCallInput(call, input, inputBytes)
     this.calls.push(call)
     const lane = Promise.withResolvers<void>()
     const operation = this.tail.then(() => {
       this.activeCalls.add(call)
       this.syncHumanWait()
-      return this.execute(call, nothrow, shellHelper, () => {
+      return this.execute(call, input, nothrow, shellHelper, () => {
         this.activeReads.add(settled)
         lane.resolve()
       }, fileHelper)
@@ -377,8 +421,8 @@ export class CodeModeDispatch {
     return current
   }
 
-  private async execute(call: CodeModeCall, nothrow: boolean, shellHelper: ShellHelper | false, releaseReadLane: () => void, fileHelper?: FileHelper): Promise<JsonValue> {
-    const { name, input, line, toolUseId } = call
+  private async execute(call: CodeModeCall, input: unknown, nothrow: boolean, shellHelper: ShellHelper | false, releaseReadLane: () => void, fileHelper?: FileHelper): Promise<JsonValue> {
+    const { name, line, toolUseId } = call
     let canOverlap = false
     while (!this.fence && !this.context.abortController.signal.aborted) {
       canOverlap = canOverlapCodeModeRead(this.currentContext, name, input)
@@ -413,13 +457,14 @@ export class CodeModeDispatch {
     call.name = tool.name
     const childCwd = getCwd()
     const recordedInput = fileInputForTranscript(tool, input as Record<string, unknown>, childCwd)
-    if (recordedInput !== input) recordCallInput(call, recordedInput)
+    if (recordedInput !== input) this.recordCallInput(call, recordedInput)
     const identity = { ...this.identity, ...(line === undefined ? {} : { line }) }
-    const assistant = Object.assign(createAssistantMessage({
-      content: [{ type: 'tool_use', id: toolUseId, name: tool.name, input: recordedInput }],
-      isVirtual: true,
-    }), { codeMode: identity })
-    await this.deliver(assistant)
+    const toolUse = { type: 'tool_use' as const, id: toolUseId, name: tool.name, input: recordedInput }
+    const assistant = createAssistantMessage({ content: [toolUse], codeMode: identity })
+    // Keep the authored tool arguments in the private execution message.
+    await this.deliver(call.input === recordedInput ? assistant : {
+      ...assistant, message: { ...assistant.message, content: [{ ...toolUse, input: call.input }] },
+    })
     let result: unknown
     let fileOutput: unknown
     let failed = false
@@ -524,7 +569,8 @@ export class CodeModeDispatch {
               this.assertCurrentPrincipal(name, dispatchedPrincipal)
             }
             call.name = finalName
-            recordCallInput(call, fileInputForTranscript(current, finalInput, childCwd))
+            const finalDisplayInput = fileInputForTranscript(current, finalInput, childCwd)
+            if (!isDeepStrictEqual(finalDisplayInput, recordedInput)) this.recordCallInput(call, finalDisplayInput)
             const qualifiedPath = current.getPath?.(finalInput)
             const instructions = !current.isMcp && !current.mcpInfo || qualifiedPath
               ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
@@ -565,6 +611,8 @@ export class CodeModeDispatch {
             received = true
             this.executing.delete(toolUseId)
             failed = Boolean(paired.is_error)
+            const published = message.toolUseResult
+            const mutation = failed ? undefined : fileMutationSummary(tool, published, toolUseId)
             shellOutput = undefined
             if (shellHelper) {
               shellWithheld ||= isScriptShellOutputWithheld(message)
@@ -625,11 +673,14 @@ export class CodeModeDispatch {
             if (!expired && !tool.isMcp && !mediaData && (typeof paired.content === 'string' || !(paired.content ?? []).some(block => block.type !== 'text')) && message.toolUseResult !== undefined) {
               const data = projectGuestData(message.toolUseResult, CODE_MODE_GUEST_DATA_BYTES)
               const dataIncomplete = bashOutputIncomplete || (failed && (persistedPreview || errorExcerpt))
+              const verifiedMutation = mutation && paired.content === mutation.content ? mutation.data : undefined
               result = {
                 ...(result as Record<string, unknown>),
                 ...(data.complete
                   ? { data: data.value, dataComplete: !dataIncomplete }
-                  : { dataComplete: false, dataUnavailable: 'Structured tool data is unsupported or exceeds the 96 KiB guest delivery limit' }),
+                  : { dataComplete: false,
+                    ...(verifiedMutation ? { data: verifiedMutation } : {}),
+                    dataUnavailable: 'Structured tool data is unsupported or exceeds the 96 KiB guest delivery limit' }),
               }
             }
             if (tool.isMcp && message.mcpMeta?.structuredContent) {
@@ -646,11 +697,17 @@ export class CodeModeDispatch {
               await this.following([createUserMessage({ content: extra, origin: { kind: 'human' }, isMeta: true })])
             }
             const auditMessage = Object.assign({ ...message, isVirtual: true as const }, { codeMode: identity })
-            const published = message.toolUseResult
+            if (mutation && (call.inputOmission || Buffer.byteLength(JSON.stringify(published)) > INPUT_DISPLAY_BYTES)) {
+              const structuredPatch = Buffer.byteLength(JSON.stringify(mutation.patch)) <= INPUT_DISPLAY_BYTES
+                ? mutation.patch : undefined
+              auditMessage.toolUseResult = { ...mutation.data, ...(structuredPatch && { structuredPatch }) }
+            }
             if (childCwd !== getOriginalCwd() && (tool === FileEditTool || tool === FileWriteTool) &&
                 published && typeof published === 'object' && 'filePath' in published &&
                 typeof published.filePath === 'string' && !isAbsolute(published.filePath)) {
-              auditMessage.toolUseResult = { ...published, filePath: expandPath(published.filePath, childCwd) }
+              auditMessage.toolUseResult = {
+                ...(auditMessage.toolUseResult as object), filePath: expandPath(published.filePath, childCwd),
+              }
             }
             if (expired) {
               // A contextual release can still refuse synchronously before tool.call.

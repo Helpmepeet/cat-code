@@ -5,6 +5,7 @@ import { fileIdentitiesEqual, type FileIdentity } from '../../utils/file.js'
 import { detectLineEndingsForString, type LineEndingType } from '../../utils/fileRead.js'
 import { expandPath } from '../../utils/path.js'
 import { digestCodeModeEditText } from '../FileEditTool/codeModeEditGuard.js'
+import { CHILD_INPUT_BYTES } from '../REPLTool/runtime/protocol.js'
 import { applyPatchToBuffersPlanned } from './applier.js'
 import { NO_NEWLINE_MARKER } from './constants.js'
 import { normalizeFilePatchOperations } from './parser.js'
@@ -90,8 +91,8 @@ export function planCodeModePatchEdit(
   if (!hunks.length) throw new Error('The exact edit could not be represented as a bounded apply_patch update.')
   const ops: FilePatchOperation[] = [{ type: 'update', path, hunks }]
   const input = { ops }
-  if (Buffer.byteLength(JSON.stringify(input)) > 64 * 1024) {
-    throw new Error('The exact edit would exceed the 64 KiB apply_patch child input limit.')
+  if (Buffer.byteLength(JSON.stringify(input)) > CHILD_INPUT_BYTES) {
+    throw new Error('The exact edit would exceed the 2 MiB apply_patch child input limit.')
   }
   const operations = structuredClone(normalizeFilePatchOperations(ops))
   const source: ApplyPatchFileState = {

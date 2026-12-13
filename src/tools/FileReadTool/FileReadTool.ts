@@ -39,6 +39,7 @@ import {
 import { formatMissingPathResult, suggestMissingPath } from '../../utils/missingPathSuggestions.js'
 import {
   CODE_MODE_NATIVE_BATCH_BYTES,
+  CODE_MODE_PATCH_BATCH_BYTES,
   codeModeBatchReadLimitMessage,
   createFileStateCacheWithSizeLimit,
   getCodeModeNotebookReads,
@@ -965,7 +966,7 @@ export const FileReadTool = buildTool({
       if (process.platform === 'win32' || readSource.pathnameLimited) {
         const beforeSnapshot = await preparedFileIdentity(readSource)
         if (codeModeRead?.op === 'batch') {
-          const byteLimit = codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : HELPER_TEXT_BYTES
+          const byteLimit = codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : CODE_MODE_PATCH_BATCH_BYTES
           if (beforeSnapshot.size > byteLimit) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
         }
         privateReadSnapshot = await createPrivateTempFile(
@@ -1817,7 +1818,8 @@ async function callInner(
   if (codeModeRead) {
     const before = snapshotIdentity ?? (await preparedFileIdentity(boundRead))
     const batchRead = codeModeRead.op === 'batch'
-    const byteLimit = batchRead && codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : HELPER_TEXT_BYTES
+    const byteLimit = !batchRead ? HELPER_TEXT_BYTES
+      : codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : CODE_MODE_PATCH_BATCH_BYTES
     if (batchRead && before.size > byteLimit) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
     const range = await readFileInRange(
       resolvedFilePath, offset - 1, codeModeRead.limit === 0 ? 0 : limit, byteLimit, context.abortController.signal,

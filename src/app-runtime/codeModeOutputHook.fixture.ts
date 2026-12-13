@@ -16,13 +16,15 @@ const background = mode.startsWith('background')
 const media = mode.includes('-media-')
 const renderPages = mode.includes('-media-pages-')
 const large = mode.includes('-large-')
-const implicitLarge = mode.includes('-implicit-large-')
+const retainedFile = mode.includes('-implicit-large-') || mode.includes('-explicit-large-')
+const stagedOutput = mode === 'foreground-explicit-staged'
 const mixedFields = mode === 'foreground-large-fields-keep'
 const childHookProbe = mode.includes('-child-')
 const uncaughtMedia = mode === 'foreground-media-uncaught'
 const childPath = media ? 'pixel.png' : 'input.txt'
 const childRead = mode.endsWith('-named') ? `tools.Read({file_path: ${JSON.stringify(childPath)}})`
   : `tools.call({name:"Read",input:{file_path:${JSON.stringify(childPath)}}})`
+const retainedValue = mode.endsWith('-copy') ? '{ retainedText, status: "read" }' : 'retainedText'
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP9sAAAAASUVORK5CYII='
 const document = 'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA0MCA0MF0gL0NvbnRlbnRzIDQgMCBSID4+CmVuZG9iago0IDAgb2JqCjw8IC9MZW5ndGggMyA+PgpzdHJlYW0KcSBRCmVuZHN0cmVhbQplbmRvYmoKeHJlZgowIDUKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMjAwIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNSAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKMjUyCiUlRU9GCg=='
 const code = mode.includes('media-cap-') ? [
@@ -38,8 +40,16 @@ const code = mode.includes('media-cap-') ? [
     'output(selected);',
     'await tools.call({name:"Write",input:{file_path:"changed.txt",content:"continued after hook"}});',
   ]),
+].join('\n') : stagedOutput ? [
+  'log("before-output");',
+  'output("first-head 🐈\\n" + "é".repeat(160000) + "\\nfirst-tail 🧪");',
+  'const pendingWrite = tools.call({name:"Write",input:{file_path:"changed.txt",content:"continued after output"}});',
+  'log("between-outputs");',
+  'output("second-head 🐈\\n" + "🧪".repeat(80000) + "\\nsecond-tail 🧪");',
+  'await pendingWrite;',
+  'return "unselected final value";',
 ].join('\n') : [
-  ...(implicitLarge ? [
+  ...(retainedFile ? [
     'const retainedText = await file("input.txt").text();',
     'const marker = "fixture-" + "sensitive-marker";',
   ] : ['const marker = (await file("input.txt").text()).trim();']),
@@ -51,9 +61,9 @@ const code = mode.includes('media-cap-') ? [
       : 'await tools.call({name:"Read",input:{file_path:"page.pdf"}});',
   ] : []),
   'console.log(marker + "-private-console");',
-  mixedFields ? 'log("before-fields");' : large && !implicitLarge ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
+  mixedFields ? 'log("before-fields");' : large && !retainedFile ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
   mixedFields ? 'return Object.fromEntries(["first", "middle", "last"].map(key => [key, key + "-start " + "x".repeat(20000) + " " + key + "-end"]));'
-    : implicitLarge ? (mode.endsWith('-copy') ? 'return { retainedText, status: "read" };' : 'return retainedText;')
+    : retainedFile ? (mode.includes('-explicit-') ? `output(${retainedValue});` : `return ${retainedValue};`)
     : large ? 'output({ alpha: "alpha-head" + "a".repeat(43000) + marker + "a".repeat(35000) + "alpha-tail", beta: "beta-head" + "b".repeat(31000) + marker + "b".repeat(20000) + "beta-tail" });'
     : mode === 'foreground-structured'
     ? 'output({ payload: marker, retained: [1, 2] });'
@@ -65,7 +75,7 @@ const code = mode.includes('media-cap-') ? [
 ].join('\n')
 const textHead = 'file-head 🐈\n' + 'é'.repeat(50_000) + 'h'.repeat(800_000)
 const textTail = 'fixture-sensitive-marker' + '🧪'.repeat(140_000) + '\nfile-tail 🥳'
-await writeFile('input.txt', implicitLarge
+await writeFile('input.txt', retainedFile
   ? textHead + 'z'.repeat(2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(textHead + textTail))) + textTail
   : 'fixture-sensitive-marker\n')
 if (media) {
@@ -119,10 +129,11 @@ if (mode.startsWith('background-media-')) {
   while (!fs.existsSync(release)) await new Promise(resolve => setTimeout(resolve, 10));
 }
 const original = input.tool_response;
-if (mode.includes('-implicit-large-')) {
-  const updatedToolOutput = {...original, stdout: 'safe-console'};
+if (${retainedFile || stagedOutput}) {
   const name = original.uncutOutputNote?.split('saved to: ').at(-1);
   fs.writeFileSync(${JSON.stringify(join(root, 'hook-path-existed'))}, String(!!name && fs.existsSync(name)));
+  if (${stagedOutput}) process.exit(0);
+  const updatedToolOutput = {...original, stdout: 'safe-console'};
   if (mode.endsWith('-keep')) updatedToolOutput.result = original.result.replaceAll('fixture-sensitive-marker', 'reviewed-and-redacted-middle');
   if (mode.endsWith('-oversize')) updatedToolOutput.result = original.result + 'x'.repeat(300000);
   const block = mode.includes('-block-') ? {decision: 'block', reason: 'fixture-sensitive-marker hook reason'} : {};
@@ -267,11 +278,11 @@ const session = createQueryEngineAppSession({
   },
 })
 const controller = createQueryEngineSessionController(session)
-if (mode === 'background-large-withheld' || mode === 'background-implicit-large-withheld') {
+if (mode.endsWith('-large-withheld')) {
   const pollGate = join(root, 'poll-gate.mjs')
   await writeFile(pollGate, `import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-if (input.source === 'poll_event' && input.prompt.includes(${JSON.stringify(implicitLarge ? 'file-head' : 'fixture-sensitive-marker')})) {
+if (input.source === 'poll_event' && input.prompt.includes(${JSON.stringify(retainedFile ? 'file-head' : 'fixture-sensitive-marker')})) {
   console.log(JSON.stringify({decision:'block'}));
 }`)
   addSessionHook(setAppState, getSessionId(), 'UserPromptSubmit', '', {

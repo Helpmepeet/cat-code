@@ -4,21 +4,33 @@ export interface RuntimeLimits {
   stackBytes: number
   wallTimeMs: number
   sourceBytes: number
+  /** Frame size. An explicit override also caps individual guest messages. */
   messageBytes: number
+  /** Combined per-cell selection and log budget, before model preview. */
   outputBytes: number
   /** In-flight dispatch window. An explicit override refuses excess requests immediately. */
   pendingRequests: number
   totalRequests: number
 }
 export const DEFAULT_LIMITS: RuntimeLimits = {
-  memoryBytes: 32 * 1024 * 1024, stackBytes: 512 * 1024,
+  memoryBytes: 128 * 1024 * 1024, stackBytes: 512 * 1024,
   wallTimeMs: 10 * 60_000, sourceBytes: 128 * 1024, messageBytes: 256 * 1024,
-  outputBytes: 256 * 1024, pendingRequests: 16, totalRequests: 256,
+  outputBytes: 2.25 * 1024 * 1024, pendingRequests: 16, totalRequests: 256,
 }
-// A text helper may transfer an exact 2 MiB payload and its ordinary bounded
-// receipt in separate frames. The one final selection can make the same
-// trip in reverse for output review. Guest request and model caps stay put.
-export const HELPER_TEXT_BYTES = 2 * 1024 * 1024
+// Logical payloads may span frames. Keep the per-frame transport cap independent.
+export const CHILD_INPUT_BYTES = 2 * 1024 * 1024
+export const MAX_SHELL_RANGE_BYTES = 320 * 1024
+export const HELPER_TEXT_BYTES = 8 * 1024 * 1024
+export const SHELL_RANGE_BUDGET_BYTES = 256 * 1024 * 1024
+
+/** Rereading approved output does not dispatch a tool. Bound bytes and tiny reads. */
+export function shellRangeCharge(kind: string, payload: JsonValue): number {
+  if (kind !== 'shell' || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.op !== 'readRange') return 0
+  const bytes = payload.maxBytes
+  const maximum = payload.full === true ? HELPER_TEXT_BYTES : MAX_SHELL_RANGE_BYTES
+  return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0
+    ? Math.max(64 * 1024, Math.min(maximum, bytes)) : maximum
+}
 
 export function helperTransferLimit(limits: RuntimeLimits): number {
   return Math.min(HELPER_TEXT_BYTES + limits.messageBytes, Math.floor(limits.memoryBytes / 8))

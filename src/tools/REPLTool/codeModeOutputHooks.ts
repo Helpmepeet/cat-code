@@ -8,7 +8,7 @@ import { executePostToolHooks, type HookExecutionMessage } from '../../utils/hoo
 import { lazySchema } from '../../utils/lazySchema.js'
 import { getToolResultPath } from '../../utils/toolResultStorage.js'
 import { REPL_TOOL_NAME } from './constants.js'
-import { boundRuntimeError, DEFAULT_LIMITS, helperTransferLimit, type JsonValue } from './runtime/protocol.js'
+import { boundRuntimeError, DEFAULT_LIMITS, type JsonValue } from './runtime/protocol.js'
 import { codeModeSelectionBudget, OUTPUT_FIELD_CHARS, previewCodeModeOutput, type CodeModeOutputDelivery } from './codeModeReceipt.js'
 
 export type { HookExecutionMessage } from '../../utils/hooks.js'
@@ -43,7 +43,7 @@ const textFields = [...selectionFields, 'error'] as const
 type TextField = typeof textFields[number]
 type OutputText = Record<TextField, string | undefined>
 const MAX_REPLACEMENT_CHARS = 256 * 1024
-const MAX_LARGE_REPLACEMENT_BYTES = helperTransferLimit(DEFAULT_LIMITS)
+const MAX_LARGE_REPLACEMENT_BYTES = DEFAULT_LIMITS.outputBytes
 
 function resultText(value: JsonValue | undefined): string | undefined {
   return value === undefined || value === null ? undefined
@@ -182,7 +182,7 @@ export async function reviewCodeModeOutput(
       for (const field of textFields) {
         const value = updated[field]
         if (value === original[field]) continue
-        // A hook can edit an already-large selection within the implicit
+        // A hook can edit an already-large selection within the shared
         // transport budget. A partial edit cannot be persisted as uncut.
         const oversized = field !== 'error' && value !== undefined && value.length > MAX_REPLACEMENT_CHARS &&
           (Buffer.byteLength(original[field] ?? '') <= MAX_REPLACEMENT_CHARS ||

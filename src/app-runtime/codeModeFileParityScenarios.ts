@@ -72,14 +72,16 @@ const oversized = await edit('growth.txt', 'x', 'abc'.repeat(600), {all:true,sof
 const local = await edit('already-large.txt', 'unique-anchor', 'a slightly longer unique-anchor');
 output({oversized,local:{ok:local.ok,replacements:local.replacements}});
 `],
+  'file-parity-large-batch-input': [`
+output(await edit('large.txt', [['needle','unexpected'], ['x'.repeat(2097152),'end']], {soft:true}));
+`],
   'file-parity-large-batch': [`
 const edited = await edit('large.txt', [['needle','changed'], ['TAIL','END']]);
 const over = await edit('oversized.txt', [['needle','unexpected']], {soft:true});
 const growth = await edit('growth.txt', [['x','a'.repeat(1000)], ['a'.repeat(1000),'b'.repeat(1800)]], {all:true,soft:true});
 const fileRef = file('large.txt');
-let guestLimit;
-try { await fileRef.text(); } catch (error) { guestLimit = error.message; }
-output({edited:{ok:edited.ok,replacements:edited.replacements},over,growth,guestLimit,tail:await fileRef.slice(3,1)});
+const full = await fileRef.text();
+output({edited:{ok:edited.ok,replacements:edited.replacements},over,growth,fullLength:full.length,tail:await fileRef.slice(3,1)});
 `],
   'file-parity-large-batch-hook-withheld': [`
 output(await edit('large.txt', [['needle','unexpected']], {soft:true}));
@@ -123,6 +125,12 @@ const mixed = await edit('mixed.txt', 'old', 'new', {soft:true});
 const crlf = await edit('uniform.txt', 'old\\r\\n', 'new\\r\\n');
 output({single:single.replacements,noop:noop.replacements,batch:batch.replacements,missing,mixed,crlf:crlf.replacements});
 `],
+  'file-parity-patch-edit-wide': [`
+const fileName = 'wide.txt';
+const failed = await edit(fileName, [['start','middle'],['absent','end']], {soft:true});
+const edited = await edit(fileName, [['start','middle'],['middle','last'],['last','end']]);
+output({failed, count:edited.replacements});
+`],
   'file-parity-patch-edit-recovery': [`
 const result = await apply_patch({input: [
   "*** Begin Patch", "*** Update File: batch.txt", "@@", "-old", "-old", "+first",
@@ -164,7 +172,7 @@ export async function setupFileParityScenario(scenario: string): Promise<void> {
       writeFile('decoy.json', '{"name":"wrong"}'),
       writeFile('empty.txt', ''),
       writeFile('uniform.txt', 'row\r\n'.repeat(125_000) + 'last\r\n'),
-      writeFile('oversized-crlf.txt', 'wide-row-0123456789\r\n'.repeat(125_000) + 'larger file tail\r\n'),
+      writeFile('oversized-crlf.txt', ('wide-row-' + 'x'.repeat(60) + '\r\n').repeat(125_000) + 'larger file tail\r\n'),
     ])
   } else if (scenario === 'file-parity-single-edit-growth') {
     await Promise.all([
@@ -209,6 +217,7 @@ export async function setupFileParityScenario(scenario: string): Promise<void> {
       writeFile('other.txt', 'old\nold\n'),
     ])
     const config = process.env.CLAUDE_CONFIG_DIR!
+    if (scenario === 'file-parity-patch-edit-wide') await writeFile('wide.txt', 'x'.repeat(400_000) + 'start\n')
     const rewrite = scenario === 'file-parity-patch-edit-rewrite'
     if (rewrite || scenario === 'file-parity-patch-edit-race') {
       const hookOutput = JSON.stringify({ hookSpecificOutput: {
@@ -221,7 +230,7 @@ export async function setupFileParityScenario(scenario: string): Promise<void> {
         hooks: { PreToolUse: [{ matcher: 'apply_patch', hooks: [{ type: 'command', command }] }] },
       }))
     }
-  } else if (scenario === 'file-parity-large-batch') {
+  } else if (scenario === 'file-parity-large-batch' || scenario === 'file-parity-large-batch-input') {
     await Promise.all([
       writeFile('large.txt', 'needle\n' + 'x'.repeat(3 * 1024 * 1024) + '\nTAIL\n'),
       writeFile('oversized.txt', 'needle\n' + 'y'.repeat(4 * 1024 * 1024)),

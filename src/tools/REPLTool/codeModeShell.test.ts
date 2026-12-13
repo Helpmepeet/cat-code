@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCodeModeShellCommand, codeModeShellInput } from './codeModeShell.js'
+import { ShellSpillStore } from './codeModeShellResult.js'
 
 test.each([
   { literals: ['printf %s path\\\n', ''], message: 'separate argument' },
@@ -241,3 +242,33 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
     expect(result.stdout.toString()).toBe("<joined-word>\n<first 'word>\n<literal text>\n<literal text:[suffix]>\n<last; word>\n<>\n")
   })
 }
+
+test('saved readers expire oldest first by size and return their allowance on revocation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'range-eviction-'))
+  const store = new ShellSpillStore()
+  const savedBytes = 64 * 1024 * 1024
+  const retain = (id: string) => {
+    const path = join(dir, id)
+    writeFileSync(path, 'head')
+    truncateSync(path, savedBytes)
+    const spill = { path, stat: lstatSync(path, { bigint: true }), complete: true }
+    const token = store.remember(spill, savedBytes, () => true, id)
+    store.allowReuse(id)
+    return token
+  }
+  const read = (token: string) => store.readRange({ token, maxBytes: 4 }, 'later', new AbortController().signal, () => true)
+  try {
+    const first = retain('first')
+    const second = retain('second')
+    for (let i = 0; i < 14; i++) retain('other-' + i)
+    expect(await read(first)).toEqual({ text: 'head', nextOffset: 4 })
+    retain('overflow')
+    await expect(read(first)).rejects.toThrow('no longer available')
+    expect(lstatSync(join(dir, 'first')).size).toBe(savedBytes)
+    store.forgetCell('overflow')
+    retain('replacement')
+    expect(await read(second)).toEqual({ text: 'head', nextOffset: 4 })
+    store.clear()
+    await expect(read(second)).rejects.toThrow('no longer available')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

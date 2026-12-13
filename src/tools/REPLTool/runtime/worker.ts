@@ -1,6 +1,9 @@
 import { newQuickJSWASMModule, type QuickJSDeferredPromise, type QuickJSHandle } from 'quickjs-emscripten'
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
-import { boundRuntimeError, encode, textFrames, type RuntimeLimits } from './protocol'
+import {
+  boundRuntimeError, CHILD_INPUT_BYTES, encode, HELPER_TEXT_BYTES, SHELL_RANGE_BUDGET_BYTES,
+  shellRangeCharge, textFrames, type RuntimeLimits,
+} from './protocol'
 import { waitOwners } from './waitOwners'
 import { reservationReferences, transform } from './transform'
 import { completionHelpers } from './completion'
@@ -30,7 +33,8 @@ let parseResponse: QuickJSHandle
 let describeError: QuickJSHandle
 let limits: RuntimeLimits
 let nextRequest = 0
-let implicitBytes = 0
+let requestBytes = 0
+let selectionBytes = 0
 type Submission = {
   type: 'request'; id: number; cellId: string; kind: string; text: string
   line?: number; sourceCellId?: string
@@ -51,6 +55,7 @@ class WorkerCell {
   waitRevision: number | undefined
   waitStarted: number | undefined
   requests = 0
+  rangeBytes = 0
   outputBytes = 0
   readonly pending = new Map<number, QuickJSDeferredPromise>()
   readonly queued: { message: Submission; promise: QuickJSDeferredPromise; bytes: number }[] = []
@@ -90,6 +95,21 @@ function heapOverLimit(): boolean {
   return heapExceeded
 }
 function send(v: unknown) { scope.postMessage(v) }
+
+// Send all frames synchronously, including when draining a queued request.
+// Only the final frame can trigger dispatch or an output hook on the host.
+function sendPayload(message: Submission | {
+  type: 'output'; cellId: string; kind: string; text: string; implicit: boolean
+  line?: number; sourceCellId?: string
+}, bytes: number) {
+  if (bytes <= limits.messageBytes) return send(message)
+  let last: string | undefined
+  for (const part of textFrames(message.text, limits.messageBytes)) {
+    if (last) send({ ...message, text: last, more: true })
+    last = part
+  }
+  send({ ...message, text: last })
+}
 function closeAfterFailure() {
   if (cell.failed) return
   cell.failed = true
@@ -133,7 +153,7 @@ function fillDispatchWindow(): void {
       promise.dispose()
     } else {
       cell.pending.set(message.id, promise)
-      send(message)
+      sendPayload(message, bytes)
     }
   }
 }
@@ -348,17 +368,21 @@ async function initialize(l: RuntimeLimits) {
       const kind = ctx.getString(kindHandle)
       const display = kind === 'console' || kind === 'selected'
       if (cell.failed && !display) refuse('Cell had already failed')
-      let text = ctx.getString(dataHandle)
+      const text = ctx.getString(dataHandle)
       const implicit = kind === 'selected' && cell.selectedFlushed
-      const cap = implicit ? implicitBytes : limits.messageBytes
+      const cap = display ? selectionBytes : kind === 'discover' ? limits.messageBytes : requestBytes
       const bytes = new TextEncoder().encode(text).length
       if (bytes > cap) {
-        const reason = `${display ? 'Selected output' : 'Request'} exceeds the ${cap}-byte ${implicit ? 'implicit output' : 'bridge message'} limit`
-        const detail = `${reason} (${bytes} serialized bytes). ${display ? 'Select a smaller result.' : 'Reduce the input.'}`
+        const reason = `${display ? 'Selected output' : 'Request'} exceeds the ${cap}-byte ${display ? 'output' : 'bridge message'} limit`
+        const advice = display ? 'Select a smaller result.'
+          : cap > limits.messageBytes ? `Reduce the input. Each child tool accepts up to ${CHILD_INPUT_BYTES} serialized bytes (2 MiB).`
+          : 'Reduce the input.'
+        const detail = `${reason} (${bytes} serialized bytes). ${advice}`
         if (!display) refuse(reason, detail)
         rejectOutput(detail)
       }
-      encode(JSON.parse(text), cap)
+      const payload = JSON.parse(text)
+      encode(payload, cap)
       const stack = ctx.getString(stackHandle)
       // Stack strings are diagnostics only, never evidence of admission. A new
       // turn starts only at a drained job queue with owned continuations.
@@ -368,17 +392,9 @@ async function initialize(l: RuntimeLimits) {
       if (display) {
         if (kind === 'selected' && !cell.selectedFlushed) cell.manualOutput = true
         cell.outputBytes += Math.max(64, bytes)
-        const totalCap = implicit ? implicitBytes : limits.outputBytes
+        const totalCap = limits.outputBytes
         if (cell.outputBytes > totalCap) rejectOutput(`Cell output used ${cell.outputBytes} bytes against the ${totalCap}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
-        if (implicit && bytes > limits.messageBytes) {
-          let last: string | undefined
-          for (const part of textFrames(text, limits.messageBytes)) {
-            if (last) send({ type: 'selection-part', cellId: cell.current, text: last })
-            last = part
-          }
-          text = last!
-        }
-        send({ type: 'output', cellId: cell.current, kind, text, line, sourceCellId, implicit })
+        sendPayload({ type: 'output', cellId: cell.current, kind, text, line, sourceCellId, implicit }, bytes)
         return ctx.undefined
       }
       if (kind === 'shell' && !cell.hasBash) refuse('sh requires a granted Bash tool')
@@ -387,7 +403,11 @@ async function initialize(l: RuntimeLimits) {
       if (kind === 'write' && !cell.hasWrite) refuse('write requires a granted Write tool')
       if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell' && kind !== 'file' && kind !== 'edit' && kind !== 'write') throw new Error('Unknown bridge request')
       if (cell.selectedFlushed) throw new Error('No tool calls after cell completion')
-      if (++cell.requests > limits.totalRequests) refuse(`Cell limit of ${limits.totalRequests} request attempts reached`)
+      const charge = shellRangeCharge(kind, payload)
+      if (charge) {
+        if (cell.rangeBytes + charge > SHELL_RANGE_BUDGET_BYTES) refuse('Saved shell range budget exceeded. Continue reading in another Script.')
+        cell.rangeBytes += charge
+      } else if (++cell.requests > limits.totalRequests) refuse(`Cell limit of ${limits.totalRequests} request attempts reached`)
       const enqueue = cell.queued.length > 0 || cell.pending.size >= limits.pendingRequests
       if (enqueue && cell.queuedBytes + bytes > queueBytes) {
         refuse(queueBytes ? 'The cell request queue is full. Submit smaller inputs or await an earlier result.'
@@ -401,7 +421,7 @@ async function initialize(l: RuntimeLimits) {
         cell.queued.push({ message, promise, bytes })
       } else {
         cell.pending.set(id, promise)
-        send(message)
+        sendPayload(message, bytes)
       }
       return promise.handle.dup()
     } catch (e) { return { error: ctx.newError(String(e).slice(0, 2048)) } }
@@ -691,6 +711,7 @@ async function initialize(l: RuntimeLimits) {
       const response = bridge(kind, text, stack ?? new ErrorType().stack);
       return display ? response : externalWait(response);
     };
+    const helperTextBytes = ${HELPER_TEXT_BYTES};
     ${shellHelpers}
     ${fileHelpers}
     let canRead = false, canEdit = false, canWrite = false, canBash = false;
@@ -699,6 +720,7 @@ async function initialize(l: RuntimeLimits) {
       configurable: true, get,
       set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable: true }); },
     });
+    const selectionBudget = ${selectionBytes};
     ${guestOutput}
     ${guestTimers}
     ${namedToolHelpers}
@@ -769,7 +791,7 @@ async function initialize(l: RuntimeLimits) {
       if (emit === undefined || value === undefined) return;
       serializingImplicit = true;
       try {
-        const text = encodeCompletion(value, ${implicitBytes}, emit, false, ${l.messageBytes});
+        const text = encodeCompletion(value, ${selectionBytes}, emit, false, ${l.messageBytes});
         if (emit && text !== undefined) bridge('selected', text, stack);
       } catch (error) {
         if (!isCompletionOmission(error)) { failWrites(); throw error; }
@@ -982,7 +1004,8 @@ scope.onmessage = async ({ data }) => {
   try {
     if (data.type === 'init') {
       queueBytes = data.queueBytes
-      implicitBytes = data.implicitBytes
+      requestBytes = data.requestBytes
+      selectionBytes = data.selectionBytes
       await initialize(data.limits)
       send({ type: 'ready' })
       return

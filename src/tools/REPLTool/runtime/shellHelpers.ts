@@ -58,7 +58,7 @@ export const shellHelpers = String.raw`
       flushShell();
       const stack = new ErrorType().stack;
       let request, problem, started = false, reader = false, throwing = dollar, allowFailureText = false;
-      let response, exact, delivered, unavailable, whole;
+      let response, exact, delivered, unavailable, whole, savedReader, reading;
       try {
         if (dollar && typeof strings === 'string') {
           if (values.length > 1) throw new TypeErrorType('Use $(command, timeoutMs?) for a plain command string.');
@@ -115,6 +115,13 @@ export const shellHelpers = String.raw`
           delete out.spillToken;
           if (typeof token === 'string') define(out, 'readRange', { value: (offset = 0, maxBytes) =>
             call('shell', { __proto__: null, op: 'readRange', token, offset, ...(maxBytes === undefined ? {} : { maxBytes }) }) });
+          // Another operation can flush this command before its first reader
+          // attaches. Fetch approved text once, without rerunning the command.
+          const size = receipt.savedBytes;
+          if (typeof token === 'string' && !request.readFull && !whole && receipt.spillComplete &&
+              size >= 4 && size <= helperTextBytes) {
+            savedReader = () => call('shell', { __proto__: null, op: 'readRange', token, full: true, maxBytes: size });
+          }
           // The promise's eager reader may have retrieved the entire file.
           // The synchronous readers on the resolved object see its preview.
           out.whole = whole && !out.truncated;
@@ -145,6 +152,10 @@ export const shellHelpers = String.raw`
         return watch(childOf((async () => {
           await result;
           if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
+          if (savedReader && !whole) {
+            const full = await (reading ??= savedReader());
+            if (full) { exact = full.text; whole = true; }
+          }
           return readShell(exact, type);
         })(), result));
       }});

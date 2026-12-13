@@ -4,12 +4,12 @@ import { getScriptShellOutcome, type ScriptShellOutcome } from '../BashTool/shel
 import { inspectShellSpill, readShellSpillRange, verifyShellSpill, type ShellSpill } from '../BashTool/shellSpill.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { ShellHelper } from './codeModeShell.js'
-import { boundRuntimeError, HELPER_TEXT_BYTES, RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
+import { boundRuntimeError, HELPER_TEXT_BYTES, MAX_SHELL_RANGE_BYTES, RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
 
-// A JSON string can grow up to 6x when serialized. At this size, a sequential
-// scan of the entire 64 MiB retained file fits the existing request limits.
-const MAX_SHELL_RANGE_BYTES = 320 * 1024
-const MAX_RECENT_SHELL_SPILLS = 16
+// Bound both the readable captures and the permission snapshots kept for them.
+// The tool-result store owns the saved files independently of these readers.
+const MAX_RETAINED_SHELL_BYTES = 16 * 64 * 1024 * 1024
+const MAX_RETAINED_SHELL_SPILLS = 256
 
 export class ShellSpillStore {
   private readonly captures = new Map<string, {
@@ -19,17 +19,31 @@ export class ShellSpillStore {
     cellId: string
     reviewed: boolean
   }>()
+  private retainedBytes = 0
 
   remember(spill: ShellSpill, savedBytes: number, stillAuthorized: () => boolean, cellId: string): string {
-    if (this.captures.size >= MAX_RECENT_SHELL_SPILLS) {
-      this.captures.delete(this.captures.keys().next().value!)
+    for (const oldest of this.captures.keys()) {
+      if (this.captures.size < MAX_RETAINED_SHELL_SPILLS &&
+          this.retainedBytes + savedBytes <= MAX_RETAINED_SHELL_BYTES) break
+      this.forget(oldest)
     }
     const token = randomUUID()
     this.captures.set(token, { spill, savedBytes, stillAuthorized, cellId, reviewed: false })
+    this.retainedBytes += savedBytes
     return token
   }
 
-  clear(): void { this.captures.clear() }
+  private forget(token: string): void {
+    const capture = this.captures.get(token)
+    if (!capture) return
+    this.captures.delete(token)
+    this.retainedBytes -= capture.savedBytes
+  }
+
+  clear(): void {
+    this.captures.clear()
+    this.retainedBytes = 0
+  }
 
   allowReuse(cellId: string): void {
     for (const capture of this.captures.values()) {
@@ -39,21 +53,25 @@ export class ShellSpillStore {
 
   forgetCell(cellId: string): void {
     for (const [token, capture] of this.captures) {
-      if (capture.cellId === cellId) this.captures.delete(token)
+      if (capture.cellId === cellId) this.forget(token)
     }
   }
 
   async readRange(payload: Record<string, JsonValue>, cellId: string, signal: AbortSignal, stillCurrent: () => boolean): Promise<JsonValue> {
     const { token, offset = 0, maxBytes = MAX_SHELL_RANGE_BYTES } = payload
+    // A promise reader attached after dispatch can request the same eager
+    // text as .text() attached at launch. Public readRange stays chunked.
+    const full = payload.full === true
+    const maximum = full ? HELPER_TEXT_BYTES : MAX_SHELL_RANGE_BYTES
     if (typeof token !== 'string' || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
-        typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 4 || maxBytes > MAX_SHELL_RANGE_BYTES) {
-      throw new RuntimeRequestError('Use a nonnegative byte offset and a range size between 4 and 327680 bytes.')
+        typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 4 || maxBytes > maximum) {
+      throw new RuntimeRequestError(`Use a nonnegative byte offset and a range size between 4 and ${MAX_SHELL_RANGE_BYTES} bytes.`)
     }
     const capture = this.captures.get(token)
     const authorized = () => {
       if (!capture || this.captures.get(token) !== capture) return false
       if (!capture.stillAuthorized()) {
-        this.captures.delete(token)
+        this.forget(token)
         return false
       }
       return !signal.aborted && stillCurrent()
@@ -62,10 +80,14 @@ export class ShellSpillStore {
     if (!capture.reviewed && capture.cellId !== cellId) {
       throw new RuntimeRequestError('This shell output belongs to a running Script. Wait for its output review before reading saved ranges.')
     }
+    if (full && (offset !== 0 || maxBytes !== capture.savedBytes || !capture.spill.complete)) {
+      throw new RuntimeRequestError('The complete saved shell text is unavailable.')
+    }
     if (offset > capture.savedBytes) throw new RuntimeRequestError('The byte offset exceeds the saved shell output.')
     const result = await readShellSpillRange(capture.spill, capture.savedBytes, offset, maxBytes, signal)
     if (!authorized()) throw new RuntimeRequestError('This saved shell output is no longer available to Script.')
     if (!result) throw new RuntimeRequestError('The saved shell output changed, or the byte offset splits a UTF-8 character.')
+    if (full && Buffer.byteLength(JSON.stringify(result.text)) > HELPER_TEXT_BYTES) return null
     return result
   }
 }

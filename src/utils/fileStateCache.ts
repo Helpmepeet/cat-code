@@ -31,6 +31,7 @@ export function getCodeModeNotebookReads(
 // Native batch preflight keeps a full snapshot on the host. Bound it
 // separately from guest delivery because even newline-dense input allocates
 // a line table during the permission-checked Read.
+export const CODE_MODE_PATCH_BATCH_BYTES = 2 * 1024 * 1024
 export const CODE_MODE_NATIVE_BATCH_BYTES = 4 * 1024 * 1024
 
 export type FileReadOperation = {
