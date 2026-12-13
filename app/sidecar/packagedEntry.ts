@@ -18,7 +18,9 @@
  * directly.
  */
 
-import { resolvePackagedSidecarPath } from './packagedEnvironment.js'
+import { join } from 'node:path'
+import { setPackagedRipgrepPath } from '../../src/utils/bundledRipgrep.js'
+import { packagedBinPath, resolvePackagedSidecarPath } from './packagedEnvironment.js'
 
 const MODES = {
   session: () => import('./index.js'),
@@ -58,6 +60,7 @@ if (!isMode(requested)) {
 
 // A GUI launch has only the system PATH. Restore the user's tool directories
 // and keep the bundled rg available after user tools before engine discovery.
+setPackagedRipgrepPath(join(packagedBinPath(process.execPath), 'rg'))
 if (requested !== 'preview-document') process.env.PATH = await resolvePackagedSidecarPath(process.execPath, process.env)
 
 // Normalize argv to the shape the entry modules already see under `bun run`.

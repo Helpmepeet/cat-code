@@ -4,7 +4,7 @@ import memoize from 'lodash-es/memoize.js'
 import { homedir } from 'os'
 import * as path from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
-import { fileURLToPath } from 'url'
+import { bundledRipgrepPath } from './bundledRipgrep.js'
 import { logForDebugging } from './debug.js'
 import { hasEmbeddedRipgrep } from './embeddedTools.js'
 import { isEnvDefinedFalsy } from './envUtils.js'
@@ -13,8 +13,6 @@ import { findExecutable } from './findExecutable.js'
 import { logError } from './log.js'
 import { getPlatform } from './platform.js'
 import { countCharInString } from './stringUtils.js'
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 type RipgrepConfig = {
   mode: 'system' | 'builtin' | 'embedded'
@@ -53,11 +51,7 @@ const getRipgrepConfig = memoize((): RipgrepConfig => {
   return { mode: 'builtin', command: bundledRipgrepPath(), args: [] }
 })
 
-export function bundledRipgrepPath(): string {
-  const rgRoot = path.resolve(__dirname, '..', 'vendor', 'ripgrep')
-  const executable = process.platform === 'win32' ? 'rg.exe' : 'rg'
-  return path.resolve(rgRoot, `${process.arch}-${process.platform}`, executable)
-}
+export { bundledRipgrepPath } from './bundledRipgrep.js'
 
 export function ripgrepCommand(): {
   rgPath: string

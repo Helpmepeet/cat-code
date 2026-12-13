@@ -39,6 +39,7 @@ import { SIDECAR_RUNTIME_ARGS, PACKAGED_SIDECAR_BINARY } from '../main/mainDecis
 import { scanPackagedBundle, formatBundleScanFindings } from './packagedBundleScan.js'
 import { buildPngIcnsFromIconset } from './pngIcns.js'
 import { buildImageRuntime } from '../../scripts/buildImageRuntime.js'
+import { BUNDLED_RIPGREP_SHA256 } from '../../src/utils/bundledRipgrep.js'
 import { MINIMUM_MACOS_VERSION, verifyMacOSCompatibility } from './macosCompatibility.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -59,7 +60,7 @@ const PACKAGED_RIPGREP = join(RESOURCES, 'bin', 'rg')
 const RIPGREP_SOURCE = join(repoRoot, 'src', 'vendor', 'ripgrep', 'arm64-darwin', 'rg')
 // Official ripgrep 15.2.0 aarch64-apple-darwin release binary.
 // Release archive SHA-256: 3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4
-const RIPGREP_SHA256 = '8ec397688ca4e7564877143cbe771531e12995363c06c5dc266d51a983d4dc5a'
+const RIPGREP_SHA256 = BUNDLED_RIPGREP_SHA256['arm64-darwin']
 
 function run(
   cmd: string,

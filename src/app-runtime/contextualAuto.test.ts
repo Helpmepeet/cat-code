@@ -467,6 +467,19 @@ for (const { scenario, followUp, posts } of [
     expect(proof.requests[0].content.conversation
       .filter((row: any) => row.origin === 'operator').map((row: any) => row.text))
       .toEqual(['Investigate the Chrome crash. Keep this investigation private.', followUp])
+test('a Script of routine reads skips review when the ripgrep vendor directory is writable', async () => {
+  const proof = await run('native-script-bash-repository')
+  expect(proof.requests.map((request: any) => request.tool)).toEqual([])
+  const completed = proof.scripts.at(-1)
+  expect(completed?.status).toBe('completed')
+  expect(completed?.output).toContain('1:old')
+  expect(completed?.output).not.toContain('ambient search')
+  expect(completed?.output).toContain('fixture')
+  expect(completed?.output).toContain('git version ')
+  expect(completed?.output).toContain(process.versions.bun)
+  expect(proof.prompts).toHaveLength(0)
+}, 30_000)
+
     expect(proof.prompts).toHaveLength(0)
   }, 30_000)
 }

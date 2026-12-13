@@ -3,6 +3,7 @@ import { mock } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const root = process.env.CONTEXTUAL_AUTO_TEST_ROOT!
 const scenario = process.env.CONTEXTUAL_AUTO_TEST_SCENARIO!
@@ -71,6 +72,8 @@ const scriptBashReads = scenario === 'native-script-bash-reads'
 const pinnedBashRead = scenario.startsWith('native-script-bash-pinned-')
 const pinnedGitFile = scenario === 'native-script-bash-pinned-git-file'
 const terminalBashSearch = scenario.startsWith('native-script-bash-terminal-')
+const repositoryShellReads = scenario === 'native-script-bash-repository'
+const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const compoundRemoval = "printf 'x'; rm -rf logs"
 const browserAction = scenario.startsWith('native-browser')
 const scopeNotice = scenario.startsWith('native-scope-notice')
@@ -183,6 +186,12 @@ if (pinnedBashRead) {
   process.env.CLAUDE_CODE_SHELL = scenario.endsWith('-zsh') ? '/bin/zsh' : '/bin/bash'
   const startup = join(root, scenario.endsWith('-zsh') ? '.zshenv' : 'bash-env')
   await writeFile(startup, "printf() { command printf 'ambient shell'; }\n")
+if (repositoryShellReads) {
+  const bin = join(root, 'bin')
+  await mkdir(bin)
+  await writeFile(join(bin, 'rg'), '#!/bin/sh\nprintf "ambient search\\n"\n', { mode: 0o700 })
+  process.env.PATH = `${dirname(process.execPath)}:${bin}:/usr/bin:/bin`
+}
   process.env.BASH_ENV = startup
   const ripgrepConfig = join(root, 'ripgrep-options')
   await writeFile(ripgrepConfig, '--count\n')
@@ -278,6 +287,14 @@ const code = scenario === 'skip-queued'
         await tools.call({ name: "Bash", input: { command: ${JSON.stringify(
           scenario.endsWith('-unreached') ? "printf 'label'; grep -q absent a.txt && rg old a.txt"
             : scenario.endsWith('-grep') ? "printf 'label'; grep -n absent a.txt"
+    : repositoryShellReads ? `
+        const read = await tools.call({ name: "Read", input: { file_path: "a.txt" } });
+        const search = await tools.call({ name: "Bash", input: { command: "rg -n --no-hidden old a.txt" } });
+        const versions = await tools.call({ name: "Bash", input: { command: "printf fixture; git --version; bun --version" } });
+        output(read.content);
+        output(search.content);
+        output(versions.content);
+      `
             : "printf 'label'; rg -n old a.txt | rg -n absent",
         )} } });
       `
@@ -581,6 +598,9 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mod
   ...(scenario === 'native-fingerprint-rule' && { alwaysDenyRules: { session: ['Read(./a.txt)'] } }),
   ...(scenario === 'native-scope-notice-ask' && { alwaysAskRules: { session: ['Announce'] } }),
   ...(skillAsk && {
+  ...(repositoryShellReads && {
+    additionalWorkingDirectories: new Map([[repositoryRoot, { path: repositoryRoot, source: 'session' }]]),
+  }),
     alwaysAskRules: { session: ['Skill(fixture-auto-skill)'] },
     alwaysAllowRules: { session: ['Skill(fixture-auto-skill)'] },
   }),

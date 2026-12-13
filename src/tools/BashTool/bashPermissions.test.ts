@@ -122,6 +122,9 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
 
       for (const command of [
         "printf '== files ==\\n'",
+        'printf label',
+        'git --version',
+        'git version',
         "printf '== files == '; ls src",
         "cat src/{Tool.ts,context.ts}",
         "sed -n '1,5p' 'src/jobs.$jobId.tsx'",
@@ -257,6 +260,10 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
 
       test('dangerous syntax and options stay on the approval path', async () => {
         for (const command of [
+          'printf %n assigned',
+          'printf {one,two}',
+          'printf $NAME',
+          'git --version --help',
           "printf '%n' 'a[`echo marker`]'",
           "printf '%n' assigned",
           "printf -v NAME 'label'",

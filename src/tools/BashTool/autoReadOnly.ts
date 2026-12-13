@@ -3,15 +3,16 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { ToolPermissionContext, ToolUseContext } from '../../Tool.js'
 import type { VerifiedTerminalSearch } from '../../utils/bash/exitAttribution.js'
+import { bundledRipgrepPath, verifiedBundledRipgrepPath } from '../../utils/bundledRipgrep.js'
 import { getCwd } from '../../utils/cwd.js'
 import { getPathsForPermissionCheck } from '../../utils/fsOperations.js'
 import { findGitRoot } from '../../utils/git.js'
 import type { ContextualAutoAttempt } from '../../utils/permissions/contextualAuthorization.js'
 import { checkReadPermissionForTool, pathInAllowedWorkingPath } from '../../utils/permissions/filesystem.js'
 import type { PermissionDecision, PermissionDecisionReason, PermissionResult } from '../../utils/permissions/PermissionResult.js'
-import { bundledRipgrepPath } from '../../utils/ripgrep.js'
 import { VERIFIED_SHELL_READ_ENV, type VerifiedShellRead } from '../../utils/Shell.js'
 import { GIT_READ_ONLY_COMMANDS } from '../../utils/shell/readOnlyCommandValidation.js'
+import { whichSync } from '../../utils/which.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import type { BashToolInput } from './BashTool.js'
 import { touchesCredentialPath } from './pathValidation.js'
@@ -218,10 +219,13 @@ function readOperands(name: string, words: Word[], source: string, fromPipe: boo
   }
   const values = words.map(word => word.value)
   switch (name) {
-    case 'printf':
-      if (words.length === 1 && /^['"]/.test(words[0]!.raw) &&
-        !values[0]!.startsWith('-') && /^(?:[^%\\]|\\n)*$/.test(values[0]!)) return { paths: [], newForm: true }
+    case 'printf': {
+      const [format] = words
+      if (words.length === 1 && format &&
+        (format.quoted || !/[{}]/.test(format.value)) &&
+        !format.value.startsWith('-') && /^(?:[^%\\]|\\n)*$/.test(format.value)) return { paths: [], newForm: true }
       return
+    }
     case 'echo':
       if (checkReadOnlyConstraints({ command: source }, false).behavior === 'allow') return { paths: [] }
       return
@@ -236,7 +240,11 @@ function readOperands(name: string, words: Word[], source: string, fromPipe: boo
     case 'grep':
       return searchOperands(name, words, fromPipe)
     case 'git':
+      if (values.length === 1 && (values[0] === '--version' || values[0] === 'version')) return { paths: [], newForm: true }
       return gitOperands(words, source)
+    case 'bun':
+      if (values.length === 1 && values[0] === '--version') return { paths: [], newForm: true }
+      return
     case 'file': {
       // Exclude alternate magic, file lists, decompression, special files,
       // dereferencing overrides and timestamp preservation.
@@ -276,14 +284,36 @@ const approvals = new WeakMap<PermissionDecisionReason, {
   matchesBlockingRule: BlockingRuleMatcher
 }>()
 
-function readExecutable(name: string, policy: ToolPermissionContext): string | undefined {
-  const path = name === 'rg' ? bundledRipgrepPath()
-    : READ_BINS.has(name) ? `/${process.platform === 'darwin' && ['cat', 'echo', 'ls'].includes(name) ? 'bin' : 'usr/bin'}/${name}` : undefined
-  if (!path) return
+const sourceBun = (() => {
+  if (typeof Bun === 'undefined' || Bun.main.startsWith('/$bunfs/')) return
   try {
+    const path = realpathSync(process.execPath)
+    return { path, stat: lstatSync(path, { bigint: true }) }
+  } catch { /* An unavailable interpreter cannot be used for the proof. */ }
+})()
+
+function readExecutable(name: string, policy: ToolPermissionContext): string | undefined {
+  try {
+    const path = name === 'rg' ? verifiedBundledRipgrepPath(
+      pathInAllowedWorkingPath(realpathSync(bundledRipgrepPath()), policy),
+    )
+      : name === 'bun' ? sourceBunExecutable()
+      : READ_BINS.has(name) ? `/${process.platform === 'darwin' && ['cat', 'echo', 'ls'].includes(name) ? 'bin' : 'usr/bin'}/${name}` : undefined
+    if (!path) return
     const resolved = realpathSync(path)
     if (!pathInAllowedWorkingPath(resolved, policy) && lstatSync(resolved).isFile()) return resolved
   } catch { /* Unavailable executables require the ordinary permission path. */ }
+}
+
+function sourceBunExecutable(): string | undefined {
+  // In source runs the interpreter is already trusted. A compiled app embeds
+  // Bun but does not control which independently installed `bun` the shell uses.
+  if (!sourceBun) return
+  const found = whichSync('bun')
+  if (!found || realpathSync(found) !== sourceBun.path) return
+  const current = lstatSync(sourceBun.path, { bigint: true })
+  const { dev, ino, ctimeNs } = sourceBun.stat
+  if (current.dev === dev && current.ino === ino && current.ctimeNs === ctimeNs) return sourceBun.path
 }
 
 const SAFE_LOCAL_GIT_KEY = /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|safecrlf|eol|quotepath|trustctime|checkstat)|remote\..+\.(?:url|fetch|pushurl)|branch\..+\.(?:remote|merge|pushremote|rebase)|user\.(?:name|email))$/i
@@ -342,7 +372,7 @@ export function proveAutoReadOnly(
   if (!segments || hasBlockingRule(command)) return
   const cwd = getCwd()
   const operands = new Set<string>()
-  const searches: { binary: string; args: string[] }[] = []
+  const searches: { binary: string; selection: string[]; paths: string[] }[] = []
   const compiled: string[] = []
   let terminalSearch: VerifiedTerminalSearch | undefined
   let gitRoot: string | undefined
@@ -377,7 +407,7 @@ export function proveAutoReadOnly(
     }
     if (read.rgSelection && read.paths.length) {
       const paths = read.paths.flatMap(word => braces.get(word) ?? [word.value])
-      searches.push({ binary, args: [...read.rgSelection, '--', ...paths] })
+      searches.push({ binary, selection: read.rgSelection, paths })
     }
     const newForm = read.newForm || name !== executable.value || braces.size > 0 ||
       args.some(word => word.quoted && word.value.includes('$'))
@@ -398,7 +428,8 @@ export function proveAutoReadOnly(
     }
     if (hasBlockingRule([name, ...effectiveArgs].join(' ')) ||
       hasBlockingRule([name, ...preparedArgs].join(' ')) ||
-      hasBlockingRule([binary, ...preparedArgs].join(' '))) return
+      hasBlockingRule([binary, ...preparedArgs].join(' ')) ||
+      (name === 'rg' && hasBlockingRule([bundledRipgrepPath(), ...preparedArgs].join(' ')))) return
     const argv = [binary, ...preparedArgs]
     compiled.push(argv.map(quoteLiteral).join(' '))
     if (separator && index + 1 < segments.length) compiled.push(separator === '\n' ? ';' : separator)
@@ -408,6 +439,7 @@ export function proveAutoReadOnly(
   let blocked: PermissionResult | undefined
   let unproven = false
   const checked = new Set<string>()
+  const regularFiles = new Set<string>()
   function examine(file: string) {
     if (checked.has(file)) return
     checked.add(file)
@@ -416,14 +448,18 @@ export function proveAutoReadOnly(
     if (result.behavior === 'deny' || (!blocked && result.behavior === 'ask')) blocked = result
     if (result.behavior !== 'allow') return
     const stat = lstatSync(file, { throwIfNoEntry: false })
+    if (stat?.isFile()) regularFiles.add(file)
     if (stat && !stat.isFile() && !stat.isDirectory()) unproven = true
   }
   try {
     for (const path of operands) examine(resolve(cwd, path))
     const scanDeadline = Date.now() + 750
-    for (const { binary, args } of searches) {
+    for (const { binary, selection, paths } of searches) {
       if (unproven || blocked?.behavior === 'deny') break
-      const files = listSearchFiles(binary, args, cwd, scanDeadline - Date.now())
+      // Explicit regular-file operands have already passed their read checks.
+      // Enumeration is only needed when a search can visit additional paths.
+      if (paths.every(path => regularFiles.has(resolve(cwd, path)))) continue
+      const files = listSearchFiles(binary, [...selection, '--', ...paths], cwd, scanDeadline - Date.now())
       if (!files || files.length > 4_096) { unproven = true; break }
       for (const path of files) {
         if (checked.size >= 4_096) { unproven = true; break }

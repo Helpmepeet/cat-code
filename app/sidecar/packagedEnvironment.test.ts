@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -135,4 +136,45 @@ describe('packaged sidecar environment', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  test.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('compiled read-only lookup uses the pinned companion beside the sidecar', () => {
+    const root = mkdtempSync(join(tmpdir(), 'catcode-compiled-rg-'))
+    try {
+      const sidecar = join(root, 'Resources', 'sidecar', 'cat-code-sidecar')
+      const companion = join(packagedBinPath(sidecar), 'rg')
+      const source = join(root, 'probe.ts')
+      const userBin = join(root, 'user-bin')
+      mkdirSync(join(root, 'Resources', 'sidecar'), { recursive: true })
+      mkdirSync(packagedBinPath(sidecar))
+      mkdirSync(userBin)
+      writeFileSync(join(userBin, 'rg'), '#!/bin/sh\nprintf "ripgrep decoy\\n"\n', { mode: 0o755 })
+      writeFileSync(join(root, 'sentinel.txt'), 'packed-search-needle\n')
+      writeFileSync(source, `
+        import { spawnSync } from 'node:child_process'
+        import { join } from 'node:path'
+        import { packagedBinPath } from ${JSON.stringify(import.meta.dir + '/packagedEnvironment.ts')}
+        import { setPackagedRipgrepPath, verifiedBundledRipgrepPath } from ${JSON.stringify(import.meta.dir + '/../../src/utils/bundledRipgrep.ts')}
+        setPackagedRipgrepPath(join(packagedBinPath(process.execPath), 'rg'))
+        const path = verifiedBundledRipgrepPath()
+        if (!path) process.exit(3)
+        const result = spawnSync(path, ['--no-config', '-n', 'packed-search-needle', 'sentinel.txt'], { encoding: 'utf8' })
+        process.stdout.write(result.stdout)
+        process.exit(result.status ?? 4)
+      `)
+      const compiled = spawnSync(process.execPath, ['build', source, '--compile', '--outfile', sidecar], { encoding: 'utf8' })
+      if (compiled.status !== 0) throw new Error(compiled.stderr || String(compiled.error))
+      const run = () => spawnSync(sidecar, [], { cwd: root, env: { PATH: userBin }, encoding: 'utf8' })
+      expect(run().status).toBe(3)
+      copyFileSync(join(import.meta.dir, '../../src/vendor/ripgrep/arm64-darwin/rg'), companion)
+      chmodSync(companion, 0o755)
+      const result = run()
+      expect(result.status).toBe(0)
+      expect(result.stdout).toBe('1:packed-search-needle\n')
+      rmSync(companion)
+      copyFileSync(join(userBin, 'rg'), companion)
+      expect(run().status).toBe(3)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
