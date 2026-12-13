@@ -109,14 +109,19 @@ async function runChild(
 }
 
 async function waitForPidMarker(path: string, expectedPid: number): Promise<void> {
-  const startedAt = Date.now()
-  while (!existsSync(path)) {
-    if (Date.now() - startedAt > 30_000) {
-      throw new Error(`child PID ${expectedPid} did not publish readiness`)
+  const deadline = performance.now() + 30_000
+  while (performance.now() < deadline) {
+    if (existsSync(path)) {
+      // The file can exist before the child finishes writing its PID.
+      const marker = readFileSync(path, 'utf8').trim()
+      if (marker) {
+        expect(Number(marker)).toBe(expectedPid)
+        return
+      }
     }
     await Bun.sleep(20)
   }
-  expect(Number(readFileSync(path, 'utf8'))).toBe(expectedPid)
+  throw new Error(`child PID ${expectedPid} did not publish readiness`)
 }
 
 test('F1: the resumed transcript is the live turn context of the engine the sidecar serves', async () => {
