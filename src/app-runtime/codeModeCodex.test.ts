@@ -47,6 +47,9 @@ test('final Codex requests hide direct coding tools in fresh and reopened Code M
       expect(requests).toHaveLength(phase === 'fresh' ? 3 : 2)
       for (const body of requests) {
         expect(topLevel(body)).toContain('REPL')
+        const context = JSON.stringify(body.input)
+        expect(context.split('connecting-codex')).toHaveLength(phase === 'legacy' ? 1 : 2)
+        expect(context).not.toContain('unused-private-command')
         expect(topLevel(body)).not.toContain(deferredName)
         for (const name of ['Read', 'Write']) {
           if (phase === 'legacy') expect(topLevel(body)).toContain(name)

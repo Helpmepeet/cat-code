@@ -348,6 +348,10 @@ function namedTools(context: ToolUseContext): Tools {
   return eligible
 }
 
+export function codeModeMcpServerNames(context: ToolUseContext): Set<string> {
+  return new Set(namedTools(context).flatMap(tool => tool.mcpInfo ? [tool.mcpInfo.serverName] : []))
+}
+
 export function listCodeModeNamedTools(context: ToolUseContext, bind?: (tool: Tool) => void | boolean): CodeModeNamedTool[] {
   return namedTools(context).flatMap(tool => {
     if (bind?.(tool) === false) return []

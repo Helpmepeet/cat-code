@@ -88,7 +88,9 @@ const initialMessages: Message[] = phase === 'reopened' ? JSON.parse(await readF
 let state = getDefaultAppState()
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true } }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), commands: [], agents: [], mcpClients: [], initialMessages,
+  cwd: process.cwd(), commands: [], agents: [], initialMessages,
+  mcpClients: [{ name: 'connecting-codex', type: 'pending',
+    config: { type: 'stdio', command: 'unused-private-command', args: [], scope: 'user' } }],
   tools: [REPLTool, FileReadTool, FileWriteTool, ToolSearchTool, {
     ...FileReadTool, name: deferredName, isMcp: true,
     call: async () => { throw new Error('Deferred control tool must not run') },

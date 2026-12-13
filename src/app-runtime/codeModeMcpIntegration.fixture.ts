@@ -114,12 +114,14 @@ const saves = tools.filter(tool => tool.mcpInfo?.toolName === 'save')
 let currentPool = assembleToolPool(state.toolPermissionContext, latePrincipalTest || lateDiscovery ? saves : tools, [REPLTool])
 let publishedFirstPrincipal = false
 let refreshed = false
+const connecting = { name: 'late-search', type: 'pending' as const,
+  config: { ...serverConfig, env: { FIXTURE: 'PENDING_PRIVATE_CONFIG' } } }
 let refreshedSchema: unknown
 let refreshedPrincipal: unknown
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), tools: [REPLTool], commands: [], mcpClients: [client], agents: [],
   getMcpRuntimeSnapshot: () => ({
-    clients: latePrincipalTest ? [client, ...(refreshed && replacementClient ? [replacementClient] : [])] : [replacementClient ?? client],
+    clients: !singleCell && requests === 0 ? [client, connecting] : latePrincipalTest ? [client, ...(refreshed && replacementClient ? [replacementClient] : [])] : [replacementClient ?? client],
     tools: currentPool.filter(tool => tool.isMcp), commands: [], resources: {},
   }),
   getAppState: () => state, setAppState: update => { state = update(state) },

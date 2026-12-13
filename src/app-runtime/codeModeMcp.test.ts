@@ -26,6 +26,22 @@ for (const hooked of [false, true]) {
       const declared = evidence.modelBodies[0].tools.map((tool: { name: string }) => tool.name)
       expect(declared).toContain('mcp__fixture__save')
       expect(declared.includes('mcp__fixture__records')).toBe(hooked)
+      const statuses = evidence.transcript.filter((message: any) =>
+        message.type === 'attachment' && message.attachment.codeModeServerStatus)
+        .map((message: any) => message.attachment.codeModeServerStatus)
+      expect(statuses).toHaveLength(3)
+      expect(statuses[0]).toMatch(/connecting.+late-search/i)
+      expect(statuses[0]).toContain('fixture')
+      expect(statuses[1]).not.toContain('late-search')
+      expect(statuses[1]).toContain('fixture')
+      expect(statuses[2]).not.toContain('fixture')
+      for (const [i, body] of evidence.modelBodies.entries()) {
+        const input = JSON.stringify(body.messages)
+        expect(input).not.toContain('PENDING_PRIVATE_CONFIG')
+        const copies = statuses.map((notice: string) =>
+          input.split(JSON.stringify(`<system-reminder>\n${notice}\n</system-reminder>`).slice(1, -1)).length - 1)
+        expect(copies).toEqual(i === 0 ? [1, 0, 0] : i < 4 ? [1, 1, 0] : [1, 1, 1])
+      }
       const results = evidence.transcript.filter((message: any) => message.toolUseResult?.kind === 'code-mode')
       expect(results).toHaveLength(3)
       expect(JSON.parse(results[1].toolUseResult.output.split('\n\n[Code Mode]')[0])).toEqual({

@@ -729,6 +729,8 @@ export type Attachment =
     }
   | {
       type: 'mcp_instructions_delta'
+      /** Client-side Script availability, separate from server instructions. */
+      codeModeServerStatus?: string
       addedNames: string[]
       addedBlocks: string[]
       removedNames: string[]

@@ -4622,6 +4622,7 @@ You have exited auto mode. The user may now want to interact more directly. You 
     }
     case 'mcp_instructions_delta': {
       const parts: string[] = []
+      if (attachment.codeModeServerStatus) parts.push(attachment.codeModeServerStatus)
       if (attachment.addedBlocks.length > 0) {
         parts.push(
           `# MCP Server Instructions\n\nThe following MCP servers have provided instructions for how to use their tools and resources:\n\n${attachment.addedBlocks.join('\n\n')}`,

@@ -66,7 +66,7 @@ import type {
 import { logError } from './utils/log.js'
 import { workerAnswerPrefixes, workerAnswerText } from './utils/workerAnswer.js'
 import { retryFailedCodeModePublications } from './tools/REPLTool/codeModeHost.js'
-import { codeModeModelTools, hasScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
+import { codeModeModelTools, codeModeServerUpdate, hasScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
 import { initializeCodeModePreference } from './tools/REPLTool/codeModePreference.js'
 import { isReplModeEnabled, REPL_TOOL_NAME } from './tools/REPLTool/constants.js'
 import { getCacheControl, getPromptCachingEnabled } from './services/api/claude.js'
@@ -1266,6 +1266,14 @@ async function* queryLoop(
             const attachment = createAttachmentMessage(correction)
             messagesForQuery.push(attachment)
             yield attachment
+          }
+          if (scriptFirst && hasScriptTool(modelTools)) {
+            const update = codeModeServerUpdate(toolUseContext, messagesForQuery)
+            if (update) {
+              const attachment = createAttachmentMessage(update)
+              messagesForQuery.push(attachment)
+              yield attachment
+            }
           }
           instructionAssembly = buildProviderInstructionAssembly({
             provider: currentProvider,
