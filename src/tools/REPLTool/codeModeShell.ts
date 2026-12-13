@@ -115,14 +115,14 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
   }
   if (!Array.isArray(literals) || !literals.every(part => typeof part === 'string') ||
       !Array.isArray(inputs) || literals.length !== inputs.length + 1) {
-    throw new RuntimeRequestError(`Use sh as a tagged template. ${valueHelp}`)
+    throw new RuntimeRequestError(dollar ? 'Use a $ shell template or $(command, timeoutMs?).' : `Use sh as a tagged template. ${valueHelp}`)
   }
   // An explicit raw splice is shell source. Join it to the template *before*
   // checking interpolation positions so it cannot open an unnoticed quote.
   const values: JsonValue[] = []
-  const parts = [rawLiteral(shellText(literals[0], 'the sh command'))]
+  const parts = [rawLiteral(shellText(literals[0], `the ${tag} command`))]
   for (const [i, value] of inputs.entries()) {
-    const suffix = rawLiteral(shellText(literals[i + 1], 'the sh command'))
+    const suffix = rawLiteral(shellText(literals[i + 1], `the ${tag} command`))
     if (dollar && value && typeof value === 'object' && !Array.isArray(value) &&
         Object.hasOwn(value, 'raw') && Object.keys(value).length === 1) {
       parts[parts.length - 1] += shellText(value.raw, 'The raw shell fragment') + suffix
@@ -156,7 +156,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     else if (!commandSeen && !assignment.test(word)) {
       if (commandSyntax.has(word)) unsupported(`shell control flow or command modifiers (${word})`)
       if (!(dollar && word === '[') && !/^[A-Za-z_./][A-Za-z0-9_./-]*$/.test(word)) {
-        throw new RuntimeRequestError('Write the sh command name as a plain, unquoted name or path before using interpolated arguments.')
+        throw new RuntimeRequestError(`Write the ${tag} command name as a plain, unquoted name or path before using interpolated arguments.`)
       }
       commandSeen = true
     } else if (commandSeen && word === '--') optionsEnded = true
@@ -186,8 +186,8 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       if (char === '\\' && quote !== "'") {
         const escaped = part[++offset]
         if (!escaped) throw new RuntimeRequestError(index < values.length
-          ? 'A backslash touches an sh interpolation. Remove it and put the value in a separate argument.'
-          : 'Remove the trailing backslash from the sh command.')
+          ? `A backslash touches a ${tag} interpolation. Remove it and put the value in a separate argument.`
+          : `Remove the trailing backslash from the ${tag} command.`)
         if (escaped === '\r') unsupported('a backslash followed by a carriage return')
         // Within an ordinary word, the continuation leaves the word open.
         // Near operators or expansions it can change how the shell lexes them.
@@ -195,7 +195,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
           const blankBefore = !quote && !word && horizontalBlank.test(part[offset - 2] ?? '')
           const blankAfter = horizontalBlank.test(part[offset + 1] ?? '')
           if (!blankBefore && !blankAfter && (redirect || !word || word.includes('$'))) {
-            throw new RuntimeRequestError('This sh line continuation may join shell tokens. Put the joined text on one line.')
+            throw new RuntimeRequestError(`This ${tag} line continuation may join shell tokens. Put the joined text on one line.`)
           }
         } else word += char + escaped
       } else if (char === '$' && quote !== "'") {
@@ -278,11 +278,13 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     result += part
     if (index === values.length) break
     const nextPart = parts[index + 1]!
-    if (comment) throw new RuntimeRequestError('The sh value is inside a comment. Move it to a command argument.')
+    if (comment) throw new RuntimeRequestError(`The ${tag} value is inside a comment. Move it to a command argument.`)
     if (quote) throw new RuntimeRequestError(`Put the ${tag} value outside quotes. ${tag} quotes each interpolated argument for you.`)
     if (redirect && !dollar) throw new RuntimeRequestError('The sh value cannot be a redirection target. Write the target in the shell text or pass the value to a command that takes a path argument.')
     if (subshellClosed && !redirect) unsupported('an argument after a subshell')
-    if (!redirect && assignment.test(word)) throw new RuntimeRequestError('The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
+    if (!redirect && assignment.test(word)) throw new RuntimeRequestError(dollar
+      ? 'Use .env({NAME: value}) to set an environment variable on this $ command.'
+      : 'The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
     const endsArgument = nextPart
       ? wordBoundary.test(nextPart) || /^\\\n[ \t]/.test(nextPart) || (subshellDepth > 0 && nextPart.startsWith(')'))
       : index + 1 === values.length
@@ -301,9 +303,9 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       /^(?:[A-Za-z0-9_./%:@+,=\-]|'')*$/.test(word) &&
       (endsArgument || !nextPart || /^[A-Za-z0-9_./%:@+,=\-*?]/.test(nextPart))
     if (!joined && (word || !endsArgument)) {
-      throw new RuntimeRequestError('The sh value must be a separate argument, not joined to other text or another value. Build the full argument in JavaScript, or use a glob-aware tool for dynamic patterns.')
+      throw new RuntimeRequestError(`The ${tag} value here needs a separate argument. Build the full argument in JavaScript, or use a glob-aware tool for dynamic patterns.`)
     }
-    if (!commandSeen && !subshellClosed) throw new RuntimeRequestError('The sh value must follow a literal command name. It cannot supply the command name.')
+    if (!commandSeen && !subshellClosed) throw new RuntimeRequestError(`The ${tag} value must follow a literal command name. It cannot supply the command name.`)
     const args = Array.isArray(value) ? value : [value]
     if (!args.length) throw new RuntimeRequestError(`The sh argument array is empty. Handle the empty case before running the command. ${valueHelp}`)
     result += args.map(item => {
@@ -311,7 +313,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
           (typeof item !== 'number' || !Number.isFinite(item))) {
         throw new RuntimeRequestError(dollar ? 'Use a shell argument, an array of arguments, or {raw: shellText}. null and undefined are not arguments.' : valueHelp)
       }
-      const argument = shellText(String(item), 'the sh argument')
+      const argument = shellText(String(item), `the ${tag} argument`)
       if (!dollar && !optionsEnded && argument.startsWith('-')) {
         throw new RuntimeRequestError('Place a standalone -- before sh arguments starting with -, or use a path starting with ./ where applicable.')
       }
@@ -319,7 +321,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     }).join(' ')
     word = "''" // The last inserted argument occupies this word until the next delimiter.
   }
-  if (quote) throw new RuntimeRequestError('Close the unterminated quote in the sh command.')
+  if (quote) throw new RuntimeRequestError(`Close the unterminated quote in the ${tag} command.`)
   if (subshellDepth) throw new RuntimeRequestError('Close the subshell group with a closing parenthesis.')
   finishWord()
   if (redirect) missingRedirectTarget()

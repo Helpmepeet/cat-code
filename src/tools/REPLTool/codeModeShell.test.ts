@@ -24,6 +24,17 @@ test('literal sh templates do not need argument-position preflight', () => {
   expect(buildCodeModeShellCommand({ literals: [literal], values: [] })).toBe(literal)
 })
 
+test('a diagnostic identifies the active tag and offers its actual recovery syntax', () => {
+  for (const dollar of [false, true]) {
+    const tag = dollar ? '$' : 'sh'
+    for (const prefix of ['cat # ', 'cat "', 'cat \\', '']) {
+      expect(() => buildCodeModeShellCommand({ dollar, literals: [prefix, ''], values: ['file'] })).toThrow(tag)
+    }
+    expect(() => buildCodeModeShellCommand({ dollar, literals: ['NAME=', ' printenv NAME'], values: ['item'] }))
+      .toThrow(dollar ? '.env(' : 'assignment')
+  }
+})
+
 test('a later interpolation still requires a check even after a complete command', () => {
   for (const dollar of [false, true]) {
     expect(() => buildCodeModeShellCommand({
