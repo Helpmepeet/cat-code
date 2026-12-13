@@ -6,6 +6,11 @@ Many agent sessions share this tree at once.
 Start repository work with `docs/maps/WORKSPACE_MAP.md` when present; `docs/` is
 local-only. For prompt work, also read `docs/prompts/2026-04-30-prompt-surfaces.md`.
 
+When adopting a Claude Code feature, use verified upstream behavior as the
+specification, including what agents are taught and how they recover. Test real
+workflows. Document concrete reasons for deviations. For Code Mode see
+`docs/reports/2026-12-13-code-mode-parity.md` when present.
+
 ## Commands (§3)
 
 Run what covers the change.
