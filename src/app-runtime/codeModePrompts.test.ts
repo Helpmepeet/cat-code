@@ -100,6 +100,7 @@ for (const provider of ['gpt', 'claude']) {
         expect(system).toMatch(/retain.+intermediate results.+functions across cells/i)
         expect(system).toMatch(/check results.+reusable helpers/i)
         expect(system).toMatch(/empty results.+failed or incomplete/i)
+        expect(system).toMatch(/working code, not deliverable code.+logic and effects clear/i)
         expect(system).toContain('pipeline')
         expect(system).not.toContain('Issue independent tool calls together in one turn.')
         expect(system).not.toContain('make all independent tool calls in parallel')

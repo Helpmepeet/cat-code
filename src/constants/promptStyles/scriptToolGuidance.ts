@@ -6,6 +6,7 @@ const workflow = [
   `Use ${REPL_TOOL_NAME} as a persistent programming environment, not just a tool launcher. Carry work through to the next decision that requires your judgment. When the next steps follow from intermediate results, derive and execute them in JavaScript in the same cell rather than returning the results just to issue another call.`,
   'Retain useful intermediate results and functions across cells. Process, correlate and filter data in JavaScript, returning only the evidence you need to reason further. Check results before relying on them, including inside reusable helpers. Distinguish empty results from failed or incomplete operations.',
   'Keep independent reads separate so each outcome is visible. Use Promise.all to overlap them and await dependencies. Prefer the simplest effective approach: a single command or a pipeline whose stages feed each other can be enough.',
+  `${REPL_TOOL_NAME} is working code, not deliverable code. Favor concise, direct expressions over polished formatting, documentation, or unnecessary abstractions, while keeping the logic and effects clear.`,
 ].join('\n - ')
 
 export const DIRECT_SCRIPT_TOOL_GUIDANCE = `${introduction} Use it for multi-step workflows or filtering large results. The direct coding tools remain available. ${workflow}`
