@@ -182,16 +182,16 @@ if (scriptBashReads) {
   await mkdir(join(cwd, 'logs'))
   await writeFile(join(cwd, 'logs', 'marker'), 'fixture')
 }
-if (pinnedBashRead) {
-  process.env.CLAUDE_CODE_SHELL = scenario.endsWith('-zsh') ? '/bin/zsh' : '/bin/bash'
-  const startup = join(root, scenario.endsWith('-zsh') ? '.zshenv' : 'bash-env')
-  await writeFile(startup, "printf() { command printf 'ambient shell'; }\n")
 if (repositoryShellReads) {
   const bin = join(root, 'bin')
   await mkdir(bin)
   await writeFile(join(bin, 'rg'), '#!/bin/sh\nprintf "ambient search\\n"\n', { mode: 0o700 })
   process.env.PATH = `${dirname(process.execPath)}:${bin}:/usr/bin:/bin`
 }
+if (pinnedBashRead) {
+  process.env.CLAUDE_CODE_SHELL = scenario.endsWith('-zsh') ? '/bin/zsh' : '/bin/bash'
+  const startup = join(root, scenario.endsWith('-zsh') ? '.zshenv' : 'bash-env')
+  await writeFile(startup, "printf() { command printf 'ambient shell'; }\n")
   process.env.BASH_ENV = startup
   const ripgrepConfig = join(root, 'ripgrep-options')
   await writeFile(ripgrepConfig, '--count\n')
@@ -283,10 +283,6 @@ const code = scenario === 'skip-queued'
     : verifiedParentEdit ? `${readProtectedEdit} await tools.call(${JSON.stringify(candidate)});`
     : peerGitStatus ? `output((await tools.call({name:"Bash",input:{command:"git status"}})).content); await ${call('a')};`
     : scriptChildren ? `await tools.call(${JSON.stringify(command)}); await tools.call(${JSON.stringify(command)}); output('both writes completed');`
-    : terminalBashSearch ? `
-        await tools.call({ name: "Bash", input: { command: ${JSON.stringify(
-          scenario.endsWith('-unreached') ? "printf 'label'; grep -q absent a.txt && rg old a.txt"
-            : scenario.endsWith('-grep') ? "printf 'label'; grep -n absent a.txt"
     : repositoryShellReads ? `
         const read = await tools.call({ name: "Read", input: { file_path: "a.txt" } });
         const search = await tools.call({ name: "Bash", input: { command: "rg -n --no-hidden old a.txt" } });
@@ -295,6 +291,10 @@ const code = scenario === 'skip-queued'
         output(search.content);
         output(versions.content);
       `
+    : terminalBashSearch ? `
+        await tools.call({ name: "Bash", input: { command: ${JSON.stringify(
+          scenario.endsWith('-unreached') ? "printf 'label'; grep -q absent a.txt && rg old a.txt"
+            : scenario.endsWith('-grep') ? "printf 'label'; grep -n absent a.txt"
             : "printf 'label'; rg -n old a.txt | rg -n absent",
         )} } });
       `
@@ -594,13 +594,13 @@ if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (rout
 }
 let state = getDefaultAppState()
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'auto', isAutoModeAvailable: true,
+  ...(repositoryShellReads && {
+    additionalWorkingDirectories: new Map([[repositoryRoot, { path: repositoryRoot, source: 'session' }]]),
+  }),
   ...(scenario === 'native-denials-headless' && { shouldAvoidPermissionPrompts: true }),
   ...(scenario === 'native-fingerprint-rule' && { alwaysDenyRules: { session: ['Read(./a.txt)'] } }),
   ...(scenario === 'native-scope-notice-ask' && { alwaysAskRules: { session: ['Announce'] } }),
   ...(skillAsk && {
-  ...(repositoryShellReads && {
-    additionalWorkingDirectories: new Map([[repositoryRoot, { path: repositoryRoot, source: 'session' }]]),
-  }),
     alwaysAskRules: { session: ['Skill(fixture-auto-skill)'] },
     alwaysAllowRules: { session: ['Skill(fixture-auto-skill)'] },
   }),

@@ -115,6 +115,20 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
       } as NonNullable<ToolUseContext['contextualAutoAttempt']>,
     })
 
+  test('a different Bun on PATH cannot use the interpreter version proof', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cat-auto-bun-'))
+    const previousPath = process.env.PATH
+    try {
+      writeFileSync(join(directory, 'bun'), '#!/bin/sh\nprintf "fixture bun\\n"\n', { mode: 0o755 })
+      process.env.PATH = `${directory}:/usr/bin:/bin`
+      expect((await auto('bun --version')).behavior).not.toBe('allow')
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH
+      else process.env.PATH = previousPath
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   for (const parser of ['tree-sitter', 'legacy'] as const) {
     describe(`Auto Bash reads (${parser})`, () => {
       beforeEach(() => { legacyParse = parser === 'legacy' })
