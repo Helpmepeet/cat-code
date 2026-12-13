@@ -307,7 +307,7 @@ function namedScriptLine(line: FocusedCallLine, call: FocusedCall | undefined, s
     ? `${summary.errorCount} ${summary.errorCount === 1 ? 'error' : 'errors'}` : null
   const kept = parts.filter(part => part !== blocked && part !== failed)
   if (kept.length === parts.length) return line
-  return { ...line, detail: kept.filter(part => part !== '0 calls').join(' · ') || null }
+  return { ...line, detail: kept.join(' · ') || null }
 }
 
 /** One call's words from its line; the verb is dressed by tone and never split from the target. */

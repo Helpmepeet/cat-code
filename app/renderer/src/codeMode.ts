@@ -73,7 +73,7 @@ export function codeModeInputWasOmitted(call: CodeModeCall): boolean {
   // Arguments are guest data; only the separate host field is omission control.
   return validInputOmission(call.inputOmission)
 }
-const digestCache = new WeakMap<CodeModeEnvelope, string>()
+const digestCache = new WeakMap<CodeModeEnvelope, string | null>()
 export function codeModeCallCompleted(call: CodeModeCall): boolean {
   return (call.status === 'completed' || call.status === 'success') && !call.error && !call.outcomeUnknown &&
     !(object(call.result) && call.result.isError === true)
@@ -99,27 +99,30 @@ export function codeModeStepDigest(calls: readonly CodeModeCall[]): string | nul
   }
   return null
 }
-export function codeModeDigest(cell: CodeModeEnvelope): string {
+export function codeModeDigest(cell: CodeModeEnvelope): string | null {
   const cached = digestCache.get(cell)
   if (cached !== undefined) return cached
-  let errors = 0, blocked = 0, stopped = 0, unknown = 0, skipped = 0
+  let errors = 0, blocked = 0, stopped = 0, unknown = 0, skipped = 0, callCount = 0
   for (const call of cell.calls) {
     if (call.outcomeUnknown) unknown++
     else if (call.status === 'skipped') skipped++
     else if (call.status === 'blocked') blocked++
     else if (call.status === 'cancelled') stopped++
     else if (call.error || call.status === 'failed' || call.status === 'error') errors++
+    else if (codeModeCallCompleted(call) || (cell.status === 'running' && call.status === 'running')) callCount++
   }
   const reads = cell.calls.filter(call => ['Read', 'read_file'].includes(call.name) && codeModeCallCompleted(call))
   const files = new Set(reads.map(call => codeModeInput(call).file_path ?? codeModeInput(call).path).filter(path => typeof path === 'string'))
-  const completed = cell.calls.filter(codeModeCallCompleted).length
-  const parts = [cell.changedFiles.length ? `${cell.changedFiles.length} ${cell.changedFiles.length === 1 ? 'file' : 'files'} changed` : files.size ? `${files.size} ${files.size === 1 ? 'file' : 'files'} read` : codeModeStepDigest(cell.calls) ?? `${completed} ${completed === 1 ? 'call' : 'calls'}`]
+  const activity = cell.changedFiles.length ? `${cell.changedFiles.length} ${cell.changedFiles.length === 1 ? 'file' : 'files'} changed`
+    : files.size ? `${files.size} ${files.size === 1 ? 'file' : 'files'} read`
+    : codeModeStepDigest(cell.calls) ?? (callCount ? `${callCount} ${callCount === 1 ? 'call' : 'calls'}` : null)
+  const parts = activity ? [activity] : []
   if (errors) parts.push(`${errors} ${errors === 1 ? 'error' : 'errors'}`)
   if (blocked) parts.push(`${blocked} blocked`)
   if (stopped) parts.push(`${stopped} stopped`)
   if (skipped) parts.push(`${skipped} skipped`)
   if (unknown) parts.push(`${unknown} with unknown outcome`)
-  const result = parts.join(' · ')
+  const result = parts.join(' · ') || null
   digestCache.set(cell, result)
   return result
 }

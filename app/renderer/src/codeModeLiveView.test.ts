@@ -6,6 +6,26 @@ import { summarizeFocusedWork } from './focusedTranscriptLayout.js'
 import { focusedCallLine } from './focusedCallText.js'
 import type { NestedToolUseRow } from './transcriptProjector.js'
 
+test('Focused Script count starts with the first observed call and stays absent for pure JavaScript', () => {
+  const fixture = codeModeBackgroundFixture()
+  const detail = () => {
+    const row = fixture.row()
+    return focusedCallLine(row, { signalled: false, cwd: null, tasks: null, turnRows: [row] }).detail
+  }
+  expect(detail()).toBeNull()
+  fixture.start('one', 'Bash', 2)
+  expect(detail()).toBe('1 call')
+  fixture.start('two', 'Bash', 3)
+  expect(detail()).toBe('2 calls')
+  fixture.finish('one')
+  fixture.finish('two')
+  expect(detail()).toBe('2 checks')
+
+  const empty = codeModeBackgroundFixture()
+  empty.receipt('completed')
+  expect(codeModeDigest(codeModeLiveView(empty.row())!)).toBeNull()
+})
+
 test('running receipt advances from real child frames without another wrapper activity stream', () => {
   const fixture = codeModeBackgroundFixture()
   const initial = fixture.row()
