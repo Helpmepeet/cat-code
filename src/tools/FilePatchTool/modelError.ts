@@ -240,12 +240,12 @@ export function projectFilePatchErrorForModel(error: FilePatchModelError): FileP
           ? 'Patch changes were rolled back completely.'
           : 'Some changes from this patch may remain.',
     }),
-    failures,
-    ...(error.omittedFailureCount === undefined && error.code === 'PATCH_PREFLIGHT_FAILED'
-      ? {} : { omittedFailureCount: (error.omittedFailureCount ?? 0) + sourceFailures.length - failures.length }),
     ...(outcome === 'incomplete-recovery' ? {
       recovery: boundFilePatchErrorText(error.repair ?? 'Recovery was incomplete; inspect affected files.', 600),
     } : {}),
+    failures,
+    ...(error.omittedFailureCount === undefined && error.code === 'PATCH_PREFLIGHT_FAILED'
+      ? {} : { omittedFailureCount: (error.omittedFailureCount ?? 0) + sourceFailures.length - failures.length }),
   }
   const size = () => JSON.stringify(view).length
   // Preserve the count even when the optional candidate locations cannot fit.

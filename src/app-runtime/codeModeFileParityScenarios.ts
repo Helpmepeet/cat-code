@@ -123,6 +123,13 @@ const mixed = await edit('mixed.txt', 'old', 'new', {soft:true});
 const crlf = await edit('uniform.txt', 'old\\r\\n', 'new\\r\\n');
 output({single:single.replacements,noop:noop.replacements,batch:batch.replacements,missing,mixed,crlf:crlf.replacements});
 `],
+  'file-parity-patch-edit-recovery': [`
+const result = await apply_patch({input: [
+  "*** Begin Patch", "*** Update File: batch.txt", "@@", "-old", "-old", "+first",
+  "*** Update File: other.txt", "@@", "-old", "-old", "+second", "*** End Patch",
+].join("\\n")});
+return {handled: Boolean(result.error)};
+`],
   'file-parity-patch-edit-race': [`
 output(await edit('batch.txt', [['old', 'next'], ['next', 'last']], {all:true,soft:true}));
 `],

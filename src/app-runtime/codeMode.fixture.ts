@@ -852,6 +852,22 @@ if (scenario === 'background-approval') state = { ...state, toolPermissionContex
   alwaysAllowRules: { session: ['REPL', 'Bash(bash:*)'] }, alwaysAskRules: { session: ['Bash(printf:*)'] },
 } }
 let transcript: unknown[] = []
+const readFileCache = createFileStateCacheWithSizeLimit(20)
+if (scenario === 'file-parity-patch-edit-recovery') {
+  // Intervene in the first file only after both publications. The native
+  // rollback can restore the second file but must preserve that intervention.
+  const { writeFileSync } = await import('node:fs')
+  const set = readFileCache.set.bind(readFileCache)
+  let intervened = false
+  readFileCache.set = ((path, value) => {
+    if (!intervened && path === join(process.cwd(), 'other.txt')) {
+      intervened = true
+      writeFileSync('batch.txt', 'intervening change\n')
+      throw new Error('Fixture observer failed after both files were published')
+    }
+    return set(path, value)
+  }) as typeof readFileCache.set
+}
 const session = createQueryEngineAppSession({
   createEngine: config => {
     engine = new QueryEngine(config)
@@ -881,7 +897,7 @@ const session = createQueryEngineAppSession({
     controller.emitMessage(frame)
   },
   onInterruptedToolsSettled: () => controller?.notifyToolReceiptSettlement(),
-  readFileCache: createFileStateCacheWithSizeLimit(20), customSystemPrompt: 'Run the requested isolated scripts.',
+  readFileCache, customSystemPrompt: 'Run the requested isolated scripts.',
   userSpecifiedModel: 'claude-sonnet-4-5',
   recordTranscript: async messages => {
     transcript = JSON.parse(JSON.stringify(messages))

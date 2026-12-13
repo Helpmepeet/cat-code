@@ -8,6 +8,7 @@ import { readFileInRange } from '../utils/readFileInRange.js'
 
 type Evidence = {
   transcript: Message[]
+  modelBodies: { messages: unknown[] }[]
   permissionRequests: { request: { tool_name: string; input: unknown } }[]
 }
 
@@ -339,6 +340,21 @@ test('a native patch-only pool supports exact literal Edit without granting Edit
     expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('last\nlast\n')
     expect(await readFile(join(workspace, 'mixed.txt'), 'utf8')).toBe('old\r\nkeep\n')
     expect(await readFile(join(workspace, 'uniform.txt'), 'utf8')).toBe('new\r\nkeep\r\n')
+  })
+}, 35_000)
+
+test('handled multi-file patch failures identify only the paths that could not be restored', async () => {
+  await withFileHelpers('file-parity-patch-edit-recovery', async (result, workspace, evidence) => {
+    expect(result.status, result.output).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({ handled: true })
+    expect(result.calls.map(call => [call.name, call.status])).toEqual([['apply_patch', 'failed']])
+    expect(await readFile(join(workspace, 'batch.txt'), 'utf8')).toBe('intervening change\n')
+    expect(await readFile(join(workspace, 'other.txt'), 'utf8')).toBe('old\nold\n')
+    expect(result.changedFiles).toEqual([])
+    const recovery = 'Could not restore 1 path'
+    expect(result.output).toContain(recovery)
+    expect(result.output).toContain(join(workspace, 'batch.txt'))
+    expect(JSON.stringify(evidence.modelBodies[1]?.messages)).toContain(recovery)
   })
 }, 35_000)
 

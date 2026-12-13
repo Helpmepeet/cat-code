@@ -835,7 +835,7 @@ export const FilePatchTool = buildTool({
         })
       }
     } catch (error) {
-      const rollback = await rollbackAppliedFiles(writtenFiles, readFileState)
+      const unrestored = await rollbackAppliedFiles(writtenFiles, readFileState)
       throw errorWithMutationOutcome(
         addMutationContext(
           error,
@@ -845,9 +845,10 @@ export const FilePatchTool = buildTool({
           ? 'incomplete-recovery'
           : writtenFiles.length === 0
           ? 'no-mutation'
-          : rollback === 'complete-rollback'
+          : unrestored.length === 0
             ? 'complete-rollback'
             : 'incomplete-recovery',
+        unrestored,
       )
     }
 
@@ -906,7 +907,7 @@ export const FilePatchTool = buildTool({
       }
       return { data: output }
     } catch (error) {
-      const rollback = await rollbackAppliedFiles(writtenFiles, readFileState)
+      const unrestored = await rollbackAppliedFiles(writtenFiles, readFileState)
       throw errorWithMutationOutcome(
         addMutationContext(
           error,
@@ -915,9 +916,10 @@ export const FilePatchTool = buildTool({
         ),
         writtenFiles.length === 0
           ? 'no-mutation'
-          : rollback === 'complete-rollback'
+          : unrestored.length === 0
             ? 'complete-rollback'
             : 'incomplete-recovery',
+        unrestored,
       )
     }
     } catch (error) {
@@ -1387,14 +1389,14 @@ function addMutationContext(
 async function rollbackAppliedFiles(
   writtenFiles: FileMutationPublication[],
   readFileState: ToolUseContext['readFileState'],
-): Promise<Extract<FilePatchMutationOutcome, 'complete-rollback' | 'incomplete-recovery'>> {
-  let recoveryComplete = true
+): Promise<string[]> {
+  const unrestored: string[] = []
 
   for (const file of [...writtenFiles].reverse()) {
     try {
       const result = await restoreFileMutation(file)
       if (result === 'conflict') {
-        recoveryComplete = false
+        unrestored.push(file.absoluteFilePath)
         continue
       }
 
@@ -1422,7 +1424,7 @@ async function rollbackAppliedFiles(
         )
       }
     } catch (rollbackError) {
-      recoveryComplete = false
+      unrestored.push(file.absoluteFilePath)
       logError(
         rollbackError instanceof Error
           ? rollbackError
@@ -1431,14 +1433,29 @@ async function rollbackAppliedFiles(
     }
   }
 
-  return recoveryComplete ? 'complete-rollback' : 'incomplete-recovery'
+  return unrestored
+}
+
+// A failing operation can name a file that was restored successfully, while
+// an earlier publication remains unresolved. Preserve those names up front
+// so a bounded Script receipt still identifies what to check.
+function recoveryNotice(paths: readonly string[]): string {
+  if (!paths.length) return ''
+  let notice = `Could not restore ${paths.length} path${paths.length === 1 ? '' : 's'}.`
+  for (const path of paths) {
+    const item = ' ' + JSON.stringify(path)
+    if (notice.length + item.length > 480) return notice + ' Additional paths omitted. '
+    notice += item
+  }
+  return notice + ' '
 }
 
 function errorWithMutationOutcome(
   error: unknown,
   mutationOutcome: FilePatchMutationOutcome,
+  unrestored: readonly string[] = [],
 ): FilePatchError {
-  const originalMessage = error instanceof Error ? error.message : String(error)
+  const originalMessage = recoveryNotice(unrestored) + (error instanceof Error ? error.message : String(error))
   const message =
     mutationOutcome === 'no-mutation'
       ? originalMessage.includes('No files were changed by this patch.')
