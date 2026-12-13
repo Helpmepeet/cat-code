@@ -29,13 +29,14 @@ export async function retainShellSpill(
     if (capped) await source.truncate(maxBytes)
     const before = capped ? await source.stat({ bigint: true }) : expected
     if (capped && before.size !== BigInt(maxBytes)) return
-    let linked = false
+    // On macOS realpath(/dev/fd/N) may return either hard link. A later
+    // Read of the saved result must resolve under tool-results every time.
+    const linked = process.platform !== 'darwin' &&
+      await link(path, destination).then(() => true, () => false)
     let copiedVersion: BigIntStats | undefined
-    try {
-      await link(path, destination)
-      linked = true
+    if (linked) {
       created = true
-    } catch {
+    } else {
       await using target = await open(destination, 'wx', 0o600)
       created = true
       if (!await copySpill(source, target, Number(before.size))) return
