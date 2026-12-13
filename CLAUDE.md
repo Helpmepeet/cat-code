@@ -8,8 +8,8 @@ local-only. For prompt work, also read `docs/prompts/2026-04-30-prompt-surfaces.
 
 When adopting a Claude Code feature, use verified upstream behavior as the
 specification, including what agents are taught and how they recover. Test real
-workflows. Document concrete reasons for deviations. For Code Mode see
-`docs/reports/2026-12-13-code-mode-parity.md` when present.
+workflows. Document concrete reasons for deviations. For Code Mode, start with
+`docs/reference/code-mode.md` when present for product decisions and prior evidence.
 
 ## Commands (§3)
 
