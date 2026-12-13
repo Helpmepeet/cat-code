@@ -119,13 +119,11 @@ export function codeModeStepDigest(calls: readonly CodeModeCall[]): string | nul
 export function codeModeDigest(cell: CodeModeEnvelope): string | null {
   const cached = digestCache.get(cell)
   if (cached !== undefined) return cached
-  let errors = 0, blocked = 0, stopped = 0, unknown = 0, skipped = 0, callCount = 0
+  let stopped = 0, unknown = 0, skipped = 0, callCount = 0
   for (const call of cell.calls) {
     if (call.outcomeUnknown) unknown++
     else if (call.status === 'skipped') skipped++
-    else if (call.status === 'blocked') blocked++
     else if (call.status === 'cancelled') stopped++
-    else if (call.error || call.status === 'failed' || call.status === 'error') errors++
     else if (codeModeCallCompleted(call) || (cell.status === 'running' && call.status === 'running')) callCount++
   }
   const reads = cell.calls.filter(call => ['Read', 'read_file'].includes(call.name) && codeModeCallCompleted(call))
@@ -134,8 +132,6 @@ export function codeModeDigest(cell: CodeModeEnvelope): string | null {
     : files.size ? `${files.size} ${files.size === 1 ? 'file' : 'files'} read`
     : codeModeStepDigest(cell.calls) ?? (callCount ? `${callCount} ${callCount === 1 ? 'call' : 'calls'}` : null)
   const parts = activity ? [activity] : []
-  if (errors) parts.push(`${errors} ${errors === 1 ? 'error' : 'errors'}`)
-  if (blocked) parts.push(`${blocked} blocked`)
   if (stopped) parts.push(`${stopped} stopped`)
   if (skipped) parts.push(`${skipped} skipped`)
   if (unknown) parts.push(`${unknown} with unknown outcome`)

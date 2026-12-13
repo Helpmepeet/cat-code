@@ -53,10 +53,11 @@ export function codeModeStepStatus(call: CodeModeCall, child?: NestedToolUseRow)
   if (call.outcomeUnknown) return 'unknown'
   if (call.status === 'blocked' && call.error === COVERING_APPROVAL_REFUSAL &&
       call.result === undefined && !child) return 'not-run'
-  const settled = call.error || child?.result?.isError ? 'failed' : undefined
-  const status = call.status === 'completed' ? settled
+  const receipt = call.result && typeof call.result === 'object' ? call.result : undefined
+  const failed = !!call.error || child?.result?.isError === true || (receipt && 'isError' in receipt && receipt.isError === true)
+  const status = call.status === 'completed' || call.status === 'success' ? failed ? 'failed' : undefined
     : call.status === 'pending' ? 'running' : call.status === 'error' ? 'failed' : call.status
-  const refused = !!call.result && typeof call.result === 'object' && 'permission' in call.result && call.result.permission === 'denied'
+  const refused = receipt && 'permission' in receipt && receipt.permission === 'denied'
   return (status === 'failed' || status === 'running') && (refused || codeModeStepAutoDenied(call, child)) ? 'blocked' : status
 }
 
@@ -136,7 +137,7 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
       step.adds += counts.adds
       step.dels += counts.dels
     }
-    if ((status === undefined || status === 'success') && (family === 'edit' || family === 'write' || family === 'notebook')) {
+    if ((status === undefined || diffs.length > 0) && (family === 'edit' || family === 'write' || family === 'notebook')) {
       const input = codeModeInput(call)
       const paths = diffs.length ? diffs.map(diff => diff.filePath) : file ? [file]
         : family === 'notebook' && typeof input.notebook_path === 'string' ? [input.notebook_path] : []
@@ -157,6 +158,5 @@ export function codeModeSteps({ parent, calls, lineCount, cwd, scopes, generatio
 }
 
 function isDenialStep(member: Member): boolean {
-  return member.status === 'not-run' || member.status === 'skipped' ||
-    (member.status === 'blocked' && codeModeStepAutoDenied(member.call, member.child))
+  return member.status === 'not-run' || member.status === 'skipped' || member.status === 'blocked'
 }

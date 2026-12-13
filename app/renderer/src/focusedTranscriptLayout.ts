@@ -157,7 +157,8 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   let hasTools = false, runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
   let scriptAutoDenied = false
   let activeCall: FocusedSummary['activeCall'] = null
-  const failedEdits: NestedToolUseRow[] = [], attempted = new Set<string>()
+  const failedEditFamilies = new Set<ToolFamily>(), attemptedEdits = new Set<string>(), attemptedReads = new Set<string>()
+  let readAttemptFailed = false
   for (const row of rows) {
     const hasError = rowHasError(row)
     if (hasError) errorCount++
@@ -189,9 +190,20 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
           toolCalls++
           if (call.name === 'Bash') commands++
         }
-        if (!codeModeCallCompleted(call)) continue
         const input = codeModeInput(call)
         const path = input.file_path ?? input.path
+        if (status === 'failed' && deriveToolFamily(call.name) === 'read') {
+          readAttemptFailed = true
+          if (typeof path === 'string') attemptedReads.add(path)
+        }
+        if (status === 'failed' && !selectToolDiffs(child?.result).length) {
+          const family = deriveToolFamily(call.name)
+          if (family === 'edit' || family === 'write') {
+            failedEditFamilies.add(family)
+            if (typeof path === 'string') attemptedEdits.add(path)
+          }
+        }
+        if (!codeModeCallCompleted(call) || status === 'failed' || status === 'blocked') continue
         if (call.name === 'Read' && typeof path === 'string') reads.add(path)
         else if (call.name === 'Bash') continue
         else if (call.name === 'Grep' && typeof input.pattern === 'string') searches.add(input.pattern)
@@ -232,21 +244,26 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     if (isBlocked(row)) { blockedCount++; continue }
     if (row.toolFamily === 'bash' && row.status === 'error' && !bashResultHasExit(row.result?.content)) continue
     toolCalls++
-    if (row.status === 'error' && (row.toolFamily === 'edit' || row.toolFamily === 'write') && !selectToolDiffs(row.result).length) {
-      failedEdits.push(row)
-      const path = toolCardFilePath(row)
-      if (path) attempted.add(path)
-      for (const header of patchFilePaths(row)) attempted.add(header)
+    const path = toolCardFilePath(row)
+    const diffs = selectToolDiffs(row.result)
+    if (row.status === 'error' && row.toolFamily !== 'bash' && !diffs.length && !isDeclinedQuestion(row)) {
+      if (row.toolFamily === 'read') {
+        readAttemptFailed = true
+        if (path) attemptedReads.add(path)
+      } else if (row.toolFamily === 'edit' || row.toolFamily === 'write') {
+        failedEditFamilies.add(row.toolFamily)
+        if (path) attemptedEdits.add(path)
+        for (const header of patchFilePaths(row)) attemptedEdits.add(header)
+      }
       continue
     }
     additions += createdLineCount(row) ?? 0
-    const path = toolCardFilePath(row)
     switch (row.toolFamily) {
       case 'read': if (isMemoryRecall(row)) recalls++; else if (path) reads.add(path); break
       case 'edit': case 'write': {
         // Diffs name every file a call changed (added below). Without them, a patch's
         // headers still say which files it was for, as a failed patch has none.
-        if (!selectToolDiffs(row.result).length) {
+        if (!diffs.length) {
           if (path) edits.add(path)
           for (const header of patchFilePaths(row)) edits.add(header)
         }
@@ -262,7 +279,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
         other[row.toolFamily] = (other[row.toolFamily] ?? 0) + 1
         if (row.toolName === 'AskUserQuestion') questions++
     }
-    for (const diff of selectToolDiffs(row.result)) {
+    for (const diff of diffs) {
       edits.add(diff.filePath)
       for (const hunk of diff.hunks) for (const line of hunk.lines) {
         if (line.startsWith('+')) additions++
@@ -275,7 +292,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     if (!edited.startsWith('/') && [...edits].some(other => other.endsWith(`/${edited}`))) edits.delete(edited)
   }
   // Paths still name what a failed edit was for; only the words stop calling it edited.
-  const editedPaths = new Set([...edits, ...attempted])
+  const editedPaths = new Set([...edits, ...attemptedEdits])
   for (const path of [...editedPaths]) {
     if (!path.startsWith('/') && [...editedPaths].some(other => other.endsWith(`/${path}`))) editedPaths.delete(path)
   }
@@ -316,15 +333,18 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     parts.push(detachedScriptStatus)
     compact.push(detachedScriptStatus)
   }
-  const triedOnly = failedEdits.length > 0 && !parts.length
-  const failedFamily = failedEdits.every(call => call.toolFamily === 'write') ? 'write'
-    : failedEdits.every(call => call.toolFamily === 'edit') ? 'edit' : null
-  const tried = `tried to ${failedFamily ?? 'change'}${attempted.size ? ` ${attempted.size} file${attempted.size === 1 ? '' : 's'}` : ''}`
-  const summary = parts.join(', ') || (triedOnly ? tried : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
-    : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : hasTools ? 'Tool activity' : 'Reasoned')
+  const tried: string[] = []
+  const attemptedFiles = (n: number) => n ? ` ${n} file${n === 1 ? '' : 's'}` : ''
+  if (readAttemptFailed) tried.push(`tried to read${attemptedFiles(attemptedReads.size)}`)
+  if (failedEditFamilies.size) {
+    const verb = failedEditFamilies.size === 1 ? [...failedEditFamilies][0] : 'change'
+    tried.push(`tried to ${verb}${attemptedFiles(attemptedEdits.size)}`)
+  }
+  const summary = parts.join(', ') || (tried.length ? tried.join(', ') : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
+    : toolCalls && !errorCount ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : hasTools ? 'Tool activity' : 'Reasoned')
   return { readPaths: [...reads], editedPaths: [...editedPaths], searchedPatterns: [...searches], commands,
     otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
-    compact: compact.join(' · ') || (refusedAll || triedOnly ? '' : summary), activeCall }
+    compact: compact.join(' · ') || (refusedAll || tried.length || errorCount ? '' : summary), activeCall }
 }
 
 const segmentCache = new WeakMap<readonly NestedTranscriptRow[], readonly FocusedSegment[]>()

@@ -10,7 +10,7 @@
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
-.auto-mode-review[data-outcome='blocked'] { color: var(--tone-danger); }
+.auto-mode-review[data-outcome='blocked'] { color: var(--text-muted); }
 .auto-mode-review svg { display: block; }
 .auto-mode-review-tooltip {
   position: fixed;
@@ -50,7 +50,7 @@
   margin-bottom: 8px;
   padding: 7px 9px 8px;
 }
-.auto-mode-review-field[data-outcome='blocked'] { --review-tone: var(--tone-danger); }
+.auto-mode-review-field[data-outcome='blocked'] { --review-tone: var(--text-muted); }
 .auto-mode-review-field:last-child { margin-bottom: 0; }
 .auto-mode-review-verdict {
   display: inline-flex;

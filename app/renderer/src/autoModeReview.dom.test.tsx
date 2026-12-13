@@ -42,7 +42,7 @@ for (const mode of ['full', 'focused'] as const) for (const style of ['cards', '
     expect(tree.container.textContent).not.toContain(reason)
     const mark = [...tree.container.querySelectorAll('.auto-mode-review')].find(node => node.closest('button')?.textContent?.includes('echo a'))!
     expect(mark.getAttribute('aria-label')).toBe('Reviewed for 12s')
-    expect(mark.nextElementSibling?.getAttribute('aria-label')).toBe('done')
+    expect(mark.closest('button')?.querySelector('[aria-label="done"]')).toBeNull()
     expect(mark.querySelector('svg')?.getAttribute('width')).toBe('13')
     expect(mark.hasAttribute('title')).toBe(false)
     await act(async () => { mark.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })

@@ -1,11 +1,11 @@
-import { memo, useContext, useMemo, useReducer, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useMemo, useReducer, type ReactNode } from 'react'
 import { AutoModeReviewMark, AutoModeReviewReason } from './AutoModeReviewMark.js'
 import { summarizeAutoModeReviews, visibleAutoModeReason } from './autoModeReview.js'
 import { BoundedChildList } from './BoundedChildList.js'
 import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
 import { CodeModePartialChanges } from './CodeModePartialChanges.js'
 import { CodeModeDot, CodeModeNotRunMember, CodeModePath, CodeModeStepHeader } from './CodeModeStep.js'
-import { codeModeForRow, type CodeModeCall } from './codeMode.js'
+import { codeModeCallCompleted, codeModeCallExecuted, codeModeForRow, type CodeModeCall } from './codeMode.js'
 import { codeModeChildView } from './codeModeChildView.js'
 import { classifyCodeModeCommandIcon } from './codeModeCommandIcon.js'
 import { codeModeDisplayOutput, codeModeEmptyResult } from './codeModeDisplayOutput.js'
@@ -14,7 +14,7 @@ import { codeModeMcpName, codeModeStepDirectory, codeModeStepHasError, codeModeS
 import { FilePathMenuContext } from './filePathActions.js'
 import { focusedCallPhase } from './focusedCallText.js'
 import { FAMILY_STYLE } from './toolCardPalette.js'
-import { createToolCardExpansionStore, ToolCardExpansionContext, useToolCardExpanded, useToolCardExpansionStore } from './toolCardExpansion.js'
+import { createToolCardExpansionStore, RetainToolCardAncestorsContext, ToolCardExpansionContext, useToolCardExpanded, useToolCardExpansionStore } from './toolCardExpansion.js'
 import { TOOL_CARD_BAND_CLASS, TOOL_CARD_BODY_CLASS, TOOL_CARD_HEADER_CLASS, TOOL_CARD_SHELL_CLASS, ToolCardStyleContext } from './toolCardStyle.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
 import { TranscriptFileScopeContext, scopedTranscriptFilePath } from './transcriptFileScope.js'
@@ -55,20 +55,28 @@ function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprov
     ?? step.members.find(member => member.status === 'unknown')?.status
     ?? running[0]?.status ?? step.members.find(member => member.status === 'failed' || member.status === 'cancelled')?.status
   const [open, setOpen] = useToolCardExpanded(expansionKey, defaultOpen)
+  const retainGroup = useCallback(() => setOpen(true), [setOpen])
   const keys = useMemo(() => step.members.map(member => member.call.toolUseId), [step])
   const prefix = first.family === 'read' ? codeModeStepDirectory(step) : undefined
   const count = step.members.length
-  const fileCount = first.family === 'read' ? new Set(step.members.map(member =>
-    member.file && scopedTranscriptFilePath(member.file, member.cwd ?? undefined))).size : 0
+  const completed = step.members.filter(member => member.status === undefined && codeModeCallCompleted(member.call))
+  const failures = step.members.filter(member => member.status === 'failed').length
+  const outcomeLabel = failures ? first.family === 'edit' ? `${failures} failed attempt${failures === 1 ? '' : 's'}`
+    : `${failures} ${failures === 1 ? 'call' : 'calls'} failed` : undefined
+  const fileCount = first.family === 'read' ? new Set(completed.flatMap(member => member.file
+    ? [scopedTranscriptFilePath(member.file, member.cwd ?? undefined)] : [])).size : 0
+  const commandCount = first.family === 'bash' ? step.members.filter(({ call, child, status }) =>
+    status !== 'running' && status !== 'not-run' && status !== 'unknown' &&
+    codeModeCallExecuted(call, child?.result?.isError ? child.result.content : undefined)).length : 0
   const label = first.family === 'edit' && first.file ? <>
     <CodeModePath path={first.file} cwd={first.cwd} sessionId={sessionId} />
-    <span className="code-mode-member-aside">{count} edits</span>
+    <span className="code-mode-member-aside">{completed.length} {completed.length === 1 ? 'edit' : 'edits'}</span>
   </> : first.family === 'read' ? <>
-    <span className="code-mode-member-main">{fileCount} {fileCount === 1 ? 'file' : 'files'}</span>
+    <span className="code-mode-member-main">{fileCount ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'} read` : 'No files read'}</span>
     {prefix ? <span className="code-mode-member-aside">{prefix}</span> : null}
   </> : <>
     <span className="code-mode-member-main">{first.family === 'mcp' ? codeModeMcpName(first.call.name) : first.call.name}</span>
-    <span className="code-mode-member-aside code-mode-member-count">{count} calls</span>
+    <span className="code-mode-member-aside code-mode-member-count">{first.family === 'bash' ? `${commandCount} ${commandCount === 1 ? 'command' : 'commands'} ran` : `${count} calls`}</span>
   </>
   const phase = running.some(({ call }) => childApprovals?.[call.toolUseId]) ? 'Waiting for approval'
     : running.some(({ child }) => child && codeModeChildIsReviewing(child)) ? 'Reviewing' : undefined
@@ -80,9 +88,12 @@ function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprov
       setOpen(!open)
       if (first.family !== 'edit' && step.changedPaths.size) onToggleFiles()
     }}
-      family={first.family} label={label} digest={digest} status={status} phase={phase} review={<AutoModeReviewMark summary={reviews} script />} />
-    {open ? <BoundedChildList className="code-mode-group-body" keys={keys} estimatedChildHeight={22}
-      renderChild={index => renderMember(step.members[index]!, true, prefix)} /> : null}
+      family={first.family} label={label} digest={digest} status={status} outcomeLabel={outcomeLabel} phase={phase}
+      pulse={running.length > 0} review={<AutoModeReviewMark summary={reviews} script />} />
+    {open ? <RetainToolCardAncestorsContext.Provider value={retainGroup}>
+      <BoundedChildList className="code-mode-group-body" keys={keys} estimatedChildHeight={22}
+        renderChild={index => renderMember(step.members[index]!, true, prefix)} />
+    </RetainToolCardAncestorsContext.Provider> : null}
   </div>
 }
 
@@ -118,7 +129,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
   }), [row, calls, lineCount, cwd, scopes, cell?.generation])
   const attention = useMemo(() => steps.some(step => step.members.some(member =>
     member.status === 'blocked' || member.status === 'unknown')), [steps])
-  const childFailed = useMemo(() => steps.some(step => step.members.some(member => member.status === 'failed')), [steps])
+  const failedCalls = useMemo(() => steps.reduce((total, step) => total + step.members.filter(member => member.status === 'failed').length, 0), [steps])
   const sharedExpansionStore = useToolCardExpansionStore()
   const expansionStore = useMemo(() => sharedExpansionStore ?? createToolCardExpansionStore(), [sharedExpansionStore])
   const [groupRevision, onToggleFiles] = useReducer((revision: number) => revision + 1, 0)
@@ -137,8 +148,10 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
   const [expandedChoice, setPicked] = useToolCardExpanded(row.toolUseId,
     row.status === 'pending' || status === 'blocked' || status === 'unknown' || attention || !!visibleAutoModeReason(row.autoModeReview) || defaults)
   const expanded = headerless || expandedChoice
+  const retainScript = useCallback(() => setPicked(true), [setPicked])
   const statusLabel = status === 'writing' ? 'Writing' : status === 'reviewing' ? 'Reviewing' : status === 'approval' ? 'Waiting for approval' : status === 'waiting' ? 'Waiting' : status === 'yielded' ? 'Paused' : status === 'unknown' ? 'Outcome unknown'
-    : status === 'failed' ? 'Failed' : status === 'completed' && childFailed ? 'Completed with issues' : null
+    : status === 'blocked' ? 'Blocked' : status === 'cancelled' ? 'Stopped' : status === 'failed' ? 'Script failed'
+    : status === 'completed' && failedCalls ? `${failedCalls} ${failedCalls === 1 ? 'call' : 'calls'} failed` : null
   const partial = !!cell?.changedFiles.length && (codeModeStepHasError(status) || status === 'yielded')
   const changedFiles = cell?.changedFiles
   const echoedCall = useMemo(() => {
@@ -212,14 +225,14 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
           })}</span>}
           <AutoModeReviewMark review={row.autoModeReview} script />
           {statusLabel ? <span className={`code-mode-status code-mode-status-${status}`}>{statusLabel}</span> : null}
-          {status !== 'completed' && status !== 'failed' && (status !== 'blocked' || row.autoModeReview?.outcome !== 'blocked') ? <CodeModeDot status={status} /> : null}
+          {status === 'running' ? <CodeModeDot status={status} /> : null}
         </span>
       </button>
     </header>}
     {partial && cell && !expanded ? <div className={TOOL_CARD_BAND_CLASS[style]}>
       <CodeModePartialChanges files={cell.changedFiles} cwd={cwd} id={id} />
     </div> : null}
-    {expanded ? <div className={`code-mode-body ${headerless ? '' : TOOL_CARD_BODY_CLASS[style]}`}>
+    {expanded ? <RetainToolCardAncestorsContext.Provider value={retainScript}><div className={`code-mode-body ${headerless ? '' : TOOL_CARD_BODY_CLASS[style]}`}>
       <AutoModeReviewReason review={row.autoModeReview} script />
       {showError ? <pre className="code-mode-error">{cell.line ? `Line ${cell.line}: ` : ''}{cell.error}</pre> : null}
       {emptyResult ? <div className="code-mode-file">{emptyResult}</div> : null}
@@ -243,6 +256,6 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
           return <div className="code-mode-file">{displayFilePath(file.path, cwd)}{file.additions !== undefined ? ` +${file.additions}` : ''}{file.deletions !== undefined ? ` −${file.deletions}` : ''}</div>
         }} />
       </details> : null}
-    </div> : null}
+    </div></RetainToolCardAncestorsContext.Provider> : null}
   </section>
 })

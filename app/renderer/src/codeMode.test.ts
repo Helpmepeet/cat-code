@@ -14,7 +14,7 @@ test('restored Script counts a completed Bash call with a saved file as successf
   const restored = parseCodeMode(cell({ calls: [saved, failed], changedFiles: [] }))!
   expect(restored.calls[0]?.savedOutput?.path).toBe(path)
   expect(restored.calls[0]?.error).toBeUndefined()
-  expect(codeModeDigest(restored)).toBe('1 call · 1 error')
+  expect(codeModeDigest(restored)).toBe('1 call')
 })
 test('accepts host envelope without parsing output and rejects malformed shapes', () => {
   const value = cell()
@@ -67,7 +67,7 @@ test('denied and cancelled reads are not performed work or duplicate outer failu
     expect(summary.stoppedCount).toBe(status === 'cancelled' ? 1 : 0)
     expect(summary.errorCount).toBe(status === 'failed' ? 1 : 0)
     expect(codeModeStepDigest(value.calls)).toBeNull()
-    expect(codeModeDigest(value)).not.toContain('file read')
+    expect(codeModeDigest(value) ?? '').not.toContain('file read')
   }
 })
 
@@ -84,7 +84,7 @@ test('partial Bash check batches count only completed outcomes and retain separa
   expect(summary.blockedCount).toBe(1)
   expect(summary.stoppedCount).toBe(1)
   expect(codeModeStepDigest(calls)).toBe('1 check')
-  expect(codeModeDigest(value)).toBe('1 check · 1 error · 1 blocked · 1 stopped')
+  expect(codeModeDigest(value)).toBe('1 check · 1 stopped')
 })
 
 test('live Script summaries count only finished work and never denied Grep searches', () => {

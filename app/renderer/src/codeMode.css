@@ -63,9 +63,7 @@
 .code-mode-status-approval, .code-mode-member-status { color: var(--tone-warn); }
 
 .code-mode-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; }
-.code-mode-dot-running, .code-mode-dot-writing, .code-mode-dot-reviewing { background: var(--accent); }
-.code-mode-dot-blocked { background: var(--tone-danger); }
-.code-mode-dot-cancelled, .code-mode-dot-waiting, .code-mode-dot-approval, .code-mode-dot-yielded, .code-mode-dot-unknown { background: var(--tone-warn); }
+.code-mode-dot-running { background: var(--accent); }
 
 .code-mode[data-card-style="lines"] > .code-mode-body { padding-block: 2px 6px; }
 .code-mode[data-card-style="cards"] > .code-mode-body { padding: 4px 12px 6px; }

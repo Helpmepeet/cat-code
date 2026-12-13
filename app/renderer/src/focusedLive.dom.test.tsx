@@ -571,7 +571,7 @@ test('a running agent shows its latest three calls, and a child that has not rep
   state = toolCalls(state, [bashCall('c0', 'bun run old')], 'agent')
   state = answer(state, 'c0', 'ok', { parent: 'agent' })
   state = toolCalls(state, [bashCall('c1', 'bun test src/shell')], 'agent')
-  state = answer(state, 'c1', '3 fail', { error: true, parent: 'agent' })
+  state = answer(state, 'c1', 'Exit code 1\n3 fail', { error: true, parent: 'agent' })
   state = toolCalls(state, [read('c2', '/repo/src/shell.ts'), { id: 'c3', name: 'SendToPeer', input: { to: 'Ada', text: 'hi' } }], 'agent')
   const tree = await harness.mount(view(state, 'focused', null, true, '/repo'))
   await tick()
@@ -666,11 +666,65 @@ test('a call auto mode refused is blocked, not failed', async () => {
     event: { type: 'tool.review', toolUseId: 'b', attemptId: 'att', startedAt: now - 1000, completedAt: now, outcome: 'blocked', reason: 'Deletes build output' } } as ServerFrame)
   state = endTurn(answer(state, 'b', 'Permission for this action has been denied.', { error: true }), 'Skipped it.')
   const tree = await harness.mount(view(state, 'focused', null, false))
-  expect(foldHead(tree).querySelector('.focused-fail-note')?.textContent).toBe('1 blocked')
+  expect(foldHead(tree).textContent).not.toContain('blocked')
   await openTurn(tree)
   expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Blocked rm -rf dist')
   expect(stepHead(tree).querySelector('.focused-fail-note, .focused-meta-fail')).toBeNull()
   expect(stepHead(tree).querySelector('.auto-mode-review')).not.toBeNull()
+})
+
+test('failed reads name attempts while a successful retry is the only completed read', async () => {
+  const misses = [read('a', '/repo/missing.ts'), read('b', '/repo/absent.ts')]
+  let state = toolCalls(start(), misses)
+  for (const miss of misses) state = answer(state, miss.id, 'File was not found: ' + miss.input.file_path, { error: true })
+  const tree = await harness.mount(view(endTurn(state, 'Neither file exists.'), 'focused', null, false, '/repo'))
+  expect(foldHead(tree).textContent).not.toMatch(/failed|read 2/i)
+  await openTurn(tree)
+  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Tried to read 2 files')
+  expect(stepHead(tree).getAttribute('aria-expanded')).toBe('false')
+  await click(stepHead(tree))
+  const run = tree.container.querySelector('.focused-step-body button')!
+  expect(run.textContent).toContain('No files read')
+  expect(run.textContent).toContain('2 calls failed')
+  expect(tree.container.textContent).not.toContain('File was not found:')
+  await click(run)
+  const member = [...tree.container.querySelectorAll('button')].find(node => node.textContent?.includes('missing.ts'))!
+  await click(member)
+  expect(tree.container.textContent).toContain('File was not found: /repo/missing.ts')
+  expect(tree.container.textContent).not.toContain('File was not found: /repo/absent.ts')
+  await tree.unmount()
+
+  state = toolCalls(state, [read('retry', '/repo/found.ts')])
+  state = answer(state, 'retry', 'export {}')
+  const retry = await harness.mount(view(endTurn(state, 'Found it.'), 'focused', null, false, '/repo'))
+  expect(foldHead(retry).textContent).toContain('read 1')
+  expect(foldHead(retry).textContent).not.toContain('failed')
+  await openTurn(retry)
+  expect(visibleText(retry.container.querySelector('.focused-step-text'))).toBe('Read 1 file')
+})
+
+test.each(['focused', 'full'] as const)('%s distinguishes a failed call from a failed turn', async mode => {
+  let state = toolCalls(start(), [bashCall('b', 'bun run verify')])
+  state = answer(state, 'b', 'Exit code 1\nA failed assertion', { error: true })
+  const tree = await harness.mount(view(endTurn(state, 'I fixed it.'), mode, null, false))
+  expect(tree.container.textContent).not.toContain('This turn could not finish')
+  expect(tree.container.textContent).not.toContain('A failed assertion')
+  await tree.render(view(endTurn(state, null, true), mode, null, false))
+  expect(tree.container.textContent).toContain('This turn could not finish')
+  expect(tree.container.textContent).not.toContain('A failed assertion')
+})
+
+test.each([
+  ['TaskStop', { task_id: 'missing-task' }, 'Failed to stop'],
+  ['Announce', { doing: 'reviewing tests' }, 'Failed to post notice'],
+  ['ToolSearch', { query: 'unknown' }, 'Failed to load'],
+] as const)('a failed %s does not claim completion in Focused', async (name, input, expected) => {
+  let state = toolCalls(start(), [{ id: 'no', name, input }])
+  state = endTurn(answer(state, 'no', 'Operation could not be completed', { error: true }), 'Moving on.')
+  const tree = await harness.mount(view(state, 'focused', null, false))
+  await openTurn(tree)
+  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toContain(expected)
+  expect(stepHead(tree).getAttribute('aria-expanded')).toBe('false')
 })
 
 test('AskUserQuestion waits quietly and keeps the answer attached to its original step', async () => {

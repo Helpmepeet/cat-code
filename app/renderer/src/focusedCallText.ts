@@ -16,7 +16,7 @@
  * `background` marks a launch that outlives its tool result ("in background", or how it ended).
  *
  * Phases: preparing, queued, reviewing, approval, running (the tool's present
- * verb), done and failed (its past verb), stopped, blocked.
+ * verb), done, failed, stopped, blocked.
  */
 import { CLOCK_SLEEP, CLOCK_TIME } from '../../../src/utils/clockToolNames.js'
 import type { TasksSnapshot } from '../../shared/protocol.js'
@@ -25,15 +25,16 @@ import { askUserQuestionTranscriptPresentation, isUserRejectionResult } from './
 import type { FocusedCall } from './focusedLive.js'
 import { selectToolDiffs } from './toolDiffs.js'
 import { parseListPeersResult } from './listPeersCard.js'
-import { PEER_TONE_CLASS, peerToolPresentation } from './peerSurfaces.js'
+import { announceCardView, PEER_TONE_CLASS, peerToolPresentation } from './peerSurfaces.js'
 import { FAMILY_STYLE } from './toolCardPalette.js'
 import { agentToolSourceOf } from './transcriptAgent.js'
 import type { NestedToolUseRow, NestedTranscriptRow } from './transcriptProjector.js'
 import { deriveTarget, peerTargetFragment, toolSearchCardView } from './transcriptToolTarget.js'
 import { emailToolDiscovery, requestedEmailToolDiscovery } from './emailToolDiscovery.js'
 import { getEmailToolIdentity } from './emailToolPresentation.js'
-import { codeModeDigest, codeModeForRow } from './codeMode.js'
+import { bashResultHasExit, codeModeDigest, codeModeForRow } from './codeMode.js'
 import { codeModeReviewingChild, codeModeLiveView } from './codeModeLiveView.js'
+import { parseToolAck } from './toolAck.js'
 
 export type FocusedCallPhase = 'preparing' | 'queued' | 'reviewing' | 'approval' | 'running' | 'done' | 'failed' | 'stopped' | 'blocked' | 'unknown'
 
@@ -76,7 +77,12 @@ export function focusedCallPhase(call: FocusedCall, signalled: boolean): Focused
   if (cellStatus === 'unknown') return 'unknown'
   if (cellStatus !== 'running') {
     if (call.preparing) return 'preparing'
-    if (call.status === 'success' || isDeclinedQuestion(call)) return 'done'
+    if (call.status === 'success') {
+      if (call.toolName === 'Announce' && announceCardView(call.input, call.result).failure !== null) return 'failed'
+      if ((call.toolName === 'ResumeAgent' || call.toolName === 'SendMessage') && parseToolAck(call.result?.content ?? '')?.ok === false) return 'failed'
+      return 'done'
+    }
+    if (isDeclinedQuestion(call)) return 'done'
     if (call.status === 'cancelled') return 'stopped'
     if (call.status === 'error') return call.autoModeReview?.outcome === 'blocked' ? 'blocked' : 'failed'
   }
@@ -185,7 +191,7 @@ function callWords(call: FocusedCall, ctx: FocusedCallContext): Words {
     }
     case 'TaskOutput':
       return { present: 'Waiting on', past: 'Checked on', target: taskLabel(call, ctx), face: 'sans' }
-    case 'TaskStop':
+    case 'TaskStop': case 'KillShell':
       return { present: 'Stopping', past: 'Stopped', target: taskLabel(call, ctx), face: 'sans' }
     case 'Announce':
       return { present: 'Posting notice', past: 'Posted notice', target: str('doing') ? peerTargetFragment(str('doing')!) : '', face: 'sans' }
@@ -251,6 +257,9 @@ export function backgroundAgentState(row: NestedToolUseRow): 'running' | 'failed
 }
 
 function backgroundOf(call: FocusedCall, ctx: FocusedCallContext): FocusedCallLine['background'] {
+  const task = call.toolName === 'TaskOutput' ? call.result?.taskOutput : undefined
+  if (task?.status === 'killed') return { state: 'stopped' }
+  if (task && (task.status === 'failed' || (task.exitCode !== null && task.exitCode !== 0))) return { state: 'failed' }
   if (call.toolFamily === 'bash') {
     // Focused jobs leave out a healthy running service, so the task list, keyed by
     // the id the launch reported, answers for those.
@@ -280,19 +289,38 @@ function phaseVerb(phase: FocusedCallPhase, words: Words, asking: boolean): read
   }
 }
 
-/** An edit that changed nothing uses a failure verb. */
-function failedEditVerb(call: FocusedCall, phase: FocusedCallPhase): readonly [string, 'fail'] | null {
-  if (phase !== 'failed' || (call.toolFamily !== 'edit' && call.toolFamily !== 'write') || selectToolDiffs(call.result).length) return null
-  const write = call.toolFamily === 'write'
-  if (isUserRejectionResult(call.result)) return [write ? 'Declined write to' : 'Declined edit to', 'fail']
-  return [write ? 'Failed to write' : 'Failed to edit', 'fail']
+function unsuccessfulVerb(call: FocusedCall, phase: FocusedCallPhase): readonly [string, FocusedCallLine['verbTone']] | null {
+  if (phase !== 'failed') return null
+  if (call.toolName === 'REPL') return ['Script failed', 'fail']
+  if (call.toolFamily === 'edit' || call.toolFamily === 'write') {
+    if (selectToolDiffs(call.result).length) return [call.toolFamily === 'write' ? 'Partially wrote' : 'Partially edited', 'fail']
+    const write = call.toolFamily === 'write'
+    if (isUserRejectionResult(call.result)) return [write ? 'Declined write to' : 'Declined edit to', 'fail']
+    return [write ? 'Failed to write' : 'Failed to edit', 'fail']
+  }
+  switch (call.toolName) {
+    case 'TaskStop': case 'KillShell': return ['Failed to stop', 'fail']
+    case 'Announce': return ['Failed to post notice', 'fail']
+    case 'ToolSearch': return ['Failed to load', 'fail']
+    case 'ResumeAgent': return ['Failed to resume', 'fail']
+    case 'ReadPeer': return ['Failed to read', 'fail']
+    case 'ListPeers': return ['Failed to list peers', 'fail']
+    case 'CreatePeer': return ['Failed to create a session', 'fail']
+  }
+  switch (call.toolFamily) {
+    case 'read': return ['Failed to read', 'fail']
+    case 'grep': return ['Failed to search', 'fail']
+    case 'bash': return bashResultHasExit(call.result?.content) ? null : ['Command', null]
+    case 'computer': return null
+    default: return [call.toolName, null]
+  }
 }
 
 export function focusedCallLine(call: FocusedCall, ctx: FocusedCallContext): FocusedCallLine {
   const phase = focusedCallPhase(call, ctx.signalled)
   const words = callWords(call, ctx)
   const mark = focusedCallMark(call)
-  const [verb, verbTone] = failedEditVerb(call, phase) ?? (codeModeForRow(call)?.status === 'yielded' ? ['Paused', null] as const :
+  const [verb, verbTone] = unsuccessfulVerb(call, phase) ?? (codeModeForRow(call)?.status === 'yielded' ? ['Paused', null] as const :
     call.toolName === 'REPL' && phase === 'preparing' ? ['Writing script', 'live'] as const : phaseVerb(phase, words, call.toolName === 'AskUserQuestion'))
   return { phase, verb, verbTone, target: words.target, targetFace: words.face ?? 'mono', detail: words.detail ?? null,
     ...mark, background: backgroundOf(call, ctx) }

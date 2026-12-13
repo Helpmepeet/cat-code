@@ -69,7 +69,7 @@ describe('memory recall', () => {
     expect(deriveFocusedSegments(rows)).toBe(segments)
     expect(summarizeFocusedWork([first, memory, read('another')])).toMatchObject({ summary: 'read 1 file, recalled 2 memories', compact: 'read 1 · recalled 2', readPaths: ['/work/a.ts'] })
     expect(summarizeFocusedWork([memory]).summary).toBe('recalled 1 memory')
-    expect(summarizeFocusedWork([{ ...memory, status: 'error' }]).summary).toBe('read 1 file')
+    expect(summarizeFocusedWork([{ ...memory, status: 'error' }])).toMatchObject({ summary: 'tried to read 1 file', readPaths: [] })
   })
 
   test('unchanged rows reuse parsed notes; replacements invalidate them', () => {

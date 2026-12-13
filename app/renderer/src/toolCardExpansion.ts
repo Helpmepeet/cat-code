@@ -46,6 +46,9 @@ export type ToolCardExpansionStore = {
 export const ToolCardExpansionContext =
   createContext<ToolCardExpansionStore | null>(null)
 
+/** Opening a nested detail makes its visible, default-open ancestors deliberate too. */
+export const RetainToolCardAncestorsContext = createContext<(() => void) | null>(null)
+
 /**
  * A store backed by a plain Map. Deliberately NOT React state: writing through
  * `useState` here would re-render the whole transcript on every card toggle, and
@@ -105,8 +108,8 @@ export function useAnyToolCardOpened(toolUseIds: readonly string[]): boolean {
 /**
  * A card's expansion, resolved from the same THREE inputs as before
  * (`resolveToolCardExpanded`): the user's own choice wins, otherwise the card's
- * `defaultExpanded` decides on every render — so a live pending→error flip still
- * opens the card.
+ * `defaultExpanded` decides on every render, so an automatically opened live
+ * card can fold when it settles.
  *
  * The only change is WHERE the user's choice is kept. Reading it from a map keyed
  * on the current `toolUseId` during render means a remounted card picks its answer
@@ -118,6 +121,7 @@ export function useToolCardExpanded(
   defaultExpanded: boolean,
 ): [boolean, (next: boolean) => void] {
   const shared = useContext(ToolCardExpansionContext)
+  const retainAncestors = useContext(RetainToolCardAncestorsContext)
   const privateStore = useRef<ToolCardExpansionStore | null>(null)
   privateStore.current ??= createToolCardExpansionStore()
   // A toggle changes a Map, which React cannot see; this is what re-renders the
@@ -133,8 +137,11 @@ export function useToolCardExpanded(
     defaultExpanded,
   )
   const setExpanded = useCallback((next: boolean) => {
-    store.set(key, next)
-    bump()
-  }, [store, key])
+    if (store.get(key) !== next) {
+      store.set(key, next)
+      bump()
+    }
+    if (next) retainAncestors?.()
+  }, [store, key, retainAncestors])
   return [expanded, setExpanded]
 }

@@ -260,7 +260,7 @@ test('restored Script denials keep distinct guidance and substantive output', as
   // After a bounded restore, the retained error is still visible without a fabricated review.
   await tree.unmount()
   const auditOnly = await harness.mount(transcript([{ ...value, children: [] }]))
-  expect(auditOnly.container.querySelector('.code-mode-linked-call .code-mode-dot-blocked')).not.toBeNull()
+  expect(auditOnly.container.querySelector('.code-mode-linked-call .code-mode-status')?.textContent).toBe('Blocked')
   expect(auditOnly.container.querySelector('.code-mode-review-field')).toBeNull()
   expect(auditOnly.container.querySelectorAll('.code-mode-not-run-note')).toHaveLength(1)
   expect(auditOnly.container.querySelector('.code-mode-member-body')?.textContent).toContain(guidance)
@@ -307,12 +307,12 @@ test.each([false, true])('Focused announces a child denial before the Script rec
   expect(head().querySelector('.focused-fail-note')).toBeNull()
   await tree.render(view({ ...pending, children: [{ ...child, status: 'pending', result: null }] }))
   expect(head().hasAttribute('data-running')).toBe(false)
-  expect(head().querySelector('.focused-step-text > :not([aria-hidden])')?.textContent).toBe(prior ? 'Ran 1 command' : 'Inspect project')
-  expect([...head().querySelectorAll('.focused-fail-note')].map(note => note.textContent)).toEqual(['1 blocked'])
+  expect(head().querySelector('.focused-step-text > :not([aria-hidden])')?.textContent).toBe(prior ? 'Ran 1 command' : 'Blocked Inspect project')
+  expect(head().querySelector('.focused-fail-note')).toBeNull()
   expect(head().querySelector('.code-mode-not-run-note')).toBeNull()
   expect(tree.container.querySelector('.focused-step-body .code-mode-review-field')).not.toBeNull()
   await tree.render(view(parent))
-  expect([...head().querySelectorAll('.focused-fail-note')].map(note => note.textContent)).toEqual(['1 blocked'])
+  expect(head().querySelector('.focused-fail-note')).toBeNull()
   expect(head().querySelector('.code-mode-not-run-note')?.textContent).toBe('1 not run')
 })
 
@@ -324,7 +324,7 @@ test('collapsing a live Focused step keeps a denied Script out of the error coun
   await click(head)
   const rolling = tree.container.querySelector('.focused-call-row:has(.code-mode-identity)')!
   expect(rolling.textContent).toContain('Inspect project')
-  expect(rolling.textContent).toContain('1 blocked')
+  expect(rolling.textContent).toContain('Blocked')
   expect(rolling.textContent).toContain('1 not run')
   expect(rolling.textContent).not.toMatch(/\berrors?\b|0 calls/)
 })
@@ -340,8 +340,8 @@ test('Focused shows the Script title and separate denial notes, with no failed c
   const turn = tree.container.querySelector('.focused-fold-head')!
   if (turn.getAttribute('aria-expanded') === 'false') await click(turn)
   const head = tree.container.querySelector('.focused-step-head')!
-  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Inspect project')
-  expect(head.textContent).toContain('1 blocked')
+  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Blocked Inspect project')
+  expect(head.textContent).not.toContain('1 blocked')
   expect(head.textContent).toContain('1 not run')
   expect(head.textContent).not.toMatch(/\b(?:failed|error)\b/)
   expect(head.getAttribute('aria-expanded')).toBe('true')
@@ -371,13 +371,64 @@ test('real transcript renders Script calls, caught errors and partial files', as
   const tree = await harness.mount(transcript([row('caught')]))
   expect(tree.container.textContent).toContain('SCRIPT')
   expect(tree.container.textContent).toContain('/a')
-  expect(tree.container.textContent).toContain('Completed with issues')
+  expect(tree.container.textContent).toContain('1 call failed')
   expect(tree.container.querySelector('.code-mode-header [aria-label="Completed"]')).toBeNull()
   expect(tree.container.textContent).not.toContain('15 tests failed')
   await click(tree.container.querySelector('.code-mode-single:has(.code-mode-status) button')!)
   expect(tree.container.textContent).toContain('15 tests failed')
   expect(tree.container.querySelector('.code-mode-file')?.textContent).toContain('/a +3')
 })
+test('a running Script settles closed unless the user opened one of its results', async () => {
+  const call = { toolUseId: 'check', name: 'Bash', input: { command: 'bun run typecheck' }, status: 'failed',
+    error: 'Exit code 1\nType checking reported a mismatch', result: { isError: true, content: 'Exit code 1\nType checking reported a mismatch' } }
+  const value = (status: 'running' | 'completed') => {
+    const script = row('inspect-result', { status, calls: [call], changedFiles: [] })
+    return { ...script, status: status === 'running' ? 'pending' as const : script.status }
+  }
+  const view = (status: 'running' | 'completed') => <TranscriptRowsView rows={[value(status)]} turnLive={status === 'running'} />
+  for (const inspect of [false, true]) {
+    const tree = await harness.mount(view('running'))
+    const header = () => tree.container.querySelector('.code-mode-disclosure')!
+    expect(header().getAttribute('aria-expanded')).toBe('true')
+    expect(tree.container.textContent).not.toContain('Type checking reported a mismatch')
+    if (inspect) await click(tree.container.querySelector('.code-mode-single button')!)
+    await tree.render(view('completed'))
+    expect(header().getAttribute('aria-expanded')).toBe(String(inspect))
+    expect(header().textContent).toContain('1 call failed')
+    expect(tree.container.textContent?.includes('Type checking reported a mismatch')).toBe(inspect)
+    await tree.unmount()
+  }
+})
+
+test('Script groups count successful edits, failed attempts and only commands that ran', async () => {
+  const script = row('mixed-groups', { code: 'edits();\nchecks();', changedFiles: [{ path: '/repo/file.ts' }], calls: [
+    { toolUseId: 'e1', name: 'Edit', input: { file_path: '/repo/file.ts' }, line: 1, status: 'completed' },
+    { toolUseId: 'e2', name: 'Edit', input: { file_path: '/repo/file.ts' }, line: 1, status: 'failed', error: 'Could not find old text' },
+    { toolUseId: 'e3', name: 'Edit', input: { file_path: '/repo/file.ts' }, line: 1, status: 'failed', error: 'Ambiguous replacement' },
+    { toolUseId: 'b1', name: 'Bash', input: { command: 'bun run typecheck' }, line: 2, status: 'failed', started: true, error: 'Exit code 1' },
+    { toolUseId: 'b2', name: 'Bash', input: {}, line: 2, status: 'failed', started: false, error: 'Missing command' },
+    { toolUseId: 'b3', name: 'Bash', input: { command: 'bun test ./renderer.test.ts' }, line: 2, status: 'completed' },
+  ] })
+  const tree = await harness.mount(<TranscriptRowsView rows={[script]} />)
+  const header = tree.container.querySelector('.code-mode-disclosure')!
+  expect(header.textContent).toContain('4 calls failed')
+  expect(header.getAttribute('aria-expanded')).toBe('false')
+  await click(header)
+  const [edits, commands] = [...tree.container.querySelectorAll('.code-mode-group-header button')]
+  expect(edits!.textContent).toContain('1 edit')
+  expect(edits!.textContent).toContain('2 failed attempts')
+  expect(edits!.textContent).not.toContain('3 edits')
+  expect(edits!.getAttribute('aria-expanded')).toBe('false')
+  expect(commands!.textContent).toContain('2 commands ran')
+  expect(commands!.getAttribute('aria-expanded')).toBe('false')
+  expect(tree.container.textContent).not.toContain('Missing command')
+  await click(commands!)
+  expect(tree.container.textContent).not.toContain('Missing command')
+  const unexecuted = tree.container.querySelectorAll('.code-mode-group-body .code-mode-single button')[1]!
+  await click(unexecuted)
+  expect(tree.container.textContent).toContain('Missing command')
+})
+
 test('a Script failure attributed to a line displays its location', async () => {
   const value = row('failed-line', { status: 'failed', code: 'const r = Read();\nr.content.map(x => x);', calls: [], changedFiles: [], error: 'not a function', line: 2 })
   const tree = await harness.mount(transcript([value]))
@@ -395,7 +446,7 @@ test('large Script call sets mount a bounded number of child rows', async () => 
 test('running receipt, cancellation and syntax errors remain distinct', async () => {
   const tree = await harness.mount(transcript([row('receipt', { status: 'running', calls: [], changedFiles: [] }), row('cancelled', { status: 'cancelled', error: 'Stopped after edit' }), row('syntax', { status: 'failed', calls: [], error: 'SyntaxError: unexpected token' })]))
   expect(tree.container.querySelector('.code-mode-header .code-mode-dot-running')?.getAttribute('aria-label')).toBe('Running')
-  expect(tree.container.querySelector('.code-mode-header .code-mode-dot-cancelled')?.getAttribute('aria-label')).toBe('Stopped')
+  expect(tree.container.querySelector('.code-mode-header .code-mode-status-cancelled')?.textContent).toBe('Stopped')
   expect(tree.container.textContent).toContain('Stopped after edit')
   expect(tree.container.textContent).toContain('SyntaxError: unexpected token')
 })

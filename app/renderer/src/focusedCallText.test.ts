@@ -61,7 +61,10 @@ describe('focused call line', () => {
     expect(focusedCallLine(pending('Bash', input, { activity: { ...executing, phase: 'reviewing' } }), ctx({ signalled: true }))).toMatchObject({ verb: 'Reviewing', verbTone: 'live' })
     expect(focusedCallLine(pending('Bash', input, { awaitingApproval: true }), ctx())).toMatchObject({ verb: 'Waiting for approval', verbTone: 'warn' })
     expect(focusedCallLine(call('Bash', input, { status: 'cancelled' }), ctx())).toMatchObject({ verb: 'Stopped', verbTone: null })
-    expect(focusedCallLine(call('Bash', input, { status: 'error' }), ctx())).toMatchObject({ phase: 'failed', verb: 'Ran' })
+    expect(focusedCallLine(call('Bash', input, { status: 'error' }), ctx())).toMatchObject({ phase: 'failed', verb: 'Command' })
+    expect(focusedCallLine(call('Bash', input, { status: 'error',
+      result: { content: 'Exit code 1\nNo matching entries', isError: true, diff: null },
+    }), ctx())).toMatchObject({ phase: 'failed', verb: 'Ran' })
     const blocked = { type: 'tool.review', toolUseId: 'x', attemptId: 'a', startedAt: 0, outcome: 'blocked' } as const
     expect(focusedCallLine(call('Bash', input, { status: 'error', autoModeReview: blocked }), ctx()).verb).toBe('Blocked')
   })

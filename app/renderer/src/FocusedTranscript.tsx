@@ -3,11 +3,11 @@ import { focusedCallLine, focusedCallMark, type FocusedCallContext, type Focused
 import { isPeerSpeechCall } from './peerSurfaces.js'
 import type { FocusedLiveState } from './transcriptProjector.js'
 import type { TasksSnapshot } from '../../shared/protocol.js'
-import { createContext, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import { BoundedChildList } from './BoundedChildList.js'
 import { focusedNamedCall, isFocusedDeliverable, latestComputerScreenshot, summarizeFocusedWork, type FocusedSegment, type FocusedSummary, type FocusedTurnItem } from './focusedTranscriptLayout.js'
-import { useToolCardExpanded } from './toolCardExpansion.js'
+import { RetainToolCardAncestorsContext, useToolCardExpanded } from './toolCardExpansion.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { AgentRevealContext, containsAgentTool } from './transcriptAgentReveal.js'
 import { TranscriptMotionContext } from './transcriptMotion.js'
@@ -52,6 +52,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   const preparing = turn.live && latestLive && !turn.answering ? preparingCalls(liveState, turn.rows[0]?.sessionId ?? '') : []
   // Disclosure choices are independent of the Tool call detail preference.
   const [open, setOpen] = useToolCardExpanded(turn.id, !turn.completed)
+  const retainTurn = useCallback(() => setOpen(true), [setOpen])
   const reveal = useContext(AgentRevealContext)
   const revealMatch = reveal !== null && containsAgentTool(turn.rows, reveal.toolUseId)
   useEffect(() => {
@@ -108,6 +109,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
         <StepInterruptions summary={turn} />
       </button>
       <FocusedDisclosure open={open} id={bodyId} exitMs={TURN_BODY_EXIT_MS} className="focused-turn-disclosure">
+        <RetainToolCardAncestorsContext.Provider value={retainTurn}>
         <BoundedChildList keys={segmentKeys} estimatedChildHeight={82} directChildren
           className="focused-turn-body" cascading={cascading}
           initialAnchorKey={turn.live ? segments.at(-1)?.id : null}
@@ -130,6 +132,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
             ? <FocusedThinking liveState={liveState} /> : null}
           </>}
         />
+        </RetainToolCardAncestorsContext.Provider>
       </FocusedDisclosure>
     </section>
     {deliverables.length ? <div className="focused-deliverables">{renderRows(deliverables, false)}</div> : null}
@@ -190,6 +193,7 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   const bodyId = useId()
   // A denied Script shows its reason without waiting for the turn to settle.
   const [open, setOpen] = useToolCardExpanded(segment.id, segment.scriptAutoDenied)
+  const retainStep = useCallback(() => setOpen(true), [setOpen])
   const reveal = useContext(AgentRevealContext)
   const revealMatch = reveal !== null && containsAgentTool(segment.rows, reveal.toolUseId)
   useEffect(() => {
@@ -238,14 +242,13 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   const stoppedLine = stoppedRow?.kind === 'tool-use' ? focusedCallLine(stoppedRow, callContext) : null
   const headNames = !liveHead && !stopped ? named : null
   const namedScriptDenial = !!headNames && scriptDenials.has(headNames.toolUseId) && headNames.line.phase === 'blocked'
-  const noteOmitted = headNames?.line.phase === 'stopped' ? 'stopped' : headNames?.line.phase === 'blocked' && !namedScriptDenial ? 'blocked' : null
+  const stoppedNamed = headNames?.line.phase === 'stopped'
   const [key, text] = liveHead && headLine
     ? [`run:${liveHead.toolUseId}:${headLine.phase}:${headLine.verb}`, <CallWords line={headLine} call={liveHead} kind="head" />]
     : stopped
       ? [`stop:${stopped.toolUseId}:${summary.detachedScriptStatus}`, <>Stopped <span className={(stoppedLine?.targetFace ?? 'mono') === 'mono' ? 'focused-step-target' : 'focused-step-title'}>{stoppedLine?.target ?? stopped.target}</span>{summary.detachedScriptStatus ? ` · ${summary.detachedScriptStatus}` : ''}</>]
       : named
-        ? [`named:${named.line.verb}:${named.line.target}`, <CallWords line={namedScriptLine(named.line,
-          calls.find(call => call.toolUseId === named.toolUseId), summary, noteOmitted, namedScriptDenial)} call={null} kind="named" />]
+        ? [`named:${named.line.verb}:${named.line.target}`, <CallWords line={namedScriptDenial ? scriptDenialTitle(named.line) : named.line} call={null} kind="named" />]
         : [`sum:${summary.summary}`, summary.summary === 'Tool activity' && live && activeCall ? 'Working' : capitalize(summary.summary)]
   const mainTool = grouped ? undefined : liveHead ?? stoppedRow ?? calls[0]
   const first = calls[0]
@@ -282,9 +285,9 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
         <FocusedTicker tickKey={key} className="focused-step-text">{text}</FocusedTicker>
         <AutoModeReviewMark summary={reviewSummary} script={namedScriptDenial} />
         <DiffTotals summary={summary} />
-        <StepInterruptions summary={summary} omit={noteOmitted} />
+        <StepInterruptions summary={summary} omitStopped={stoppedNamed} />
         {liveHead && headLine && !liveDenial ? <CallMeta call={liveHead} line={headLine} reviewStartedAt={reviewStartedAt} />
-          : headNames && mainTool ? <CallMeta call={mainTool} line={headNames.line} /> : null}
+          : headNames && mainTool ? <CallMeta call={mainTool} line={headNames.line} scriptFailedCalls={scriptHeading ? summary.errorCount : 0} /> : null}
       </button>
       {liveHead ? <LiveOutput activity={liveOutputActivity(liveHead)} className="focused-head-out" /> : null}
       {agentHead ? <RollingCalls calls={childCalls} callContext={{ ...callContext, signalled: false }} /> : null}
@@ -296,7 +299,9 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
         <FocusedNamedCallContext.Provider value={headNames?.toolUseId ??
           (liveHead?.toolName === 'REPL' ? liveHead.toolUseId :
             stoppedRow?.kind === 'tool-use' && stoppedRow.toolName === 'REPL' ? stoppedRow.toolUseId : null)}>
-          <div className="focused-step-body">{renderRows(detailRows, false, expandedOutput)}</div>
+          <RetainToolCardAncestorsContext.Provider value={retainStep}>
+            <div className="focused-step-body">{renderRows(detailRows, false, expandedOutput)}</div>
+          </RetainToolCardAncestorsContext.Provider>
         </FocusedNamedCallContext.Provider>
       </FocusedDisclosure>
     </div>
@@ -309,22 +314,7 @@ function scriptDenialOverrides(line: FocusedCallLine): boolean {
 }
 
 function scriptDenialTitle(line: FocusedCallLine): FocusedCallLine {
-  return { ...line, phase: 'blocked', verb: '', verbTone: null, detail: null }
-}
-
-/** Keep the count if the Script line is the only place that shows it. */
-function namedScriptLine(line: FocusedCallLine, call: FocusedCall | undefined, summary: FocusedSummary,
-  omit: 'blocked' | 'stopped' | null, denied: boolean): FocusedCallLine {
-  if (call?.toolName !== 'REPL' || line.phase === 'running' || line.phase === 'reviewing') return line
-  if (denied) return scriptDenialTitle(line)
-  if (!line.detail) return line
-  const parts = line.detail.split(' · ')
-  const blocked = omit !== 'blocked' && summary.blockedCount > 0 ? `${summary.blockedCount} blocked` : null
-  const failed = line.phase === 'failed' && summary.errorCount > 0
-    ? `${summary.errorCount} ${summary.errorCount === 1 ? 'error' : 'errors'}` : null
-  const kept = parts.filter(part => part !== blocked && part !== failed)
-  if (kept.length === parts.length) return line
-  return { ...line, detail: kept.join(' · ') || null }
+  return { ...line, phase: 'blocked', verb: 'Blocked', verbTone: null, detail: null }
 }
 
 /** One call's words from its line; the verb is dressed by tone and never split from the target. */
@@ -343,10 +333,15 @@ function CallWords({ line, call, kind }: { line: FocusedCallLine; call: FocusedC
   </>
 }
 
-function CallMeta({ call, line, reviewStartedAt }: { call: FocusedCall; line: FocusedCallLine; reviewStartedAt?: number }) {
+function CallMeta({ call, line, reviewStartedAt, scriptFailedCalls = 0 }: {
+  call: FocusedCall; line: FocusedCallLine; reviewStartedAt?: number; scriptFailedCalls?: number
+}) {
   const now = useContext(FocusedClockContext)
-  if (line.verbTone === 'fail') return null
+  if (line.verbTone === 'fail' || line.phase === 'blocked') return null
   if (line.phase === 'failed') return <span className="focused-meta">Failed</span>
+  if (line.phase === 'done' && scriptFailedCalls > 0) {
+    return <span className="focused-meta">{scriptFailedCalls} {scriptFailedCalls === 1 ? 'call' : 'calls'} failed</span>
+  }
   if (call.status === 'pending' && call.activity && !call.preparing && !call.awaitingApproval) {
     const elapsed = now - (reviewStartedAt ?? call.activity.startedAt)
     if (elapsed >= 2000) {
@@ -494,12 +489,9 @@ function useSettling(live: boolean): boolean {
   return live || held
 }
 
-/** Failures, blocks and stops are told apart; `omit` drops the note a step's own verb already says. */
-function StepInterruptions({ summary, omit = null }: { summary: FocusedSummary; omit?: 'stopped' | 'blocked' | null }) {
-  const blocked = omit === 'blocked' ? 0 : summary.blockedCount
-  const stopped = omit === 'stopped' ? 0 : summary.stoppedCount
+function StepInterruptions({ summary, omitStopped = false }: { summary: FocusedSummary; omitStopped?: boolean }) {
+  const stopped = omitStopped ? 0 : summary.stoppedCount
   return <>
-    {blocked > 0 ? <span className="focused-fail-note">{blocked} blocked</span> : null}
     {summary.notRunCount > 0 ? <span className="code-mode-not-run-note">{summary.notRunCount} not run</span> : null}
     {stopped > 0 ? <span className="focused-warn-note">{stopped} stopped</span> : null}
   </>

@@ -2220,17 +2220,8 @@ function deriveTargetHover(row: ToolUseNestedRow): string | undefined {
   )
 }
 
-/**
- * P4-REVIEW B3: pure resolution of the card's expanded state. `userExpanded`
- * is `null` until the user clicks the header (never toggled); while `null`,
- * `defaultExpanded` wins on EVERY render — so a live pending→error (or
- * imagegen success) status flip is reflected immediately, not just at first
- * mount. Once the user toggles, their choice wins over any later
- * `defaultExpanded` change. Exported so the decision logic is unit-testable
- * without a DOM (SSR can't exercise a live re-render).
- */
-function ToolFailureLabel({ group = false }: { group?: boolean }) {
-  return <span className="shrink-0 text-[10.5px] text-text-muted">{group ? 'Call errors' : 'Failed'}</span>
+function ToolFailureLabel({ label = 'Failed' }: { label?: string }) {
+  return <span className="shrink-0 text-[10.5px] text-text-muted">{label}</span>
 }
 
 /** Shared tool-card disclosure and local outcome. */
@@ -2246,7 +2237,7 @@ function ToolCardShell({
   fileOpen,
   localhostOpen,
   collapsedExtra,
-  emphasizeFailure = false,
+  outcomeLabel,
   animateCollapsedExtra = false,
   animateExpandedBody = false,
   entranceKey,
@@ -2279,7 +2270,7 @@ function ToolCardShell({
   fileOpen?: { path: string; sessionId: SessionId; cardId: string; line?: number }
   localhostOpen?: { url: string; sessionId: SessionId }
   collapsedExtra?: ReactNode
-  emphasizeFailure?: boolean
+  outcomeLabel?: string | null
   animateCollapsedExtra?: boolean
   animateExpandedBody?: boolean
   entranceKey?: string
@@ -2410,11 +2401,14 @@ function ToolCardShell({
         </span>
         {headerBadge}
         <AutoModeReviewMark review={review} summary={reviewSummary === undefined ? (review ? summarizeAutoModeReviews([review]) : null) : reviewSummary} />
-        {status === 'error' && !emphasizeFailure ? !reviewReason ? <ToolFailureLabel group={callGroup} /> : null : <span
+        {review?.outcome === 'blocked' ? <ToolFailureLabel label="Blocked" /> :
+          outcomeLabel === undefined && status === 'error' ? <ToolFailureLabel /> :
+          outcomeLabel ? <ToolFailureLabel label={outcomeLabel} /> : null}
+        {status === 'pending' || status === 'cancelled' ? <span
           className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ${st.dot} ${st.pulse && turnLive ? 'animate-pulse' : ''}`}
           role="img"
           aria-label={st.word}
-        />}
+        /> : null}
       </Head>}
       {showFileOpen ? <div className={headerless && hasBody ? 'flex justify-end' : `absolute top-0 flex items-center ${AGENT_BACKGROUND_ANCHOR_CLASS[style]}`}><button type="button" className="rounded px-2 py-0.5 text-[11px] text-text-muted hover:bg-white/[0.06] hover:text-text-primary" onClick={openPaneTarget!} aria-label={`Open ${fileOpen?.path ?? localhostOpen!.url}`}>Open</button></div> : null}
       {!expanded && collapsedExtra ? (
@@ -2633,7 +2627,7 @@ function AnnounceCard({ row }: { row: ToolUseNestedRow }) {
         // Primary ink, not the muted detail of other peer headers: the scope
         // line is the whole of what this call says.
         targetNode={<span>{parts?.detail ?? deriveTarget(row)}</span>}
-        status={row.status}
+        status={row.status === 'success' && view.failure !== null ? 'error' : row.status}
         expansionKey={row.toolUseId}
         defaultExpanded={toolsExpanded}
         animateCollapsedExtra={motion.results.active.has(row.id)}
@@ -2871,7 +2865,7 @@ const CodeModeMember = memo(function CodeModeMember({ row, ...presentation }: Co
     return <div className="code-mode-rich-member">
       <TranscriptRowView row={row} narration={false} />
       {presentation.error && presentation.error !== row.result?.content && presentation.error !== visibleAutoModeReason(row.autoModeReview)
-        ? <pre className="code-mode-error">{presentation.error}</pre> : null}
+        ? <details><summary className="cursor-pointer text-xs text-text-muted">Details</summary><pre className="code-mode-error">{presentation.error}</pre></details> : null}
     </div>
   }
   return <CompactCodeModeMember row={row} {...presentation} waiting={waiting} />
@@ -2916,7 +2910,6 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
   const focused = useContext(FocusedNamedCallContext) !== null
   const motion = useContext(TranscriptMotionContext)
   const trouble = codeModeStepHasError(status)
-  const blockedReview = status === 'blocked' && row.autoModeReview?.outcome === 'blocked'
   const [pickedOpen, setOpen] = useToolCardExpanded(row.toolUseId, status === 'blocked' || openResult || (focused && defaults))
   const location = row.toolFamily === 'edit' ? editLocationLabel(row) : null
   const openFile = usePaneCardOpen(file && (row.toolFamily === 'edit' || row.toolFamily === 'write')
@@ -2937,7 +2930,7 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
   const canOpen = !launchOnly || !!reviewReason
   const open = canOpen && pickedOpen
   const separateError = error && error !== reviewReason && !isDuplicateScriptDenial(row.autoModeReview, error) &&
-    (error !== content || selectToolDiffs(row.result).length > 0)
+    (error !== content || !!patchBody)
   const phase = waiting ? 'Waiting for approval' : codeModeChildIsReviewing(row) ? 'Reviewing' : undefined
   const resolving = open && trouble && motion.results.active.has(row.id)
   return <div>
@@ -2947,7 +2940,8 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
       label={editGroup ? <span className="code-mode-member-main">{location ? <>line {location.line}{location.more}</> : editSnippet(row)}</span>
         : file ? <CodeModePath path={file} cwd={cwd} sessionId={row.sessionId} prefix={pathPrefix} />
           : <span className="code-mode-member-main">{name}</span>}
-      digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} script />} hideStatusDot={blockedReview}
+      digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} script />}
+      outcomeLabel={status === 'failed' && selectToolDiffs(row.result).length ? 'Partial changes' : undefined}
       fileOpen={openFile ? <button type="button" className="code-mode-open-file" onClick={openFile} aria-label={`Open ${file}`}>Open</button> : null} />
     {open ? (
       <div className={`code-mode-member-body${resolving ? ' animate-arrive' : ''}`}
@@ -2971,9 +2965,7 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
   const motion = useContext(TranscriptMotionContext)
   const openToolOutput = useContext(ToolOutputContext)
   const resolving = motion.results.active.has(row.id)
-  // The weakest of the three expansion inputs: a user's own click still wins
-  // (`resolveToolCardExpanded`), and a failed or finished-image card still opens
-  // itself, for reasons this preference knows nothing about.
+  // The user's own disclosure choice takes precedence over this default.
   const { expanded: toolsExpanded } = useContext(ToolsExpandedContext)
   const focused = useContext(TranscriptModeContext).mode === 'focused'
   const namedCallId = useContext(FocusedNamedCallContext)
@@ -3103,7 +3095,8 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
         targetNode={peerTargetNode}
         target={target}
         targetFilePath={targetFilePath}
-      status={row.status === 'success' && ack?.ok === false ? 'error' : row.status}
+        status={row.status === 'success' && ack?.ok === false ? 'error' : row.status}
+        outcomeLabel={row.status === 'error' && selectToolDiffs(row.result).length ? 'Partial changes' : undefined}
         sub={deriveSub(row)}
         localhostOpen={localhostOpen}
         fileOpen={(row.toolFamily === 'write' || row.toolFamily === 'edit') && filePath ? { path: filePath, sessionId: row.sessionId, cardId: row.id, line: editLocationLabel(row)?.line } : undefined}
@@ -3115,8 +3108,7 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
         headerless={row.toolFamily === 'bash' && row.status !== 'pending' && namedCallId === row.toolUseId}
         expansionKey={row.toolUseId}
         defaultExpanded={
-          // Computer steps stay closed and show their screenshot or error line underneath.
-          toolsExpanded || (row.toolFamily !== 'computer' && (isImageDone || hasResultImages))
+          toolsExpanded || (row.toolFamily !== 'computer' && row.status === 'success' && (isImageDone || hasResultImages))
         }
         animateCollapsedExtra={resolving}
         animateExpandedBody={resolving && (row.status === 'error' || isImageDone || hasResultImages)}
@@ -3185,6 +3177,7 @@ function PatchFileCard({
   return (
     <ToolCardShell
       family="edit"
+      outcomeLabel={row.status === 'error' ? 'Partial changes' : undefined}
       target={displayFilePath(diff.filePath, filePathContext?.cwd ?? null)}
       targetFilePath={{ rawPath: diff.filePath, sessionId: row.sessionId, rowId: row.id }}
       fileOpen={{ path: diff.filePath, sessionId: row.sessionId, cardId: row.id, line: firstChangedLine(diff.hunks[0]) }}
@@ -3193,6 +3186,8 @@ function PatchFileCard({
       expansionKey={`${row.toolUseId}:file:${fileIndex}:${diff.filePath}`}
       defaultExpanded={toolsExpanded}
     >
+      {fileIndex === 0 && row.result?.isError && row.result.content ? <PlainLinesBody content={row.result.content}
+        isError onOpenFull={null} toolUseId={row.toolUseId} /> : null}
       <FileDiffNavigator
         diffs={[diff]}
         showPath={false}
@@ -3515,10 +3510,9 @@ function TaskOutputCard({ row }: { row: ToolUseNestedRow }) {
       tone={family.color}
       target={task.description}
       targetNode={<span className="text-text-primary">{task.description}</span>}
-      emphasizeFailure={row.status === 'success' && status === 'error'}
       status={status}
       expansionKey={row.toolUseId}
-      defaultExpanded={toolsExpanded || (row.status === 'success' && status === 'error') || isAgentAnswer}
+      defaultExpanded={toolsExpanded || (status === 'success' && isAgentAnswer)}
       headerBadge={
         badge === null ? undefined : (
           <span className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-text-subtle">
@@ -3576,6 +3570,9 @@ function ToolRunCard({
   const canUseCurrentCwd = useContext(FileAvailabilityFallbackContext)
   const status = deriveToolRunStatus(members)
   const reviewSummary = summarizeAutoModeReviews(members.map(member => member.autoModeReview))
+  const failed = members.filter(member => member.status === 'error' && member.autoModeReview?.outcome !== 'blocked').length
+  const outcomeLabel = failed ? family === 'edit' ? `${failed} failed attempt${failed === 1 ? '' : 's'}`
+    : `${failed} ${failed === 1 ? 'call' : 'calls'} failed` : reviewSummary?.outcome === 'blocked' ? 'Blocked' : null
   // A member the user opened while it was still a LONE card keeps its content on
   // screen through the regroup. Without this the head would be collapsed by
   // default and their file would vanish anyway, remembered but invisible.
@@ -3600,6 +3597,7 @@ function ToolRunCard({
   return (
     <ToolCardShell
       callGroup
+      outcomeLabel={outcomeLabel}
       family={family}
       target={head.target}
       targetFilePath={
@@ -3660,6 +3658,8 @@ function toolRunHead(
     // Every member names the same file (the run key), so the head states it once
     // and sums the members that carry a diff. A running or failed edit has none.
     const filePath = editRunPath(members[0]) ?? ''
+    const completed = members.filter(member => member.status === 'success').length
+    const partial = members.some(member => member.status === 'error' && selectToolDiffs(member.result).length)
     const total = members.reduce((sum, member) => {
       const counts = rowDiffCounts(member)
       return counts === null
@@ -3673,8 +3673,9 @@ function toolRunHead(
       badge: (
         <>
           <span className="shrink-0 font-mono text-[11px] text-text-faint">
-            {members.length} edits
+            {completed} {completed === 1 ? 'edit' : 'edits'}
           </span>
+          {partial ? <ToolFailureLabel label="Partial changes" /> : null}
           {diffCountsBadge(total)}
         </>
       ),
@@ -3683,27 +3684,28 @@ function toolRunHead(
   if (family === 'read') {
     const paths = members.map(memberReadPath)
     const fallback = canUseCurrentCwd ? cwd ?? undefined : undefined
-    const fileCount = new Set(members.map((member, index) =>
-      scopedTranscriptFilePath(paths[index]!, fileScopes?.get(member.id) ?? fallback))).size
-    const target = `${fileCount} ${fileCount === 1 ? 'file' : 'files'}`
+    const fileCount = new Set(members.flatMap((member, index) => member.status === 'success'
+      ? [scopedTranscriptFilePath(paths[index]!, fileScopes?.get(member.id) ?? fallback)] : [])).size
+    const target = fileCount ? `${fileCount} ${fileCount === 1 ? 'file' : 'files'}` : 'No files read'
     const hoistedPrefix = commonDirPrefix(paths)
     const displayPrefix = displayFilePath(hoistedPrefix, cwd)
     return {
       target,
       hoistedPrefix,
       badge:
-        displayPrefix.length > 0 ? (
-          <span className="shrink-0 truncate font-mono text-[11px] text-text-faint">
+        fileCount > 0 && displayPrefix.length > 0 ? (
+          <span className="max-w-[24%] shrink-0 truncate font-mono text-[11px] text-text-faint">
             {displayPrefix}
           </span>
         ) : undefined,
     }
   }
-  const patterns = members.map(member => member.input.pattern).filter(pattern => typeof pattern === 'string')
+  const completed = members.filter(member => member.status === 'success')
+  const patterns = completed.map(member => member.input.pattern).filter(pattern => typeof pattern === 'string')
   const patternCount = new Set(patterns).size
-  const target = patterns.length === members.length
+  const target = !completed.length ? 'No completed searches' : patterns.length === completed.length
     ? `${patternCount} ${patternCount === 1 ? 'pattern' : 'patterns'}`
-    : `${members.length} searches`
+    : `${completed.length} ${completed.length === 1 ? 'search' : 'searches'}`
   const total = totalGrepDigest(members.map(memberGrepDigest))
   return {
     target,
@@ -3857,13 +3859,14 @@ const ToolRunRow = memo(function ToolRunRow({
         ) : null}
         {family === 'edit' ? diffCountBadge(row) : null}
         <AutoModeReviewMark review={row.autoModeReview} />
-        {row.status === 'error' ? !visibleAutoModeReason(row.autoModeReview) ? <ToolFailureLabel /> : null : row.status !== 'success' || row.autoModeReview ? (
+        {row.status === 'error' ? <ToolFailureLabel label={row.autoModeReview?.outcome === 'blocked' ? 'Blocked' :
+          family === 'edit' && selectToolDiffs(row.result).length ? 'Partial changes' : 'Failed'} /> : row.status !== 'success' ? (
           <span className="flex shrink-0 items-center gap-1.5">
             <span
               className={`h-1.5 w-1.5 rounded-full transition-colors duration-[var(--motion-fast)] ${st.dot} ${st.pulse && turnLive ? 'animate-pulse' : ''}`}
               aria-hidden
             />
-            {row.status !== 'success' ? <span className={`text-[10.5px] ${st.color}`}>{st.word}</span> : null}
+            <span className={`text-[10.5px] ${st.color}`}>{st.word}</span>
           </span>
         ) : null}
       </button>
@@ -4424,7 +4427,7 @@ function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
   // colour: that is the worker's own identity, handed out by the session
   // registry, and it never moves with a state.
   const stateWord =
-    state === 'failed' || state === 'stopped' ? vocab.state.label : null
+    row.autoModeReview?.outcome === 'blocked' ? 'Blocked' : state === 'failed' || state === 'stopped' ? vocab.state.label : null
   // Only a worker the live snapshot still reports as FOREGROUND gets the control;
   // a backgrounded, finished or launch-record card has nothing to offer. The set
   // gates display only — the sidecar re-resolves and fails closed.
@@ -4718,8 +4721,12 @@ function ToolCardBody({
   const openOutput = useContext(ToolOutputContext)
   const openFull = openOutput ? () => openOutput(row) : null
 
+  const diffDiagnostic = row.result?.isError && (row.result.diff || row.result.fileDiffs?.length) &&
+    content && !isDuplicateAutoModeDenial(row.autoModeReview, content)
+    ? <PlainLinesBody content={content} isError onOpenFull={null} toolUseId={row.toolUseId} /> : null
   if (row.result?.fileDiffs?.length) {
-    return (
+    return (<>
+      {diffDiagnostic}
       <FileDiffNavigator
         diffs={row.result.fileDiffs}
         showPath={showPath}
@@ -4727,9 +4734,9 @@ function ToolCardBody({
           <DiffView diff={diff} onOpenFull={openOutput ? () => openOutput(row, index) : null} />
         )}
       />
-    )
+    </>)
   }
-  if (row.result?.diff) return <DiffView diff={row.result.diff} onOpenFull={openFull} />
+  if (row.result?.diff) return <>{diffDiagnostic}<DiffView diff={row.result.diff} onOpenFull={openFull} /></>
 
   if (omitDuplicateDenial && row.result && !row.result.images?.length &&
       (omitDuplicateDenial === 'script' ? isDuplicateScriptDenial : isDuplicateAutoModeDenial)(row.autoModeReview, content)) return null

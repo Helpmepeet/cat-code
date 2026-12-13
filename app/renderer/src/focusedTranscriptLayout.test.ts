@@ -296,7 +296,7 @@ describe('focused transcript layout', () => {
     expect(refused.compact).toBe('')
     expect(summarizeFocusedWork([blocked, { ...blocked, id: 'b2', toolUseId: 'b2' } as NestedTranscriptRow]).summary).toBe('blocked 2 calls')
     const mixed = summarizeFocusedWork([blocked, failed, tool('ok', 'bash')])
-    expect(mixed).toMatchObject({ blockedCount: 1, errorCount: 1, commands: 1, toolCalls: 2, summary: 'searched 1 pattern, ran 1 command' })
+    expect(mixed).toMatchObject({ blockedCount: 1, errorCount: 1, commands: 1, toolCalls: 2, summary: 'ran 1 command' })
   })
   test('direct Bash counts a shell exit but excludes validation and pending calls', () => {
     const failed = (id: string, content: string) => ({ ...tool(id, 'bash'), status: 'error',

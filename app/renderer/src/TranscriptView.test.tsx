@@ -1083,7 +1083,7 @@ test('CC-91: pending usage presentation does not affect a non-empty transcript',
   expect(html).not.toContain('Welcome back')
 })
 
-test('P4-18b: a resolved bash card shows the collapsed tail-peek output and done state', () => {
+test('P4-18b: a resolved bash card shows the collapsed tail peek without a success dot', () => {
   const html = render(
     toolRow({
       toolName: 'Bash',
@@ -1094,7 +1094,7 @@ test('P4-18b: a resolved bash card shows the collapsed tail-peek output and done
     }),
   )
 
-  expect(html).toContain('aria-label="done"') // success → done state, dot-only
+  expect(html).not.toContain('aria-label="done"')
   expect(html).toContain('hi') // tail-peek surfaces output even collapsed
 })
 
@@ -1271,7 +1271,7 @@ test('TaskOutput renders the structured agent answer under the task description'
   expect(html).not.toContain('&lt;retrieval_status&gt;')
   expect(html).not.toContain('Task Output')
   expect(html).not.toContain('task-1')
-  expect(html).toContain('aria-label="done"')
+  expect(html).not.toContain('aria-label="done"')
 })
 
 test('TaskOutput takes the task state: a shell that exited 1 reads failed, not done', () => {
@@ -1297,11 +1297,11 @@ test('TaskOutput takes the task state: a shell that exited 1 reads failed, not d
   )
   const text = visibleText(html)
 
-  expect(html).toContain('aria-label="failed"')
+  expect(text).toContain('Failed')
   expect(html).not.toContain('aria-label="done"')
   expect(text).toContain('Run test suite')
   expect(text).toContain('exit 1')
-  expect(text).toContain('1 fail')
+  expect(text).not.toContain('1 fail')
   expect(text).not.toContain('<retrieval_status>')
   expect(text).not.toContain('TaskOutput')
 })
@@ -6132,6 +6132,20 @@ test('a failed write reports the failure instead of claiming additions', () => {
   expect(html).not.toContain('text-[light-dark(#15803d,#86efac)]')
 })
 
+test('a failed patch with retained changes shows both the diagnostic and the applied diff on demand', () => {
+  const row = toolRow({ toolName: 'apply_patch', toolFamily: 'edit', status: 'error', result: {
+    content: 'Could not finish writing the second file.', isError: true,
+    diff: { filePath: '/w/first.ts', hunks: [{ oldStart: 1, newStart: 1, oldLines: 1, newLines: 1, lines: ['-old line', '+new line'] }] },
+  } })
+  const collapsed = visibleText(render(row))
+  expect(collapsed).toContain('Partial changes')
+  expect(collapsed).toContain('+1')
+  expect(collapsed).not.toContain('Could not finish writing the second file.')
+  const expanded = visibleText(renderExpanded(row))
+  expect(expanded).toContain('Could not finish writing the second file.')
+  expect(expanded).toContain('new line')
+})
+
 test('a write whose input carries no content falls back to the result text', () => {
   const html = renderExpanded(
     writeRow({ file_path: '/w/hello.ts' }, { content: WRITE_ACK, isError: false }),
@@ -6294,7 +6308,9 @@ test('an expanded edit run identifies a failed edit and counts successful change
   ], true)
   const text = visibleText(html)
 
-  expect(text).toContain('Call errors')
+  expect(text).toContain('1 edit')
+  expect(text).toContain('1 failed attempt')
+  expect(text).not.toContain('2 edits')
   expect(text).toContain('Failed')
   expect(text).toContain('&lt;p&gt;DISTINCT_OLD_TEXT&lt;/p&gt;')
   expect(text).toContain('String to replace not found in file.')
@@ -6491,7 +6507,7 @@ test('read run indicates errors quietly and keeps their output behind disclosure
     }),
   ])
 
-  expect(html).toContain('>Call errors</span>')
+  expect(html).toContain('>1 call failed</span>')
   expect(html).not.toContain('bg-tone-danger')
   expect(visibleText(html)).not.toContain('File does not exist: /w/gone.ts')
 })
@@ -6654,7 +6670,7 @@ test('a failed search fails the run and reports no count for that member', () =>
     grepRow('g2', 'bad(', 'rg: unclosed group', { status: 'error', isError: true }),
   ])
 
-  expect(html).toContain('>Call errors</span>')
+  expect(html).toContain('>1 call failed</span>')
   expect(html).not.toContain('bg-tone-danger')
   expect(visibleText(html)).not.toContain('rg: unclosed group')
 })

@@ -43,11 +43,11 @@ export function CodeModePath({ path, sessionId, cwd, prefix = '' }: {
   </span>
 }
 
-export function CodeModeStepHeader({ className, expanded, onToggle, family, label, digest, status, phase, review,
-  fileOpen, pulse, hideStatusDot }: {
+export function CodeModeStepHeader({ className, expanded, onToggle, family, label, digest, status, outcomeLabel, phase, review,
+  fileOpen, pulse }: {
   className: string; expanded: boolean; onToggle?(): void; family?: ToolFamily; label: ReactNode
-  digest?: ReactNode; status?: string; phase?: string; review?: ReactNode
-  fileOpen?: ReactNode; pulse?: boolean; hideStatusDot?: boolean
+  digest?: ReactNode; status?: string; outcomeLabel?: string; phase?: string; review?: ReactNode
+  fileOpen?: ReactNode; pulse?: boolean
 }) {
   const mark = family && FAMILY_STYLE[family]
   const Head = onToggle ? 'button' : 'div'
@@ -57,13 +57,14 @@ export function CodeModeStepHeader({ className, expanded, onToggle, family, labe
       {mark ? <span className={`code-mode-member-mark ${mark.color}`} aria-hidden>{mark.mark}</span> : null}
       <span className="code-mode-member-target">{label}</span>
       {digest ? <span className="code-mode-member-digest">{digest}</span> : null}
-      {status === 'failed' ? <span className="code-mode-status">Failed</span> : null}
+      {outcomeLabel || status === 'failed' ? <span className="code-mode-status">{outcomeLabel ?? 'Failed'}</span> : null}
     </Head>
     {review}
     {status === 'not-run' || status === 'skipped' ? <span className="code-mode-not-run-note">{status === 'skipped' ? 'Skipped' : 'Not run'}</span>
-      : phase ? <span className="code-mode-member-status">{phase}</span> : null}
+      : phase ? <span className="code-mode-member-status">{phase}</span>
+        : status === 'blocked' || status === 'unknown' || status === 'cancelled' ? <span className="code-mode-status">{STATUS_LABELS[status]}</span> : null}
     {fileOpen}
-    {status !== 'not-run' && status !== 'skipped' && status !== 'failed' && !hideStatusDot ? <CodeModeDot status={status} pulse={pulse} /> : null}
+    {status === 'running' ? <CodeModeDot status={status} pulse={pulse} /> : null}
   </div>
 }
 
