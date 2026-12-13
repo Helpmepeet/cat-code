@@ -303,7 +303,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       /^(?:[A-Za-z0-9_./%:@+,=\-]|'')*$/.test(word) &&
       (endsArgument || !nextPart || /^[A-Za-z0-9_./%:@+,=\-*?]/.test(nextPart))
     if (!joined && (word || !endsArgument)) {
-      throw new RuntimeRequestError(`The ${tag} value here needs a separate argument. Build the full argument in JavaScript, or use a glob-aware tool for dynamic patterns.`)
+      throw new RuntimeRequestError(`Use a separate argument for this ${tag} value. Check that it is not joined to other text or another value. Build the full argument in JavaScript or use a glob-aware tool for dynamic patterns.`)
     }
     if (!commandSeen && !subshellClosed) throw new RuntimeRequestError(`The ${tag} value must follow a literal command name. It cannot supply the command name.`)
     const args = Array.isArray(value) ? value : [value]
