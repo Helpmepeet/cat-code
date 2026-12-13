@@ -420,15 +420,18 @@ test('background jobs use engine time and retire four seconds after finishing', 
   expect(tree.container.querySelector('.focused-bg')).toBeNull()
 })
 
-test('opened Focused steps keep successful Bash quiet and failures collapsed with their tail; Full keeps its peek', async () => {
+test('opened Focused steps keep Bash failures local; Full keeps the successful command peek', async () => {
   let state = finish(calls(start(), ['success', 'failure']), 'success', false, 'successful tail')
   state = finish(state, 'failure', true, 'failing tail')
   const tree = await harness.mount(view(state))
   await click(tree.container.querySelector('.focused-step-head'))
   const cards = [...tree.container.querySelectorAll('[data-tool-row]')]
   expect(cards[0]?.textContent).not.toContain('successful tail')
-  expect(cards[1]?.textContent).toContain('failing tail')
+  expect(cards[1]?.textContent).not.toContain('failing tail')
+  expect(cards[1]?.textContent).toContain('Failed')
   expect(cards[1]?.querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
+  await click(cards[1]?.querySelector('button') ?? null)
+  expect(cards[1]?.textContent).toContain('failing tail')
   await tree.render(view(state, 'full'))
   expect(tree.container.textContent).toContain('successful tail')
   expect(tree.container.querySelector('.focused-turn')).toBeNull()
@@ -448,7 +451,7 @@ test('an undelivered peer message splits the stretch and contributes no failure 
   expect(tree.container.querySelector('.focused-fail-note')).toBeNull()
 })
 
-test('a failed call inside a read run reveals its tail without opening its full output', async () => {
+test('a failed call inside a read run keeps diagnostics behind its own disclosure', async () => {
   let state = start()
   state = message(state, { type: 'assistant', uuid: 'reads', parent_tool_use_id: null, message: { id: 'reads', role: 'assistant', content: [
     { type: 'tool_use', id: 'read-a', name: 'Read', input: { file_path: '/repo/a.ts' } },
@@ -457,12 +460,18 @@ test('a failed call inside a read run reveals its tail without opening its full 
   state = finish(finish(state, 'read-a'), 'read-b', true, 'Cannot read the file')
   const tree = await harness.mount(view(state))
   await click(tree.container.querySelector('.focused-step-head'))
+  const group = tree.container.querySelector('.focused-step-body button')
+  expect(group?.getAttribute('aria-expanded')).toBe('false')
+  await click(group)
   const member = [...tree.container.querySelectorAll('.focused-step-body button')].find(button => button.textContent?.includes('b.ts'))
   expect(member?.getAttribute('aria-expanded')).toBe('false')
+  expect(member?.textContent).toContain('Failed')
+  expect(tree.container.querySelector('.focused-step-body')?.textContent).not.toContain('Cannot read the file')
+  await click(member ?? null)
   expect(tree.container.querySelector('.focused-step-body')?.textContent).toContain('Cannot read the file')
 })
 
-test('a specialized failed tool keeps the same collapsed error window', async () => {
+test('a specialized failed tool preserves its output when opened', async () => {
   let state = start()
   state = message(state, { type: 'assistant', uuid: 'search', parent_tool_use_id: null, message: { id: 'search', role: 'assistant', content: [
     { type: 'tool_use', id: 'search-tool', name: 'ToolSearch', input: { query: 'select:Read' } },
@@ -472,6 +481,8 @@ test('a specialized failed tool keeps the same collapsed error window', async ()
   await click(tree.container.querySelector('.focused-step-head'))
   const card = tree.container.querySelector('[data-tool-row]')!
   expect(card.querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
+  expect(card.textContent).not.toContain('Cannot load the tool')
+  await click(card.querySelector('button'))
   expect(card.textContent).toContain('Cannot load the tool')
   expect(card.textContent).toContain('Try again')
 })
@@ -566,7 +577,7 @@ test('a running agent shows its latest three calls, and a child that has not rep
   await tick()
   const rows = [...tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"]) .focused-call-row')]
   expect(rows.map(row => row.querySelector('.focused-ticker')?.textContent)).toEqual(['Ran bun run old', 'Ran bun test src/shell', 'Reading src/shell.ts'])
-  expect(rows[1]!.querySelector('.focused-meta-fail')?.textContent).toBe('failed')
+  expect(rows[1]!.querySelector('.focused-meta')?.textContent).toBe('Failed')
   expect(rows[2]!.textContent).not.toContain('Queued')
   expect(visibleText(tree.container.querySelector('.focused-step-text'))).toContain('Delegating')
   await click(stepHead(tree))
@@ -631,7 +642,7 @@ test('a background agent is in the background until its notification says it fai
   state = message(state, { type: 'user', uuid: `tn-${sequence}`, parent_tool_use_id: null, origin: { kind: 'task-notification', status: 'failed', toolUseId: 'ag', summary: 'Agent failed', result: 'Blocked.' }, message: { role: 'user', content: '<task-notification>failed</task-notification>' } })
   state = endTurn(state, 'It was blocked.')
   tree = await harness.mount(view(state, 'focused', null, false))
-  expect(foldHead(tree).querySelector('.focused-fail-note')?.textContent).toBe('1 failed')
+  expect(foldHead(tree).querySelector('.focused-fail-note')).toBeNull()
   await openTurn(tree)
   expect(stepHead(tree).querySelector('.focused-meta-fail')?.textContent).toBe('failed')
   expect(stepHead(tree).querySelector('.focused-fail-note')).toBeNull()

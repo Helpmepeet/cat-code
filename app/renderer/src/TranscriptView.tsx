@@ -2229,11 +2229,11 @@ function deriveTargetHover(row: ToolUseNestedRow): string | undefined {
  * `defaultExpanded` change. Exported so the decision logic is unit-testable
  * without a DOM (SSR can't exercise a live re-render).
  */
-/**
- * Shared quiet-panel card shell (FrameEShell): mark · WORD · target ·
- * state-dot+word header, click-to-collapse body. Family identity colors the
- * mark/word only; the state cluster carries running/done/failed tone.
- */
+function ToolFailureLabel({ group = false }: { group?: boolean }) {
+  return <span className="shrink-0 text-[10.5px] text-text-muted">{group ? 'Call errors' : 'Failed'}</span>
+}
+
+/** Shared tool-card disclosure and local outcome. */
 function ToolCardShell({
   family,
   target,
@@ -2246,7 +2246,7 @@ function ToolCardShell({
   fileOpen,
   localhostOpen,
   collapsedExtra,
-  failureOutput,
+  emphasizeFailure = false,
   animateCollapsedExtra = false,
   animateExpandedBody = false,
   entranceKey,
@@ -2279,7 +2279,7 @@ function ToolCardShell({
   fileOpen?: { path: string; sessionId: SessionId; cardId: string; line?: number }
   localhostOpen?: { url: string; sessionId: SessionId }
   collapsedExtra?: ReactNode
-  failureOutput?: string
+  emphasizeFailure?: boolean
   animateCollapsedExtra?: boolean
   animateExpandedBody?: boolean
   entranceKey?: string
@@ -2325,13 +2325,12 @@ function ToolCardShell({
   const focused = useContext(TranscriptModeContext).mode === 'focused'
   const inheritedReview = useContext(AutoModeReviewContext)
   const review = callGroup ? undefined : inheritedReview
+  const reviewReason = visibleAutoModeReason(review)
   // Reviewed calls keep their own mark when a Focused head already names them.
   headerless = headerless && !review
-  const toolsExpanded = useContext(ToolsExpandedContext).expanded
   const [expandedChoice, setExpanded] = useToolCardExpanded(
     expansionKey ?? null,
-    focused && (family === 'write' || family === 'edit' || localhostOpen) ? false :
-      focused && status === 'error' && !callGroup ? toolsExpanded : defaultExpanded ?? false,
+    !!reviewReason || !(focused && (family === 'write' || family === 'edit' || localhostOpen)) && (defaultExpanded ?? false),
   )
   const expanded = expandedChoice || headerless
   const base = FAMILY_STYLE[family]
@@ -2342,7 +2341,7 @@ function ToolCardShell({
   }
   const st = STATE_STYLE[status]
   const { turnLive } = useContext(TranscriptMotionContext)
-  const hasBody = reviewOnly || (children !== undefined && children !== null)
+  const hasBody = reviewOnly || !!reviewReason || (children !== undefined && children !== null)
   const { style } = useContext(ToolCardStyleContext)
   const { results } = useContext(TranscriptMotionContext)
   const filePathContext = useContext(FilePathMenuContext)
@@ -2351,8 +2350,6 @@ function ToolCardShell({
   const openServer = useLocalhostCardOpen(localhostOpen)
   const openPaneTarget = openPaneFile ?? openServer
   const showFileOpen = openPaneTarget !== null && (!focused || expanded)
-  const peek = focused && status === 'error' && !callGroup && failureOutput
-    ? <BashTailPeek tail={selectPeekLines(failureOutput.split('\n'))} /> : collapsedExtra
   return (
     <div className={`${TOOL_CARD_SHELL_CLASS[style]} relative`}>
       {headerless && hasBody ? null : <Head
@@ -2413,23 +2410,20 @@ function ToolCardShell({
         </span>
         {headerBadge}
         <AutoModeReviewMark review={review} summary={reviewSummary === undefined ? (review ? summarizeAutoModeReviews([review]) : null) : reviewSummary} />
-        {/* The word ("done"/"failed"/"running") next to a dot that already
-            carries the same state in color is redundant chrome; the dot alone,
-            colour-coded, is enough (operator call). */}
-        <span
+        {status === 'error' && !emphasizeFailure ? !reviewReason ? <ToolFailureLabel group={callGroup} /> : null : <span
           className={`h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ${st.dot} ${st.pulse && turnLive ? 'animate-pulse' : ''}`}
           role="img"
           aria-label={st.word}
-        />
+        />}
       </Head>}
       {showFileOpen ? <div className={headerless && hasBody ? 'flex justify-end' : `absolute top-0 flex items-center ${AGENT_BACKGROUND_ANCHOR_CLASS[style]}`}><button type="button" className="rounded px-2 py-0.5 text-[11px] text-text-muted hover:bg-white/[0.06] hover:text-text-primary" onClick={openPaneTarget!} aria-label={`Open ${fileOpen?.path ?? localhostOpen!.url}`}>Open</button></div> : null}
-      {!expanded && peek ? (
+      {!expanded && collapsedExtra ? (
         <div
           className={animateCollapsedExtra ? 'animate-arrive' : undefined}
           ref={animateCollapsedExtra && entranceKey ? results.refFor(entranceKey, 'animate-arrive') : undefined}
           onAnimationEnd={entranceKey ? event => results.onAnimationEnd(entranceKey, event) : undefined}
         >
-          {peek}
+          {collapsedExtra}
         </div>
       ) : null}
       {expanded && hasBody ? (
@@ -2639,10 +2633,9 @@ function AnnounceCard({ row }: { row: ToolUseNestedRow }) {
         // Primary ink, not the muted detail of other peer headers: the scope
         // line is the whole of what this call says.
         targetNode={<span>{parts?.detail ?? deriveTarget(row)}</span>}
-        failureOutput={row.result?.content}
         status={row.status}
         expansionKey={row.toolUseId}
-        defaultExpanded={toolsExpanded || row.status === 'error'}
+        defaultExpanded={toolsExpanded}
         animateCollapsedExtra={motion.results.active.has(row.id)}
         entranceKey={row.id}
         collapsedExtra={
@@ -2924,7 +2917,7 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
   const motion = useContext(TranscriptMotionContext)
   const trouble = codeModeStepHasError(status)
   const blockedReview = status === 'blocked' && row.autoModeReview?.outcome === 'blocked'
-  const [pickedOpen, setOpen] = useToolCardExpanded(row.toolUseId, trouble || openResult || (focused && defaults))
+  const [pickedOpen, setOpen] = useToolCardExpanded(row.toolUseId, status === 'blocked' || openResult || (focused && defaults))
   const location = row.toolFamily === 'edit' ? editLocationLabel(row) : null
   const openFile = usePaneCardOpen(file && (row.toolFamily === 'edit' || row.toolFamily === 'write')
     ? { path: file, sessionId: row.sessionId, cardId: row.id, line: location?.line, sourceCwd: cwd ?? undefined } : undefined)
@@ -3039,7 +3032,6 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
         targetFilePath={targetFilePath}
         fileOpen={(row.toolFamily === 'write' || row.toolFamily === 'edit') && filePath ? { path: filePath, sessionId: row.sessionId, cardId: row.id, line: editLocationLabel(row)?.line } : undefined}
         localhostOpen={localhostOpen}
-        failureOutput={row.result?.content}
         status={row.status}
         targetHover={deriveTargetHover(row)}
         expansionKey={row.toolUseId}
@@ -3092,8 +3084,7 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
   const isImageDone = row.toolFamily === 'imagegen' && row.status === 'success'
   const hasResultImages = (row.result?.images?.length ?? 0) > 0
   const ack = toolAckForResult(row.result)
-  const bashTail =
-    (row.toolFamily === 'bash' && ack === null) || (focused && row.status === 'error') ? bashTailForResult(row.result) : []
+  const bashTail = !focused && row.status === 'success' && row.toolFamily === 'bash' && ack === null ? bashTailForResult(row.result) : []
   const headerBadge =
     row.toolFamily === 'edit' || row.toolFamily === 'write'
       ? diffCountBadge(row)
@@ -3112,8 +3103,7 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
         targetNode={peerTargetNode}
         target={target}
         targetFilePath={targetFilePath}
-        failureOutput={row.result?.content}
-        status={row.status}
+      status={row.status === 'success' && ack?.ok === false ? 'error' : row.status}
         sub={deriveSub(row)}
         localhostOpen={localhostOpen}
         fileOpen={(row.toolFamily === 'write' || row.toolFamily === 'edit') && filePath ? { path: filePath, sessionId: row.sessionId, cardId: row.id, line: editLocationLabel(row)?.line } : undefined}
@@ -3126,16 +3116,16 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
         expansionKey={row.toolUseId}
         defaultExpanded={
           // Computer steps stay closed and show their screenshot or error line underneath.
-          toolsExpanded || (row.toolFamily !== 'computer' && (row.status === 'error' || isImageDone || hasResultImages))
+          toolsExpanded || (row.toolFamily !== 'computer' && (isImageDone || hasResultImages))
         }
         animateCollapsedExtra={resolving}
         animateExpandedBody={resolving && (row.status === 'error' || isImageDone || hasResultImages)}
         entranceKey={row.id}
         collapsedExtra={
           row.toolFamily === 'computer' ? <ComputerStepPeek row={row} /> :
-          focused && row.status === 'error' && bashTail.length > 0 ? <BashTailPeek tail={bashTail} /> : focused && row.toolFamily === 'bash' && row.status === 'success' ? null : ack !== null ? (
+          focused && row.toolFamily === 'bash' && row.status === 'success' ? null : ack !== null ? (
             <AckPeek ack={ack} />
-          ) : row.toolFamily === 'bash' && bashTail.length > 0 && (!focused || row.status === 'error') ? (
+          ) : bashTail.length > 0 ? (
             <BashTailPeek tail={bashTail} />
           ) : null
         }
@@ -3198,11 +3188,10 @@ function PatchFileCard({
       target={displayFilePath(diff.filePath, filePathContext?.cwd ?? null)}
       targetFilePath={{ rawPath: diff.filePath, sessionId: row.sessionId, rowId: row.id }}
       fileOpen={{ path: diff.filePath, sessionId: row.sessionId, cardId: row.id, line: firstChangedLine(diff.hunks[0]) }}
-      failureOutput={row.result?.content}
       status={row.status}
       headerBadge={diffCountsBadge(countDiff(diff))}
       expansionKey={`${row.toolUseId}:file:${fileIndex}:${diff.filePath}`}
-      defaultExpanded={toolsExpanded || row.status === 'error' || row.status === 'cancelled'}
+      defaultExpanded={toolsExpanded}
     >
       <FileDiffNavigator
         diffs={[diff]}
@@ -3468,11 +3457,10 @@ function ToolSearchCard({ row }: { row: ToolUseNestedRow }) {
       presentation={TOOL_SEARCH_PRESENTATION}
       tone={FAMILY_STYLE.grep.color}
       target={view.target}
-      failureOutput={row.result?.content}
       status={row.status}
       expansionKey={row.toolUseId}
       defaultExpanded={
-        toolsExpanded || row.status === 'error' || row.status === 'cancelled'
+        toolsExpanded
       }
     >
       {body}
@@ -3527,10 +3515,10 @@ function TaskOutputCard({ row }: { row: ToolUseNestedRow }) {
       tone={family.color}
       target={task.description}
       targetNode={<span className="text-text-primary">{task.description}</span>}
-      failureOutput={task.output ?? task.error ?? row.result?.content}
+      emphasizeFailure={row.status === 'success' && status === 'error'}
       status={status}
       expansionKey={row.toolUseId}
-      defaultExpanded={toolsExpanded || status === 'error' || isAgentAnswer}
+      defaultExpanded={toolsExpanded || (row.status === 'success' && status === 'error') || isAgentAnswer}
       headerBadge={
         badge === null ? undefined : (
           <span className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-text-subtle">
@@ -3587,6 +3575,7 @@ function ToolRunCard({
   const fileScopes = useContext(TranscriptFileScopeContext)
   const canUseCurrentCwd = useContext(FileAvailabilityFallbackContext)
   const status = deriveToolRunStatus(members)
+  const reviewSummary = summarizeAutoModeReviews(members.map(member => member.autoModeReview))
   // A member the user opened while it was still a LONE card keeps its content on
   // screen through the regroup. Without this the head would be collapsed by
   // default and their file would vanish anyway, remembered but invisible.
@@ -3622,8 +3611,8 @@ function ToolRunCard({
       fileOpen={family === 'edit' && head.filePath && members.at(-1) ? { path: head.filePath, sessionId: members.at(-1)!.sessionId, cardId: members.at(-1)!.id, line: editLocationLabel(members.at(-1)!)?.line } : undefined}
       sub={head.sub}
       headerBadge={head.badge}
-      reviewSummary={summarizeAutoModeReviews(members.map(member => member.autoModeReview))}
-      defaultExpanded={toolsExpanded || status === 'error' || holdsOpenedMember}
+      reviewSummary={reviewSummary}
+      defaultExpanded={toolsExpanded || reviewSummary?.outcome === 'blocked' || holdsOpenedMember}
       // The run's head is keyed off its FIRST member, which does not move as the
       // run grows — so opening a two-read run and watching it become a six-read
       // run keeps it open.
@@ -3756,19 +3745,11 @@ function memberGrepDigest(row: ToolRunMember): GrepDigest | null {
   return digest
 }
 
-/**
- * The run's own state. A run reports the worst outcome it contains, so a single
- * failed member inside six successes can never be hidden behind a green head: any
- * error wins, then any still-running member, and only an all-succeeded run reads
- * as done. The prototype's grouped cards have no per-item state to fold (their
- * items are fixtures with `path`/`lines`/`content` and `pattern`/`matches` only,
- * `Messages.jsx:1060`, `:686-690`), so this rule is 🔁 adapted to the real row's
- * `status`, not ported.
- */
+/** An active run stays active until its members settle. Its final state includes unsuccessful members. */
 function deriveToolRunStatus(members: ToolRunMember[]): ToolCardStatus {
+  if (members.some(member => member.status === 'pending')) return 'pending'
   if (members.some(member => member.status === 'error')) return 'error'
   if (members.some(member => member.status === 'cancelled')) return 'cancelled'
-  if (members.some(member => member.status === 'pending')) return 'pending'
   // Closed-union tripwire (house rule): a fourth `ToolCardStatus` must be ranked
   // here deliberately, not silently fold into `success` on a run head.
   const remaining: Exclude<ToolCardStatus, 'error' | 'cancelled' | 'pending'> =
@@ -3828,7 +3809,7 @@ const ToolRunRow = memo(function ToolRunRow({
   const focused = useContext(TranscriptModeContext).mode === 'focused'
   const [open, setOpen] = useToolCardExpanded(
     row.toolUseId,
-    focused && family === 'edit' ? false : toolsExpanded || (!focused && row.status === 'error'),
+    !!visibleAutoModeReason(row.autoModeReview) || (!(focused && family === 'edit') && toolsExpanded),
   )
   const store = useToolCardExpansionStore()
   // Touching a member pins its RUN open. You can only reach a member row while the
@@ -3876,17 +3857,16 @@ const ToolRunRow = memo(function ToolRunRow({
         ) : null}
         {family === 'edit' ? diffCountBadge(row) : null}
         <AutoModeReviewMark review={row.autoModeReview} />
-        {row.status !== 'success' || row.autoModeReview ? (
+        {row.status === 'error' ? !visibleAutoModeReason(row.autoModeReview) ? <ToolFailureLabel /> : null : row.status !== 'success' || row.autoModeReview ? (
           <span className="flex shrink-0 items-center gap-1.5">
             <span
               className={`h-1.5 w-1.5 rounded-full transition-colors duration-[var(--motion-fast)] ${st.dot} ${st.pulse && turnLive ? 'animate-pulse' : ''}`}
-              {...(row.status === 'error' ? { role: 'img', 'aria-label': st.word, title: st.word } : { 'aria-hidden': true })}
+              aria-hidden
             />
-            {row.status !== 'success' && row.status !== 'error' ? <span className={`text-[10.5px] ${st.color}`}>{st.word}</span> : null}
+            {row.status !== 'success' ? <span className={`text-[10.5px] ${st.color}`}>{st.word}</span> : null}
           </span>
         ) : null}
       </button>
-      {!open && focused && row.status === 'error' ? <BashTailPeek tail={bashTailForResult(row.result)} /> : null}
       {open ? (
         <div
           className={`mb-1.5 ml-6 mt-0.5 border-l border-shell-seam pl-3${
@@ -4319,10 +4299,10 @@ function RejectedResumeCard({
         <span className="min-w-0 flex-1 truncate text-[13.5px] leading-[18px] text-text-primary">
           {deriveTarget(row)}
         </span>
-        <span className="size-[7px] shrink-0 rounded-full bg-tone-good" aria-hidden />
+        <ToolFailureLabel />
       </button>
       {!expanded ? <div className={TOOL_CARD_BAND_CLASS[cardStyle]}>
-        <span className="block truncate font-mono text-[11px] leading-relaxed text-tone-danger">
+        <span className="block truncate font-mono text-[11px] leading-relaxed text-text-muted">
           {ack.message}
         </span>
       </div> : null}
@@ -4361,8 +4341,8 @@ function RejectedResumeCard({
  * frame, and is never fabricated here.
  */
 function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
-  const focused = useContext(TranscriptModeContext).mode === 'focused'
   const { turnLive } = useContext(TranscriptMotionContext)
+  const { expanded: toolsExpanded } = useContext(ToolsExpandedContext)
   const { style: cardStyle } = useContext(ToolCardStyleContext)
   const faces = useAgentFaceRegistry()
   const leases = useContext(LeaseSnapshotContext)
@@ -4377,13 +4357,21 @@ function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
   // Where the side panel is available, the agent's steps live only there.
   const openPanel = useContext(AgentPanelContext)
   const childCount = openPanel === null ? row.children.length : 0
+  const reason = visibleAutoModeReason(row.autoModeReview)
+  const failure = row.status === 'error' ? row.result?.content : undefined
+  const failureBody = failure && !isDuplicateAutoModeDenial(row.autoModeReview, failure)
+    ? <ToolCardBody row={row} content={failure} ack={null} /> : null
   // ONE expression, so the card's `body` stays null when there is genuinely no
   // body — two sibling expressions would make it an array and give every
   // childless agent card an affordance that expands to nothing.
   const body =
-    childCount === 0 && completion === null && !visibleAutoModeReason(row.autoModeReview) ? null : (
+    childCount === 0 && completion === null && !reason && !failureBody ? null : (
       <div className="flex flex-col gap-2">
         <AutoModeReviewReason review={row.autoModeReview} />
+        {failureBody && openPanel !== null ? <details>
+          <summary className="cursor-pointer text-xs text-text-muted">Details</summary>
+          {failureBody}
+        </details> : failureBody}
         {childCount > 0 ? (
           <div className="border-l border-accent/20 pl-3">
             <NestedRowList className="flex flex-col gap-2" childGap={8} rows={row.children} />
@@ -4397,13 +4385,11 @@ function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
         ) : null}
       </div>
     )
-  // A resumed run opens when its completion supplies the answer, and an errored
-  // row still opens itself; ordinary foreground and launch-record cards keep the
-  // C4 collapsed default. ONE subscription for both card shapes — the rejected
-  // resume below is handed this pair rather than claiming the same key twice.
+  // A resumed run opens when its completion supplies the answer. The rejected
+  // resume below shares this disclosure choice.
   const [expanded, setExpanded] = useToolCardExpanded(
     row.toolUseId,
-    focused && row.status === 'error' ? false : completion !== null || row.status === 'error',
+    completion !== null || !!reason || toolsExpanded && (row.status === 'error' || resumeAck?.ok === false),
   )
 
   const revealAgent = useContext(AgentRevealContext)
@@ -4464,7 +4450,7 @@ function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
       />
       <AgentTaskLine
         stateWord={stateWord}
-        stateToneClass={AGENT_STATE_TONE_CLASS[vocab.state.tone].text}
+        stateToneClass={state === 'failed' ? 'text-text-muted' : AGENT_STATE_TONE_CLASS[vocab.state.tone].text}
         task={deriveTarget(row)}
         model={agentModelLabel(row)}
         account={agentAccountLabel(row, leases)}
@@ -4506,7 +4492,6 @@ function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
           {lines}
         </button>
       )}
-      {focused && row.status === 'error' && !expanded ? <BashTailPeek tail={bashTailForResult(row.result)} /> : null}
       {/* The card ran and answered; only its steps are gone. Said in the same
           quiet register as the orphan placeholder's band and the retention
           boundary, because nothing here failed and there is nothing to fix. */}
@@ -4623,7 +4608,6 @@ function DelegateGroup({ members }: { members: NestedToolUseRow[] }) {
   const runningCount = vocabs.filter(
     vocab => vocab.state.key === 'running' || vocab.state.key === 'background',
   ).length
-  const failedCount = vocabs.filter(vocab => vocab.state.key === 'failed').length
   const types = vocabs.map(vocab => agentTypeWord(vocab))
   const commonType =
     types.length > 0 && types[0] !== null && types.every(type => type === types[0])
@@ -4632,12 +4616,7 @@ function DelegateGroup({ members }: { members: NestedToolUseRow[] }) {
   const label = `${members.length} ${commonType === null ? '' : `${commonType} `}${
     members.length === 1 ? 'worker' : 'workers'
   }`
-  const tail =
-    runningCount > 0
-      ? { text: `${runningCount} still running`, tone: 'text-blue-400' }
-      : failedCount > 0
-        ? { text: `${failedCount} failed`, tone: 'text-tone-danger' }
-        : null
+  const tail = runningCount > 0 ? { text: `${runningCount} still running`, tone: 'text-blue-400' } : null
   return (
     <div className="w-full overflow-hidden rounded-md border border-shell-seam bg-white/[0.02]">
       <div className="flex items-center gap-[9px] border-b border-shell-seam px-3 py-1.5">
@@ -5048,20 +5027,13 @@ function useInlineOutputWindow(lines: string[], toolUseId: string) {
  * with the length of a sentence the operator did not choose. The full text is
  * one click away in the body.
  *
- * Tone comes from the ack's own `ok`, NOT the row status, because those disagree
- * exactly when it matters: a failed resume is a successful tool call, and the
- * header's `done` is a true statement about the call. No tick or cross glyph
- * rides along: the engine's sentence already ends in its own outcome.
+ * Shows the operation's acknowledgment in the collapsed card.
  */
 function AckPeek({ ack }: { ack: ToolAck }) {
   const { style } = useContext(ToolCardStyleContext)
   return (
     <div className={TOOL_CARD_BAND_CLASS[style]}>
-      <span
-        className={`block truncate font-mono text-[11px] leading-relaxed ${
-          ack.ok ? 'text-text-subtle/80' : 'text-tone-danger'
-        }`}
-      >
+      <span className="block truncate font-mono text-[11px] leading-relaxed text-text-subtle/80">
         {ack.message}
       </span>
     </div>
@@ -5140,8 +5112,8 @@ function BashTailPeek({ tail }: { tail: string[] }) {
 }
 
 /**
- * What a closed computer-use step shows: the screen it left behind, or the
- * first line of its failure. Clicking the screenshot enlarges it.
+ * A screenshot stays visible on the closed computer-use step. Clicking it
+ * enlarges it.
  */
 function ComputerStepPeek({ row }: { row: ToolUseNestedRow }) {
   const { style } = useContext(ToolCardStyleContext)
@@ -5159,14 +5131,7 @@ function ComputerStepPeek({ row }: { row: ToolUseNestedRow }) {
       </div>
     )
   }
-  if (row.status !== 'error') return null
-  const failure = (row.result?.content ?? '').split('\n').find(line => line.trim().length > 0)
-  if (!failure) return null
-  return (
-    <div className={TOOL_CARD_BAND_CLASS[style]}>
-      <pre className="overflow-hidden text-ellipsis whitespace-pre font-mono text-[11px] leading-relaxed text-tone-danger">{failure}</pre>
-    </div>
-  )
+  return null
 }
 
 /**

@@ -6,6 +6,7 @@ import type { ServerFrame } from '../../shared/protocol.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { TranscriptMotionContext, useTranscriptMotion } from './transcriptMotion.js'
 import { TranscriptRowsView } from './TranscriptView.js'
+import { ToolsExpandedContext } from './toolsExpanded.js'
 import {
   createTranscriptState,
   projectServerFrame,
@@ -55,6 +56,8 @@ const view = (
   accountsUsagePending = false,
   turnLive = false,
 ) => createElement(TranscriptRowsView, { rows: rows(state), restorePhase, accountsUsagePending, turnLive })
+const expandedView = (state: ReturnType<typeof createTranscriptState>, accountsUsagePending = false) =>
+  createElement(ToolsExpandedContext.Provider, { value: { expanded: true, setExpanded() {} } }, view(state, null, accountsUsagePending))
 
 test('a worker that needs input keeps its name and separate outcome in the finish row', async () => {
   let state = projectServerFrame(createTranscriptState(), ready)
@@ -71,19 +74,19 @@ test('a worker that needs input keeps its name and separate outcome in the finis
 test('a split-commit regroup alone does not animate result bodies; the pending member resolving does', async () => {
   let state = projectServerFrame(createTranscriptState(), ready)
   state = project(state, assistant(b, 'read-1', 'Read', { file_path: '/repo/one.ts' }))
-  const tree = await harness.mount(view(state))
+  const tree = await harness.mount(expandedView(state))
   state = project(state, assistant(c, 'read-2', 'Read', { file_path: '/repo/two.ts' }))
-  await tree.render(view(state))
+  await tree.render(expandedView(state))
   expect(tree.container.querySelector('[data-row-key^="read-run:"]')).not.toBeNull()
   expect(tree.container.querySelector('.animate-arrive')).toBeNull()
 
   state = project(state, result(d, 'read-1', 'File not found', true))
-  await tree.render(view(state))
+  await tree.render(expandedView(state))
   expect(tree.container.querySelector('.animate-arrive')).not.toBeNull()
-  await tree.render(view(state, null, true))
+  await tree.render(expandedView(state, true))
   expect(tree.container.querySelector('.animate-arrive')).not.toBeNull()
   await tree.unmount()
-  const remount = await harness.mount(view(state))
+  const remount = await harness.mount(expandedView(state))
   expect(remount.container.querySelector('.animate-arrive')).toBeNull()
 })
 
@@ -104,9 +107,9 @@ test('projected pending tool result fades its new peek or expanded error body on
 
   let failed = projectServerFrame(createTranscriptState(), ready)
   failed = project(failed, assistant(c, 'bash-2', 'Bash', { command: 'exit 1' }))
-  await settled.render(view(failed))
+  await settled.render(expandedView(failed))
   failed = project(failed, result(d, 'bash-2', 'failed', true))
-  await settled.render(view(failed))
+  await settled.render(expandedView(failed))
   expect(settled.container.querySelector('.animate-arrive')).not.toBeNull()
 })
 

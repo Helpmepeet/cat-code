@@ -151,6 +151,18 @@ test('failed and stopped turns do not hide their updates behind a completed fold
   }
 })
 
+test('a turn failure remains visible when its ordinary tool diagnostics are closed', async () => {
+  const failed = { ...tool, status: 'error', result: { content: 'Exit code 1\nInternal retry output', isError: true, diff: null } } as NestedTranscriptRow
+  const failure = { ...result, subtype: 'error_during_execution', isError: true, errors: ['Verification ended unexpectedly.'] }
+  for (const mode of ['focused', 'full'] as const) {
+    const tree = await harness.mount(view([user, failed, failure], false, false, mode))
+    expect(tree.container.querySelector('.border-tone-danger\\/30')?.textContent).toContain('This turn could not finish')
+    expect(tree.container.textContent).not.toContain('Internal retry output')
+    expect(tree.container.textContent).not.toContain('1 failed')
+    await tree.unmount()
+  }
+})
+
 test('Full keeps the original transcript and switching modes remembers explicit focused disclosures', async () => {
   const store = createToolCardExpansionStore()
   const tree = await harness.mount(view(complete, false, false, 'full', store))
@@ -251,15 +263,18 @@ test('reasoning is one quiet block with every step shown, live only while it is 
   expect(blocks.map(block => block.hasAttribute('data-live'))).toEqual([false, true])
 })
 
-test('a failed call is named in the step and head, and its step opens when the finished turn is reopened', async () => {
+test('a finished turn keeps intermediate failures local and closed by default', async () => {
   const failed = { ...tool, status: 'error', result: { content: '1 fail', isError: true, diff: null } } as NestedTranscriptRow
   const tree = await harness.mount(view([user, text('update-1', 'I will trace the loader.'), failed, text('answer', 'The loader is fixed.'), result]))
   const head = tree.container.querySelector('.focused-fold-head')!
-  expect(head.querySelector('.focused-fail-note')?.textContent).toBe('1 failed')
+  expect(head.querySelector('.focused-fail-note')).toBeNull()
   await click(head)
   const step = tree.container.querySelector('.focused-step-head')!
-  expect(step.querySelector('.focused-fail-note')?.textContent).toBe('1 failed')
-  expect(step.getAttribute('aria-expanded')).toBe('true')
+  expect(step.querySelector('.focused-meta')?.textContent).toBe('Failed')
+  expect(step.getAttribute('aria-expanded')).toBe('false')
+  expect(tree.container.textContent).not.toContain('1 fail')
+  await click(step)
+  expect(tree.container.querySelector('.focused-step-body')?.textContent).toContain('1 fail')
 })
 
 test('only the newest update is marked latest while working, and none once finished', async () => {
@@ -305,14 +320,15 @@ test('diff totals omit a side with nothing to count', async () => {
   expect(diff?.textContent).toBe('+2')
 })
 
-test('a failure inside a still-running agent shows on the head as well as its step', async () => {
+test('a failure inside a still-running agent stays on its child call', async () => {
   const child = { ...source('child'), parentToolUseId: 'call-agent', kind: 'tool-use', toolUseId: 'child-1', toolName: 'Bash', toolFamily: 'bash',
     input: { command: 'bun test' }, status: 'error', agentCompletion: null, result: { content: '1 fail', isError: true, diff: null } } as NestedTranscriptRow
   const agent = { ...source('agent'), kind: 'tool-use', toolUseId: 'call-agent', toolName: 'Agent', toolFamily: 'agent',
     input: { description: 'Check the loader' }, status: 'pending', agentCompletion: null, result: null, children: [child] } as unknown as NestedTranscriptRow
   const tree = await harness.mount(view([user, agent], true))
-  expect(tree.container.querySelector('.focused-step-head .focused-fail-note')?.textContent).toBe('1 failed')
-  expect(tree.container.querySelector('.focused-fold-head .focused-fail-note')?.textContent).toBe('1 failed')
+  expect(tree.container.querySelector('.focused-step-head .focused-fail-note')).toBeNull()
+  expect(tree.container.querySelector('.focused-fold-head .focused-fail-note')).toBeNull()
+  expect(tree.container.querySelector('.focused-call-row .focused-meta')?.textContent).toBe('Failed')
 })
 
 test('reasoning stops reading as live once the answer has started outside the work', async () => {

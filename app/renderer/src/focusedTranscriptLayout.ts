@@ -8,7 +8,6 @@ import { codeModeLiveView, codeModeReviewingChild } from './codeModeLiveView.js'
 import { codeModeStepAutoDenied, codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
 import { patchFilePaths, toolCardFilePath } from './transcriptToolTarget.js'
 import { countDiff, countWrittenLines, selectToolDiffs } from './toolDiffs.js'
-import { isUserRejectionResult } from './askUserQuestionTranscript.js'
 import { isMemoryRecall } from './memoryRecall.js'
 
 export type FocusedSummary = {
@@ -37,10 +36,6 @@ export type FocusedSummary = {
   compact: string
   /** The first call still pending, with its Focus target, for naming what a stopped turn was doing. */
   activeCall: { toolUseId: string; target: string } | null
-  /** The kind of attempt, when the failures all came from edits or writes. */
-  failedAs?: 'edit' | 'write' | null
-  /** The summary already says "tried to edit" or "tried to write". */
-  triedOnly?: boolean
 }
 export type FocusedSegment = {
   kind: 'update' | 'reasoning' | 'stretch' | 'speech' | 'recall'
@@ -324,13 +319,10 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   const triedOnly = failedEdits.length > 0 && !parts.length
   const failedFamily = failedEdits.every(call => call.toolFamily === 'write') ? 'write'
     : failedEdits.every(call => call.toolFamily === 'edit') ? 'edit' : null
-  const failedAs: FocusedSummary['failedAs'] = failedEdits.length > 0 && failedEdits.length === errorCount &&
-    !failedEdits.some(call => isUserRejectionResult(call.result))
-    ? failedFamily : null
   const tried = `tried to ${failedFamily ?? 'change'}${attempted.size ? ` ${attempted.size} file${attempted.size === 1 ? '' : 's'}` : ''}`
   const summary = parts.join(', ') || (triedOnly ? tried : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
     : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : hasTools ? 'Tool activity' : 'Reasoned')
-  return { readPaths: [...reads], editedPaths: [...editedPaths], failedAs, triedOnly, searchedPatterns: [...searches], commands,
+  return { readPaths: [...reads], editedPaths: [...editedPaths], searchedPatterns: [...searches], commands,
     otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
     compact: compact.join(' · ') || (refusedAll || triedOnly ? '' : summary), activeCall }
 }

@@ -57,12 +57,13 @@ export function CodeModeStepHeader({ className, expanded, onToggle, family, labe
       {mark ? <span className={`code-mode-member-mark ${mark.color}`} aria-hidden>{mark.mark}</span> : null}
       <span className="code-mode-member-target">{label}</span>
       {digest ? <span className="code-mode-member-digest">{digest}</span> : null}
+      {status === 'failed' ? <span className="code-mode-status">Failed</span> : null}
     </Head>
     {review}
     {status === 'not-run' || status === 'skipped' ? <span className="code-mode-not-run-note">{status === 'skipped' ? 'Skipped' : 'Not run'}</span>
       : phase ? <span className="code-mode-member-status">{phase}</span> : null}
     {fileOpen}
-    {status !== 'not-run' && status !== 'skipped' && !hideStatusDot ? <CodeModeDot status={status} pulse={pulse} /> : null}
+    {status !== 'not-run' && status !== 'skipped' && status !== 'failed' && !hideStatusDot ? <CodeModeDot status={status} pulse={pulse} /> : null}
   </div>
 }
 

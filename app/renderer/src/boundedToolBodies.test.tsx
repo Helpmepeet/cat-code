@@ -21,6 +21,7 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { TranscriptRowsView } from './TranscriptView.js'
+import { ToolsExpandedContext } from './toolsExpanded.js'
 import { ToolInspector } from './ToolInspector.js'
 import { describeOutputSearch } from './outputSearchModel.js'
 import { describeToolForInspector } from './toolInspectorModel.js'
@@ -65,7 +66,11 @@ function toolRow(fields: {
 }
 
 function render(row: NestedTranscriptRow): string {
-  return renderToStaticMarkup(<TranscriptRowsView rows={[row]} />)
+  return renderToStaticMarkup(
+    <ToolsExpandedContext.Provider value={{ expanded: true, setExpanded: () => {} }}>
+      <TranscriptRowsView rows={[row]} />
+    </ToolsExpandedContext.Provider>,
+  )
 }
 
 /** Rows the virtualizer actually mounted: each gets the grid's minimum height. */

@@ -106,6 +106,8 @@ test('outer and child approvals can pause a running receipt, but terminal host s
   data.receipt('failed')
   await tree.render(view(data))
   expect(label(tree.container)).toBe('Failed')
+  expect(tree.container.textContent).not.toContain('SyntaxError: invalid script')
+  await act(async () => tree.container.querySelector<HTMLButtonElement>('.code-mode-disclosure')!.click())
   expect(tree.container.textContent).toContain('SyntaxError: invalid script')
 })
 
@@ -314,7 +316,8 @@ test('a historical launch shows an unknown outcome until a matching terminal rec
   expect(tree.container.querySelector('.focused-fold-head')?.textContent).toContain('unknown outcome for 1 script')
   data.receipt('completed', 'historical-task', 'script', true)
   await tree.render(view(data, 'full', false))
-  expect(label(tree.container)).toBe('Completed')
+  expect(label(tree.container)).toBeUndefined()
+  expect(tree.container.querySelector('.code-mode-header [aria-label="Completed"]')).toBeNull()
 })
 
 test('foreground Script cards show running child calls before the final receipt', async () => {

@@ -37,7 +37,7 @@ export type CodeModeMemberPresentation = {
 }
 
 function codeModeGroupDefaultOpen(step: CodeModeStep, echoedCall: string | undefined): boolean {
-  return step.members.some(member => codeModeStepHasError(member.status) || member.status === 'unknown' || member.call.toolUseId === echoedCall)
+  return step.members.some(member => member.status === 'blocked' || member.status === 'unknown' || member.call.toolUseId === echoedCall)
 }
 
 function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprovals, onToggleFiles, renderMember }: {
@@ -51,10 +51,9 @@ function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprov
 }) {
   const first = step.members[0]!
   const running = step.members.filter(member => member.status === 'running')
-  const status = step.members.find(member => member.status === 'failed')?.status
-    ?? step.members.find(member => member.status === 'blocked')?.status
+  const status = step.members.find(member => member.status === 'blocked')?.status
     ?? step.members.find(member => member.status === 'unknown')?.status
-    ?? running[0]?.status ?? step.members.find(member => member.status === 'cancelled')?.status
+    ?? running[0]?.status ?? step.members.find(member => member.status === 'failed' || member.status === 'cancelled')?.status
   const [open, setOpen] = useToolCardExpanded(expansionKey, defaultOpen)
   const keys = useMemo(() => step.members.map(member => member.call.toolUseId), [step])
   const prefix = first.family === 'read' ? codeModeStepDirectory(step) : undefined
@@ -117,10 +116,9 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
   const { steps, reasons, families } = useMemo(() => codeModeSteps({
     parent: row, calls, lineCount, cwd, scopes: scopes ?? undefined, generation: cell?.generation,
   }), [row, calls, lineCount, cwd, scopes, cell?.generation])
-  const hasCallErrors = useMemo(() => steps.some(step => step.members.some(member =>
-    !!member.call.error || codeModeStepHasError(member.status) || member.status === 'not-run' || member.status === 'skipped')), [steps])
-  const [expandedChoice, setPicked] = useToolCardExpanded(row.toolUseId, row.status === 'pending' || row.status === 'error' || hasCallErrors || defaults)
-  const expanded = headerless || expandedChoice
+  const attention = useMemo(() => steps.some(step => step.members.some(member =>
+    member.status === 'blocked' || member.status === 'unknown')), [steps])
+  const childFailed = useMemo(() => steps.some(step => step.members.some(member => member.status === 'failed')), [steps])
   const sharedExpansionStore = useToolCardExpansionStore()
   const expansionStore = useMemo(() => sharedExpansionStore ?? createToolCardExpansionStore(), [sharedExpansionStore])
   const [groupRevision, onToggleFiles] = useReducer((revision: number) => revision + 1, 0)
@@ -136,7 +134,11 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
   const phase = focusedCallPhase({ ...row, awaitingApproval: waitingForApproval ? true : undefined }, true)
   const status = phase === 'preparing' ? 'writing' : phase === 'reviewing' ? 'reviewing' : phase === 'approval' ? 'approval' : phase === 'queued' ? 'waiting' :
     cell?.status ?? (row.status === 'cancelled' ? 'cancelled' : row.status === 'error' ? row.autoModeReview?.outcome === 'blocked' ? 'blocked' : 'failed' : row.status === 'success' ? 'completed' : 'running')
-  const statusLabel = status === 'writing' ? 'Writing' : status === 'reviewing' ? 'Reviewing' : status === 'approval' ? 'Waiting for approval' : status === 'waiting' ? 'Waiting' : status === 'yielded' ? 'Paused' : status === 'unknown' ? 'Outcome unknown' : null
+  const [expandedChoice, setPicked] = useToolCardExpanded(row.toolUseId,
+    row.status === 'pending' || status === 'blocked' || status === 'unknown' || attention || !!visibleAutoModeReason(row.autoModeReview) || defaults)
+  const expanded = headerless || expandedChoice
+  const statusLabel = status === 'writing' ? 'Writing' : status === 'reviewing' ? 'Reviewing' : status === 'approval' ? 'Waiting for approval' : status === 'waiting' ? 'Waiting' : status === 'yielded' ? 'Paused' : status === 'unknown' ? 'Outcome unknown'
+    : status === 'failed' ? 'Failed' : status === 'completed' && childFailed ? 'Completed with issues' : null
   const partial = !!cell?.changedFiles.length && (codeModeStepHasError(status) || status === 'yielded')
   const changedFiles = cell?.changedFiles
   const echoedCall = useMemo(() => {
@@ -147,7 +149,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
     const text = output?.trim()
     if (!text) return undefined
     for (const step of steps) for (const member of step.members) {
-      if (!(member.child?.result || member.call.result)) continue
+      if (member.status === 'failed' || !(member.child?.result || member.call.result)) continue
       const content = codeModeChildView(row, member.call, member.child).result?.content
       if (member.status === 'blocked' ? content === output : content?.trimStart().startsWith(text)) return member.call.toolUseId
     }
@@ -186,7 +188,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
         cwd: member.cwd, file: member.file, status: member.status, error: member.error,
         savedOutput: member.call.savedOutput,
         grouped, pathPrefix: prefix,
-        openResult: member.status === 'unknown' || member.call.toolUseId === echoedCall || (!!loneBash && !!bashResult),
+        openResult: member.status === 'unknown' || member.call.toolUseId === echoedCall || (!!loneBash && !!bashResult && !bashResult.isError && member.status !== 'failed'),
       }) : renderChild(child)}
     </div>
   }
@@ -201,15 +203,17 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
         <span className="code-mode-mark" aria-hidden><CodeModeCommandIcon icon={icon} size={14} /></span>
         <span className="code-mode-word">SCRIPT</span>
         <span className="code-mode-description" title={description}>{description}</span>
-        {status === 'approval' || !families.size ? null : <span className="code-mode-tally">{[...families].map(([family, count]) => {
-          const { mark, word, color } = FAMILY_STYLE[family]
-          return <span key={family} title={`${word}: ${count} ${count === 1 ? 'call' : 'calls'}`}>
-            <i className={color} aria-hidden>{mark}</i><span aria-label={`${word} ${count}`}>{count}</span>
-          </span>
-        })}</span>}
-        <AutoModeReviewMark review={row.autoModeReview} script />
-        {statusLabel ? <span className={`code-mode-status code-mode-status-${status}`}>{statusLabel}</span> : null}
-        {status !== 'blocked' || row.autoModeReview?.outcome !== 'blocked' ? <CodeModeDot status={status} /> : null}
+        <span className="code-mode-card-meta">
+          {status === 'approval' || !families.size ? null : <span className="code-mode-tally">{[...families].map(([family, count]) => {
+            const { mark, word, color } = FAMILY_STYLE[family]
+            return <span key={family} title={`${word}: ${count} ${count === 1 ? 'call' : 'calls'}`}>
+              <i className={color} aria-hidden>{mark}</i><span aria-label={`${word} ${count}`}>{count}</span>
+            </span>
+          })}</span>}
+          <AutoModeReviewMark review={row.autoModeReview} script />
+          {statusLabel ? <span className={`code-mode-status code-mode-status-${status}`}>{statusLabel}</span> : null}
+          {status !== 'completed' && status !== 'failed' && (status !== 'blocked' || row.autoModeReview?.outcome !== 'blocked') ? <CodeModeDot status={status} /> : null}
+        </span>
       </button>
     </header>}
     {partial && cell && !expanded ? <div className={TOOL_CARD_BAND_CLASS[style]}>

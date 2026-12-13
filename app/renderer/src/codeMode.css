@@ -46,6 +46,14 @@
 [data-script-icon="script"] { --script-command-ink: light-dark(#4f46b8, #968bff); }
 .code-mode-permission-badge { color: light-dark(#4f46b8, #b3adff); background: light-dark(#4f46b810, #b3adff10); padding: 2px 6px; border-radius: 4px; font-size: 10px; }
 .code-mode-description { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.code-mode { container-type: inline-size; }
+.code-mode-card-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.code-mode-card-meta:empty { display: none; }
+@container (max-width: 420px) {
+  .code-mode-disclosure { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); gap: 3px 8px; }
+  .code-mode-card-meta { grid-column: 2 / -1; flex-wrap: wrap; }
+  .code-mode-card-meta .code-mode-status { max-width: 100%; }
+}
 .code-mode-tally { display: flex; flex: 0 1 auto; min-width: 0; gap: 9px; overflow-x: auto; scrollbar-width: none; }
 .code-mode-tally, .code-mode-member-digest { color: var(--text-subtle); font: 11px/16px var(--font-mono); font-variant-numeric: tabular-nums; }
 .code-mode-tally > span { display: flex; flex: none; gap: 3px; }
@@ -55,9 +63,8 @@
 .code-mode-status-approval, .code-mode-member-status { color: var(--tone-warn); }
 
 .code-mode-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; }
-.code-mode-dot-completed { background: var(--tone-good); }
 .code-mode-dot-running, .code-mode-dot-writing, .code-mode-dot-reviewing { background: var(--accent); }
-.code-mode-dot-failed, .code-mode-dot-blocked { background: var(--tone-danger); }
+.code-mode-dot-blocked { background: var(--tone-danger); }
 .code-mode-dot-cancelled, .code-mode-dot-waiting, .code-mode-dot-approval, .code-mode-dot-yielded, .code-mode-dot-unknown { background: var(--tone-warn); }
 
 .code-mode[data-card-style="lines"] > .code-mode-body { padding-block: 2px 6px; }
@@ -94,7 +101,7 @@
 .code-mode-input-note { padding: 3px 0; font-size: 12px; color: var(--text-muted); }
 
 .code-mode-file, .code-mode-error { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/16px var(--font-mono); }
-.code-mode-error { padding-block: 3px; color: var(--tone-danger); }
+.code-mode-error { padding-block: 3px; color: var(--text-subtle); }
 .code-mode-partial { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; padding-block: 3px; color: var(--text-muted); }
 .code-mode-partial strong { font-weight: 400; }
 .code-mode-partial > span { min-width: 0; }

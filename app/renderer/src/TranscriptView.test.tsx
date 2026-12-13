@@ -761,7 +761,7 @@ test('a non-rejection AskUserQuestion error keeps the generic card and error tex
     resultContent: error,
     isError: true,
   })
-  const html = render(row)
+  const html = renderExpanded(row)
   const text = visibleText(html)
 
   expect(text).toContain('Tool')
@@ -1098,19 +1098,21 @@ test('P4-18b: a resolved bash card shows the collapsed tail-peek output and done
   expect(html).toContain('hi') // tail-peek surfaces output even collapsed
 })
 
-test('P4-18b: a bash card tints an error line and expands failed results', () => {
-  const html = render(
-    toolRow({
+test('a failed Bash card stays quiet until its output is opened', () => {
+  const row = toolRow({
       toolName: 'Bash',
       toolFamily: 'bash',
       input: { command: 'run tests' },
       status: 'error',
       result: { isError: true, content: 'ERROR: boom\nline two', diff: null },
-    }),
-  )
+  })
+  const closed = render(row)
+  expect(closed).toContain('aria-expanded="false"')
+  expect(closed).toContain('>Failed</span>')
+  expect(closed).not.toContain('ERROR: boom')
+  const html = renderExpanded(row)
 
-  expect(html).toContain('aria-label="failed"')
-  expect(html).toContain('ERROR: boom') // errored card is expanded by default
+  expect(html).toContain('ERROR: boom')
   expect(html).toContain('<span class="text-[light-dark(#dc2626,#fca5a5)]">ERROR: boom</span>')
   expect(html).toContain('<span class="text-text-muted">line two</span>')
 })
@@ -1168,7 +1170,7 @@ test('a resumed agent is an independent agent card named by the follow-up prompt
   expect(html).not.toContain('◇')
 })
 
-test('ack card: a FAILED ack tints the peek while the header still reports the call', () => {
+test('ack card: a rejected resume reports the outcome quietly', () => {
   const html = render(
     toolRow({
       toolName: 'ResumeAgent',
@@ -1188,13 +1190,13 @@ test('ack card: a FAILED ack tints the peek while the header still reports the c
   )
 
   expect(html).toContain('No subagent found')
-  expect(html).toContain('text-tone-danger') // ack tone, from `success:false`
-  expect(html).toContain('aria-label="done"') // call status, unchanged and still true
-  expect(html).not.toContain('aria-label="failed"')
+  expect(html).not.toContain('text-tone-danger')
+  expect(html).not.toContain('aria-label="done"')
+  expect(html).toContain('>Failed</span>')
 })
 
 test('ack card: the expanded body labels the result and the prompt that was sent', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'ResumeAgent',
       toolFamily: 'agent-control',
@@ -1216,7 +1218,7 @@ test('ack card: the expanded body labels the result and the prompt that was sent
 })
 
 test('ack card: a non-ack result keeps its existing rendering untouched', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'SomeFutureTool',
       toolFamily: 'other',
@@ -1389,12 +1391,12 @@ test('P4-18b: an expanded edit card keeps its counts in the shell and one curren
       },
     ],
   }
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Edit',
       toolFamily: 'edit',
       input: { file_path: '/repo/app.ts' },
-      status: 'error', // expand so the diff body renders
+      status: 'error',
       result: { isError: true, content: '', diff },
     }),
   )
@@ -1498,7 +1500,7 @@ test('a Codex computer-use step is a Computer card named by its own title', () =
   expect(deriveToolFamily('mcp__other__js')).toBe('mcp')
 })
 
-test('a closed computer step shows its screenshot, or its first failure line, instead of opening', () => {
+test('a closed computer step shows its screenshot and keeps failure details local', () => {
   const shot = render(
     toolRow({
       toolName: 'mcp__codex-computer-use__js',
@@ -1522,7 +1524,8 @@ test('a closed computer step shows its screenshot, or its first failure line, in
     }),
   )
   expect(failed).toContain('aria-expanded="false"')
-  expect(failed).toContain('Computer Use server error -10005: The element ID is no longer valid.')
+  expect(failed).toContain('>Failed</span>')
+  expect(failed).not.toContain('Computer Use server error -10005: The element ID is no longer valid.')
   expect(failed).not.toContain('Try again.')
 })
 
@@ -2924,13 +2927,12 @@ test('a rejected resume has no identity line at all', () => {
     toolName: 'ResumeAgent',
   })
 
-  // There is no worker to describe, so there is no face and no name — just the
-  // hollow mark, the resume prompt, and the refusal under it. The green dot says
-  // the CALL succeeded; only its answer was a refusal.
+  // The refusal has a local status and details without creating a worker identity.
   expect(html).toContain('◇')
   expect(html).toContain('pick this back up')
   expect(html).toContain('No agent found with id agent_01H9Z4')
-  expect(html).toContain('bg-tone-good')
+  expect(html).toContain('>Failed</span>')
+  expect(html).not.toContain('bg-tone-good')
   expect(html).not.toContain('shape-rendering')
   expect(html).not.toContain('AGENT')
 })
@@ -4758,7 +4760,7 @@ test('output-line tint carries `not wrapped`, the one warn term the first port d
 })
 
 test('a failed bash body keeps each line’s own tint and its failure status', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Bash',
       toolFamily: 'bash',
@@ -4776,13 +4778,13 @@ test('a failed bash body keeps each line’s own tint and its failure status', (
   expect(html).toContain('text-[light-dark(#dc2626,#fca5a5)]') // the error line
   expect(html).toContain('text-[light-dark(#15803d,#86efac)]') // the passing line
   expect(html).toContain('<span class="text-text-muted">bun test v1.3</span>')
-  expect(html).toContain('aria-label="failed"')
+  expect(html).toContain('>Failed</span>')
 })
 
 test('a bash body numbers its output lines', () => {
   // The prototype runs bash output through `OutputLines`, which always draws a
   // line-number gutter (`Messages.jsx:525,550-554`); this body had none.
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Bash',
       toolFamily: 'bash',
@@ -4801,7 +4803,7 @@ test('a truncated bash tail resumes at its TRUE line number, never restarting at
   // Same rule P4-36 established for a truncated read: 900 lines, head 30,
   // tail 6 → the tail is output lines 895..900, not 1..6.
   const content = Array.from({ length: 900 }, (_, i) => `out ${i + 1}`).join('\n')
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Bash',
       toolFamily: 'bash',
@@ -4818,7 +4820,7 @@ test('a truncated bash tail resumes at its TRUE line number, never restarting at
 })
 
 test('an errored bash body tints the diagnostic without painting its trace red', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Bash',
       toolFamily: 'bash',
@@ -4830,11 +4832,11 @@ test('an errored bash body tints the diagnostic without painting its trace red',
 
   expect(html).toContain('<span class="text-[light-dark(#dc2626,#fca5a5)]">ERROR: refused</span>')
   expect(html).toContain('<span class="text-text-faint">    at probe.ts:4</span>')
-  expect(html).toContain('aria-label="failed"')
+  expect(html).toContain('>Failed</span>')
 })
 
 test.each([1, 2])('a compound bash exit %i keeps earlier output neutral and the exit code visible', exitCode => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Bash',
       toolFamily: 'bash',
@@ -4851,7 +4853,7 @@ test.each([1, 2])('a compound bash exit %i keeps earlier output neutral and the 
   expect(html).toContain('<span class="text-text-muted">## main...origin/main</span>')
   expect(html).toContain('<span class="text-text-muted">const count = 1</span>')
   expect(html).toContain(`<span class="text-text-muted">Exit code ${exitCode}</span>`)
-  expect(html).toContain('aria-label="failed"')
+  expect(html).toContain('>Failed</span>')
 })
 
 test('a successful compound bash body is not washed in the danger tone', () => {
@@ -4904,9 +4906,7 @@ test('"Tools open by default" opens a card that would otherwise be closed', () =
   expect(open).toContain('>1<')
 })
 
-test('the preference is the WEAKEST expansion input: a failure still opens itself', () => {
-  // An errored card must not close just because the preference says closed —
-  // it opens for a reason the preference knows nothing about.
+test('an ordinary failure respects the closed tool preference', () => {
   const html = renderToStaticMarkup(
     <ToolsExpandedContext.Provider
       value={{ expanded: false, setExpanded: () => {} }}
@@ -4925,9 +4925,9 @@ test('the preference is the WEAKEST expansion input: a failure still opens itsel
     </ToolsExpandedContext.Provider>,
   )
 
-  expect(html).toContain('ERROR: boom')
-  expect(html).toContain('aria-label="failed"')
-  expect(html).toContain('aria-expanded="true"')
+  expect(html).not.toContain('ERROR: boom')
+  expect(html).toContain('>Failed</span>')
+  expect(html).toContain('aria-expanded="false"')
 })
 
 // Verbatim `bun test` tail. The last-three rule showed the three least
@@ -4982,7 +4982,7 @@ test('the COLLAPSED bash peek tints too, since that is the default view', () => 
 })
 
 test('search results are syntax-colored, with the locator receding beside them', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Grep',
       toolFamily: 'grep',
@@ -5008,7 +5008,7 @@ test('search results are syntax-colored, with the locator receding beside them',
 })
 
 test('search results from ONE file share a block; a new file starts another', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Grep',
       toolFamily: 'grep',
@@ -5031,7 +5031,7 @@ test('search results from ONE file share a block; a new file starts another', ()
 })
 
 test('a failed search shows its error whole, never parsed for locators', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Grep',
       toolFamily: 'grep',
@@ -5079,7 +5079,7 @@ test('a NON-bash body keeps the prototype flat base, NOT the bash line heuristic
 })
 
 test('a written file is syntax-colored while its gutter remains additions-green', () => {
-  const html = render(
+  const html = renderExpanded(
     writeRow(
       { file_path: '/w/hello.ts', content: 'const greeting = "hi"' },
       { content: WRITE_ACK, isError: false },
@@ -5095,7 +5095,7 @@ test('a written file is syntax-colored while its gutter remains additions-green'
 test('a written file whose extension names no language uses the theme base', () => {
   // `detect: false` is the house rule: color only what we can name. An unknown
   // extension must not be guessed at, and must not lose the additions green.
-  const html = render(
+  const html = renderExpanded(
     writeRow(
       { file_path: '/w/notes.xyz', content: 'const greeting = "hi"' },
       { content: WRITE_ACK, isError: false },
@@ -5246,7 +5246,7 @@ function diffToolRow(lines: string[], filePath: string, id: string): NestedTrans
 }
 
 test('P4-18c: a replaced diff line shows word-level intra-line highlighting', () => {
-  const html = render(
+  const html = renderExpanded(
     diffToolRow(['-const timeout = 30', '+const timeout = 60'], '/repo/x.ts', 'word'),
   )
 
@@ -5260,7 +5260,7 @@ test('P4-18c: a replaced diff line shows word-level intra-line highlighting', ()
 test('P4-18c: a near-total line rewrite skips word-highlight (line-level), no throw', () => {
   // >90% of the line changed → the prototype guard falls back to line-level.
   const render0 = () =>
-    render(diffToolRow(['-aaaaaaaa', '+zzzzzzzzzz'], '/repo/y.ts', 'rewrite'))
+    renderExpanded(diffToolRow(['-aaaaaaaa', '+zzzzzzzzzz'], '/repo/y.ts', 'rewrite'))
   expect(render0).not.toThrow()
   const html = render0()
   expect(html).toContain('zzzzzzzzzz') // whole line intact (not word-split)
@@ -5346,12 +5346,12 @@ function projectedBashRow(): NestedToolUseRow {
 }
 
 test('an expanded card whose output fits offers no route to the drawer at all', () => {
-  // Default-expanded (error status), so the body renders in the real path. The
+  // The
   // always-present `Inspector` footer was removed 2026-08-13
   // (`docs/reports/2026-08-12-tool-inspector-ux-review.md`): it was a second
   // route to a destination that repeated this card. Short output means no band
   // either, so an expanded card that shows everything offers nothing.
-  const html = renderToStaticMarkup(<TranscriptRowsView rows={[projectedBashRow()]} />)
+  const html = renderExpanded(projectedBashRow())
   expect(html).toContain('hi from the shell') // the body really did render
   expect(html).not.toContain('Inspector')
   expect(html).not.toContain('Open full output')
@@ -5879,8 +5879,7 @@ test('narrationRowIds ends a turn at a message that sent only images', () => {
  * tests pin is the first paint of each state. The reveal itself is proven against
  * the pure window in `inlineOutputWindow.test.ts`.
  *
- * Cards collapse by default, so these rows are `status: 'error'` — the one status
- * that expands a read/write card (`ToolCard` `defaultExpanded`).
+ * These tests explicitly open the card before inspecting its output.
  * --------------------------------------------------------------------------- */
 
 function longToolRow(family: ToolFamily, lineCount: number): NestedTranscriptRow {
@@ -5900,7 +5899,7 @@ function longToolRow(family: ToolFamily, lineCount: number): NestedTranscriptRow
 
 
 test('P4-36 — the tail of a truncated read stays visible, with its real line numbers', () => {
-  const html = render(longToolRow('read', 900))
+  const html = renderExpanded(longToolRow('read', 900))
 
   expect(html).toContain('Show 100 more')
   expect(html).toContain('src line 1') // head
@@ -5912,7 +5911,7 @@ test('P4-36 — the tail of a truncated read stays visible, with its real line n
 })
 
 test('P4-36 — a long file WRITE states the gap too (the second silent body)', () => {
-  const html = render(longToolRow('write', 900))
+  const html = renderExpanded(longToolRow('write', 900))
 
   expect(html).toContain('864 lines hidden')
   expect(html).toContain('Show 100 more')
@@ -5921,7 +5920,9 @@ test('P4-36 — a long file WRITE states the gap too (the second silent body)', 
 test('P4-36 — the band offers the route to the complete text, and it is the only one', () => {
   const html = renderToStaticMarkup(
     <ToolOutputContext.Provider value={() => {}}>
-      <TranscriptRowsView rows={[longToolRow('read', 900)]} />
+      <ToolsExpandedContext.Provider value={{ expanded: true, setExpanded: () => {} }}>
+        <TranscriptRowsView rows={[longToolRow('read', 900)]} />
+      </ToolsExpandedContext.Provider>
     </ToolOutputContext.Provider>,
   )
   expect(html).toContain('Open full output')
@@ -5933,7 +5934,7 @@ test('P4-36 — the band offers the route to the complete text, and it is the on
 })
 
 test('P4-36 — output under the window renders whole, with no band', () => {
-  const html = render(longToolRow('read', 30))
+  const html = renderExpanded(longToolRow('read', 30))
 
   expect(html).toContain('src line 30')
   expect(html).not.toContain('lines hidden')
@@ -5941,7 +5942,7 @@ test('P4-36 — output under the window renders whole, with no band', () => {
 })
 
 test('P4-36 — one line over the window bands, and offers exactly that line', () => {
-  const html = render(longToolRow('read', 37))
+  const html = renderExpanded(longToolRow('read', 37))
 
   expect(html).toContain('1 line hidden') // singular, not "1 lines"
   expect(html).toContain('Show 1 more') // never offers more than exists
@@ -5949,7 +5950,7 @@ test('P4-36 — one line over the window bands, and offers exactly that line', (
 })
 
 test('P4-36 — a body shorter than the tail renders whole', () => {
-  const html = render(longToolRow('write', 3))
+  const html = renderExpanded(longToolRow('write', 3))
 
   expect(html).toContain('src line 1')
   expect(html).toContain('src line 3')
@@ -5957,7 +5958,7 @@ test('P4-36 — a body shorter than the tail renders whole', () => {
 })
 
 test('P4-36 — an empty result keeps its own message and never bands', () => {
-  const html = render(
+  const html = renderExpanded(
     toolRow({
       toolName: 'Read',
       toolFamily: 'read',
@@ -5972,7 +5973,7 @@ test('P4-36 — an empty result keeps its own message and never bands', () => {
 })
 
 test('P4-36 — bash keeps its band too, so the four bodies share one grammar', () => {
-  const html = render(longToolRow('bash', 900))
+  const html = renderExpanded(longToolRow('bash', 900))
 
   expect(html).toContain('864 lines hidden')
   // The old one-line note is gone from every body.
@@ -6010,7 +6011,7 @@ function readGutter(number: number): string {
 }
 
 test('a real read paints ONE gutter, not the engine numbers plus its own', () => {
-  const html = render(
+  const html = renderExpanded(
     readRow('1\timport os\n2\t\n3\tdef f():\n4\t    return 1', '/w/a.py'),
   )
 
@@ -6024,7 +6025,7 @@ test('a real read paints ONE gutter, not the engine numbers plus its own', () =>
 })
 
 test('an offset read is numbered with the file lines it really is', () => {
-  const html = render(readRow('812\tconst x = 1\n813\tconst y = 2', '/w/a.ts'))
+  const html = renderExpanded(readRow('812\tconst x = 1\n813\tconst y = 2', '/w/a.ts'))
 
   expect(html).toContain(readGutter(812))
   expect(html).toContain(readGutter(813))
@@ -6032,7 +6033,7 @@ test('an offset read is numbered with the file lines it really is', () => {
 })
 
 test('read source is syntax-colored by the theme the transcript already uses', () => {
-  const html = render(readRow('1\tdef f():\n2\t    return 1', '/w/a.py'))
+  const html = renderExpanded(readRow('1\tdef f():\n2\t    return 1', '/w/a.py'))
 
   // `hljs-*` classes, not a private palette: `theme.css` colors these under the
   // operator's chosen code theme (`codeTheme.ts`).
@@ -6041,7 +6042,7 @@ test('read source is syntax-colored by the theme the transcript already uses', (
 })
 
 test('a file we cannot name a language for stays uncolored rather than guessed', () => {
-  const html = render(readRow('1\tsome notes\n2\tmore notes', '/w/notes.wat'))
+  const html = renderExpanded(readRow('1\tsome notes\n2\tmore notes', '/w/notes.wat'))
 
   expect(html).not.toContain('hljs')
   expect(html).toContain('some notes')
@@ -6049,7 +6050,7 @@ test('a file we cannot name a language for stays uncolored rather than guessed',
 })
 
 test('a read result that is not a numbered file keeps the plain rendering', () => {
-  const html = render(readRow('EISDIR: illegal operation', '/w/a.ts'))
+  const html = renderExpanded(readRow('EISDIR: illegal operation', '/w/a.ts'))
 
   expect(html).not.toContain('hljs')
   expect(html).toContain('EISDIR: illegal operation')
@@ -6061,7 +6062,7 @@ test('a truncated real read numbers its tail with the file lines, not 1..6', () 
     { length: 900 },
     (_, index) => `${index + 1}\tconst v${index + 1} = ${index + 1}`,
   ).join('\n')
-  const html = render(readRow(content, '/w/big.ts'))
+  const html = renderExpanded(readRow(content, '/w/big.ts'))
 
   expect(html).toContain('864 lines hidden')
   expect(html).toContain(readGutter(895))
@@ -6101,7 +6102,7 @@ function writeRow(
 }
 
 test('a write shows the file it wrote, not the engine sentence about it', () => {
-  const html = render(
+  const html = renderExpanded(
     writeRow(
       { file_path: '/w/hello.ts', content: 'const greeting = "hi"\nexport default greeting' },
       { content: WRITE_ACK, isError: false },
@@ -6117,7 +6118,7 @@ test('a write shows the file it wrote, not the engine sentence about it', () => 
 })
 
 test('a failed write reports the failure instead of claiming additions', () => {
-  const html = render(
+  const html = renderExpanded(
     writeRow(
       { file_path: '/w/hello.ts', content: 'const greeting = "hi"' },
       { content: 'EACCES: permission denied', isError: true },
@@ -6132,7 +6133,7 @@ test('a failed write reports the failure instead of claiming additions', () => {
 })
 
 test('a write whose input carries no content falls back to the result text', () => {
-  const html = render(
+  const html = renderExpanded(
     writeRow({ file_path: '/w/hello.ts' }, { content: WRITE_ACK, isError: false }),
   )
 
@@ -6143,7 +6144,7 @@ test('a write whose input carries no content falls back to the result text', () 
 
 test('a long written file still bands, and the band counts the FILE', () => {
   const written = Array.from({ length: 900 }, (_, i) => `line ${i + 1}`).join('\n')
-  const html = render(
+  const html = renderExpanded(
     writeRow(
       { file_path: '/w/big.ts', content: written },
       { content: WRITE_ACK, isError: false },
@@ -6283,17 +6284,18 @@ test('an open edit run names each member by the first line it changed', () => {
   expect(text).toContain('line 40 and 1 more')
 })
 
-test('a failed edit inside a run fails the head, opens itself, and is named by its text', () => {
+test('an expanded edit run identifies a failed edit and counts successful changes', () => {
   const html = renderMany([
     runEditRow('e1', '/repo/a.tsx'),
     runEditRow('e2', '/repo/a.tsx', {
       status: 'error',
       oldString: '\n    <p>DISTINCT_OLD_TEXT</p>\n',
     }),
-  ])
+  ], true)
   const text = visibleText(html)
 
-  expect(html).toContain('aria-label="failed"')
+  expect(text).toContain('Call errors')
+  expect(text).toContain('Failed')
   expect(text).toContain('&lt;p&gt;DISTINCT_OLD_TEXT&lt;/p&gt;')
   expect(text).toContain('String to replace not found in file.')
   // Only the edit that succeeded counts toward the head.
@@ -6478,7 +6480,7 @@ test('a lone read is NOT grouped — it keeps the single-card relative-path fram
   expect(visibleText(html)).not.toContain('/repo/app/shared/protocol.ts')
 })
 
-test('one failed member fails the whole run and the member dot stays accessible', () => {
+test('read run indicates errors quietly and keeps their output behind disclosure', () => {
   const html = renderMany([
     runReadRow('r1', '/w/a.ts'),
     runReadRow('r2', '/w/b.ts'),
@@ -6489,12 +6491,9 @@ test('one failed member fails the whole run and the member dot stays accessible'
     }),
   ])
 
-  // Head reports the worst outcome, and the failed member opens itself so the
-  // reason is on screen without a click.
-  expect(html).not.toContain('>failed</span>')
-  expect(occurrences(html, 'role="img" aria-label="failed"')).toBe(2)
-  expect(html).not.toContain('>done<')
-  expect(visibleText(html)).toContain('File does not exist: /w/gone.ts')
+  expect(html).toContain('>Call errors</span>')
+  expect(html).not.toContain('bg-tone-danger')
+  expect(visibleText(html)).not.toContain('File does not exist: /w/gone.ts')
 })
 
 test('a still-running member holds the run at running, not done', () => {
@@ -6655,9 +6654,9 @@ test('a failed search fails the run and reports no count for that member', () =>
     grepRow('g2', 'bad(', 'rg: unclosed group', { status: 'error', isError: true }),
   ])
 
-  expect(html).not.toContain('>failed</span>')
-  expect(occurrences(html, 'role="img" aria-label="failed"')).toBe(2)
-  expect(html).not.toContain('>done<')
+  expect(html).toContain('>Call errors</span>')
+  expect(html).not.toContain('bg-tone-danger')
+  expect(visibleText(html)).not.toContain('rg: unclosed group')
 })
 
 // ─── expansion survives a regroup (the deferred CC-27 review finding) ─────────
@@ -7275,10 +7274,13 @@ function renderUnderCardStyle(
   row: NestedTranscriptRow,
   style: ToolCardStyle,
   cwd: string | null = null,
+  expanded = false,
 ): string {
   return renderToStaticMarkup(
     <ToolCardStyleContext.Provider value={{ style, setStyle: () => {} }}>
-      <TranscriptRowsView rows={[row]} cwd={cwd} />
+      <ToolsExpandedContext.Provider value={{ expanded, setExpanded: () => {} }}>
+        <TranscriptRowsView rows={[row]} cwd={cwd} />
+      </ToolsExpandedContext.Provider>
     </ToolCardStyleContext.Provider>,
   )
 }
@@ -7310,9 +7312,8 @@ test('the open body swaps its filled panel for an indented rule', () => {
     status: 'error',
     result: { content: 'boom', isError: true, diff: null },
   })
-  // A failed card opens itself, so the body is on screen in both renders.
-  const cards = renderUnderCardStyle(row, 'cards')
-  const lines = renderUnderCardStyle(row, 'lines')
+  const cards = renderUnderCardStyle(row, 'cards', null, true)
+  const lines = renderUnderCardStyle(row, 'lines', null, true)
 
   expect(cards).toContain('bg-black/[0.28]')
   expect(lines).not.toContain('bg-black/[0.28]')
@@ -7487,10 +7488,10 @@ function listPeersRow(content: string, isError = false): NestedToolUseRow {
   })
 }
 
-function renderExpanded(row: NestedTranscriptRow): string {
+function renderExpanded(row: NestedTranscriptRow, cwd: string | null = null): string {
   return renderToStaticMarkup(
     <ToolsExpandedContext.Provider value={{ expanded: true, setExpanded: () => {} }}>
-      <TranscriptRowsView rows={[row]} />
+      <TranscriptRowsView rows={[row]} cwd={cwd} />
     </ToolsExpandedContext.Provider>,
   )
 }
@@ -7570,13 +7571,11 @@ test('an Announce card that could not be saved says so even while closed', () =>
 })
 
 test('a refused Announce shows the refusal text open, not JSON', () => {
-  const html = renderToStaticMarkup(
-    <TranscriptRowsView rows={[announceRow(
+  const html = renderExpanded(announceRow(
       { doing: 'Composer redesign. Editing.' },
       JSON.stringify({ ok: false, message: 'Use one non-empty doing line.' }),
       true,
-    )]} />,
-  )
+    ))
   const text = visibleText(html)
   expect(text).toContain('Use one non-empty doing line.')
   expect(text).not.toContain('"ok"')

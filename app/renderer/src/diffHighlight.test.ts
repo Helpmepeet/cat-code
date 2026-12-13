@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { TranscriptRowsView } from './TranscriptView.js'
+import { ToolsExpandedContext } from './toolsExpanded.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { highlightedLines } from './diffHighlight.js'
 
@@ -29,11 +30,11 @@ test('a token spanning a blank line contributes nothing to that line', () => {
  */
 test('an added blank line inside a multi-line token does not reprint the token', () => {
   const html = renderToStaticMarkup(
-    createElement(TranscriptRowsView, {
+    createElement(ToolsExpandedContext.Provider, { value: { expanded: true, setExpanded() {} } }, createElement(TranscriptRowsView, {
       rows: [
         diffRow([' const banner = `alpha', '+', ' beta`', ' const after = 1']),
       ],
-    }),
+    })),
   )
 
   // `whitespace-pre` moved onto the diff body's scroll box when the rows were

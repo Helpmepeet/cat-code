@@ -56,7 +56,8 @@ export function codeModeStepStatus(call: CodeModeCall, child?: NestedToolUseRow)
   const settled = call.error || child?.result?.isError ? 'failed' : undefined
   const status = call.status === 'completed' ? settled
     : call.status === 'pending' ? 'running' : call.status === 'error' ? 'failed' : call.status
-  return (status === 'failed' || status === 'running') && codeModeStepAutoDenied(call, child) ? 'blocked' : status
+  const refused = !!call.result && typeof call.result === 'object' && 'permission' in call.result && call.result.permission === 'denied'
+  return (status === 'failed' || status === 'running') && (refused || codeModeStepAutoDenied(call, child)) ? 'blocked' : status
 }
 
 /** Compare entire strings, including only the wrappers produced for this decision. */

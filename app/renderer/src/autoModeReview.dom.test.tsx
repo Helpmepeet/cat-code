@@ -101,7 +101,7 @@ test('blocked reasons replace only exact duplicate denial output in both views',
     if (mode === 'focused') {
       await click(tree.container.querySelector('.focused-step-head'))
       const head = tree.container.querySelector('.focused-step-body button')
-      await click(head)
+      if (head?.getAttribute('aria-expanded') === 'false') await click(head)
     }
     const field = tree.container.querySelector('.auto-mode-review-field')!
     expect(field.textContent).toBe(`Blocked by Auto mode${reason}`)
