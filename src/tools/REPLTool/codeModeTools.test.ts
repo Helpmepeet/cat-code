@@ -57,6 +57,11 @@ test('discovered file tools include the exact Script helper or patch syntax', as
   expect(patch).toContain('await tools.call({name:"apply_patch",input:{input:patch}})')
   expect(patch).toContain('double each literal backslash')
   expect(patch).not.toContain('await edit(')
+  expect(patch).toContain('Add File')
+  expect(patch).not.toContain('Prefer Write')
+  expect(patch).toMatch(/Delete File.+direct Read/i)
+  const named = await describeCodeModeNamedTool(context, 'apply_patch')
+  expect(named).toMatchObject({ description: expect.stringMatching(/Read inside Script/i) })
 })
 
 test('Read discovery keeps its Script syntax when the primary prompt fails', async () => {

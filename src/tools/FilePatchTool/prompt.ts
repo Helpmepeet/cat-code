@@ -1,7 +1,7 @@
 import { FILE_PATCH_TOOL_NAME } from './constants.js'
 
 /** Description for the complete-envelope planner active in production. */
-export function getFilePatchToolDescription(): string {
+export function getFilePatchToolDescription(surface: 'direct' | 'script' = 'direct'): string {
   return [
     `## \`${FILE_PATCH_TOOL_NAME}\``,
     '',
@@ -75,10 +75,16 @@ export function getFilePatchToolDescription(): string {
     '  change the thread assigned patch base.',
     '- Updates use the current file snapshot at execution time. A unique valid',
     '  current match is authoritative even if an earlier Read is stale or absent.',
-    '- A bare Delete File requires a complete, unbounded model-visible Read first.',
-    '- Prefer Write for a standalone new file. Use Add File when creation belongs',
-    '  in the same atomic preflight as related patch operations.',
-    '- Use Write to create a new .ipynb file. Use NotebookEdit for later cell edits.',
+    ...(surface === 'script' ? [
+      '- Use Add File for new files. For notebooks, check tools.list() for NotebookEdit.',
+      '- A bare Delete File needs a prior complete, unbounded direct Read visible to the model.',
+      '  A Read inside Script does not meet this requirement.',
+    ] : [
+      '- A bare Delete File requires a complete, unbounded model-visible Read first.',
+      '- Prefer Write for a standalone new file. Use Add File when creation belongs',
+      '  in the same atomic preflight as related patch operations.',
+      '- Use Write to create a new .ipynb file. Use NotebookEdit for later cell edits.',
+    ]),
     `- ${FILE_PATCH_TOOL_NAME} preflights every independent operation in memory. If any`,
     '  operation fails, it writes nothing. Independent failures are reported',
     '  together, with a bounded list of repair details.',

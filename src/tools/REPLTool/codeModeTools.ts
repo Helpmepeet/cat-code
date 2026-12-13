@@ -11,6 +11,7 @@ import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
 import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
+import { getFilePatchToolDescription } from '../FilePatchTool/prompt.js'
 import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
 import { editGuidance, fileGuidance, shellGuidance, writeGuidance } from './codeModePrompt.js'
 import { codeModeCapabilities } from './codeModeCapabilities.js'
@@ -59,14 +60,14 @@ function currentToolDescription(tool: Tool, context: ToolUseContext): Promise<st
   const cached = entries.get(options)
   if (cached && cached.policy === policy && cached.tools === options.tools &&
       cached.agents === agents && cached.allowed === allowed && cached.provider === options.mainLoopProvider) return cached.value
-  const value = Promise.resolve().then(() =>
-    tool.name === BASH_TOOL_NAME && !tool.isMcp && !tool.mcpInfo
-      ? getBashPrompt(options.mainLoopProvider, 'script')
-      : tool.prompt({
-        getToolPermissionContext: async () => policy, tools: options.tools, agents,
-        allowedAgentTypes: allowed, provider: options.mainLoopProvider,
-      }),
-  ).catch(error => { entries!.delete(options); throw error })
+  const value = Promise.resolve().then(() => {
+    if (tool === FilePatchTool) return getFilePatchToolDescription('script')
+    if (tool.name === BASH_TOOL_NAME && !tool.isMcp && !tool.mcpInfo) return getBashPrompt(options.mainLoopProvider, 'script')
+    return tool.prompt({
+      getToolPermissionContext: async () => policy, tools: options.tools, agents,
+      allowedAgentTypes: allowed, provider: options.mainLoopProvider,
+    })
+  }).catch(error => { entries!.delete(options); throw error })
   entries.set(options, { policy, tools: options.tools, agents, allowed, provider: options.mainLoopProvider, value })
   return value
 }
