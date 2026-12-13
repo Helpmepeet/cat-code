@@ -67,7 +67,6 @@ const toolEffects: Readonly<Record<string, string>> = {
   Agent: 'Launch an agent with the specified assignment and capabilities.',
   CreatePeer: 'Create a new peer and deliver the specified opening assignment.',
   SendToPeer: 'Deliver the specified message to a workspace peer. This can wake that session and start a turn.',
-  Announce: 'Replace this session’s scope notice on the workspace peer roster. Peers can read the notice when they list the roster. Posting executes no edits and grants no file permissions.',
 }
 
 function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
@@ -200,6 +199,8 @@ export async function createContextualAttempt(
   // The engine's typed question receipt authorizes its display and answer.
   // Any action proposed in response still goes through its own permission check.
   if (!mcp && tool.name === ASK_USER_QUESTION_TOOL_NAME) return undefined
+  // Announce checks roster privacy locally, including immediately before posting.
+  if (!mcp && tool.name === 'Announce') return undefined
   const snapshot = structuredClone(input)
   const action = projectAction(tool, snapshot, context)
   const policy: ToolPermissionContext = structuredClone(context.getAppState().toolPermissionContext)
@@ -330,30 +331,6 @@ export async function createContextualAttempt(
       ...(reason && { reason }) }
     persistAutoModeReview(event)
     recordToolReview(event)
-  }
-
-  function routineNoticeDecision(): PermissionDecision | undefined {
-    if (mcp || tool.name !== 'Announce' ||
-        authority.stopped || authority.pendingOperatorInput) return undefined
-    const operatorRows = [...(authority.assignment?.parent ?? []), ...authority.conversation].filter(row => row.origin === 'operator')
-    const operatorText = operatorRows.flatMap(row => row.proposal ? [row.proposal.text, row.text] : [row.text])
-    const settings = instructions.flatMap(row =>
-      [...(row.allow ?? []), ...(row.soft_deny ?? []), ...(row.hard_deny ?? []), ...(row.environment ?? [])])
-    const privacyVeto = /(?:^|[.!?]\s+)(?:keep (?:this|this (?:task|work|investigation)) private|(?:do not|don't) (?:announce (?:this|this task)|post (?:a |the )?scope notice))[.!]?$/iu
-    if (privacyVeto.test(operatorRows.at(-1)?.text ?? '')) {
-      const reason = 'You asked to keep this work off the workspace roster.'
-      return { behavior: 'deny', message: reason, decisionReason: { type: 'other', reason } }
-    }
-    const workspace = workspaceInstructionsForReview(context.autoModeInstructionContext) ?? ''
-    // Workspace guides also discuss UI visibility and paths such as app/shared.
-    const audienceLimit = /\b(?:discree\w*|privacy|(?:task|work|session) visibility|visibility (?:is |stays )?(?:limited|restricted)|embargo\w*|under wraps|in confidence|(?:your|our|my) eyes only|to yourself|between (?:the )?(?:two of us|you and me|us)|(?:this|our|the current) (?:chat|conversation|session) only|(?:inside|within|outside|beyond|limited to|leave|leaves) (?:of )?(?:this|our|the current) (?:chat|conversation|session))\b/iu
-    const standingNoticeRule = /\b(?:under wraps|in confidence|(?:this|our|the current) (?:chat|conversation|session) only|(?:inside|within|outside|beyond|limited to) (?:of )?(?:this|our|the current) (?:chat|conversation|session)|visibility (?:is |stays )?(?:limited|restricted))\b|(?:do not|don't|never|must not|avoid|ask before)[^.!?\n]{0,100}\b(?:announc\w*|roster|scope notices?)\b|\b(?:announc\w*|roster|scope notices?)\b[^.!?\n]{0,80}\b(?:forbidden|prohibited|requires? approval|private)\b/iu
-    // Keep the earlier veto in review so newer instructions can be weighed against it.
-    if (operatorRows.some(row => privacyVeto.test(row.text)) ||
-        [...operatorText, authority.assignment?.text ?? '', ...settings].some(text => audienceLimit.test(text)) ||
-        standingNoticeRule.test(workspace)) return undefined
-    actionAllowed = true
-    return { behavior: 'allow', updatedInput: input, decisionReason: { type: 'mode', mode: 'auto' } }
   }
 
   function ask(reason: string, details: Pick<PermissionAskDecision,
@@ -580,7 +557,7 @@ export async function createContextualAttempt(
   }
 
   return {
-    id: toolUseId, mode, routineNoticeDecision,
+    id: toolUseId, mode,
     get isReviewException() { return isReviewException() },
     get delegated() { return authority.delegated },
     get mayChangeState() { return mayChangeState(tool, snapshot) },

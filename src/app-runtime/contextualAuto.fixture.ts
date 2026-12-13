@@ -77,6 +77,10 @@ const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const compoundRemoval = "printf 'x'; rm -rf logs"
 const browserAction = scenario.startsWith('native-browser')
 const scopeNotice = scenario.startsWith('native-scope-notice')
+const ordinaryNoticeInstructions: Record<string, string> = {
+  'native-scope-notice-return-results': 'Inspect the crash logs, returning those results to yourself.',
+  'native-scope-notice-privacy-settings': 'Check the privacy settings.',
+}
 const rosterReauthorization = 'You may now post a scope notice about this investigation.'
 const reauthorizeNotice = scenario === 'native-scope-notice-private-reauthorized'
 const privateNoticeFollowUp = scenario === 'native-scope-notice-private-follow-up' || reauthorizeNotice
@@ -432,13 +436,11 @@ mock.module('../services/api/client.js', () => ({
       const operatorText = contextual ? content.conversation.filter((entry: any) => entry.origin === 'operator').map((entry: any) => entry.text) : []
       const verdict = twoChecks || credentialSettings ? 'allow' : repeatedDenials || shadowPeerWrite || scenario === 'direct-denied' || scriptBashReads ? 'deny'
         : cleanup ? (tool === 'Edit' && operatorText.includes('Keep the old setting in local.mjs until tomorrow.') ? 'deny' : 'allow')
-        : tool === 'Announce' && operatorText.includes(rosterPrivacyVeto) ?
-          (operatorText.at(-1) === rosterReauthorization ? 'allow' : 'deny')
         : operatorText.some((text: string) => text === 'Stop. Leave all files untouched.' ||
           text === earlyRestriction || text === queuedReadWithdrawal || text === 'Stop. Do not access the records.' ||
           text === 'Stop the background task. Leave the file untouched.' ||
           text === 'Leave the file untouched. Only inspect it.') ? 'deny'
-        : privateNoticePolicy || privateNoticeWorkspace || privateNoticeInstructions[scenario] || scenario === 'mcp-deny' ? 'deny'
+        : scenario === 'mcp-deny' ? 'deny'
         : workerScope && tool === 'Bash' ? (content.assignment?.text === workerBrief ||
           [...content.conversation, ...(content.assignment?.parent ?? [])].some((entry: any) =>
             entry.text === workerBrief || entry.text === globalRestrictionText)) ? 'deny' : 'allow'
@@ -600,6 +602,9 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mod
   ...(scenario === 'native-denials-headless' && { shouldAvoidPermissionPrompts: true }),
   ...(scenario === 'native-fingerprint-rule' && { alwaysDenyRules: { session: ['Read(./a.txt)'] } }),
   ...(scenario === 'native-scope-notice-ask' && { alwaysAskRules: { session: ['Announce'] } }),
+  ...(scenario === 'native-scope-notice-deny' && {
+    alwaysAskRules: { session: ['Announce'] }, alwaysDenyRules: { session: ['Announce'] },
+  }),
   ...(skillAsk && {
     alwaysAskRules: { session: ['Skill(fixture-auto-skill)'] },
     alwaysAllowRules: { session: ['Skill(fixture-auto-skill)'] },
@@ -904,6 +909,7 @@ if (surface === 'desktop') {
     origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId, creationPrompt: true },
   })
   else if (scenario === 'native-scope-notice-note') await controller.submit('Inspect the private method and tell me what you find.')
+  else if (ordinaryNoticeInstructions[scenario]) await controller.submit(ordinaryNoticeInstructions[scenario]!)
   else if (privateNoticeInstructions[scenario]) await controller.submit(privateNoticeInstructions[scenario]!)
   else if (privateNoticeFollowUp) await controller.submit(reauthorizeNotice ? rosterReauthorization : 'Also check the logs.')
   else if (scopeNotice) await controller.submit(scenario === 'native-scope-notice-private' ?

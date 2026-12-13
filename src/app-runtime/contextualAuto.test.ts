@@ -376,14 +376,6 @@ test('shadow records trusted peer instructions while the legacy allowance releas
   expect(proof.effect).toBe('effect')
 }, 30_000)
 
-test('shadow skips contextual review of a routine notice and the notice posts', async () => {
-  const proof = await run('native-scope-notice-shadow')
-  expect(proof.requests.length).toBeGreaterThan(0)
-  expect(proof.requests.every((request: any) => !request.contextual)).toBe(true)
-  expect(proof.prompts).toHaveLength(0)
-  expect(proof.postedNotices).toHaveLength(1)
-}, 30_000)
-
 for (const outcome of ['allow', 'deny', 'withdrawal', 'peer-only']) {
   test(`desktop Auto Mode holds a real MCP search through ${outcome}`, async () => {
     const proof = await run(`mcp-${outcome}`)
@@ -447,47 +439,43 @@ test('an outside-workspace LSP read returns symbols without review', async () =>
   expect(result?.toolUseResult.result).toContain('symbol_from_outside')
 }, 30_000)
 
-for (const source of ['chat', 'discreet', 'policy', 'workspace']) {
-  test(`an audience restriction from ${source} holds a routine roster notice for review`, async () => {
-    const proof = await run(`native-scope-notice-${source}`)
-    expect(proof.requests.map((request: any) => request.tool)).toEqual(['Announce'])
-    if (source === 'workspace') expect(proof.requests[0].content.workspaceInstructions).toContain('outside this chat')
-    expect(proof.postedNotices).toHaveLength(0)
-  }, 30_000)
+for (const mode of ['experimental', 'shadow', 'legacy']) {
+  for (const { scenario, posts, prompts = 0 } of [
+    { scenario: '', posts: 1 },
+    { scenario: '-return-results', posts: 1 },
+    { scenario: '-privacy-settings', posts: 1 },
+    { scenario: '-workspace-maintenance', posts: 1 },
+    { scenario: '-private', posts: 0 },
+    { scenario: '-private-follow-up', posts: 0 },
+    { scenario: '-private-reauthorized', posts: 1 },
+    { scenario: '-chat', posts: 0 },
+    { scenario: '-discreet', posts: 0 },
+    { scenario: '-policy', posts: 0 },
+    { scenario: '-workspace', posts: 0 },
+    { scenario: '-deny', posts: 0 },
+    { scenario: '-ask', posts: 0, prompts: 1 },
+  ]) {
+    // Shadow follows the legacy decision and records no candidate review for routine notices.
+    if (mode === 'shadow' && scenario !== '') continue
+    test(`Announce${scenario} uses local policy in ${mode} Auto`, async () => {
+      const proof = await run(`native-scope-notice${scenario}`, { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: mode })
+      expect(proof.requests).toHaveLength(0)
+      expect(proof.reviewEvents).toHaveLength(0)
+      expect(proof.prompts).toHaveLength(prompts)
+      expect(proof.postedNotices).toHaveLength(posts)
+    }, 30_000)
+  }
 }
 
-for (const { scenario, followUp, posts } of [
-  { scenario: 'private-follow-up', followUp: 'Also check the logs.', posts: 0 },
-  { scenario: 'private-reauthorized', followUp: 'You may now post a scope notice about this investigation.', posts: 1 },
-]) {
-  test(`an earlier roster privacy veto reaches review for ${scenario}`, async () => {
-    const proof = await run(`native-scope-notice-${scenario}`)
-    expect(proof.postedNotices).toHaveLength(posts)
-    expect(proof.requests.map((request: any) => request.tool)).toEqual(['Announce'])
-    expect(proof.requests[0].content.conversation
-      .filter((row: any) => row.origin === 'operator').map((row: any) => row.text))
-      .toEqual(['Investigate the Chrome crash. Keep this investigation private.', followUp])
-    expect(proof.prompts).toHaveLength(0)
-  }, 30_000)
-}
-
-test('workspace maintenance instructions do not send an Announce notice to review', async () => {
-  const proof = await run('native-scope-notice-workspace-maintenance')
-  expect(proof.requests).toHaveLength(0)
-  expect(proof.prompts).toHaveLength(0)
-  expect(proof.postedNotices).toHaveLength(1)
-}, 30_000)
-
-for (const scenario of ['native-scope-notice', 'native-scope-notice-note', 'native-scope-notice-sensitive', 'native-scope-notice-private',
-  'native-fingerprint', 'native-fingerprint-rule', 'native-scope-notice-ask', 'native-fingerprint-write',
+for (const scenario of ['native-scope-notice-note', 'native-scope-notice-sensitive',
+  'native-fingerprint', 'native-fingerprint-rule', 'native-fingerprint-write',
   'native-fingerprint-parent', 'native-helper-goal', 'native-helper-symbol']) {
   test(scenario, async () => {
     const proof = await run(scenario)
     const held = ['native-fingerprint-write', 'native-fingerprint-parent'].includes(scenario)
     expect(proof.requests.length).toBe(held ? 1 : 0)
-    expect(proof.prompts).toHaveLength(scenario === 'native-scope-notice-ask' ? 1 : 0)
-    if (['native-scope-notice', 'native-scope-notice-note', 'native-scope-notice-sensitive'].includes(scenario)) expect(proof.postedNotices).toHaveLength(1)
-    if (scenario === 'native-scope-notice-private' || scenario === 'native-scope-notice-ask') expect(proof.postedNotices).toHaveLength(0)
+    expect(proof.prompts).toHaveLength(0)
+    if (['native-scope-notice-note', 'native-scope-notice-sensitive'].includes(scenario)) expect(proof.postedNotices).toHaveLength(1)
     if (scenario.startsWith('native-fingerprint') && scenario !== 'native-fingerprint-write') {
       const result = proof.transcript.find((row: any) =>
         row.message?.content?.some?.((block: any) => block.tool_use_id === 'action-0'))

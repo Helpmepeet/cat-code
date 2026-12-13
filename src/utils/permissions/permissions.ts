@@ -672,11 +672,6 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
         approvalPresentation: result.approvalPresentation }
     }
     if (result.behavior === 'ask') {
-      const notice = attempt.routineNoticeDecision()
-      if (notice) {
-        observation?.markRoute(notice.behavior === 'allow' ? 'allowlist' : 'guard')
-        return notice
-      }
       if (isScriptWrapper && attempt.isReviewException &&
           result.decisionReason?.type !== 'safetyCheck') {
         observation?.markRoute('allowlist')

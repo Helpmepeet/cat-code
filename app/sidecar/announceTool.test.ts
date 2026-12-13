@@ -1,6 +1,4 @@
-import { expect, spyOn, test } from 'bun:test'
-import { feature } from 'bun:bundle'
-import { spawnSync } from 'node:child_process'
+import { expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,12 +6,15 @@ import type { ToolUseContext } from '../../src/Tool.js'
 import { SessionRegistry } from '../host/registry.js'
 import { MAX_PEER_NOTICE_BYTES } from '../shared/limits.js'
 import { parsePeerNoticeInput } from '../shared/peerNotice.js'
-import { hasPermissionsToUseTool } from '../../src/utils/permissions/permissions.js'
-import * as classifier from '../../src/utils/permissions/yoloClassifier.js'
+import { createUserMessage } from '../../src/utils/messages.js'
 import { buildPeerDoctrine } from './desktopSystemPrompt.js'
 import { createAnnounceTool } from './announceTool.js'
 import { createListPeersTool } from './listPeersTool.js'
 import type { PeerHostRequester } from './peerHostRequester.js'
+
+function noticeContext(): ToolUseContext {
+  return { messages: [], abortController: new AbortController() } as unknown as ToolUseContext
+}
 
 test('worker refusal leaves the conversational agent’s registry notice unchanged', async () => {
   const storageDir = mkdtempSync(join(tmpdir(), 'announce-worker-'))
@@ -32,7 +33,7 @@ test('worker refusal leaves the conversational agent’s registry notice unchang
     }) as PeerHostRequester
     const tool = createAnnounceTool(requestHost)
     const input = { doing: 'Editing parent scope', touches: ['app', 'src'], note: 'Includes worker edits' }
-    const posted = await tool.call(input, {} as ToolUseContext)
+    const posted = await tool.call(input, noticeContext())
     expect(posted.data.ok).toBe(true)
     expect(tool.isReadOnly()).toBe(false)
     expect(tool.toAutoClassifierInput(input)).toBe(JSON.stringify(input))
@@ -54,7 +55,7 @@ test('tool schema and direct-call guard both reject invalid notices', async () =
   const tool = createAnnounceTool((async () => { calls++; throw new Error('must not send') }) as PeerHostRequester)
   for (const input of [{ doing: 'two\nlines' }, { doing: ' ' }, { doing: '界'.repeat(MAX_PEER_NOTICE_BYTES) }]) {
     expect(tool.inputSchema.safeParse(input).success).toBe(false)
-    expect((await tool.call(input, {} as ToolUseContext)).data.ok).toBe(false)
+    expect((await tool.call(input, noticeContext())).data.ok).toBe(false)
   }
   expect(calls).toBe(0)
 })
@@ -63,14 +64,14 @@ test('a refused host write is reported as an error, not a posted notice', async 
   const tool = createAnnounceTool((async () => ({
     ok: false, error: { code: 'rate_limited', message: 'slow down' },
   })) as PeerHostRequester)
-  const result = await tool.call({ doing: 'Read-only analysis' }, {} as ToolUseContext)
+  const result = await tool.call({ doing: 'Read-only analysis' }, noticeContext())
   expect(result.data.ok).toBe(false)
   expect(tool.mapToolResultToToolResultBlockParam(result.data, 'tu').is_error).toBe(true)
 })
 
 test('a memory-only post is explicit rather than promising saved scope', async () => {
   const tool = createAnnounceTool((async () => ({ ok: true, value: { postedAt: 10000, saved: false } })) as PeerHostRequester)
-  const result = await tool.call({ doing: 'Editing' }, {} as ToolUseContext)
+  const result = await tool.call({ doing: 'Editing' }, noticeContext())
   expect(result.data).toMatchObject({ ok: true, saved: false })
   expect(JSON.stringify(result.data)).toContain('could not be saved')
 })
@@ -79,7 +80,7 @@ test('a missing announcing session is not described as a missing named peer', as
   const tool = createAnnounceTool((async () => ({
     ok: false, error: { code: 'session_not_found', message: 'This conversation is no longer available.' },
   })) as PeerHostRequester)
-  const result = await tool.call({ doing: 'Editing' }, {} as ToolUseContext)
+  const result = await tool.call({ doing: 'Editing' }, noticeContext())
   expect(result.data).toEqual({ ok: false, message: 'This session is no longer available to post a notice.' })
   expect(tool.mapToolResultToToolResultBlockParam(result.data, 'tu').is_error).toBe(true)
 })
@@ -101,40 +102,24 @@ test('scope guidance keeps posting optional, accepts read-only notices, and trea
   expect(await createListPeersTool().prompt()).toContain('noticeOmitted has a notice that did not fit in this list')
 })
 
-test('Auto classifies the whole notice without an acceptEdits bypass', async () => {
-  if (!feature('TRANSCRIPT_CLASSIFIER')) {
-    const child = spawnSync(process.execPath, ['--feature=TRANSCRIPT_CLASSIFIER', 'test', import.meta.path, '-t', 'Auto classifies the whole notice'], {
-      encoding: 'utf8', timeout: 30000,
-    })
-    expect(child.stderr + child.stdout).toContain('1 pass')
-    expect(child.status).toBe(0)
-    return
-  }
-  const tool = createAnnounceTool()
-  const input = { doing: 'Editing', touches: ['shared-file'], note: 'Standing text requiring analysis' }
-  const toolPermissionContext = {
-    mode: 'auto', additionalWorkingDirectories: new Map(), alwaysAllowRules: {}, alwaysDenyRules: {},
-    alwaysAskRules: {}, isBypassPermissionsModeAvailable: false,
-  }
-  const context = {
-    getAppState: () => ({ toolPermissionContext }),
-    setAppState: () => {},
-    abortController: new AbortController(),
-    messages: [], options: { tools: [tool] },
-  } as unknown as ToolUseContext
-  const spy = spyOn(classifier, 'classifyYoloAction').mockResolvedValue({ shouldBlock: true, reason: 'fixture denied notice', model: 'fixture-classifier' })
-  try {
-    const decision = await hasPermissionsToUseTool(tool, input, context, { message: { id: 'notice' } } as never, 'notice-call')
-    expect(spy).toHaveBeenCalledTimes(1)
-    expect(JSON.stringify(spy.mock.calls[0]?.[1])).toContain(input.note)
-    expect(JSON.stringify(spy.mock.calls[0]?.[1])).toContain(input.touches[0])
-    expect(JSON.stringify(spy.mock.calls[0]?.[1])).toContain(input.doing)
-    expect(decision.behavior).toBe('deny')
-    for (const mode of ['default', 'acceptEdits', 'dontAsk', 'plan', 'bypassPermissions']) {
-      toolPermissionContext.mode = mode
-      expect((await tool.checkPermissions(input, context)).behavior).toBe('allow')
-    }
-  } finally {
-    spy.mockRestore()
-  }
+test('a privacy instruction arriving after the local check prevents posting', async () => {
+  let posts = 0
+  const tool = createAnnounceTool((async () => {
+    posts++
+    return { ok: true, value: { postedAt: 10000 } }
+  }) as PeerHostRequester)
+  const input = { doing: 'Inspecting renderer tests' }
+  const context = noticeContext()
+  expect((await tool.checkPermissions(input, context)).behavior).toBe('allow')
+  context.getCurrentAutoModeMessages = () => [createUserMessage({ content: 'Do not announce this work.' })]
+  expect((await tool.call(input, context)).data).toMatchObject({ ok: false })
+  expect(posts).toBe(0)
+})
+
+test('recognizable credential material cannot be posted as a roster note', async () => {
+  const tool = createAnnounceTool((async () => { throw new Error('must not post') }) as PeerHostRequester)
+  const input = { doing: 'Inspecting renderer tests', note: ['AKIA', '2'.repeat(16)].join('') }
+  const context = noticeContext()
+  expect((await tool.checkPermissions(input, context)).behavior).toBe('deny')
+  expect((await tool.call(input, context)).data).toMatchObject({ ok: false, message: expect.stringContaining('credential') })
 })
