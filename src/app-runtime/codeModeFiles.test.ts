@@ -53,11 +53,11 @@ test('Script file text distinguishes Read outcomes and edit keeps the real singl
     const selected = JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)
     expect(selected).toEqual({
       empty: '', raw: '\uFEFF  raw\r\ntext with genuine \uFFFD\r\n', atCapLength: 4_000, atCapEnd: 'x\n',
-      partial: 'unexpected success', missing: expect.stringContaining('could not find'),
+      beyondDefaultPage: 'x\n'.repeat(2_000) + 'more', missing: expect.stringContaining('could not find'),
       alternate: expect.stringContaining('matching function in a different file'),
       nonText: expect.stringContaining('non-text'), invalid: expect.stringContaining('invalid UTF-8'),
       binary: expect.stringContaining('NUL byte'), ordinaryRead: '\uFFFD(',
-      ambiguous: expect.stringContaining('Found 2 matches'),
+      ambiguous: expect.stringMatching(/Found 2 matches.*line 1.*line 2/),
       editError: false,
     })
     expect(evidence.transcript.some(message => 'toolUseResult' in message &&
@@ -428,8 +428,8 @@ test('file methods handle empty and large CRLF ranges and retain the original pa
 test('a no-op Edit still rejects multiple anchors unless all was requested', async () => {
   await withFileHelpers('file-parity-ambiguous-noop', async (result, workspace) => {
     expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
-      single: { ok: false, replacements: 0, error: expect.stringContaining('Found 2 matches') },
-      batch: { ok: false, replacements: 0, error: expect.stringContaining('Found 2 matches') },
+      single: { ok: false, replacements: 0, error: expect.stringMatching(/Found 2 matches.*line 1.*line 2/) },
+      batch: { ok: false, replacements: 0, error: expect.stringMatching(/Found 2 matches.*line 1.*line 2/) },
       all: { ok: true, replacements: 0 },
     })
     expect(result.changedFiles).toEqual([])

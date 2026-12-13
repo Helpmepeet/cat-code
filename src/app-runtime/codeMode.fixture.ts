@@ -352,7 +352,7 @@ const scripts = fileParityScenarios[scenario] ?? (scenario === 'auto-limit' ? [
    const empty = await file('empty.txt').text();
    const raw = await file('./line endings.txt').text();
    const atCap = await file('cap.txt').text();
-   const partial = await failure(() => file('partial.txt').text());
+   const beyondDefaultPage = await file('partial.txt').text();
    const missing = await failure(() => file('missing.txt').text());
    const alternate = await failure(() => file(${JSON.stringify(join(root, 'workspace', 'loadConfig.ts'))}).text());
    const nonText = await failure(() => file('sample.ipynb').text());
@@ -361,7 +361,7 @@ const scripts = fileParityScenarios[scenario] ?? (scenario === 'auto-limit' ? [
    const ordinaryRead = (await tools.call({name:'Read',input:{file_path:'invalid-utf8.unknown'}})).data.file.content;
    const ambiguous = await failure(() => edit('duplicate.txt', 'before', 'unexpected'));
    const edited = await edit('editable.txt', 'before', 'after');
-   output({ empty, raw, atCapLength: atCap.length, atCapEnd: atCap.slice(-2), partial, missing, alternate, nonText, invalid, binary, ordinaryRead, ambiguous, editError: edited.isError });`,
+   output({ empty, raw, atCapLength: atCap.length, atCapEnd: atCap.slice(-2), beyondDefaultPage, missing, alternate, nonText, invalid, binary, ordinaryRead, ambiguous, editError: edited.isError });`,
 ] : fileHelpersNoEdit ? [
   `output({ read: await file('editable.txt').text(), edit: typeof edit });`,
 ] : fileHelpersRefused ? [

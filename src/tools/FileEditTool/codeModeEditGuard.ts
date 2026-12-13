@@ -47,14 +47,26 @@ export function applyExactCodeModeEdit(
     if (text) throw new Error('An edit of a nonempty file requires a nonempty anchor.')
     return { text: newString, replacements: newString ? 1 : 0 }
   }
+  const offsets: number[] = []
   let matches = 0
   let position = text.indexOf(oldString)
   while (position !== -1) {
+    if (!all && offsets.length < 5) offsets.push(position)
     matches++
     position = text.indexOf(oldString, position + oldString.length)
   }
   if (matches === 0) throw new Error(`Exact anchor not found in the file.${closestAnchor(text, oldString, batch)}`)
-  if (!all && matches > 1) throw new Error(`Found ${matches} matches of the exact anchor. Use all: true to replace all occurrences.`)
+  if (!all && matches > 1) {
+    // Point to the occurrences without copying file contents into the error.
+    let line = 1
+    let start = 0
+    const locations = offsets.map(offset => {
+      for (let i = start; i < offset; i++) if (text.charCodeAt(i) === 10) { line++; start = i + 1 }
+      return `line ${line}, column ${offset - start + 1}`
+    })
+    const omitted = matches > offsets.length ? ` and ${matches - offsets.length} more` : ''
+    throw new Error(`Found ${matches} matches of the exact anchor at ${locations.join(', ')}${omitted}. Add context to select one or use all: true to replace every occurrence.`)
+  }
   if (oldString === newString) return { text, replacements: 0 }
   const growth = matches * (Buffer.byteLength(newString, encoding) - Buffer.byteLength(oldString, encoding))
   if (batch) {
