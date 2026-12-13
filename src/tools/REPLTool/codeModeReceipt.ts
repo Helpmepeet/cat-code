@@ -55,9 +55,13 @@ function errorText(error: string, limit: number): string {
 export function formatCodeModeReceipt(
   result: CodeModeResult, guestOutput: string, background: boolean,
   permissionFailures: ReadonlyMap<CodeModeCall, string>, refusals: ReadonlyMap<string, number>,
-  omissions: readonly string[], hostNotices: readonly string[] = [], restricted = false,
-  delivery?: CodeModeOutputDelivery,
-  imagePagesFailed: readonly PDFPageFailure[] = [],
+  omissions: readonly string[], hostNotices: readonly string[] = [],
+  { restricted = false, delivery, imagePagesFailed = [], pendingAtFailure }: {
+    restricted?: boolean
+    delivery?: CodeModeOutputDelivery
+    imagePagesFailed?: readonly PDFPageFailure[]
+    pendingAtFailure?: ReadonlySet<string>
+  } = {},
 ): { receipt: string; selected: string; backgroundDiagnostics: string; delivery?: CodeModeOutputDelivery } {
   const failed = result.calls.filter(call => call.status !== 'completed')
   const permissionReasons = new Set(restricted ? [] : permissionFailures.values())
@@ -85,7 +89,11 @@ export function formatCodeModeReceipt(
   const fileList = boundedItems(result.changedFiles.map(file => file.path), 3600, 'additional changed-file path')
   // Error messages, permission explanations, and unresolved tool names can all
   // quote guest values. A background receipt may retain them only after review.
+  const pending = pendingAtFailure?.size ? result.calls.flatMap((call, index) =>
+    pendingAtFailure.has(call.toolUseId)
+      ? [`#${index + 1} ${call.name}${call.line ? ` (line ${call.line})` : ''}`] : []) : []
   const diagnostics = [
+    ...(pending.length ? [`Awaiting results at failure: ${boundedItems(pending, 900, 'pending call').join(', ')}.`] : []),
     ...boundedItems(imagePagesFailed.map(({ filePath, page, error }) =>
       `PDF page ${page} not shown for ${JSON.stringify(filePath)}. ${errorText(error, 360)}`), 2048, 'additional PDF page error'),
     ...(reportedError ? [errorText(reportedError, 2048)] : []),

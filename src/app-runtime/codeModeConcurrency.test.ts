@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-async function runScenario(scenario: 'bash' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response') {
+async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
   const workspace = join(root, 'workspace')
   const rg = Bun.which('rg')
@@ -29,7 +29,7 @@ async function runScenario(scenario: 'bash' | 'read' | 'instructions' | 'hook' |
     if (exit !== 0) throw new Error(`Concurrency fixture failed (${exit}): ${stderr}\n${stdout}`)
     const { trace, transcript, requests, workerRequests, instruction, unrelatedInstruction, completed } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
     const result = completed ?? transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
-    if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe('completed')
+    if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe(scenario === 'active-failure' ? 'failed' : 'completed')
     if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
     const other = transcript.find((message: any) => message.toolUseResult?.cellId === 'second-cell')?.toolUseResult
     if (scenario === 'separate-cells' || scenario === 'next-response') {
@@ -55,6 +55,17 @@ for (const scenario of ['bash', 'detached'] as const) {
     ])
   }, 30_000)
 }
+
+test('an uncaught failure identifies the unfinished search and still reports its actual outcome', async () => {
+  const { result, trace, requests } = await runScenario('active-failure')
+  expect(trace.slice(0, 2).sort()).toEqual(['start:first-marker', 'start:second-marker'])
+  expect(trace.slice(2)).toEqual(['end:second-marker', 'end:first-marker'])
+  expect(result.calls.map(({ status }: { status: string }) => status)).toEqual(['completed', 'completed'])
+  expect(result.error).toContain('BROKEN_WITH_OUTSTANDING_READ')
+  const notice = 'Awaiting results at failure: #1 Bash (line 1).'
+  expect(result.output).toContain(notice)
+  expect(JSON.stringify(requests[1])).toContain(notice)
+}, 30_000)
 
 test('a matching Bash hook keeps Script searches serial', async () => {
   const { trace } = await runScenario('hook')

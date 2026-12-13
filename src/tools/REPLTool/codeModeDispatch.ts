@@ -119,6 +119,8 @@ export class CodeModeDispatch {
   private tail: Promise<void> = Promise.resolve()
   private readonly activeReads = new Set<Promise<void>>()
   private readonly activeCalls = new Set<CodeModeCall>()
+  private readonly executing = new Set<string>()
+  private failureSnapshot?: ReadonlySet<string>
   private readonly waitingCalls = new Set<CodeModeCall>()
   private readonly readConcurrency = getScriptToolConcurrency()
   // Only carry shell activity out of the worker callback. Rebinding the
@@ -147,7 +149,12 @@ export class CodeModeDispatch {
     this.refusals.set(reason, (this.refusals.get(reason) ?? 0) + count)
   }
 
+  get pendingAtFailure(): ReadonlySet<string> | undefined { return this.failureSnapshot }
+
   failCell(): void {
+    // Keep the instant of failure separate from final settlement. A queued
+    // request or an unanswered permission prompt has not begun execution.
+    this.failureSnapshot ??= new Set(this.executing)
     this.uncaughtFailure = true
     this.stop(this.cancelledBeforeStart.message)
     for (const controller of this.preparing) controller.abort(this.cancelledBeforeStart)
@@ -337,6 +344,7 @@ export class CodeModeDispatch {
     })
     const finish = () => {
       this.activeReads.delete(settled)
+      this.executing.delete(call.toolUseId)
       this.activeCalls.delete(call)
       this.waitingCalls.delete(call)
       this.syncHumanWait()
@@ -474,6 +482,7 @@ export class CodeModeDispatch {
               throw new Error('Read overlap eligibility changed before execution. Retry the read.')
             }
             started = true
+            this.executing.add(toolUseId)
             if (tool === BashTool && !this.context.agentId) this.shellStarted(toolUseId)
             this.preparing.delete(childController)
             if (concurrentRead) {
@@ -536,6 +545,7 @@ export class CodeModeDispatch {
           const paired = Array.isArray(blocks) ? blocks.find(block => block.type === 'tool_result' && block.tool_use_id === toolUseId) : undefined
           if (paired?.type === 'tool_result') {
             received = true
+            this.executing.delete(toolUseId)
             failed = Boolean(paired.is_error)
             shellOutput = undefined
             if (shellHelper) {

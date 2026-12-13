@@ -64,11 +64,12 @@ test('background permission explanations and requested tool names require review
   const reason = 'Permission decision with fixture-private-detail'
   const notice = 'Interpreter state was reset; prior variables are unavailable.'
   const formatted = formatCodeModeReceipt({ ...result, error: reason, calls: [call] }, '', true,
-    new Map([[call, reason]]), new Map(), [], [notice])
+    new Map([[call, reason]]), new Map(), [], [notice], { pendingAtFailure: new Set([call.toolUseId]) })
   expect(formatted.receipt).toContain('[Code Mode] failed')
   expect(formatted.receipt).toContain('1 child permission decision refused execution')
   expect(formatted.receipt).toContain(notice)
   expect(formatted.receipt).not.toContain('fixture-private')
+  expect(formatted.backgroundDiagnostics).toContain('Awaiting results at failure: #1 fixture-private-name')
   expect(formatted.backgroundDiagnostics).toContain(reason)
   expect(formatted.backgroundDiagnostics).toContain(call.name)
 })
@@ -178,6 +179,7 @@ test.each(['uncaught failure', 'permission interrupt'] as const)('a late approva
   await Promise.all([attempt, queued])
   await dispatch.settle()
   expect(dispatch.calls.map(call => call.status)).toEqual(['cancelled', 'cancelled'])
+  if (mode === 'uncaught failure') expect(dispatch.pendingAtFailure?.size).toBe(0)
   expect(await Bun.file(path).exists()).toBe(false)
   expect(await Bun.file(nextPath).exists()).toBe(false)
 })

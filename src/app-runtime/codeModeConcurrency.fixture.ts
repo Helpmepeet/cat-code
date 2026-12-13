@@ -5,6 +5,7 @@ import { join } from 'node:path'
 const root = process.env.CODE_MODE_TEST_ROOT!
 const mode = process.env.CODE_MODE_TEST_SCENARIO
 const detached = mode === 'detached'
+const activeFailure = mode === 'active-failure'
 const separate = mode === 'separate-cells' || mode === 'next-response'
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
   throw new Error('Isolated fixture required')
@@ -36,7 +37,7 @@ await writeFile(wrapper, `#!/bin/sh
 set -eu
 marker="$2"
 printf 'start:%s\\n' "$marker" >> ${quote(searchTrace)}
-${mode === 'bash' || detached ? `
+${mode === 'bash' || detached || activeFailure ? `
 case "$marker" in
   first-marker|second-marker)
     ${detached ? `
@@ -53,6 +54,7 @@ case "$marker" in
     done
     test -f ${quote(join(root, 'first-marker'))} && test -f ${quote(join(root, 'second-marker'))} || exit 70
     test ! -f created.txt || exit 71
+    ${activeFailure ? 'if test "$marker" = first-marker; then sleep 1; fi' : ''}
     ;;
 esac
 ` : ''}
@@ -68,7 +70,9 @@ const secondCell = {
   code: 'const other = await Read({file_path:"test/two.txt"}); await write("created.txt", other.file.content); other.file.content',
   description: 'Read and write the second result',
 }
-const code = separate ? 'const first = await file("src/one.txt").lines(); first' : mode === 'named' ? `
+const code = activeFailure ? `const pending = sh\`rg -l first-marker src\`;
+await sh\`rg -lF second-marker src test\`;
+throw Error('BROKEN_WITH_OUTSTANDING_READ')` : separate ? 'const first = await file("src/one.txt").lines(); first' : mode === 'named' ? `
 const found = await searchTools('Read', 1);
 const described = await describeTool('Read');
 const denied = await describeTool('Write');
@@ -224,7 +228,7 @@ if (detached || separate) {
   try { completed = await backgroundResult.promise }
   finally { clearTimeout(failed) }
 }
-if (mode === 'bash' || mode === 'hook' || mode === 'instructions' || detached) {
+if (mode === 'bash' || mode === 'hook' || mode === 'instructions' || detached || activeFailure) {
   trace.push(...(await readFile(searchTrace, 'utf8').catch(() => '')).trim().split('\n'))
 }
 await writeFile(join(root, 'evidence.json'), JSON.stringify({ trace, transcript, requests, workerRequests, instruction, unrelatedInstruction, completed }))

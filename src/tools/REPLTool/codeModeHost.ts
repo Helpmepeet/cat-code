@@ -1003,8 +1003,8 @@ export class CodeModeHost {
         hostNotices.push('Script output was withheld after a stop during output review.')
       }
       const { receipt, selected, backgroundDiagnostics: diagnostics, delivery } = formatCodeModeReceipt(
-        result, review.selected, background, dispatch.permissionFailures, dispatch.refusals, omissions, hostNotices, restricted, review.delivery,
-        review.imagePagesFailed,
+        result, review.selected, background, dispatch.permissionFailures, dispatch.refusals, omissions, hostNotices,
+        { restricted, delivery: review.delivery, imagePagesFailed: review.imagePagesFailed, pendingAtFailure: dispatch.pendingAtFailure },
       )
       if (hostNotices.length) result.error = [result.error, ...hostNotices].filter(Boolean).join(' ')
       backgroundDiagnostics = diagnostics
