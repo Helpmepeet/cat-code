@@ -146,11 +146,18 @@ export type PDFExtractPagesResult = {
   }
 }
 
-/** Load rendered pages using the same image limits as ordinary Read output. */
-export async function readPDFPageImages(outputDir: string): Promise<ImageBlockParam[]> {
+export type PDFPageImageOutcome = { page: number; error?: string }
+export type PDFPageFailure = { filePath: string; page: number; error: string }
+
+/** A Script can report page errors separately. Direct Read and saved PDF
+ * replay require every page and preserve their original error behavior. */
+export async function readPDFPageImages(
+  outputDir: string,
+  report?: (pages: PDFPageImageOutcome[]) => void,
+): Promise<ImageBlockParam[]> {
   const entries = await readdir(outputDir)
   const imageFiles = entries.filter(file => file.endsWith('.jpg')).sort()
-  return Promise.all(imageFiles.map(async file => {
+  const images = imageFiles.map(async file => {
     const buffer = await readFile(join(outputDir, file))
     const resized = await maybeResizeAndDownsampleImageBuffer(buffer, buffer.length, 'jpeg')
     return {
@@ -161,7 +168,15 @@ export async function readPDFPageImages(outputDir: string): Promise<ImageBlockPa
         data: resized.buffer.toString('base64'),
       },
     }
+  })
+  if (!report) return Promise.all(images)
+  const loaded = await Promise.allSettled(images)
+  report(loaded.map((item, index) => {
+    // pdftoppm numbers output files from the requested range's first page.
+    const page = Number(/-(\d+)\.jpg$/.exec(imageFiles[index]!)?.[1]) || index + 1
+    return item.status === 'fulfilled' ? { page } : { page, error: errorMessage(item.reason).slice(0, 512) }
   }))
+  return loaded.flatMap(item => item.status === 'fulfilled' ? [item.value] : [])
 }
 
 let pdftoppmAvailable: boolean | undefined

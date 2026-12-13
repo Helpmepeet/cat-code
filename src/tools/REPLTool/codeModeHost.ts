@@ -988,6 +988,7 @@ export class CodeModeHost {
           toolsUsed: [...new Set(dispatch.calls.map(call => call.name))],
           cancelled: result.status === 'cancelled' || controller.signal.aborted,
           media: result.status === 'completed' ? dispatch.media : [],
+          imagePagesFailed: dispatch.imagePagesFailed,
         },
       )
       following.push(...review.messages)
@@ -1002,6 +1003,7 @@ export class CodeModeHost {
       }
       const { receipt, selected, backgroundDiagnostics: diagnostics, delivery } = formatCodeModeReceipt(
         result, review.selected, background, dispatch.permissionFailures, dispatch.refusals, omissions, hostNotices, restricted, review.delivery,
+        review.imagePagesFailed,
       )
       if (hostNotices.length) result.error = [result.error, ...hostNotices].filter(Boolean).join(' ')
       backgroundDiagnostics = diagnostics

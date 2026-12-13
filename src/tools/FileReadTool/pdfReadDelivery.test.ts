@@ -154,6 +154,9 @@ for (const delivery of ['native', 'rendered', 'render-error'] as const) {
         } else {
           const result = await read
           expect(result.data.type).toBe(delivery === 'native' ? 'pdf' : 'parts')
+          if (result.data.type === 'pdf' || result.data.type === 'parts') {
+            expect(result.data.file.filePath).toBe(path)
+          }
           if (result.data.type === 'pdf') {
             expect(Buffer.from(result.data.file.base64, 'base64')).toEqual(authorizedBytes)
           } else {
@@ -179,6 +182,7 @@ test.skipIf(!hasRenderer)('a GPT worker full-PDF read delivers rendered page con
     { file_path: path }, contextFor('gpt-6.1-sol', 'openai'), undefined, undefined, { userMentioned: true },
   ))
   expect(read.data.type).toBe('parts')
+  if (read.data.type === 'parts') expect(read.data.file.filePath).toBe(path)
   const normalized = normalizeMessagesForAPI(read.newMessages!)
   const wire = translateToCodexBody({ model: 'gpt-6.1-sol', _openaiInstructionAssembly: {
     instructions: 'Summarize the pages.', inputMessages: normalized,
@@ -215,6 +219,7 @@ test('a Claude worker under a GPT parent preserves native PDF document content',
     { file_path: path }, contextFor('claude-sonnet-4-6', 'firstParty'), undefined, undefined, { userMentioned: true },
   ))
   expect(read.data.type).toBe('pdf')
+  if (read.data.type === 'pdf') expect(read.data.file.filePath).toBe(path)
   const normalized = normalizeMessagesForAPI(read.newMessages!)
   expect(normalized[0]!.message.content).toEqual([expect.objectContaining({
     type: 'document', source: expect.objectContaining({ type: 'base64', media_type: 'application/pdf' }),

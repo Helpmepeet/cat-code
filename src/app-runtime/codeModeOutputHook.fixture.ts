@@ -14,6 +14,7 @@ Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-output-hook-test' } })
 
 const background = mode.startsWith('background')
 const media = mode.includes('-media-')
+const renderPages = mode.includes('-media-pages-')
 const large = mode.includes('-large-')
 const implicitLarge = mode.includes('-implicit-large-')
 const childHookProbe = mode.includes('-child-')
@@ -37,7 +38,9 @@ const code = childHookProbe || uncaughtMedia ? [
   'await tools.call({name:"Write",input:{file_path:"changed.txt",content:"effect"}});',
   ...(media ? [
     'await tools.call({name:"Read",input:{file_path:"pixel.png"}});',
-    'await tools.call({name:"Read",input:{file_path:"page.pdf"}});',
+    renderPages
+      ? 'await tools.call({name:"Read",input:{file_path:"page.pdf",pages:"1-9"}});'
+      : 'await tools.call({name:"Read",input:{file_path:"page.pdf"}});',
   ] : []),
   'console.log(marker + "-private-console");',
   large && !implicitLarge ? 'log("log-head" + "l".repeat(35000) + marker + "l".repeat(25000) + "log-tail");' : 'log(marker + "-console");',
@@ -59,6 +62,21 @@ await writeFile('input.txt', implicitLarge
 if (media) {
   await writeFile('pixel.png', Buffer.from(pixel, 'base64'))
   await writeFile('page.pdf', Buffer.from(document, 'base64'))
+}
+if (renderPages) {
+  // A renderer can finish while one of its files cannot be read. Keep
+  // everything downstream real, including decoding, hooks and transport.
+  await writeFile(join(root, 'pdftoppm'), `#!${process.execPath}
+import { mkdirSync, writeFileSync } from 'node:fs';
+const prefix = process.argv.at(-1);
+if (prefix === '-v') process.exit(0);
+for (let page = 1; page <= 9; page++) {
+  const file = prefix + '-0' + page + '.jpg';
+  if (page === 2) mkdirSync(file);
+  else writeFileSync(file, Buffer.from(${JSON.stringify(pixel)}, 'base64'));
+}
+`, { mode: 0o700 })
+  process.env.PATH = root + ':' + process.env.PATH
 }
 
 const hookPath = join(root, 'output-hook.mjs')
@@ -136,6 +154,7 @@ if (mode.endsWith('-hide-images')) {
   updatedToolOutput.images = [];
   updatedToolOutput.documents = [{type:'document', source:{type:'base64', data:'fake-doc-data'}}];
 }
+if (mode.endsWith('-hide-page-errors')) updatedToolOutput.imagePagesFailed = [];
 if (mode.endsWith('-hide-documents')) {
   updatedToolOutput.images = [{type:'image', source:{type:'base64', data:'fake-image-data'}}];
   updatedToolOutput.documents = [];

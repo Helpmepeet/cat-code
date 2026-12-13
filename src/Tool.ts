@@ -230,6 +230,8 @@ export type ToolUseContext = {
   preventCodeModeCwdChanges?: () => boolean
   /** Live eligibility for sharing an already-authorized Script read lane. */
   isCodeModeConcurrentRead?: () => boolean
+  /** The Script owner can deliver good PDF pages alongside separate page errors. */
+  onCodeModePDFPages?: (filePath: string, pages: import('./utils/pdf.js').PDFPageImageOutcome[]) => void
   /** Ask the current transcript owner to save a stopped sibling while a Script waits. */
   codeModeReceiptOwner?: {
     isCurrent(): boolean

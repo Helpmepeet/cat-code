@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod/v4'
 import type { ToolUseContext } from '../../Tool.js'
 import type { UserMessage } from '../../types/message.js'
+import type { PDFPageFailure } from '../../utils/pdf.js'
 import { createAttachmentMessage, type Attachment } from '../../utils/attachments.js'
 import { executePostToolHooks, type HookExecutionMessage } from '../../utils/hooks.js'
 import { lazySchema } from '../../utils/lazySchema.js'
@@ -21,6 +22,7 @@ type OutputSelection = {
   orderedOutput?: string
   cancelled?: boolean
   media?: readonly UserMessage[]
+  imagePagesFailed?: readonly PDFPageFailure[]
 }
 
 const outputReplacement = lazySchema(() => z.object({
@@ -31,6 +33,7 @@ const outputReplacement = lazySchema(() => z.object({
   error: z.string().optional(),
   images: z.unknown().optional(),
   documents: z.unknown().optional(),
+  imagePagesFailed: z.unknown().optional(),
   uncutOutputNote: z.unknown().optional(),
 }))
 
@@ -75,6 +78,7 @@ export async function reviewCodeModeOutput(
   stopped: boolean
   replaced: boolean
   media: readonly UserMessage[]
+  imagePagesFailed: readonly PDFPageFailure[]
   delivery: CodeModeOutputDelivery
 }> {
   const ownerSignal = context.abortController.signal
@@ -108,6 +112,7 @@ export async function reviewCodeModeOutput(
     ...(uncutOutputNote !== undefined && { uncutOutputNote }),
     ...(images.length ? { images } : {}),
     ...(documents.length ? { documents } : {}),
+    ...(selection.imagePagesFailed?.length ? { imagePagesFailed: selection.imagePagesFailed } : {}),
   }
   const hookName = `PostToolUse:${REPL_TOOL_NAME}`
   const hookEvent = 'PostToolUse' as const
@@ -119,6 +124,7 @@ export async function reviewCodeModeOutput(
   let hookFailed = false
   let removeImages = false
   let removeDocuments = false
+  let removePageErrors = false
   let allowUncut = true
   let effectiveResult = selection.result
   try {
@@ -145,6 +151,7 @@ export async function reviewCodeModeOutput(
       allowUncut &&= uncutOutputNote !== undefined && replacement.data.uncutOutputNote === uncutOutputNote
       removeImages ||= Array.isArray(replacement.data.images) && replacement.data.images.length === 0
       removeDocuments ||= Array.isArray(replacement.data.documents) && replacement.data.documents.length === 0
+      removePageErrors ||= Array.isArray(replacement.data.imagePagesFailed) && replacement.data.imagePagesFailed.length === 0
       const updated: OutputText = {
         result: replacementText,
         stdout,
@@ -223,6 +230,7 @@ export async function reviewCodeModeOutput(
     }, result === resultText(effectiveResult) ? effectiveResult : undefined)
   return {
     selected, error: error === undefined ? undefined : boundRuntimeError(error), messages, stopped, replaced,
+    imagePagesFailed: stopped || selection.cancelled || removePageErrors ? [] : selection.imagePagesFailed ?? [],
     media: effectiveMedia, delivery: { preview, allowUncut, artifactId },
   }
 }

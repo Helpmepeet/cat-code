@@ -1742,9 +1742,14 @@ async function callInner(
         filePath: fullFilePath,
         content: pages ? `PDF pages ${pages}` : 'PDF rendered pages',
       })
-      const imageBlocks = await readPDFPageImages(extractResult.data.file.outputDir)
+      const report = context.onCodeModePDFPages
+      const imageBlocks = await readPDFPageImages(
+        extractResult.data.file.outputDir,
+        report && (pages => report(file_path, pages)),
+      )
       return {
-        data: extractResult.data,
+        // The snapshot is private and disappears when this call returns.
+        data: { ...extractResult.data, file: { ...extractResult.data.file, filePath: file_path } },
         ...(imageBlocks.length > 0 && {
           newMessages: [
             createUserMessage({ content: imageBlocks, isMeta: true }),
@@ -1787,7 +1792,7 @@ async function callInner(
     })
 
     return {
-      data: pdfData,
+      data: { ...pdfData, file: { ...pdfData.file, filePath: file_path } },
       newMessages: [
         createUserMessage({
           content: [

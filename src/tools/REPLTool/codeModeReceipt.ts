@@ -1,6 +1,7 @@
 import { constants as fsConstants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import type { UserMessage } from '../../types/message.js'
+import type { PDFPageFailure } from '../../utils/pdf.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { CodeModeResult } from './codeModeHost.js'
 import {
@@ -52,6 +53,7 @@ export function formatCodeModeReceipt(
   permissionFailures: ReadonlyMap<CodeModeCall, string>, refusals: ReadonlyMap<string, number>,
   omissions: readonly string[], hostNotices: readonly string[] = [], restricted = false,
   delivery?: CodeModeOutputDelivery,
+  imagePagesFailed: readonly PDFPageFailure[] = [],
 ): { receipt: string; selected: string; backgroundDiagnostics: string; delivery?: CodeModeOutputDelivery } {
   const failed = result.calls.filter(call => call.status !== 'completed')
   const permissionReasons = new Set(restricted ? [] : permissionFailures.values())
@@ -80,6 +82,8 @@ export function formatCodeModeReceipt(
   // Error messages, permission explanations, and unresolved tool names can all
   // quote guest values. A background receipt may retain them only after review.
   const diagnostics = [
+    ...boundedItems(imagePagesFailed.map(({ filePath, page, error }) =>
+      `PDF page ${page} not shown for ${JSON.stringify(filePath)}. ${errorText(error, 360)}`), 2048, 'additional PDF page error'),
     ...(reportedError ? [errorText(reportedError, 2048)] : []),
     ...(!restricted ? boundedItems([...permissionFailures].map(([call, reason]) => `${call.name}: ${errorText(reason, 1024)}`), 2400, 'permission detail') : []),
     ...(failed.length ? [`Non-successful calls: ${boundedItems(failed.map(call => `${call.name} (${call.status})`), 900, 'call name').join(', ')}.${background ? '' : ' Earlier effects were not rolled back.'}`] : []),

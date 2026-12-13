@@ -346,3 +346,36 @@ test('a successful media Read followed by an uncaught throw adds no media to mod
       .not.toContain(evidence.pixel!)
   })
 }, 15000)
+
+for (const scenario of ['foreground-media-pages-keep', 'background-media-pages-hide-page-errors']) {
+  test(`readable PDF pages survive one failed page, with reviewed error delivery in ${scenario}`, async () => {
+    await execute(scenario, evidence => {
+      const final = finalResult(evidence)
+      expect(final.status, final.output).toBe('completed')
+      const hooks = evidence.inputs.filter(input => input.tool_name === 'REPL')
+      expect(hooks).toHaveLength(1)
+      const response = hooks[0]!.tool_response
+      expect(response.images, JSON.stringify(response.imagePagesFailed)).toHaveLength(8)
+      expect(response.imagePagesFailed).toEqual([
+        { filePath: expect.stringMatching(/page\.pdf$/), page: 2, error: expect.stringMatching(/(directory|EISDIR)/i) },
+        { filePath: expect.stringMatching(/page\.pdf$/), page: 9, error: expect.stringContaining('image limit') },
+      ])
+      expect(JSON.stringify(response.imagePagesFailed)).not.toContain('cat-code-read-')
+      const delivered = JSON.stringify(evidence.requests.at(-1))
+      expect(delivered.split(evidence.pixel!)).toHaveLength(9)
+      if (scenario.startsWith('background')) {
+        expect(JSON.stringify(evidence.requestsWhileReviewing)).not.toContain('PDF page 2')
+        for (const channel of [delivered, final.output, evidence.archive!]) {
+          expect(channel).not.toContain('PDF page 2')
+          expect(channel).not.toContain('PDF page 9')
+        }
+      } else {
+        for (const channel of [delivered, final.output]) {
+          expect(channel).toContain('PDF page 2')
+          expect(channel).toContain('PDF page 9')
+          expect(channel).toContain('image limit')
+        }
+      }
+    })
+  }, 15_000)
+}

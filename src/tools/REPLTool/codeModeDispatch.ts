@@ -33,6 +33,7 @@ import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
 import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
 import { expandPath } from '../../utils/path.js'
+import type { PDFPageFailure, PDFPageImageOutcome } from '../../utils/pdf.js'
 import { codeModeCapabilities } from './codeModeCapabilities.js'
 import {
   assertUnambiguousCodeModeFilePath, readCodeModeFileText, checkCodeModeFileFinalInput,
@@ -111,6 +112,7 @@ export class CodeModeDispatch {
   inputLimitReached = false
   readonly calls: CodeModeCall[] = []
   readonly media: UserMessage[] = []
+  readonly imagePagesFailed: PDFPageFailure[] = []
   readonly shellNotices: string[] = []
   readonly refusals = new Map<string, number>()
 
@@ -385,6 +387,8 @@ export class CodeModeDispatch {
     let shellWithheld = false
     let withheld = false
     const childMedia: UserMessage[] = []
+    let pdfPages: { filePath: string; pages: PDFPageImageOutcome[] } | undefined
+    let deliveredPages = 0
     let preparedRead: unknown
     let concurrentRead = false
     let started = false
@@ -419,6 +423,7 @@ export class CodeModeDispatch {
           codeModeWaitForShellTimeout: !!shellHelper && shellHelper.dollar,
           preventCodeModeCwdChanges: () => concurrentRead || (!!shellHelper && shellHelper.scopedCwd),
           isCodeModeConcurrentRead: () => concurrentRead,
+          onCodeModePDFPages: tool === FileReadTool ? (filePath, pages) => { pdfPages = { filePath, pages } } : undefined,
           onHumanPermissionWait: waiting => {
             if (waiting) this.waitingCalls.add(call)
             else this.waitingCalls.delete(call)
@@ -633,6 +638,7 @@ export class CodeModeDispatch {
               Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block.type === 'image' || block.type === 'document')) {
             // FileRead emits PDF documents and rendered pages as supplemental messages.
             const media = this.takeMedia(blocks)
+            if (pdfPages) deliveredPages += media.length
             if (media.length) childMedia.push({ ...message, message: { ...message.message, content: labelMedia(media) } })
             continue
           }
@@ -656,7 +662,18 @@ export class CodeModeDispatch {
       if (!received) throw new RuntimeRequestError(started
         ? 'Child started without a final result receipt. Its effects are unknown.' : 'Child execution ended before starting')
       let shellGuest: JsonValue | undefined
-      if (!withheld && !shellWithheld) this.media.push(...childMedia)
+      if (!withheld && !shellWithheld) {
+        this.media.push(...childMedia)
+        if (pdfPages && !failed) {
+          for (const { page, error } of pdfPages.pages) {
+            if (!error && deliveredPages > 0) { deliveredPages--; continue }
+            this.imagePagesFailed.push({
+              filePath: pdfPages.filePath, page,
+              error: error || 'Script image limit reached. Request this page in another Script.',
+            })
+          }
+        }
+      }
       if (shellHelper) {
         const projected = await projectShellResult(
           call, shellHelper, result as Record<string, JsonValue>, shellOutput, shellFailure,
