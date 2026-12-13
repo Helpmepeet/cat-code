@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { runContextualAutoFixture as run } from './contextualAuto.testSupport.js'
+import { runContextualAutoFixture as run } from './contextualAutoHarness.fixture.js'
 
 for (const mode of ['experimental', 'legacy']) {
   const env = { CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: mode }

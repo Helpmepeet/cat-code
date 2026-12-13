@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { runContextualAutoFixture as run } from './contextualAuto.testSupport.js'
+import { runContextualAutoFixture as run } from './contextualAutoHarness.fixture.js'
 
 for (const state of ['host-identity', 'relay-marker']) {
   test(`a compacted chat with ${state} can make an ordinary edit without review`, async () => {
