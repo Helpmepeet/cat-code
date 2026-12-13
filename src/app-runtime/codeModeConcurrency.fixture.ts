@@ -5,6 +5,7 @@ import { join } from 'node:path'
 const root = process.env.CODE_MODE_TEST_ROOT!
 const mode = process.env.CODE_MODE_TEST_SCENARIO
 const detached = mode === 'detached'
+const separate = mode === 'separate-cells' || mode === 'next-response'
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
   throw new Error('Isolated fixture required')
 }
@@ -63,7 +64,11 @@ process.env.PATH = `${join(root, 'bin')}:${process.env.PATH}`
 
 const workerMode = mode === 'worker'
 const workerPrompt = 'Read-only Script concurrency worker fixture.'
-const code = mode === 'named' ? `
+const secondCell = {
+  code: 'const other = await Read({file_path:"test/two.txt"}); await write("created.txt", other.file.content); other.file.content',
+  description: 'Read and write the second result',
+}
+const code = separate ? 'const first = await file("src/one.txt").lines(); first' : mode === 'named' ? `
 const found = await searchTools('Read', 1);
 const described = await describeTool('Read');
 const denied = await describeTool('Write');
@@ -101,16 +106,24 @@ mock.module('../services/api/client.js', () => ({
     const target = worker ? workerRequests : requests
     const index = target.length
     target.push(body.messages)
-    if (index > 1) throw new Error('Unexpected provider request')
+    const anotherResponse = mode === 'next-response'
+    if (index > (anotherResponse ? 2 : 1)) throw new Error('Unexpected provider request')
+    const secondRequest = anotherResponse && index === 1
+    const hasCall = index === 0 || secondRequest
     const name = workerMode && !worker ? 'Agent' : 'REPL'
     const input = name === 'Agent' ? { subagent_type: 'Explore', description: 'Run read-only Script worker', prompt: workerPrompt }
-      : { code, description: 'Read isolated files', ...(detached ? { run_in_background: true } : {}) }
+      : secondRequest ? secondCell : { code, description: 'Read isolated files', ...(detached || separate ? { run_in_background: true } : {}) }
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
-      yield { type: 'content_block_start', index: 0, content_block: index === 0 ? { type: 'tool_use', id: worker ? 'worker-cell' : 'cell', name, input: {} } : { type: 'text', text: '' } }
-      yield { type: 'content_block_delta', index: 0, delta: index === 0 ? { type: 'input_json_delta', partial_json: JSON.stringify(input) } : { type: 'text_delta', text: 'Finished.' } }
+      yield { type: 'content_block_start', index: 0, content_block: hasCall ? { type: 'tool_use', id: worker ? 'worker-cell' : secondRequest ? 'second-cell' : 'cell', name, input: {} } : { type: 'text', text: '' } }
+      yield { type: 'content_block_delta', index: 0, delta: hasCall ? { type: 'input_json_delta', partial_json: JSON.stringify(input) } : { type: 'text_delta', text: 'Finished.' } }
       yield { type: 'content_block_stop', index: 0 }
-      yield { type: 'message_delta', delta: { stop_reason: index === 0 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 12 } }
+      if (mode === 'separate-cells' && index === 0) {
+        yield { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'second-cell', name, input: {} } }
+        yield { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(secondCell) } }
+        yield { type: 'content_block_stop', index: 1 }
+      }
+      yield { type: 'message_delta', delta: { stop_reason: hasCall ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 12 } }
       yield { type: 'message_stop' }
     })(), { controller: new AbortController() })
     return { withResponse: async () => ({ data: stream, request_id: `request-${index}`, response: new Response('', { status: 200 }) }) }
@@ -126,6 +139,7 @@ const { createQueryEngineSessionController } = await import('./createQueryEngine
 const { BashTool } = await import('../tools/BashTool/BashTool.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
+const { PollTool } = await import('../tools/PollTool/PollTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
@@ -133,7 +147,7 @@ const { getSessionId, setSessionTrustAccepted } = await import('../bootstrap/sta
 const { addSessionHook } = await import('../utils/hooks/sessionHooks.js')
 const { recordTranscript } = await import('../utils/sessionStorage.js')
 
-if (mode === 'read' || workerMode) {
+if (mode === 'read' || workerMode || separate) {
   const read = FileReadTool.call.bind(FileReadTool)
   const entered = Promise.withResolvers<void>()
   let active = 0
@@ -144,6 +158,7 @@ if (mode === 'read' || workerMode) {
     const timer = setTimeout(() => entered.reject(new Error('Read calls did not overlap')), 3000)
     try {
       await entered.promise
+      if (separate && label === 'one.txt') await Bun.sleep(120)
       return await read(...args)
     } finally {
       clearTimeout(timer)
@@ -153,26 +168,33 @@ if (mode === 'read' || workerMode) {
   })
 }
 
+if (separate) {
+  const write = FileWriteTool.call.bind(FileWriteTool)
+  spyOn(FileWriteTool, 'call').mockImplementation(async (...args) => {
+    trace.push('write')
+    return write(...args)
+  })
+}
 let transcript: unknown[] = []
 const backgroundResult = Promise.withResolvers<unknown>()
 let state = getDefaultAppState()
 state = {
   ...state,
   toolPermissionContext: {
-    ...state.toolPermissionContext, mode: 'acceptEdits', alwaysAllowRules: { session: ['Agent'] },
+    ...state.toolPermissionContext, mode: separate ? 'bypassPermissions' : 'acceptEdits', alwaysAllowRules: { session: ['Agent'] },
     ...(mode === 'named' ? { alwaysDenyRules: { session: ['Write'] } } : {}),
   },
 }
 const setAppState: Parameters<typeof addSessionHook>[0] = update => { state = update(state) }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, AgentTool], commands: [], mcpClients: [],
+  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, AgentTool, ...(separate ? [PollTool] : [])], commands: [], mcpClients: [],
   agents: workerMode ? [{ ...EXPLORE_AGENT, model: 'inherit', tools: ['REPL', 'Read'] }] : [],
   getAppState: () => state, setAppState,
   readFileCache: createFileStateCacheWithSizeLimit(20), customSystemPrompt: 'Run the requested isolated script.',
   userSpecifiedModel: 'claude-sonnet-4-5',
   recordTranscript: async messages => {
     transcript = JSON.parse(JSON.stringify(messages))
-    return detached ? recordTranscript(messages) : null
+    return detached || separate ? recordTranscript(messages) : null
   },
   publishLateToolMessage: async frame => {
     if (frame.type !== 'user') return
@@ -193,8 +215,8 @@ if (workerMode) {
 }
 await controller.submit('Run the isolated read fixture.')
 let completed: unknown
-if (detached) {
-  await writeFile(join(root, 'launch-released'), '')
+if (detached || separate) {
+  if (detached) await writeFile(join(root, 'launch-released'), '')
   const failed = setTimeout(() => backgroundResult.reject(new Error(JSON.stringify({
     tasks: state.tasks,
     transcript,

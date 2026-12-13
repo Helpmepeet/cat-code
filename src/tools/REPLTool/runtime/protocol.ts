@@ -37,7 +37,13 @@ export function* textFrames(text: string, maxBytes: number): Generator<string> {
 }
 export interface RuntimeRequest { cellId: string; kind: 'tool' | 'discover' | 'shell' | 'file' | 'edit' | 'write'; payload: JsonValue; line?: number; sourceCellId?: string }
 export interface RuntimeOutput { cellId: string; kind: 'console' | 'selected'; value: JsonValue; line?: number; sourceCellId?: string }
-export interface RuntimeOutcome { cellId: string; status: 'ok' | 'error' | 'cancelled' | 'limit' | 'disposed'; error?: string }
+export interface RuntimeOutcome {
+  cellId: string
+  status: 'ok' | 'error' | 'cancelled' | 'limit' | 'disposed'
+  error?: string
+  /** A managed wait was retired without discarding its concurrent siblings. */
+  retained?: true
+}
 export type RuntimeNamedTool = { name: string; mcp: boolean; principal?: string }
 export type RuntimeNamedToolUpdate = { add: readonly RuntimeNamedTool[]; remove: readonly string[] }
 export interface RuntimeCell {
@@ -60,7 +66,7 @@ export interface RuntimeCell {
   onOmission?: (reason: string) => void
 }
 // Host scheduling owns background receipts and worker/session identity. A runtime
-// admits only one active cell, requires unique IDs, and drains unawaited host calls.
+// admits one JS turn at a time, requires unique IDs, and drains unawaited host calls.
 // Callers must honor dispatch AbortSignal; termination cannot undo host effects.
 // Unresolved guest continuations fence/dispose the runtime, discarding all retained
 // state. Drained cells preserve state. Dynamic compilation is unsupported.
@@ -68,6 +74,8 @@ export interface RuntimeCell {
 // wallTimeMs defaults to 10 minutes; background owners may select up to 2 hours.
 export interface RuntimeOptions { limits?: Partial<RuntimeLimits> }
 export interface PersistentRuntime {
+  /** Optional concurrent admission. Release the turn if the caller decides against running. */
+  reserve(cellId: string, source: string, signal: AbortSignal): Promise<(() => void) | undefined>
   run(cell: RuntimeCell): Promise<RuntimeOutcome>
   setHumanWait(cellId: string, waiting: boolean): void
   dispose(): void

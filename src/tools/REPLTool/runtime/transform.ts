@@ -6,6 +6,24 @@ import { staleReads } from './staleReads'
 const cellBindings = ['tools', 'output', 'console', 'sh', '$', '__cmSelect']
 const cellSyntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true } as const
 
+// A later cell referencing an unfinished binding waits for the writer.
+// Use decoded tokens so "a" doesn't block a separate "await" or "data",
+// and an escaped identifier still refers to its original notebook name.
+export function reservationReferences(source: string): string {
+  const names = Object.create(null) as Record<string, true>
+  try {
+    for (const token of tokenizer(source, cellSyntax)) {
+      if (token.type.label === 'name' || token.type.label === 'string' || token.type.label === 'template') {
+        if ('value' in token && typeof token.value === 'string') names[token.value] = true
+      }
+    }
+    return JSON.stringify(names)
+  } catch {
+    // Let the normal cell parser produce its diagnostic after preceding writes.
+    return 'null'
+  }
+}
+
 // Native async assimilation must remain visible to the continuation fence.
 function instrument(source: string, ast: ReturnType<typeof parse>): { source: string; asyncAssignments: boolean } {
   const inserts = new Map<number, string[]>()
@@ -51,7 +69,12 @@ function instrument(source: string, ast: ReturnType<typeof parse>): { source: st
     const expression = node.type === 'AwaitExpression' ? node.argument
       : node.type === 'ReturnStatement' && scope === 'async' ? node.argument
         : node.type === 'ArrowFunctionExpression' && node.async && node.body.type !== 'BlockStatement' ? node.body : undefined
-    if (expression) { add(expression.start, '__cmAdopt(('); add(expression.end, '))') }
+    if (expression) {
+      // An async function exposes a separate native promise to its caller.
+      // Track the inner await until that outer promise can make progress.
+      add(expression.start, scope === 'async' ? '__cmAsyncAwait((' : '__cmAdopt((')
+      add(expression.end, '))')
+    }
     if (node.type === 'ReturnStatement' && scope === 'cell' && node.argument) {
       add(node.argument.start, '__cmSelect((')
       add(node.argument.end, '))')

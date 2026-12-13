@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
+type Scenario = 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
 
 async function runScenario(scenario: Scenario) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-handoff-')))
@@ -141,4 +141,91 @@ test.each(['quick', 'explicit-foreground', 'accept-edits', 'default', 'no-poll',
     expect(receipts[0].taskId).toBeUndefined()
     expect(receipts[0].output).toContain(result.marker)
   }
+}, 20_000)
+
+test.each(['overlap-handoff', 'overlap-auto', 'overlap-explicit'] as const)(
+  'separate Scripts share completed bindings while a shell child is still running (%s)', async scenario => {
+    const result = await runScenario(scenario)
+    expect(result.permissionRequests).toEqual([])
+    expect(result.effects).toBe('x')
+    expect(result.taskIds).toHaveLength(1)
+    for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
+      const scripts = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
+      expect(scripts.map((value: any) => [value.cellId, value.status])).toEqual([
+        ['handoff-script', 'running'], ['independent-script', 'completed'], ['handoff-script', 'completed'],
+      ])
+      expect(new Set(scripts.map((value: any) => value.generation)).size).toBe(1)
+      expect(scripts[1].output).toContain('BEFORE')
+      expect(scripts[1].calls).toEqual([])
+      expect(scripts[2].calls.map((call: any) => call.name)).toEqual(['Read', 'Bash', 'Read'])
+      expect(scripts[2].output).toContain(result.marker)
+      expect(scripts[2].output).not.toContain(result.privateText)
+    }
+    expect(JSON.parse(result.combined)).toEqual([result.privateText, 'BEFORE'])
+    expect(result.requests).toHaveLength(2)
+    expect(JSON.stringify(result.requests[1].messages)).not.toContain(result.privateText)
+  }, 20_000,
+)
+
+test('another Script cannot read a retained shell range before the owning output review', async () => {
+  const result = await runScenario('overlap-spill')
+  expect(result.effects).toBe('x')
+  expect(JSON.parse(result.combined)).toEqual([result.privateText, expect.stringContaining('output review')])
+  expect(result.requests).toHaveLength(2)
+  expect(JSON.stringify(result.requests[1].messages)).not.toContain('HIDE')
+  expect(audit(result.records, false).map(s => s.status)).toEqual(['running', 'completed'])
+}, 20_000)
+
+test('TaskStop retires the detached Script without cancelling a current Script waiting to read', async () => {
+  const result = await runScenario('overlap-cancel')
+  expect(result.blockedBeforeRetry).toBe(false)
+  expect(result.taskIds).toHaveLength(1)
+  expect(result.effects).toBe('x')
+  expect(result.permissionRequests).toEqual([])
+  for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
+    const scripts = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
+    const first = scripts.filter((s: any) => s.cellId === 'handoff-script')
+    const second = scripts.filter((s: any) => s.cellId === 'independent-script')
+    expect(first.map((s: any) => s.status)).toEqual(['running', 'cancelled'])
+    expect(first[1].calls.map((call: any) => call.name)).toEqual(['Read', 'Bash'])
+    expect(second).toHaveLength(1)
+    expect(second[0]).toMatchObject({ status: 'completed', generation: first[0].generation })
+    expect(second[0].output).toContain('["BEFORE","before"]')
+    expect(second[0].calls.map((call: any) => [call.name, call.status])).toEqual([['Read', 'completed']])
+    expect(scripts.indexOf(first[1])).toBeLessThan(scripts.indexOf(second[0]))
+    expect(new Set(records.map((row: any) => row.uuid)).size).toBe(records.length)
+  }
+}, 20_000)
+
+test('a failed mid-turn cancellation save fences the waiting Script until a durable retry', async () => {
+  const result = await runScenario('overlap-save-failure')
+  expect(result.storageFailures).toBe(1)
+  expect(result.storageError).toContain('Isolated cancellation storage failure')
+  expect(result.blockedBeforeRetry).toBe(true)
+  expect(result.blockedAfterRetry).toBe(false)
+  expect(result.effects).toBe('x')
+  expect(result.requests).toHaveLength(1)
+  for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
+    const scripts = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
+    const first = scripts.filter((s: any) => s.cellId === 'handoff-script')
+    const second = scripts.filter((s: any) => s.cellId === 'independent-script')
+    expect(first.map((s: any) => s.status)).toEqual(['running', 'cancelled'])
+    expect(second).toHaveLength(1)
+    expect(second[0].status).toBe('failed')
+    expect(second[0].calls.map((call: any) => call.name)).toEqual(['Read'])
+    expect(second[0].calls[0].error).toContain('New work is blocked')
+    expect(new Set(records.map((row: any) => row.uuid)).size).toBe(records.length)
+  }
+}, 20_000)
+
+test('resuming the session during a cancellation save retires the queued child from the earlier turn', async () => {
+  const result = await runScenario('overlap-resume')
+  expect(result.storageError).toContain('Tool receipt owner changed')
+  expect(result.resumedDeliveries).toBe(1)
+  expect(result.effects).toBe('x')
+  expect(result.requests).toHaveLength(3)
+  expect(audit(result.records, false).map(s => s.status)).toEqual(['running', 'cancelled'])
+  const later = result.events.map((row: any) => row.tool_use_result).find((item: any) => item?.cellId === 'independent-script')
+  expect(later.calls.map((call: any) => call.name), JSON.stringify(later)).toEqual(['Bash'])
+  expect(later.calls[0].error).toContain('transcript owner changed')
 }, 20_000)

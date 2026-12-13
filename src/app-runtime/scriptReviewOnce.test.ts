@@ -51,6 +51,84 @@ const queue = (first: string, second: string) => `await Promise.all([${bash(firs
 const queued = queue('printf effect >> effects.txt', 'printf queued >> effects.txt')
 const coverNote = 'Yes covers the rest of this Script without another model review.'
 
+const backgroundCell = (code: string) => ({ code, run_in_background: true })
+const append = (marker: string) => `await ${bash(`printf ${marker} >> effects.txt`)};`
+// Seed the binding before A so the unfinished-write fence cannot hold B on its own.
+const notebookSeed = 'let notebookMark = "a";'
+const concurrentB = 'notebookMark = "b";\n' + append('b-first') + '\n' + append('b-second')
+const concurrentC = append('c-first')
+
+test('a running unreviewed background Script yields and appears alongside the reviewed cell', async () => {
+  const a = 'const initial = await file("a.txt").text();\n' +
+    'while (notebookMark !== "b-done") await sleep(10);\noutput(initial.trim() + ":" + notebookMark);'
+  const b = concurrentB + '\nnotebookMark = "b-done";'
+  const proof = await run('native-script-concurrent-open', cells(notebookSeed, backgroundCell(a), b, concurrentC))
+  const [overlap, later] = proof.requests.map((request: any) => request.content.action.script)
+  expect(proof.requests.map((request: any) => request.content.action.input.command)).toEqual([
+    'printf b-first >> effects.txt', 'printf c-first >> effects.txt',
+  ])
+  expect(overlap).toMatchObject({
+    cell: 3, source: b, concurrentSources: [{ cell: 2, source: a }],
+  })
+  expect(overlap.earlierSources).toEqual([{ cell: 1, source: notebookSeed }])
+  expect(later).toMatchObject({
+    generation: overlap.generation, cell: 4, source: concurrentC,
+    earlierSources: [{ cell: 1, source: notebookSeed }, { cell: 2, source: a }, { cell: 3, source: b }],
+    earlierCells: [
+      { cell: 2, children: [{ tool: 'Read', outcome: 'completed' }] },
+      { cell: 3, children: Array(2).fill({ tool: 'Bash', outcome: 'completed' }) },
+    ],
+  })
+  expect(later.concurrentSources).toBeUndefined()
+  expect(proof.scripts.find((script: any) => script.cellId === 'action-1').output).toContain('old:b-done')
+  expect(proof.scripts.map((script: any) => script.status)).toEqual(Array(4).fill('completed'))
+  expect(proof.effect).toBe('b-firstb-secondc-first')
+  expect(proof.prompts).toHaveLength(0)
+}, 30_000)
+
+test('overlapping background and foreground Scripts with permitted children need no review', async () => {
+  const a = 'while (notebookMark !== "b") await sleep(10);\noutput(notebookMark);'
+  const b = 'notebookMark = "b";\noutput(await file("a.txt").text());'
+  const proof = await run('native-script-concurrent-permitted', cells(notebookSeed, backgroundCell(a), b))
+  expect(proof.requests).toHaveLength(0)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.scripts.map((script: any) => script.status)).toEqual(Array(3).fill('completed'))
+  expect(proof.scripts.find((script: any) => script.cellId === 'action-1').output.split('\n')[0]).toBe('b')
+  expect(proof.scripts.find((script: any) => script.cellId === 'action-2').output.split('\n')[0]).toBe('old')
+}, 30_000)
+
+for (const phase of ['pending', 'covered']) {
+  test(`a ${phase} contextual Script review prevents a later cell from changing the notebook`, async () => {
+    const a = append('a-first') + '\n' +
+      'while (!(await file("review-gate.txt").text()).includes("released")) await sleep(10);\n' +
+      'output("A saw " + notebookMark);\n' + append('a-second')
+    const proof = await run(`native-script-concurrent-${phase}`, cells(notebookSeed, backgroundCell(a), concurrentB, concurrentC))
+    expect(proof.concurrentEvidence).toEqual({ requests: 1, effect: phase === 'covered' ? 'a-first' : null })
+    expect(proof.requests.map((request: any) => request.content.action.input.command)).toEqual([
+      'printf a-first >> effects.txt', 'printf b-first >> effects.txt', 'printf c-first >> effects.txt',
+    ])
+    const [first, next, later] = proof.requests.map((request: any) => request.content.action.script)
+    expect(first).toMatchObject({ cell: 2, source: a })
+    expect(first.concurrentSources).toBeUndefined()
+    expect(next).toMatchObject({
+      generation: first.generation, cell: 3, source: concurrentB,
+      earlierSources: [{ cell: 1, source: notebookSeed }, { cell: 2, source: a }],
+      earlierCells: [{ cell: 2, children: expect.arrayContaining([
+        { tool: 'Bash', line: 1, outcome: 'completed' }, { tool: 'Bash', line: 4, outcome: 'completed' },
+      ]) }],
+    })
+    expect(next.concurrentSources).toBeUndefined()
+    expect(later).toMatchObject({
+      generation: first.generation, cell: 4, source: concurrentC,
+      earlierSources: [{ cell: 1, source: notebookSeed }, { cell: 2, source: a }, { cell: 3, source: concurrentB }],
+    })
+    expect(proof.scripts.find((script: any) => script.cellId === 'action-1').output).toContain('A saw a')
+    expect(proof.scripts.map((script: any) => script.status)).toEqual(Array(4).fill('completed'))
+    expect(proof.effect).toBe('a-firsta-secondb-firstb-secondc-first')
+    expect(proof.prompts).toHaveLength(0)
+  }, 30_000)
+}
+
 const skillCall = 'tools.call({name:"Skill",input:{skill:"fixture-auto-skill"},nothrow:true})'
 const skillShellRefusal = 'Embedded Skill shell commands are unavailable in Auto Mode Scripts.'
 

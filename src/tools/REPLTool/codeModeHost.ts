@@ -2,6 +2,9 @@ import { wasTurnStopped } from '../../utils/abortController.js'
 import { createSignal } from '../../utils/signal.js'
 import { activeDeadline } from './runtime/activeDeadline.js'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { getEffectiveAutoMode } from '../../utils/permissions/permissions.js'
+import { codeModeCapabilities } from './codeModeCapabilities.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message, AssistantMessage, UserMessage, AttachmentMessage, SystemMessage } from '../../types/message.js'
@@ -23,7 +26,7 @@ import { getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/stat
 import { createFileStateCacheWithSizeLimit, type FileStateCache } from '../../utils/fileStateCache.js'
 import { createUserMessage, isCompactBoundaryMessage } from '../../utils/messages.js'
 import { logError } from '../../utils/log.js'
-import { ownBackgroundToolLane } from '../../services/tools/codeModeToolScheduling.js'
+import { markCodeModeCancellation, ownBackgroundToolLane } from '../../services/tools/codeModeToolScheduling.js'
 import type { Attachment } from '../../utils/attachments.js'
 import { createAttachmentMessage } from '../../utils/attachments.js'
 import type { MemoryFileInfo } from '../../utils/claudemd.js'
@@ -76,6 +79,7 @@ type SlowScript = {
   handoff: ReturnType<typeof activeDeadline>
   detached: boolean
   extendDeadline?: () => void
+  releaseTurn?: () => void
 }
 type ExistingRun = {
   context: ToolUseContext
@@ -121,8 +125,14 @@ export class CodeModeHost {
   private readonly shellSpills = new ShellSpillStore()
   private lane: Promise<void> = Promise.resolve()
   private queued = 0
-  private fenceActive?: (reason: string) => void
-  private stopActive?: () => void
+  private readonly executions = new Map<string, {
+    done: Promise<void>
+    principals: ReadonlyMap<string, string>
+    toolLane: ToolUseContext['interruptedToolRun']
+    available: () => boolean
+    stop: () => void
+    fence: (reason: string) => void
+  }>()
   private incarnation = randomUUID()
   private controllers = new Map<string, AbortController>()
   private backgroundPublications = new Map<string, Promise<void>>()
@@ -166,7 +176,7 @@ export class CodeModeHost {
     for (const owner of this.backgroundOwners.values()) closeCodeModeOwner(owner)
     for (const cancel of this.backgroundCancellations.values()) cancel()
     for (const controller of this.controllers.values()) controller.abort()
-    this.stopActive?.()
+    for (const owner of this.executions.values()) owner.stop()
     this.runtime?.dispose()
     this.runtime = undefined
   }
@@ -258,7 +268,7 @@ export class CodeModeHost {
   prepareWorkspaceChange(): 'clean' | 'reset' | 'stopping' {
     const stopping = this.queued > 0 || this.backgroundDeliveries.size > 0
     const hadState = !!this.runtime
-    this.fenceActive?.('Workspace transition ended this script incarnation')
+    for (const owner of this.executions.values()) owner.fence('Workspace transition ended this script incarnation')
     this.pendingContextModifiers = []
     this.requiredModelMessages.clear()
     this.pendingMemoryMessages.clear()
@@ -279,6 +289,7 @@ export class CodeModeHost {
   async close(): Promise<void> {
     this.dispose()
     await this.lane
+    await Promise.all([...this.executions.values()].map(owner => owner.done))
     await Promise.allSettled(this.backgroundPublications.values())
     // One bounded retry, not a timer or a wait for permanent storage failure.
     await Promise.all([...failedPublications.entries()]
@@ -352,23 +363,60 @@ export class CodeModeHost {
     if (context.abortController.signal.aborted) controller.abort()
     this.controllers.set(cellId, controller)
     this.queued++
-    const operation = this.lane.then(() => {
-      if (controller.signal.aborted) return cancelled()
-      if (generation !== this.generation) {
-        return beforeStart('blocked', 'Interpreter state changed before this queued script started. Author a new script; no queued code was replayed.')
+    const turn = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<void>()
+    const policy = context.getAppState().toolPermissionContext
+    const shared = Boolean(context.codeModePoll && context.interruptedToolRun &&
+      (policy.mode === 'bypassPermissions' || getEffectiveAutoMode(policy) === 'auto') &&
+      codeModeCapabilities(context.options.tools, policy).hasPoll)
+    const mayShare = () => shared && !controller.signal.aborted && generation === this.generation &&
+      policyIsCurrent() && !this.scriptReviewHistory?.admissionLocked
+    const canJoin = () => mayShare() && [...this.executions.values()].every(owner =>
+      owner.toolLane === context.interruptedToolRun && owner.available() && isDeepStrictEqual(owner.principals, principals))
+    const changed = () => beforeStart('blocked', 'Interpreter state changed before this queued script started. Author a new script; no queued code was replayed.')
+    const operation = this.lane.then(async () => {
+      let abandon: (() => void) | undefined
+      try {
+        // Preserve source order. A detached predecessor can release the
+        // admission lane without releasing its own work or audit owner.
+        while (this.executions.size && !controller.signal.aborted && generation === this.generation) {
+          if (canJoin() && this.runtime) {
+            abandon = await this.runtime.reserve(cellId, input.code, controller.signal)
+            if (!abandon) return controller.signal.aborted ? cancelled() : changed()
+            // Review, cancellation or policy changes may have happened
+            // while the interpreter was waiting for a safe turn boundary.
+            if (canJoin() || !this.executions.size) break
+            abandon()
+            abandon = undefined
+          }
+          await Promise.race([cancellation, ...[...this.executions.values()].map(owner => owner.done)])
+        }
+        if (controller.signal.aborted) return cancelled()
+        if (generation !== this.generation) return changed()
+        if (!policyIsCurrent()) {
+          return beforeStart('blocked', 'Script permission changed while this script was queued. Submit it again for a new decision.')
+        }
+        started = true
+        onStart?.()
+        if (shared && typeof background !== 'boolean') background.releaseTurn = turn.resolve
+        const work = this.execute(input, cellId, context, canUseTool, controller, background, principals, finished.promise, mayShare)
+        if (shared && background === true) turn.resolve()
+        return work
+      } finally {
+        // run() takes the reservation synchronously. A preflight refusal
+        // must instead return the worker turn to the previous owner.
+        abandon?.()
       }
-      if (!policyIsCurrent()) {
-        return beforeStart('blocked', 'Script permission changed while this script was queued. Submit it again for a new decision.')
-      }
-      started = true
-      onStart?.()
-      return this.execute(input, cellId, context, canUseTool, controller, background, principals)
     }).finally(() => {
+      this.executions.delete(cellId)
       this.controllers.delete(cellId)
       context.abortController.signal.removeEventListener('abort', abortParent)
       controller.signal.removeEventListener('abort', cancelQueued)
+      this.queued--
+      finished.resolve()
+      turn.resolve()
     })
-    this.lane = operation.then(() => { this.queued-- }, () => { this.queued-- })
+    this.lane = turn.promise
     return Promise.race([operation, cancellation])
   }
 
@@ -391,6 +439,7 @@ export class CodeModeHost {
           assistantUuid, { context: active, completion })
         mode.detached = true
         mode.extendDeadline?.()
+        mode.releaseTurn?.()
         launch.resolve({ result, messages: [] })
       } catch (error) {
         // A receipt-capacity or conversation fence must never cause a
@@ -497,7 +546,8 @@ export class CodeModeHost {
         // notification and task snapshot must carry only the approved projection.
         delete value.result.error
         value.result.calls = restrictTerminalCalls(value.result.calls, detached)
-      }
+      } else if (detached.abortController.signal.aborted) this.shellSpills.forgetCell(cellId)
+      else this.shellSpills.allowReuse(cellId)
       value.result.receipt = (!withheld && !outputStopped && backgroundDiagnostics)
         ? `${value.result.output}\n${backgroundDiagnostics}` : value.result.output
       value.result.output = await deliverCodeModeOutput(
@@ -553,7 +603,12 @@ export class CodeModeHost {
       receiptOwner.retainAdditional(iterator, iterator.next(), rawCancel)
       return fence
     }
-    const cancel = () => { void retain(); rawCancel() }
+    const cancel = () => {
+      const clean = !receiptOwner.ownPending && !fence
+      void retain()
+      if (clean) markCodeModeCancellation(receiptOwner)
+      rawCancel()
+    }
     task = backgroundCodeModeCell({
       owner, cellId, generation, description: input.description, toolUseId: cellId,
       context: detached, completion, cancel,
@@ -589,7 +644,7 @@ export class CodeModeHost {
           logError(error)
           const retained = retain()
           if (this.controllers.has(cellId)) {
-            this.fenceActive?.('Script receipt storage failed; execution stopped until its outcomes are accepted')
+            this.executions.get(cellId)?.fence('Script receipt storage failed; execution stopped until its outcomes are accepted')
             void task.cancel().catch(logError)
           }
           await retained
@@ -674,7 +729,7 @@ export class CodeModeHost {
     }
   }
 
-  private async execute(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, mode: boolean | SlowScript, principals: ReadonlyMap<string, string>): Promise<PendingCompletion> {
+  private async execute(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, mode: boolean | SlowScript, principals: ReadonlyMap<string, string>, done: Promise<void>, mayShare: () => boolean): Promise<PendingCompletion> {
     const adaptive = typeof mode === 'boolean' ? undefined : mode
     const isBackground = () => mode === true || !!adaptive?.detached
     if (this.disposed) throw new Error('Code Mode runtime incarnation has ended')
@@ -759,8 +814,19 @@ export class CodeModeHost {
       dispatch.stop('Code Mode execution cancelled')
       controller.abort()
     }
-    this.stopActive = stop
-    this.fenceActive = reason => dispatch.stop(reason)
+    let evaluating = true
+    this.executions.set(cellId, {
+      done, stop, principals, toolLane: context.interruptedToolRun,
+      available: () => evaluating && isBackground() && mayShare(),
+      fence: reason => dispatch.stop(reason),
+    })
+    const resetInterpreter = () => {
+      if (cellGeneration !== this.generation) return
+      this.runtime?.dispose()
+      this.runtime = undefined
+      this.shellSpills.clear()
+      this.generation = randomUUID()
+    }
     let hostTimedOut = false
     const deadline = activeDeadline(isBackground() ? this.timeLimits.backgroundMs : this.timeLimits.foregroundMs, () => {
       hostTimedOut = true
@@ -838,7 +904,7 @@ export class CodeModeHost {
               if (request.kind === 'shell') {
                 if (!dispatch.helpers.hasBash) throw new RuntimeRequestError('sh requires a granted Bash tool')
                 if (payload.op === 'readRange') {
-                  return await this.shellSpills.readRange(payload, signal, () =>
+                  return await this.shellSpills.readRange(payload, cellId, signal, () =>
                     !this.disposed && !controller.signal.aborted && this.generation === cellGeneration &&
                     !dispatch.blockedReason && dispatch.helpers.hasBash)
                 }
@@ -874,6 +940,7 @@ export class CodeModeHost {
           throw refuse('Unknown discovery operation')
         },
       })
+      evaluating = false
       // VM termination is not settlement of host effects. Keep consuming original
       // tool iterators and retain their real receipts before returning this cell.
       await dispatch.settle()
@@ -890,28 +957,24 @@ export class CodeModeHost {
           : outcome.status === 'error' && dispatch.permissionBlocked ? 'blocked' : 'failed'
         result.error = uncaughtFailure ? outcome.error ?? 'Uncaught Script error' : dispatch.blockedReason ?? outcome.error
       }
-      if (outcome.status !== 'ok' && outcome.status !== 'error') {
-        this.runtime?.dispose()
-        this.runtime = undefined
-        this.shellSpills.clear()
-        this.generation = randomUUID()
+      if (outcome.status === 'cancelled' && outcome.retained && outcome.error) result.error = outcome.error
+      if (outcome.status !== 'ok' && outcome.status !== 'error' && !outcome.retained) {
+        resetInterpreter()
         hostNotices.push('Interpreter state was reset; prior variables are unavailable.')
       }
     } catch (error) {
+      evaluating = false
       stop()
       await dispatch.settle()
       result.status = 'failed'
       logError(error)
       hostNotices.push('Script host failed. Interpreter state was reset; prior variables are unavailable.')
-      this.runtime?.dispose()
-      this.runtime = undefined
-      this.shellSpills.clear()
-      this.generation = randomUUID()
+      resetInterpreter()
     } finally {
       adaptive?.handoff.dispose()
       const background = isBackground()
       if (waitingForWorkerPermission) context.onHumanPermissionWait?.(false)
-      scriptGrant.history.finishCell(Boolean(scriptGrant.granted), dispatch.calls, completedReviewChildren, dispatch.permissionFailures)
+      scriptGrant.history.finishCell(cellId, Boolean(scriptGrant.granted), dispatch.calls, completedReviewChildren, dispatch.permissionFailures)
       dispatch.stop('Cell execution ended')
       result.changedFiles = [...changedFiles.values()]
       deadline.dispose()
@@ -930,6 +993,7 @@ export class CodeModeHost {
       following.push(...review.messages)
       const restricted = review.replaced || review.stopped
       if (restricted || controller.signal.aborted) this.shellSpills.forgetCell(cellId)
+      else if (!background) this.shellSpills.allowReuse(cellId)
       result.calls = restricted ? restrictTerminalCalls(dispatch.calls, context) : structuredClone(dispatch.calls)
       result.error = review.error
       if (review.stopped) {
@@ -955,8 +1019,6 @@ export class CodeModeHost {
         }
       }
       context.abortController.signal.removeEventListener('abort', stop)
-      this.stopActive = undefined
-      this.fenceActive = undefined
     }
     return {
       result,

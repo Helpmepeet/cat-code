@@ -65,7 +65,7 @@ export const shellHelpers = String.raw`
         pendingShell = undefined;
         if (problem) return;
         if (reader && dollar) request.readFull = true;
-        try { response = call('shell', request, stack); }
+        try { response = call('shell', request, stack); childOf(result, response); }
         catch (error) { problem = shellErrorText(error); }
       };
       pendingShell = start;
@@ -128,11 +128,11 @@ export const shellHelpers = String.raw`
       define(result, 'whole', { get: () => whole });
       for (const type of ['text', 'json', 'lines']) define(result, type, { value: () => {
         reader = true;
-        return watch((async () => {
+        return watch(childOf((async () => {
           await result;
           if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
           return readShell(exact, type);
-        })());
+        })(), result));
       }});
       const option = (key, value) => {
         if (started) throw new TypeErrorType('Set shell options before awaiting the command.');

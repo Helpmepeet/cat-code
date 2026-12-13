@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-async function runScenario(scenario: 'bash' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached') {
+async function runScenario(scenario: 'bash' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
   const workspace = join(root, 'workspace')
   const rg = Bun.which('rg')
@@ -31,7 +31,11 @@ async function runScenario(scenario: 'bash' | 'read' | 'instructions' | 'hook' |
     const result = completed ?? transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
     if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe('completed')
     if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
-    return { result, trace, requests, workerRequests, instruction, unrelatedInstruction }
+    const other = transcript.find((message: any) => message.toolUseResult?.cellId === 'second-cell')?.toolUseResult
+    if (scenario === 'separate-cells' || scenario === 'next-response') {
+      expect(await readFile(join(workspace, 'created.txt'), 'utf8')).toBe('second-marker\n')
+    }
+    return { result, trace, requests, workerRequests, instruction, unrelatedInstruction, other }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -103,3 +107,18 @@ test('native Bash preflight discovers instructions for a bare ripgrep directory 
   expect(JSON.stringify(requests[1]).split(instruction)).toHaveLength(2)
   expect(JSON.stringify(requests[1])).not.toContain(unrelatedInstruction)
 }, 30_000)
+
+test.each(['separate-cells', 'next-response'] as const)(
+  'a second Script overlaps native reads and waits for every reader before Write (%s)', async scenario => {
+    const { trace, result, other } = await runScenario(scenario)
+    expect(trace).toEqual(['start:one.txt', 'start:two.txt', 'end:two.txt', 'end:one.txt', 'write'])
+    expect(result.cellId).toBe('cell')
+    expect(result.output).toContain('first-marker')
+    expect(result.output).not.toContain('second-marker')
+    expect(result.calls.map((call: any) => call.name)).toEqual(['Read'])
+    expect(other).toMatchObject({ cellId: 'second-cell', status: 'completed', generation: result.generation })
+    expect(other.output).toContain('second-marker')
+    expect(other.calls.map((call: any) => call.name)).toEqual(['Read', 'Write'])
+    expect(other.changedFiles.map((change: any) => change.path.split('/').at(-1))).toEqual(['created.txt'])
+  }, 30_000,
+)

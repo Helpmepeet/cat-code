@@ -363,7 +363,7 @@ export class QueryEngine {
   private readonly toolReceipts: QueuedToolReceipt[] = []
   private readonly publishedToolReceipts = new WeakSet<Message>()
   private toolReceiptReady?: () => void
-  private hasReceiptCheckpoint = false
+  private receiptCheckpoint?: (until: Promise<void>) => boolean
   private idleReceiptWriterScheduled = false
   private readonly codeModeHost: CodeModeHost
   private inlineExecutionOwner: InlineCommandOperation | null = null
@@ -440,7 +440,7 @@ export class QueryEngine {
   }
 
   private scheduleIdleReceiptWriter(): void {
-    if (this.hasReceiptCheckpoint || this.idleReceiptWriterScheduled || !this.toolReceipts.length) return
+    if (this.receiptCheckpoint || this.idleReceiptWriterScheduled || !this.toolReceipts.length) return
     this.idleReceiptWriterScheduled = true
     void this.acquireTranscriptLane().then(async release => {
       try {
@@ -1414,9 +1414,59 @@ export class QueryEngine {
     // The turn keeps the transcript lease. Only its query checkpoints may
     // append background receipts, using the same ordered history as tool results.
     const signal = this.abortController.signal
-    this.hasReceiptCheckpoint = true
     const receiptsPublishedInTurn = new Set<string>()
-    const flushTurnReceipts = async () => {
+    const saveReceipt = async (receipt: QueuedToolReceipt) => {
+      try {
+        await settleTranscriptWrites()
+        await this.appendToolReceipt(receipt.message, receipt.isCurrent, messages)
+        receiptsPublishedInTurn.add(receipt.message.uuid)
+        receipt.resolve()
+      } catch (error) {
+        receipt.reject(error)
+        throw error
+      }
+    }
+    // A Script can already be waiting for the tool lane when a detached
+    // sibling is stopped. Save that cancellation under this turn's lease,
+    // even though the next provider checkpoint depends on the waiter.
+    // Never write across the processing of an outward query event.
+    let waitingForQuery = false
+    let checkpointWanted: Promise<void> | undefined
+    let storageFailure: { error: unknown } | undefined
+    let saving: Promise<void> | undefined
+    const pump = () => {
+      if (!waitingForQuery || signal.aborted || saving || !checkpointWanted) return
+      if (storageFailure || !this.interruptedTools.ownPending) return
+      const receipt = this.toolReceipts.shift()
+      if (!receipt) { this.toolReceiptReady = pump; return }
+      this.toolReceiptReady = undefined
+      // Let the waiting Script record its own blocked result before surfacing
+      // the storage error. The rejected receipt stays with its retry owner.
+      saving = saveReceipt(receipt).catch(error => { storageFailure = { error } })
+        .then(() => { saving = undefined; pump() })
+    }
+    this.receiptCheckpoint = until => {
+      if (signal.aborted || storageFailure) return false
+      if (checkpointWanted !== until) {
+        checkpointWanted = until
+        void until.then(() => {
+          if (checkpointWanted === until) checkpointWanted = undefined
+        })
+      }
+      pump()
+      return true
+    }
+    const pausePump = () => {
+      waitingForQuery = false
+      if (this.toolReceiptReady === pump) this.toolReceiptReady = undefined
+      return saving
+    }
+    const resumePump = () => {
+      waitingForQuery = true
+      if (checkpointWanted) pump()
+    }
+    const drainTurnReceipts = async () => {
+      if (storageFailure) throw storageFailure.error
       const settling = this.codeModeHost.settlingBackgroundPublications(getAppState().tasks)
       let waiting = settling !== undefined
       if (!waiting && !this.toolReceipts.length) return
@@ -1428,15 +1478,7 @@ export class QueryEngine {
         while (!signal.aborted) {
           const receipt = this.toolReceipts.shift()
           if (receipt) {
-            try {
-              await settleTranscriptWrites()
-              await this.appendToolReceipt(receipt.message, receipt.isCurrent, messages)
-              receiptsPublishedInTurn.add(receipt.message.uuid)
-              receipt.resolve()
-            } catch (error) {
-              receipt.reject(error)
-              throw error
-            }
+            await saveReceipt(receipt)
           } else if (waiting) {
             await new Promise<void>(resolve => { this.toolReceiptReady = resolve })
             this.toolReceiptReady = undefined
@@ -1453,19 +1495,35 @@ export class QueryEngine {
       userContext,
       systemContext,
       canUseTool: wrappedCanUseTool,
-      toolUseContext: processUserInputContext,
+      toolUseContext: {
+        ...processUserInputContext,
+        // An older detached cell may be waiting inside a later turn. Only
+        // the current lease or the idle receipt writer may service it.
+        codeModeReceiptOwner: {
+          isCurrent: () => this.interruptedToolLease.isCurrent() && getSessionId() === this.toolOwnerSessionId,
+          requestCheckpoint: until => this.receiptCheckpoint?.(until) ?? true,
+        },
+      },
       fallbackModel,
       querySource: 'sdk',
       maxTurns,
       taskBudget,
-      flushTurnReceipts,
+      flushTurnReceipts: async () => {
+        await pausePump()
+        try { await drainTurnReceipts() }
+        finally { resumePump() }
+      },
       persistentTurn: options.persistentTurn,
       onPersistentStatus: options.onPersistentStatus,
     })
     let queryTerminal: { reason: string } | undefined
     async function* observeQuery() { queryTerminal = yield* queryIterator }
     try {
+    resumePump()
     for await (const message of observeQuery()) {
+      const write = pausePump()
+      if (write) await write
+      try {
       if (isDetachedCodeModeReceipt(message) && receiptsPublishedInTurn.has(message.uuid)) continue
       if (
         message.type === 'system' &&
@@ -1891,7 +1949,11 @@ export class QueryEngine {
           return
         }
       }
+      } finally { resumePump() }
     }
+    const finalWrite = pausePump()
+    if (finalWrite) await finalWrite
+    if (storageFailure) throw storageFailure.error
 
     } catch (error) {
       closeExecution('failed')
@@ -1912,7 +1974,9 @@ export class QueryEngine {
       }
       this.mutableMessages = [...messages]
     } finally {
-      this.hasReceiptCheckpoint = false
+      const pendingSave = pausePump()
+      if (pendingSave) await pendingSave
+      this.receiptCheckpoint = undefined
       this.scheduleIdleReceiptWriter()
       if (!executionClosed) {
         const terminalMessage = messages.findLast(message => message.type === 'assistant' || message.type === 'user')

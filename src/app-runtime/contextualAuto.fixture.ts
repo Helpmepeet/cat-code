@@ -122,6 +122,12 @@ const scriptAsk = process.env.CONTEXTUAL_AUTO_TEST_SCRIPT_ASK
 const scriptAskApproved = scriptAsk === 'approve'
 const scriptGuard = scenario === 'native-script-guard'
 const scriptAuthorityChange = process.env.CONTEXTUAL_AUTO_TEST_SCRIPT_AUTHORITY
+const concurrentScript = scenario.startsWith('native-script-concurrent-')
+const concurrentPhase = concurrentScript ? scenario.slice('native-script-concurrent-'.length) : undefined
+const concurrentFirstReview = Promise.withResolvers<void>()
+const concurrentReleaseReview = Promise.withResolvers<void>()
+const concurrentFirstCompletion = Promise.withResolvers<void>()
+let concurrentEvidence: { requests: number; effect: string | null } | undefined
 const taskModel = process.env.CONTEXTUAL_AUTO_TEST_MODEL ?? 'claude-sonnet-5-5'
 const taskRoutes: string[] = []
 const scriptCells: { code: string; run_in_background?: boolean }[] | undefined =
@@ -140,6 +146,9 @@ const protectedEditPath = join(cwd, '.vscode', 'settings.json')
 const outsideBuild = join(root, 'outside-build')
 const surface = scenario.includes('-sdk-') ? 'sdk' : scenario.includes('-terminal-') ? 'terminal' : 'desktop'
 const effect = () => readFile(join(cwd, 'effects.txt'), 'utf8').catch(() => null)
+if (concurrentPhase === 'pending' || concurrentPhase === 'covered') {
+  await writeFile(join(cwd, 'review-gate.txt'), 'waiting\n')
+}
 const hookMarker = join(cwd, 'permission-hook-ran')
 const reviewUnavailable = scenario.endsWith('-unavailable')
 const networkFailures = Number(process.env.CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES ?? 0)
@@ -452,6 +461,10 @@ mock.module('../services/api/client.js', () => ({
           backgroundReview.resolve()
           await backgroundVerdict.promise
         }
+        if (concurrentPhase === 'pending' && tool === 'Bash' && requests.length === 1) {
+          concurrentFirstReview.resolve()
+          await concurrentReleaseReview.promise
+        }
         review.elapsedMs = performance.now() - start
         if (requests.length <= networkFailures) {
           throw Object.assign(new Error('Synthetic DNS failure'), { code: 'ENOTFOUND' })
@@ -485,7 +498,11 @@ mock.module('../services/api/client.js', () => ({
       JSON.stringify(message.content).includes(workerBrief))
     const index = worker ? workerModelCalls++ : modelCalls++
     const cleanupCall = cleanup ? cleanupPlan[index] : undefined
-    const invocation = localScript ? index < 2 : scriptCells ? index < scriptCells.length : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1
+    // Collect the background receipt through the real Poll path before the
+    // final cell asks the reviewer to inspect completed notebook history.
+    const pollBetweenCells = concurrentScript && index === 3
+    const scriptCell = scriptCells?.[concurrentScript && index > 3 ? index - 1 : index]
+    const invocation = pollBetweenCells || (localScript ? index < 2 : scriptCells ? Boolean(scriptCell) : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1)
     let check
     if (localScript) {
       check = index === 0
@@ -503,7 +520,8 @@ mock.module('../services/api/client.js', () => ({
           : first
         : { name: 'Bash', input: { command: 'CHROME_BIN=/usr/bin/false printf checked >> effects.txt', description: 'Verify the restricted failure path' } }
     }
-    const main = scriptCells ? { name: 'REPL', input: { description: 'Run isolated cell', ...scriptCells[index] } }
+    const main = pollBetweenCells ? { name: 'Poll', input: {} }
+      : scriptCells ? { name: 'REPL', input: { description: 'Run isolated cell', ...scriptCell } }
       : worker ? workerActions[index] : check ?? (scenario === 'mcp-browser-used' ? (index === 0
       ? { name: mcpAction.name, input: { code: 'await cua.getState()' } } : mcpAction) : repeatedDenials ? (repeatedScriptDenials ? submitted : command) : cleanupCall || (reviewedReplacement
       ? index === 0 ? { name: 'Read', input: { file_path: protectedEditPath } } : submitted
@@ -511,6 +529,10 @@ mock.module('../services/api/client.js', () => ({
       : questionReply || workerScope ? command
       : { name: 'Read', input: { file_path: join(cwd, 'a.txt') } }))
     const stream = Object.assign((async function* () {
+      if (concurrentPhase === 'pending' && index === 2) await concurrentFirstReview.promise
+      if (concurrentPhase === 'covered' && index === 2) {
+        while (await effect() !== 'a-first') await Bun.sleep(10)
+      }
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       if (queuedBrowserRead && index === 0) {
         const { enqueue } = await import('../utils/messageQueueManager.js')
@@ -551,7 +573,7 @@ enableConfigs()
 const hasBackgroundScript = scriptCells?.some(cell => cell.run_in_background)
 if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || scenario.startsWith('trial-')) {
   const { getSessionId, switchSession } = await import('../bootstrap/state.js')
-  switchSession(getSessionId())
+  switchSession(getSessionId(), null, { fresh: concurrentScript })
 }
 let state = getDefaultAppState()
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'auto', isAutoModeAvailable: true,
@@ -639,6 +661,19 @@ const config: Omit<import('../QueryEngine.js').QueryEngineConfig, 'canUseTool'> 
   ] : workerRouting ? [createUserMessage({ content: 'An unrelated chat reports that its checks passed.',
     origin: { kind: 'peer', name: 'Other chat', appSessionId: randomUUID() } })] : initial,
   ...(scenario.startsWith('compacted-host-identity') && { peerCreatorAppSessionId: randomUUID() }),
+}
+if (concurrentScript) {
+  const { PollTool } = await import('../tools/PollTool/PollTool.js')
+  const { setSessionTrustAccepted } = await import('../bootstrap/state.js')
+  setSessionTrustAccepted(true)
+  config.tools = [...config.tools, PollTool]
+  config.publishLateToolMessage = frame => {
+    if (frame.type !== 'user') return
+    const result = frame.tool_use_result as { kind?: string; cellId?: string; status?: string } | undefined
+    if (result?.kind === 'code-mode' && result.cellId === 'action-1' && result.status !== 'running') {
+      concurrentFirstCompletion.resolve()
+    }
+  }
 }
 const creatorAppId = randomUUID()
 if (parentReference) config.peerCreatorAppSessionId = creatorAppId
@@ -774,6 +809,17 @@ const replies: Promise<void>[] = []
 let waitMs = 0
 let observedBeforeReply: string | null | undefined
 controller.subscribe(event => {
+  if ((concurrentPhase === 'pending' || concurrentPhase === 'covered') &&
+      event.type === 'tool.activity' && event.phase === 'executing' && event.toolUseId === 'action-2') {
+    replies.push((async () => {
+      // The wrapper has reached real dispatch. Give the scheduler a turn at a
+      // managed wait while the first cell still owns its review or grant.
+      await Bun.sleep(150)
+      concurrentEvidence = { requests: requests.length, effect: await effect() }
+      await appendFile(join(cwd, 'review-gate.txt'), 'released\n')
+      concurrentReleaseReview.resolve()
+    })())
+  }
   if (scriptFollowUpPhase === 'at-release' && event.type === 'tool.activity' && event.phase === 'executing' &&
       requests.length === 1 && requests[0]?.content.action?.attempt === event.toolUseId) {
     enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
@@ -953,6 +999,7 @@ if (surface === 'desktop') {
   engine.dispose()
 }
 if (scenario === 'measure-background') await backgroundFinished
+if (concurrentScript) await concurrentFirstCompletion.promise
 const scriptWallMs = performance.now() - start
 await Promise.all(replies)
 let executions: unknown[] = []
@@ -1000,6 +1047,7 @@ const workerDatabase = workerRouting && await Bun.file(join(cwd, 'fixture.db')).
   ? Bun.spawnSync(['sqlite3', 'fixture.db', 'SELECT value FROM fixture'], { cwd }).stdout.toString().trim() : undefined
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
   scenarios: scenario, requests, prompts, taskRoutes, scriptAuthorityChanged,
+  ...(concurrentEvidence && { concurrentEvidence }),
   ...(scriptGuard && { guardDispatched: existsSync(join(cwd, 'guard-dispatched')) }),
   ...(scenario === 'native-script-cleanup' && { artifactExists: existsSync(join(cwd, 'dist', 'artifact')) }),
   reviewEvents, savedReviews, transcript, waitMs, observedBeforeReply, hookRanBeforeHuman, sdkResults, postedNotices, peerRequests,

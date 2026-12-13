@@ -151,6 +151,12 @@ export class CodeModeDispatch {
   stop(reason: string): void { this.fence ??= reason }
   get blockedReason(): string | undefined {
     if (this.fence) return this.fence
+    // A replacement session may have saved the receipt a queued child was
+    // waiting for. That completes the save, but leaves the old turn retired.
+    if (!this.context.agentId && this.context.codeModeReceiptOwner?.isCurrent() === false) {
+      this.stop('Script stopped because the transcript owner changed.')
+      return this.fence
+    }
     const grant = this.context.contextualScriptGrant
     const refusal = grant?.releaseExpiry?.reason ?? grant?.releaseRefusal ?? grant?.granted?.stopReason(this.context)
     if (refusal) {

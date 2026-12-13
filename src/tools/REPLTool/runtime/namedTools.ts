@@ -28,16 +28,16 @@ export const namedToolHelpers = String.raw`
       }
       return text;
     };
-    const namedResult = (name, mcp, input, staleMcp) => watch((async () => {
-      if (staleMcp) throw new ErrorType('The grant or server for this shortcut changed. Check tools.list() and get the current tool.');
-      let result;
-      try {
-        result = await call('tool', { name, input, nothrow: true });
-      } catch (error) {
-        const message = namedErrorMessage(error, 'Tool request failed.');
-        if (mcp) throw new ErrorType(message);
-        return { error: message };
-      }
+    const namedResult = (name, mcp, input, staleMcp) => {
+      if (staleMcp) return watch(NativePromise.reject(new ErrorType('The grant or server for this shortcut changed. Check tools.list() and get the current tool.')));
+      return mapRequest(() => call('tool', { name, input, nothrow: true }), result =>
+        projectNamedResult(name, mcp, result), error => {
+          const message = namedErrorMessage(error, 'Tool request failed.');
+          if (mcp) throw new ErrorType(message);
+          return { error: message };
+        });
+    };
+    const projectNamedResult = (name, mcp, result) => {
       if (namedField(result, 'isError')) {
         const message = namedText(namedField(result, 'content')) || name + ' failed.';
         if (!mcp) return { error: message };
@@ -55,17 +55,22 @@ export const namedToolHelpers = String.raw`
       if (namedField(result, 'contentComplete') !== true) throw new ErrorType('Complete MCP tool output is unavailable. Use tools.call for the tool receipt.');
       const text = namedText(namedField(result, 'content'));
       try { return parseNamed(text); } catch { return text; }
-    })());
-    const namedDiscovery = input => watch((async () => {
-      try { return await call('discover', input); }
-      catch (error) { return { error: namedErrorMessage(error, 'Tool discovery failed.') }; }
-    })());
+    };
+    const namedDiscovery = input => mapRequest(() => call('discover', input), value => value,
+      error => ({ error: namedErrorMessage(error, 'Tool discovery failed.') }));
     const searchTools = (query, max) => namedDiscovery({
       op: 'namedSearch', query, ...(max === undefined ? {} : { max }),
     });
     const describeTool = name => namedDiscovery({ op: 'namedDescribe', name });
     const bareNamedBindings = create(null);
     let activeNamedTools, activeNamedTable, activeNamedList, activeNamedMcp;
+    const installBareTool = name => {
+      if (denyMember[name] || denyBare[name] || apply(execNamed, /^__cm/, [name]) ||
+          !apply(execNamed, /^[A-Za-z_$][\w$]*$/, [name]) || descriptor(notebook, name)) return;
+      const get = () => activeNamedTable[name];
+      shortcut(name, get);
+      bareNamedBindings[name] = get;
+    };
     const mergeNamedTools = ({ add: entries, remove }) => {
       const table = activeNamedTable;
       for (let i = 0; i < remove.length; i++) {
@@ -84,11 +89,7 @@ export const namedToolHelpers = String.raw`
         table[name] = (input = {}) => namedResult(name, mcp, input, mcp
           ? binding ? activeNamedMcp[name] !== binding : table !== activeNamedTable || !activeNamedMcp[name]
           : table !== activeNamedTable && activeNamedMcp[name]);
-        if (denyBare[name] || apply(execNamed, /^__cm/, [name]) ||
-            !apply(execNamed, /^[A-Za-z_$][\w$]*$/, [name]) || descriptor(notebook, name)) continue;
-        const get = () => activeNamedTable[name];
-        shortcut(name, get);
-        bareNamedBindings[name] = get;
+        installBareTool(name);
       }
       const installedNames = keys(bareNamedBindings);
       for (let i = 0; i < installedNames.length; i++) {

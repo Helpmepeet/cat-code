@@ -18,7 +18,7 @@ export function installGuestTimers(ctx: QuickJSContext, wakeWorker: () => void) 
   let next = 0
   const arm = (active: NonNullable<typeof owner>, id: number, timer: Timer) => {
     timer.wake = setTimeout(() => {
-      if (active !== owner || active.timers.get(id) !== timer) return
+      if (active.timers.get(id) !== timer) return
       timer.wake = undefined
       active.ready.add(id)
       wakeWorker()
@@ -56,17 +56,28 @@ export function installGuestTimers(ctx: QuickJSContext, wakeWorker: () => void) 
   ctx.setProp(ctx.global, '__cmClearTimer', clear)
   schedule.dispose(); clear.dispose()
 
-  function disposeCell() {
-    const active = owner
-    owner = undefined
+  function discard(active: typeof owner) {
     if (!active) return
     for (const [id, timer] of active.timers) drop(active, id, timer)
     for (const callback of active.callbacks) callback.dispose()
+  }
+  function disposeCell() {
+    discard(owner)
+    owner = undefined
   }
   return {
     beginCell() {
       disposeCell()
       owner = { timers: new Map(), ready: new Set(), callbacks: new Set(), registrations: 0 }
+    },
+    park() {
+      const parked = owner
+      owner = undefined
+      return {
+        ready: () => Boolean(parked?.ready.size),
+        discard: () => discard(parked),
+        restore() { owner = parked },
+      }
     },
     disposeCell,
     hasPending: () => Boolean(owner?.timers.size),
@@ -134,9 +145,9 @@ export const guestTimers = String.raw`
       const id = toTimerNumber(timer);
       if (finiteTimer(id)) clearTimer(id);
     };
-    const sleep = (delay = 0) => watch(new NativePromise(resolve => {
+    const sleep = (delay = 0) => watch(externalWait(new NativePromise(resolve => {
       scheduleTimer(resolve, timerDelay(delay), false);
-    }));
+    })));
 
     const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     const charCode = String.prototype.charCodeAt, findChar = String.prototype.indexOf;

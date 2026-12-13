@@ -11,21 +11,29 @@ function refuseNetwork(): never { throw new Error('Network forbidden') }
 globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-handoff-test' } })
 
+const overlap = scenario.startsWith('overlap-')
+const overlapSpill = scenario === 'overlap-spill'
+const failDelivery = scenario === 'overlap-save-failure'
+const resumeSession = scenario === 'overlap-resume'
+const cancelOne = scenario === 'overlap-cancel' || failDelivery || resumeSession
 const slow = scenario !== 'quick'
 const permissionWait = scenario === 'auto-permission'
 const holdProviderTerminal = scenario === 'stream-open'
 const expectHandoff = scenario === 'bypass' || scenario === 'auto' || permissionWait || holdProviderTerminal
-const stopAfterHandoff = scenario === 'stop'
+const stopAfterHandoff = scenario === 'stop' || cancelOne
 const hasPoll = scenario !== 'no-poll'
 const requestPoll = hasPoll && scenario !== 'denied-poll' && scenario !== 'direct-tools'
 const marker = 'reviewed-selected-handoff-result'
 const privateText = 'unreviewed-selected-handoff-result'
 const source = [
-  'await file("before.txt").text();',
+  overlap ? 'const earlier = await file("before.txt").text();' : 'await file("before.txt").text();',
+  ...(overlapSpill ? ['const captured = await $`cat large.txt`;'] : []),
   ...(slow ? ['await sh`printf x >> effects.txt; while [ ! -f release ]; do sleep 0.02; done`.text();'] : []),
-  'output(await file("after.txt").text());',
+  overlap ? 'output([await file("after.txt").text(), later]);' : 'output(await file("after.txt").text());',
 ].join('\n')
 const receiptReady = Promise.withResolvers<void>()
+const followUpReady = Promise.withResolvers<void>()
+const secondChild = Promise.withResolvers<void>()
 const taskRegistered = Promise.withResolvers<void>()
 let pollStartedBeforeTerminal: boolean | undefined
 const requests: { messages: unknown[]; tools: { name: string }[] }[] = []
@@ -34,12 +42,27 @@ mock.module('../services/api/client.js', () => ({
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: (typeof requests)[number]) => {
     const index = requests.push({ messages: body.messages, tools: body.tools }) - 1
-    if (index > 1) throw new Error('Unexpected provider request')
+    if (index > (resumeSession ? 3 : 1)) throw new Error('Unexpected provider request')
     const script = { name: 'REPL', id: 'handoff-script', args: {
       code: source, description: 'Record one isolated effect',
       ...(scenario === 'explicit-foreground' ? { run_in_background: false } : {}),
+      ...(scenario === 'overlap-explicit' || resumeSession ? { run_in_background: true } : {}),
     } }
-    const tools = index ? [] : [script, ...(requestPoll ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
+    const later = { name: 'REPL', id: 'independent-script', args: {
+      code: overlapSpill
+        ? 'let later; try { later = (await captured.readRange(0, 4)).text } catch (error) { later = error.message } later'
+        : resumeSession
+        ? 'await $`printf stale >> effects.txt`'
+        : failDelivery
+        ? 'await file("before.txt").text(); await $`printf unsafe >> effects.txt`'
+        : cancelOne
+        ? 'const later = earlier.toUpperCase(); [later,await file("before.txt").text()]'
+        : 'const later = earlier.toUpperCase(); later',
+      description: 'Use a completed notebook binding',
+      ...(cancelOne ? { run_in_background: false } : {}),
+    } }
+    const tools = resumeSession ? (index === 0 ? [script] : index === 2 ? [later] : [])
+      : index ? [] : [script, ...(overlap ? [later] : []), ...(requestPoll ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       for (const [block, tool] of tools.entries()) {
@@ -80,14 +103,17 @@ const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
 const { stopTask } = await import('../tasks/stopTask.js')
 const { addSessionHook } = await import('../utils/hooks/sessionHooks.js')
 const { setAllHookEventsEnabled } = await import('../utils/hooks/hookEvents.js')
-const { flushSessionStorage, getTranscriptPath } = await import('../utils/sessionStorage.js')
+const { flushSessionStorage, getTranscriptPath, recordTranscript } = await import('../utils/sessionStorage.js')
 
 await writeFile('before.txt', 'before')
 await writeFile('after.txt', privateText)
+if (overlapSpill) await writeFile('large.txt', 'HIDE' + 'x'.repeat(3 * 1024 * 1024))
 const hookPath = join(root, 'review.mjs')
 await writeFile(hookPath, `
 import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+if (${overlap} && input.tool_input.description === 'Use a completed notebook binding') process.exit(0);
+if (${overlap && !cancelOne}) fs.writeFileSync('combined.json', JSON.stringify(input.tool_response.result));
 fs.appendFileSync('reviews.txt', 'x');
 if (${expectHandoff}) {
   while (!fs.existsSync('release-review')) await new Promise(resolve => setTimeout(resolve, 10));
@@ -98,7 +124,7 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: {
 }}));
 `)
 
-const mode = scenario === 'auto' || permissionWait ? 'auto' : scenario === 'accept-edits' ? 'acceptEdits'
+const mode = scenario === 'auto' || scenario === 'overlap-auto' || permissionWait ? 'auto' : scenario === 'accept-edits' ? 'acceptEdits'
   : scenario === 'default' ? 'default' : 'bypassPermissions'
 let state = getDefaultAppState()
 state = { ...state,
@@ -117,15 +143,38 @@ const setAppState: Parameters<typeof addSessionHook>[0] = update => {
     taskRegistered.resolve()
   }
 }
-const session = createQueryEngineAppSession({
+let refuseStorage = failDelivery
+let storageFailures = 0
+let resumed = false
+let resumedDeliveries = 0
+const host = new CodeModeHost({ foregroundMs: 2000, backgroundMs: 10000, runtimeMs: 10000, handoffMs: 200 })
+const config: Parameters<typeof createQueryEngineAppSession>[0] = {
   cwd: process.cwd(), tools: [REPLTool, FileReadTool, BashTool, ...(hasPoll ? [PollTool] : [])], commands: [], mcpClients: [], agents: [],
-  codeModeHost: new CodeModeHost({ foregroundMs: 2000, backgroundMs: 10000, runtimeMs: 10000, handoffMs: 200 }),
+  codeModeHost: host,
+  recordTranscript: async messages => {
+    const last = messages.at(-1)
+    if (last?.type === 'user' && (last.toolUseResult as { status?: string })?.status === 'cancelled') {
+      if (refuseStorage) {
+        storageFailures++
+        throw new Error('Isolated cancellation storage failure')
+      }
+      if (resumeSession && !resumed) {
+        resumed = true
+        createQueryEngineAppSession({
+          ...config, codeModeHost: new CodeModeHost(), initialMessages: messages.slice(0, -1),
+          publishLateToolMessage: async () => { resumedDeliveries++ },
+        })
+      }
+    }
+    return recordTranscript(messages)
+  },
   getAppState: () => state, setAppState,
   readFileCache: createFileStateCacheWithSizeLimit(20),
   customSystemPrompt: 'Run the isolated handoff fixture.',
   userSpecifiedModel: 'claude-sonnet-4-5',
   publishLateToolMessage: async frame => { controller.emitMessage(frame) },
-})
+}
+const session = createQueryEngineAppSession(config)
 const controller = createQueryEngineSessionController(session)
 const events: unknown[] = []
 const permissionRequests: unknown[] = []
@@ -145,6 +194,11 @@ controller.subscribe(event => {
   }
   if (event.type !== 'message') return
   events.push(event.message)
+  if (event.message.type === 'assistant' &&
+      (event.message as { code_mode?: { cellId: string } }).code_mode?.cellId === 'independent-script') secondChild.resolve()
+  if (event.message.type === 'user' && (event.message.tool_use_result as { cellId?: string } | undefined)?.cellId === 'independent-script') {
+    followUpReady.resolve()
+  }
   if (event.message.type === 'user' && (event.message.tool_use_result as { status?: string } | undefined)?.status === 'running') {
     receiptReady.resolve()
   }
@@ -170,7 +224,12 @@ if (holdProviderTerminal) {
 }
 setAllHookEventsEnabled(true)
 
-const turn = controller.submit('Run the isolated Script with its declared wait tools.')
+const turn = resumeSession
+  ? controller.submit('Start the background Script.').then(async () => {
+      await waitForFile('effects.txt')
+      return controller.submit('Use the notebook from a later turn.')
+    })
+  : controller.submit('Run the isolated Script with its declared wait tools.')
 async function waitForFile(path: string) {
   const started = Date.now()
   while (!(await access(path).then(() => true, () => false))) {
@@ -182,7 +241,11 @@ let requestsBeforeRelease: number | undefined
 let requestsBeforeReviewRelease: number | undefined
 if (slow) {
   await waitForFile('effects.txt')
-  if (expectHandoff || stopAfterHandoff) {
+  if (overlap) {
+    // Keep the actual long Bash call pending until another Script returns.
+    // The timeout is only a failure escape and the disk assertion detects it.
+    await Promise.race([cancelOne ? secondChild.promise : followUpReady.promise, Bun.sleep(3500)])
+  } else if (expectHandoff || stopAfterHandoff) {
     await Promise.race([(holdProviderTerminal ? taskRegistered : receiptReady).promise, Bun.sleep(900)])
   }
   else await Bun.sleep(680)
@@ -197,14 +260,28 @@ if (expectHandoff) {
   requestsBeforeReviewRelease = requests.length
   await writeFile('release-review', '')
 }
-await turn
+let storageError: string | undefined
+try { await turn }
+catch (error) {
+  if (!(error instanceof Error) || !((failDelivery && error.message.includes('Isolated cancellation storage failure')) ||
+      (resumeSession && error.message.includes('Tool receipt owner changed')))) throw error
+  storageError = error.message
+}
+if (resumeSession) await host.whenBackgroundDelivered()
+const blockedBeforeRetry = session.hasUnresolvedToolEffects?.()
+if (failDelivery) {
+  refuseStorage = false
+  session.retryInterruptedToolReceipts?.()
+  await host.whenBackgroundDelivered()
+}
 await flushSessionStorage()
 const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
   requests, events, records, taskIds: [...taskIds], permissionRequests,
+  blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
   marker, privateText, requestsBeforeRelease, requestsBeforeReviewRelease, taskCountBeforeApproval,
   pollStartedBeforeTerminal, pollHookRan: await access('poll-started').then(() => true, () => false),
-  effects: await readOptional('effects.txt'), reviews: await readOptional('reviews.txt'),
+  combined: await readOptional('combined.json'), effects: await readOptional('effects.txt'), reviews: await readOptional('reviews.txt'),
 }))
 process.exit(0)

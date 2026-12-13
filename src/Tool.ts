@@ -230,6 +230,11 @@ export type ToolUseContext = {
   preventCodeModeCwdChanges?: () => boolean
   /** Live eligibility for sharing an already-authorized Script read lane. */
   isCodeModeConcurrentRead?: () => boolean
+  /** Ask the current transcript owner to save a stopped sibling while a Script waits. */
+  codeModeReceiptOwner?: {
+    isCurrent(): boolean
+    requestCheckpoint(until: Promise<void>): boolean
+  }
   /** Worker-owned transient display route; durability remains with its receipt owner. */
   publishCodeModeActivity?: (message: Message) => void | Promise<void>
   /** Checkout in which the provider authored this tool batch. Ordinary cd does not change it. */

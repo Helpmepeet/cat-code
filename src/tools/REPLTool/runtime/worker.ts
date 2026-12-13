@@ -1,7 +1,8 @@
 import { newQuickJSWASMModule, type QuickJSDeferredPromise, type QuickJSHandle } from 'quickjs-emscripten'
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
 import { boundRuntimeError, encode, textFrames, type RuntimeLimits } from './protocol'
-import { transform } from './transform'
+import { waitOwners } from './waitOwners'
+import { reservationReferences, transform } from './transform'
 import { completionHelpers } from './completion'
 import { asyncIteration } from './asyncIteration'
 import { fileHelpers } from './fileHelpers'
@@ -15,6 +16,10 @@ const modulePromise = newQuickJSWASMModule(variant)
 let runtime: ReturnType<Awaited<typeof modulePromise>['newRuntime']>
 let ctx: ReturnType<typeof runtime.newContext>
 let timers: ReturnType<typeof installGuestTimers>
+let isManagedWait: QuickJSHandle
+let saveGuest: QuickJSHandle
+let conflicts: QuickJSHandle
+let delivering: QuickJSHandle
 let beginCell: QuickJSHandle
 let mergeNamedTools: QuickJSHandle
 let failTimerWrites: QuickJSHandle
@@ -24,47 +29,55 @@ let selectReturned: QuickJSHandle
 let parseResponse: QuickJSHandle
 let describeError: QuickJSHandle
 let limits: RuntimeLimits
-let current: string | undefined
-let hasBash = false
-let hasRead = false
-let hasEdit = false
-let hasWrite = false
-let manualOutput = false
-let deadline = 0
-let waitRevision: number | undefined
-let waitStarted: number | undefined
 let nextRequest = 0
-let requests = 0
-let outputBytes = 0
 let implicitBytes = 0
-const pending = new Map<number, QuickJSDeferredPromise>()
 type Submission = {
   type: 'request'; id: number; cellId: string; kind: string; text: string
   line?: number; sourceCellId?: string
 }
-const queued: { message: Submission; promise: QuickJSDeferredPromise; bytes: number }[] = []
 let queueBytes = 0
-let queuedBytes = 0
-const responseParts = new Map<number, string[]>()
-let running = false
-let settled = false
-let selectedFlushed = false
-let failed = false
-let diagnostic: string | undefined
-const refusals = new Map<string, number>()
-let outputLimitReported = false
 let pumpScheduled = false
+let pumpTimer: ReturnType<typeof setTimeout> | undefined
 let heapExceeded = false
-const watched = new Set<QuickJSHandle>()
+
+class WorkerCell {
+  current: string | undefined
+  hasBash = false
+  hasRead = false
+  hasEdit = false
+  hasWrite = false
+  manualOutput = false
+  deadline = 0
+  waitRevision: number | undefined
+  waitStarted: number | undefined
+  requests = 0
+  outputBytes = 0
+  readonly pending = new Map<number, QuickJSDeferredPromise>()
+  readonly queued: { message: Submission; promise: QuickJSDeferredPromise; bytes: number }[] = []
+  queuedBytes = 0
+  readonly responseParts = new Map<number, string[]>()
+  running = false
+  settled = false
+  selectedFlushed = false
+  failed = false
+  diagnostic: string | undefined
+  body: QuickJSHandle | undefined
+  readonly refusals = new Map<string, number>()
+  outputLimitReported = false
+  readonly watched = new Set<QuickJSHandle>()
+  ranTimer = false
+}
+let cell = new WorkerCell()
+
 function unresolvedContinuations(): boolean {
-  for (const handle of watched) {
+  for (const handle of cell.watched) {
     const state = ctx.getPromiseState(handle)
     if (state.type === 'pending') continue
     if (state.type === 'fulfilled') state.value.dispose()
     else state.error.dispose()
-    watched.delete(handle); handle.dispose()
+    cell.watched.delete(handle); handle.dispose()
   }
-  return watched.size > 0
+  return cell.watched.size > 0
 }
 function heapOverLimit(): boolean {
   if (heapExceeded) return true
@@ -77,10 +90,10 @@ function heapOverLimit(): boolean {
 }
 function send(v: unknown) { scope.postMessage(v) }
 function closeAfterFailure() {
-  if (failed) return
-  failed = true
+  if (cell.failed) return
+  cell.failed = true
   timers.disposeCell()
-  send({ type: 'failure', cellId: current })
+  send({ type: 'failure', cellId: cell.current })
 }
 function recordError(error: QuickJSHandle) {
   closeAfterFailure()
@@ -89,7 +102,7 @@ function recordError(error: QuickJSHandle) {
     result.error.dispose()
   } else {
     const message = ctx.unwrapResult(result)
-    diagnostic = boundRuntimeError(ctx.getString(message))
+    cell.diagnostic = boundRuntimeError(ctx.getString(message))
     message.dispose()
   }
   error.dispose()
@@ -97,20 +110,20 @@ function recordError(error: QuickJSHandle) {
 function countRefusal(reason: string) {
   // A suspended or fenced cell may never reach normal completion. Publish one
   // aggregate per reason when this batch of guest jobs yields to the worker.
-  if (!refusals.size) queueMicrotask(flushRefusals)
-  refusals.set(reason, (refusals.get(reason) ?? 0) + 1)
+  if (!cell.refusals.size) queueMicrotask(flushRefusals)
+  cell.refusals.set(reason, (cell.refusals.get(reason) ?? 0) + 1)
 }
 function flushRefusals() {
-  for (const [reason, count] of refusals) send({ type: 'refusal', cellId: current, reason, count })
-  refusals.clear()
+  for (const [reason, count] of cell.refusals) send({ type: 'refusal', cellId: cell.current, reason, count })
+  cell.refusals.clear()
 }
 // Run only after guest jobs have drained. A rejection can revoke the entire
 // queue in the same turn that frees a slot.
 function fillDispatchWindow(): void {
-  while (queued.length && (failed || pending.size < limits.pendingRequests)) {
-    const { message, promise, bytes } = queued.shift()!
-    queuedBytes -= bytes
-    if (failed) {
+  while (cell.queued.length && (cell.failed || cell.pending.size < limits.pendingRequests)) {
+    const { message, promise, bytes } = cell.queued.shift()!
+    cell.queuedBytes -= bytes
+    if (cell.failed) {
       const reason = 'Cell failed before this request was dispatched'
       countRefusal(reason)
       const error = ctx.newError(reason)
@@ -118,7 +131,7 @@ function fillDispatchWindow(): void {
       error.dispose()
       promise.dispose()
     } else {
-      pending.set(message.id, promise)
+      cell.pending.set(message.id, promise)
       send(message)
     }
   }
@@ -133,33 +146,59 @@ function refuse(reason: string, detail = reason): never {
   throw new Error(detail)
 }
 function rejectOutput(detail: string): never {
-  if (!outputLimitReported) {
-    send({ type: 'omission', cellId: current, reason: detail })
-    outputLimitReported = true
+  if (!cell.outputLimitReported) {
+    send({ type: 'omission', cellId: cell.current, reason: detail })
+    cell.outputLimitReported = true
   }
   throw new Error(detail)
 }
 function recordTimerError(error: QuickJSHandle) {
   ctx.unwrapResult(ctx.callFunction(failTimerWrites, ctx.undefined)).dispose()
   recordError(error)
-  if (!settled || unresolvedContinuations()) {
-    throw new Error(diagnostic ?? 'Timer callback failed before the cell settled')
+  if (!cell.settled || unresolvedContinuations()) {
+    throw new Error(cell.diagnostic ?? 'Timer callback failed before the cell settled')
   }
 }
 function runReadyTimer(): boolean {
   const timer = timers.runReady()
   if (!timer) return false
   if (timer.error) recordTimerError(timer.error)
+  cell.ranTimer = true
   pump()
   return true
 }
-function pump() {
-  if (pumpScheduled) return
+// Even a zero-delay interval gets at most one callback before another
+// ready owner gets its turn. Run a newly restored owner's timer once first.
+function yieldForEvents() {
+  if (!cell.ranTimer && runReadyTimer()) return
+  cell.ranTimer = false
+  const previous = cell
+  scheduleTurn()
+  if (cell === previous) runReadyTimer()
+}
+function collectBody(): void {
+  if (!cell.body) return
+  const state = ctx.getPromiseState(cell.body)
+  if (state.type === 'pending') return
+  cell.body.dispose()
+  cell.body = undefined
+  if (state.type === 'rejected') recordError(state.error)
+  else {
+    const selected = ctx.callFunction(selectReturned, ctx.undefined, state.value)
+    state.value.dispose()
+    if (selected.error) recordError(selected.error)
+    else ctx.unwrapResult(selected).dispose()
+  }
+  cell.settled = true
+}
+function pump(initial = false) {
+  if (pumpScheduled && !initial) return
   pumpScheduled = true
-  setTimeout(() => {
+  const step = () => {
     pumpScheduled = false
-    if (!running || waitStarted !== undefined) return
     try {
+      if (!cell.running) { scheduleTurn(); return }
+      if (cell.waitStarted !== undefined) return
       let executed = 0
       while (executed < 64) {
         // A timer's async callback can reject in any guest job. Fence at the
@@ -176,56 +215,64 @@ function pump() {
       }
       // A fulfilled promise may still retain a large response. Keep the
       // continuation fence, but release settled handles between guest turns.
-      if (watched.size) unresolvedContinuations()
+      if (cell.watched.size) unresolvedContinuations()
       if (heapOverLimit()) throw new Error('Retained heap limit')
-      if (performance.now() >= deadline) throw new Error('Cell computation limit')
+      if (performance.now() >= cell.deadline) throw new Error('Cell computation limit')
       if (runtime.hasPendingJob()) { pump(); return }
-      if (queued.length) {
-        if (!failed) ctx.unwrapResult(ctx.callFunction(observeSelection, ctx.undefined)).dispose()
+      collectBody()
+      if (runtime.hasPendingJob()) { pump(); return }
+      if (cell.queued.length) {
+        if (!cell.failed) ctx.unwrapResult(ctx.callFunction(observeSelection, ctx.undefined)).dispose()
         fillDispatchWindow()
         if (runtime.hasPendingJob()) { pump(); return }
       }
-      if (waitRevision !== undefined && pending.size > 0) {
-        waitStarted = performance.now()
-        send({ type: 'human-wait', cellId: current, revision: waitRevision })
+
+      if (cell.waitRevision !== undefined && cell.pending.size > 0) {
+        cell.waitStarted = performance.now()
+        send({ type: 'human-wait', cellId: cell.current, revision: cell.waitRevision })
         return
       }
-      // The host callback observing the cell promise runs in a microtask after
-      // this batch. It must see a completed cell before a detached timer can run.
-      if (!settled && timers.hasPending() && executed > 0) { pump(); return }
-      if (settled && pending.size === 0) {
-        if (!selectedFlushed) {
+
+      if (cell.settled && cell.pending.size === 0) {
+        if (!cell.selectedFlushed) {
           if (unresolvedContinuations() || timers.hasRunningCallbacks()) {
-            if (runReadyTimer() || timers.hasPending()) return
+            if (timers.hasPending()) { yieldForEvents(); return }
             throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
           }
           timers.disposeCell()
-          selectedFlushed = true
+          cell.selectedFlushed = true
           const result = ctx.callFunction(flushSelected, ctx.undefined,
-            failed ? ctx.undefined : manualOutput ? ctx.false : ctx.true)
+            cell.failed ? ctx.undefined : cell.manualOutput ? ctx.false : ctx.true)
           if (result.error) {
             recordError(result.error)
           } else ctx.unwrapResult(result).dispose()
           // Serialization can run guest code. Recheck jobs, limits and the
           // continuation fence before releasing the current owner.
           if (heapOverLimit()) throw new Error('Retained heap limit')
-          if (performance.now() >= deadline) throw new Error('Cell computation limit')
+          if (performance.now() >= cell.deadline) throw new Error('Cell computation limit')
           if (runtime.hasPendingJob()) { pump(); return }
-          if (pending.size > 0) return
+          if (cell.pending.size > 0) return
         }
         if (unresolvedContinuations()) throw new Error('Unresolved guest continuation: runtime fenced; retained state discarded')
-        running = false
+        cell.running = false
         flushRefusals()
-        send({ type: 'done', cellId: current, status: failed ? 'error' : 'ok', error: diagnostic })
-        current = undefined
+        send({ type: 'done', cellId: cell.current, status: cell.failed ? 'error' : 'ok', error: cell.diagnostic })
+        cell = new WorkerCell()
+        scheduleTurn()
         return
       }
       // Outstanding bridge requests still drain after the body ends. They
       // cannot keep unrelated timers alive without a watched continuation.
-      if (settled && !unresolvedContinuations() && !timers.hasRunningCallbacks()) timers.disposeCell()
-      runReadyTimer()
+      if (cell.settled && !unresolvedContinuations() && !timers.hasRunningCallbacks()) timers.disposeCell()
+      yieldForEvents()
     } catch (e) { fatal(String(e).slice(0, 2048)) }
-  }, 0)
+  }
+  // Drain the first bounded batch before processing incoming replies or
+  // cancellation. The initial await must finish attaching its reactions.
+  if (initial) {
+    clearTimeout(pumpTimer)
+    queueMicrotask(step)
+  } else pumpTimer = setTimeout(step, 0)
 }
 async function initialize(l: RuntimeLimits) {
   limits = l
@@ -235,7 +282,7 @@ async function initialize(l: RuntimeLimits) {
   runtime.setMaxStackSize(l.stackBytes)
   // The allocator limit alone does not account for every retained array resize
   // in this WASM build. Measure live guest storage as well, including across cells.
-  runtime.setInterruptHandler(() => running && (performance.now() >= deadline || heapOverLimit()))
+  runtime.setInterruptHandler(() => cell.running && (performance.now() >= cell.deadline || heapOverLimit()))
   runtime.removeModuleLoader()
   ctx = runtime.newContext()
   timers = installGuestTimers(ctx, pump)
@@ -245,11 +292,11 @@ async function initialize(l: RuntimeLimits) {
       state.value.dispose()
       if (state.notAPromise) return { error: ctx.newError('Expected native promise') }
     } else if (state.type === 'rejected') state.error.dispose()
-    if (watched.size >= 4096) {
+    if (cell.watched.size >= 4096) {
       unresolvedContinuations()
-      if (watched.size >= 4096) return { error: ctx.newError('Tracked promise limit') }
+      if (cell.watched.size >= 4096) return { error: ctx.newError('Tracked promise limit') }
     }
-    watched.add(value.dup())
+    cell.watched.add(value.dup())
     return value.dup()
   })
   ctx.setProp(ctx.global, '__cmWatch', watch); watch.dispose()
@@ -278,19 +325,19 @@ async function initialize(l: RuntimeLimits) {
   })
   ctx.setProp(ctx.global, '__cmFailure', notifyFailure); notifyFailure.dispose()
   const omission = ctx.newFunction('__cmOmission', reason => {
-    if (running && selectedFlushed) send({ type: 'omission', cellId: current, reason: boundRuntimeError(ctx.getString(reason)) })
+    if (cell.running && cell.selectedFlushed) send({ type: 'omission', cellId: cell.current, reason: boundRuntimeError(ctx.getString(reason)) })
   })
   ctx.setProp(ctx.global, '__cmOmission', omission); omission.dispose()
   const invalidInput = ctx.newFunction('__cmInvalidInput', () => countRefusal('Request input could not be serialized'))
   ctx.setProp(ctx.global, '__cmInvalidInput', invalidInput); invalidInput.dispose()
   const bridge = ctx.newFunction('__bridge', (kindHandle, dataHandle, stackHandle) => {
     try {
-      if (!current || !running) throw new Error('No active cell')
+      if (!cell.current || !cell.running) throw new Error('No active cell')
       const kind = ctx.getString(kindHandle)
       const display = kind === 'console' || kind === 'selected'
-      if (failed && !display) refuse('Cell had already failed')
+      if (cell.failed && !display) refuse('Cell had already failed')
       let text = ctx.getString(dataHandle)
-      const implicit = kind === 'selected' && selectedFlushed
+      const implicit = kind === 'selected' && cell.selectedFlushed
       const cap = implicit ? implicitBytes : limits.messageBytes
       const bytes = new TextEncoder().encode(text).length
       if (bytes > cap) {
@@ -302,49 +349,49 @@ async function initialize(l: RuntimeLimits) {
       encode(JSON.parse(text), cap)
       const stack = ctx.getString(stackHandle)
       // Stack strings are diagnostics only, never evidence of admission. A new
-      // owner is admitted only after all guest promises and jobs have drained.
+      // turn starts only at a drained job queue with owned continuations.
       const match = stack.match(/cell-([a-zA-Z0-9_-]+)\.js:(\d+)/)
       const line = match ? Number(match[2]) : undefined
       const sourceCellId = match?.[1]
       if (display) {
-        if (kind === 'selected' && !selectedFlushed) manualOutput = true
-        outputBytes += Math.max(64, bytes)
+        if (kind === 'selected' && !cell.selectedFlushed) cell.manualOutput = true
+        cell.outputBytes += Math.max(64, bytes)
         const totalCap = implicit ? implicitBytes : limits.outputBytes
-        if (outputBytes > totalCap) rejectOutput(`Cell output used ${outputBytes} bytes against the ${totalCap}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
+        if (cell.outputBytes > totalCap) rejectOutput(`Cell output used ${cell.outputBytes} bytes against the ${totalCap}-byte combined output and console budget (64 bytes minimum per emission). Select fewer or smaller results.`)
         if (implicit && bytes > limits.messageBytes) {
           let last: string | undefined
           for (const part of textFrames(text, limits.messageBytes)) {
-            if (last) send({ type: 'selection-part', cellId: current, text: last })
+            if (last) send({ type: 'selection-part', cellId: cell.current, text: last })
             last = part
           }
           text = last!
         }
-        send({ type: 'output', cellId: current, kind, text, line, sourceCellId, implicit })
+        send({ type: 'output', cellId: cell.current, kind, text, line, sourceCellId, implicit })
         return ctx.undefined
       }
-      if (kind === 'shell' && !hasBash) refuse('sh requires a granted Bash tool')
-      if (kind === 'file' && !hasRead) refuse('file requires a granted Read tool')
-      if (kind === 'edit' && !hasEdit) refuse('edit requires a granted Edit tool')
-      if (kind === 'write' && !hasWrite) refuse('write requires a granted Write tool')
+      if (kind === 'shell' && !cell.hasBash) refuse('sh requires a granted Bash tool')
+      if (kind === 'file' && !cell.hasRead) refuse('file requires a granted Read tool')
+      if (kind === 'edit' && !cell.hasEdit) refuse('edit requires a granted Edit tool')
+      if (kind === 'write' && !cell.hasWrite) refuse('write requires a granted Write tool')
       if (kind !== 'tool' && kind !== 'discover' && kind !== 'shell' && kind !== 'file' && kind !== 'edit' && kind !== 'write') throw new Error('Unknown bridge request')
-      if (selectedFlushed) throw new Error('No tool calls after cell completion')
-      if (++requests > limits.totalRequests) refuse(`Cell limit of ${limits.totalRequests} request attempts reached`)
-      const enqueue = queued.length > 0 || pending.size >= limits.pendingRequests
-      if (enqueue && queuedBytes + bytes > queueBytes) {
+      if (cell.selectedFlushed) throw new Error('No tool calls after cell completion')
+      if (++cell.requests > limits.totalRequests) refuse(`Cell limit of ${limits.totalRequests} request attempts reached`)
+      const enqueue = cell.queued.length > 0 || cell.pending.size >= limits.pendingRequests
+      if (enqueue && cell.queuedBytes + bytes > queueBytes) {
         refuse(queueBytes ? 'The cell request queue is full. Submit smaller inputs or await an earlier result.'
           : `Cell limit of ${limits.pendingRequests} pending requests reached`)
       }
       const id = ++nextRequest
       const promise = ctx.newPromise()
-      const message: Submission = { type: 'request', id, cellId: current, kind, text, line, sourceCellId }
+      const message: Submission = { type: 'request', id, cellId: cell.current, kind, text, line, sourceCellId }
       if (enqueue) {
-        queuedBytes += bytes
-        queued.push({ message, promise, bytes })
+        cell.queuedBytes += bytes
+        cell.queued.push({ message, promise, bytes })
       } else {
-        pending.set(id, promise)
+        cell.pending.set(id, promise)
         send(message)
       }
-      return promise.handle
+      return promise.handle.dup()
     } catch (e) { return { error: ctx.newError(String(e).slice(0, 2048)) } }
   })
   ctx.setProp(ctx.global, '__bridge', bridge)
@@ -358,8 +405,7 @@ async function initialize(l: RuntimeLimits) {
     const NativePromise = Promise, nativeThen = Promise.prototype.then;
     const watch = __cmWatch, apply = Reflect.apply, define = Object.defineProperty;
     delete globalThis.__cmWatch;
-    const adopt = value => watch(NativePromise.resolve(value));
-    define(globalThis, '__cmAdopt', { value: adopt });
+
     ${asyncIteration}
     const TrackedPromise = function Promise(executor) {
       if (!new.target) throw new TypeError('Promise requires new');
@@ -367,10 +413,13 @@ async function initialize(l: RuntimeLimits) {
     };
     define(TrackedPromise, 'prototype', { value: NativePromise.prototype });
     define(NativePromise.prototype, 'constructor', { value: TrackedPromise, writable: false, configurable: false });
-    define(NativePromise.prototype, 'then', { value: function(...args) { return watch(apply(nativeThen, this, args)); }, writable: false, configurable: false });
+    ${waitOwners}
     for (const name of ['resolve', 'reject', 'all', 'allSettled', 'race', 'any']) {
       const fn = NativePromise[name];
-      if (fn) define(TrackedPromise, name, { value: (...args) => watch(apply(fn, NativePromise, args)) });
+      if (!fn) continue;
+      define(TrackedPromise, name, { value: name === 'resolve' ? value => adopt(value) :
+        name === 'reject' ? value => watch(apply(fn, NativePromise, [value])) :
+        (...args) => combinePromises(fn, args) });
     }
     define(globalThis, 'Promise', { value: TrackedPromise, writable: false, configurable: false });
     const disabled = () => { throw new ErrorType('Dynamic guest compilation is disabled'); };
@@ -403,6 +452,41 @@ async function initialize(l: RuntimeLimits) {
     const create = Object.create, box = Object, get = Reflect.get, set = Reflect.set, TypeErrorType = TypeError;
     const invalidatedBindings = create(null);
     let pendingWrites = create(null), failWrites;
+    const parkedWrites = create(null), sameValue = Object.is;
+    let nextPark = 0;
+    const completedWrite = (name, value) => {
+      delete pendingWrites[name];
+      // A computed global key or a retained function can reach a binding
+      // whose name did not occur in this cell's source. Never invalidate a
+      // later acknowledged assignment, even when it rewrote the same value.
+      for (const id in parkedWrites) delete parkedWrites[id][name];
+      return value;
+    };
+    const parkWrites = writes => {
+      const id = ++nextPark, before = create(null);
+      parkedWrites[id] = writes;
+      for (const name in writes) before[name] = descriptor(notebook, name);
+      return () => {
+        delete parkedWrites[id];
+        // Also cover reflective writes and aliases outside assignment syntax.
+        // Inspect own descriptors only, without invoking guest accessors.
+        for (const name in writes) {
+          const prior = before[name], current = descriptor(notebook, name);
+          if (!prior || !current) {
+            if (prior !== current) delete writes[name];
+            continue;
+          }
+          const fields = keys(prior);
+          for (let i = 0; i < fields.length; i++) {
+            const key = fields[i];
+            if (!completionHasOwn(current, key) || !sameValue(prior[key], current[key])) {
+              delete writes[name];
+              break;
+            }
+          }
+        }
+      };
+    };
     let invalidatedDetail = '';
     const isUnset = (name, field = descriptor(notebook, name)) => field && completionHasOwn(field, 'get') &&
       field.get !== undefined && field.get === invalidatedBindings[name]?.getUnset;
@@ -469,7 +553,29 @@ async function initialize(l: RuntimeLimits) {
     const typeofName = (name, read) => isUnset(name) ? 'undefined' : read();
     const describeFailure = error => describe(error) + invalidatedDetail;
     const beginCell = names => {
+      waitOwner = newWaitOwner();
       pendingWrites = create(null); invalidatedDetail = ''; setNamedTools(parseNamed(names));
+    };
+    const invalidateWrites = writes => {
+      let listed = '', remaining = 0;
+      for (const name in writes) {
+        const enumerable = descriptor(notebook, name)?.enumerable ?? true;
+        const getUnset = () => { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); };
+        const setUnset = value => {
+          define(notebook, name, completionDescriptor(value, enumerable));
+          delete invalidatedBindings[name];
+        };
+        const field = create(null);
+        field.get = getUnset; field.set = setUnset;
+        field.configurable = true; field.enumerable = enumerable;
+        define(notebook, name, field);
+        invalidatedBindings[name] = { getUnset, setUnset };
+        if (listed.length + name.length < 512) listed += (listed ? ', ' : '') + name;
+        else remaining++;
+      }
+      if (listed || remaining) return '\\nNot set by this script: ' + listed +
+        (remaining ? (listed ? ', and ' : '') + remaining + ' more' : '') + '.';
+      return '';
     };
     const track = declarations => {
       const enterNames = names => {
@@ -478,9 +584,9 @@ async function initialize(l: RuntimeLimits) {
       enterNames(declarations);
       const writes = {
         enter(...names) { enterNames(names); return names[0]; },
-        done(name, value) { delete pendingWrites[name]; return value; },
+        done: completedWrite,
         target(name, write) {
-          return { set value(next) { pendingWrites[name] = true; write(next); delete pendingWrites[name]; } };
+          return { set value(next) { pendingWrites[name] = true; write(next); completedWrite(name); } };
         },
         member(base, key, operator, strict) {
           // A primitive key determines the notebook binding before the RHS.
@@ -508,7 +614,7 @@ async function initialize(l: RuntimeLimits) {
               const target = resolveKey();
               if (base === null || base === undefined) throw new TypeErrorType('Cannot set a property of null or undefined');
               if (!set(box(base), target, value, base) && strict) throw new TypeErrorType('Cannot assign to this property');
-              if (name !== undefined) delete pendingWrites[name];
+              if (name !== undefined) completedWrite(name);
             }
           };
         },
@@ -523,24 +629,7 @@ async function initialize(l: RuntimeLimits) {
           // Fence dispatch before the next guest job, even in this QuickJS batch.
           failure(false);
           try {
-            let listed = '', remaining = 0;
-            for (const name in pendingWrites) {
-              const enumerable = descriptor(notebook, name)?.enumerable ?? true;
-              const getUnset = () => { throw new ErrorType('Unfinished assignment to ' + name + '. Assign a new value before reading it.'); };
-              const setUnset = value => {
-                define(notebook, name, completionDescriptor(value, enumerable));
-                delete invalidatedBindings[name];
-              };
-              const field = create(null);
-              field.get = getUnset; field.set = setUnset;
-              field.configurable = true; field.enumerable = enumerable;
-              define(notebook, name, field);
-              invalidatedBindings[name] = { getUnset, setUnset };
-              if (listed.length + name.length < 512) listed += (listed ? ', ' : '') + name;
-              else remaining++;
-            }
-            if (listed || remaining) invalidatedDetail = '\\nNot set by this script: ' + listed +
-              (remaining ? (listed ? ', and ' : '') + remaining + ' more' : '') + '.';
+            invalidatedDetail = invalidateWrites(pendingWrites);
           } catch { failure(true); }
         }
       };
@@ -587,7 +676,8 @@ async function initialize(l: RuntimeLimits) {
         if (!display) invalidInput();
         throw error;
       }
-      return bridge(kind, text, stack ?? new ErrorType().stack);
+      const response = bridge(kind, text, stack ?? new ErrorType().stack);
+      return display ? response : externalWait(response);
     };
     ${shellHelpers}
     ${fileHelpers}
@@ -652,6 +742,8 @@ async function initialize(l: RuntimeLimits) {
       };
     } });
     const flush = emit => {
+      // A retained settled helper must not pin all of its parent results.
+      waitOwner.parents = new OwnerMap();
       const value = selected, stack = selectedStack;
       bodyPromise = selected = selectedStack = undefined;
       if (rejectedSelection) {
@@ -672,9 +764,43 @@ async function initialize(l: RuntimeLimits) {
         serializingImplicit = false;
       }
     };
-    return { beginCell, mergeNamedTools, failTimerWrites, flush, checkSelection, selectReturned, describe: describeFailure, parseResponse: JSON.parse };
+    const usesPending = (writes, references) => {
+      for (const name in writes) {
+        if (references === null || completionHasOwn(references, name)) return true;
+      }
+      return false;
+    };
+    const conflicts = references => usesPending(pendingWrites, references);
+    const saveGuest = () => {
+      const resumeWrites = parkWrites(pendingWrites);
+      const state = {
+        __proto__: null, pendingWrites, failWrites, invalidatedDetail, selected, selectedStack,
+        bodyPromise, rejectedSelection, canRead, canBash, canEdit, canWrite,
+        activeNamedTools, activeNamedTable, activeNamedList, activeNamedMcp, waitOwner, pendingShell,
+      };
+      bodyPromise = rejectedSelection = pendingShell = failWrites = selected = selectedStack = undefined;
+      return references => {
+        if (references !== undefined && references !== false) return usesPending(state.pendingWrites, references);
+        resumeWrites();
+        if (references === false) {
+          state.waitOwner.cancelled = true;
+          state.waitOwner.parents = new OwnerMap();
+          return invalidateWrites(state.pendingWrites);
+        }
+        ({ pendingWrites, failWrites, invalidatedDetail, selected, selectedStack,
+           bodyPromise, rejectedSelection, canRead, canBash, canEdit, canWrite,
+           activeNamedTools, activeNamedTable, activeNamedList, activeNamedMcp, waitOwner, pendingShell } = state);
+        for (const name in activeNamedList) installBareTool(name);
+        mergeNamedTools({ add: [], remove: [] });
+      };
+    };
+    return { saveGuest, conflicts, delivering, isManagedWait, beginCell, mergeNamedTools, failTimerWrites, flush, checkSelection, selectReturned, describe: describeFailure, parseResponse: JSON.parse };
   })()`)
   const helpers = ctx.unwrapResult(bootstrap)
+  saveGuest = ctx.getProp(helpers, 'saveGuest')
+  conflicts = ctx.getProp(helpers, 'conflicts')
+  delivering = ctx.getProp(helpers, 'delivering')
+  isManagedWait = ctx.getProp(helpers, 'isManagedWait')
   beginCell = ctx.getProp(helpers, 'beginCell')
   mergeNamedTools = ctx.getProp(helpers, 'mergeNamedTools')
   failTimerWrites = ctx.getProp(helpers, 'failTimerWrites')
@@ -692,6 +818,152 @@ function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
   ctx.unwrapResult(ctx.callFunction(mergeNamedTools, ctx.undefined, update)).dispose()
   update.dispose()
 }
+type Frame = {
+  type: 'response'; cellId: string; id: number; text: string; error?: string; names?: string
+} | {
+  type: 'response-part'; cellId: string; id: number; text: string
+} | {
+  type: 'named-removals'; cellId: string; id: number; names: string
+} | {
+  type: 'set-human-wait'; cellId: string; waiting: boolean; revision: number
+}
+type Suspended = {
+  cell: WorkerCell
+  restore: QuickJSHandle
+  timers: ReturnType<typeof timers.park>
+  inbox: Frame[]
+}
+const suspended = new Map<string, Suspended>()
+let reservation: { cellId: string; source: string; references: string; granted: boolean } | undefined
+
+function checked(predicate: QuickJSHandle, value: QuickJSHandle): boolean {
+  const result = ctx.unwrapResult(ctx.callFunction(predicate, ctx.undefined, value))
+  try { return ctx.eq(result, ctx.true) } finally { result.dispose() }
+}
+
+/** Only switch at an empty job queue. All live reactions must depend on
+ * unfulfilled host I/O or private timer resolutions. An executor retained by
+ * notebook JS must never get to resume its callbacks in another cell's turn. */
+function canRetireWait(): boolean {
+  if (cell.failed || cell.selectedFlushed ||
+      timers.hasRunningCallbacks() || runtime.hasPendingJob() ||
+      (!cell.pending.size && !timers.hasPending()) || (!cell.settled && !cell.watched.size)) return false
+  for (const handle of cell.watched) if (!checked(isManagedWait, handle)) return false
+  return true
+}
+
+function canAdmit(references: string): boolean {
+  // Reserve room for another dispatch window without multiplying the
+  // number of outstanding helper payloads by the size of the host queue.
+  let outstanding = cell.running ? cell.pending.size : 0
+  for (const part of suspended.values()) outstanding += part.cell.pending.size
+  if (outstanding > limits.pendingRequests) return false
+  if (!cell.running && !suspended.size) return true
+  const json = ctx.newString(references)
+  const handle = ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, json))
+  json.dispose()
+  try {
+    if (cell.running && checked(conflicts, handle)) return false
+    for (const part of suspended.values()) if (checked(part.restore, handle)) return false
+    return true
+  } finally { handle.dispose() }
+}
+
+function suspendCurrent(): Suspended {
+  flushRefusals()
+  const restore = ctx.unwrapResult(ctx.callFunction(saveGuest, ctx.undefined))
+  const parked = { cell, restore, timers: timers.park(), inbox: [] }
+  cell = new WorkerCell()
+  return parked
+}
+
+// Drop the only resolvers for this cell. With an empty job queue and every
+// pending continuation rooted at private host I/O, no future cell can resume
+// it. Never try to salvage a cell with a guest-controlled pending resolver.
+function cancelTurn(cellId: string) {
+  let saved = suspended.get(cellId)
+  if (saved) suspended.delete(cellId)
+  else {
+    if (cell.current !== cellId) return
+    if (!canRetireWait()) {
+      send({ type: 'cancel-reset', cellId })
+      return
+    }
+    saved = suspendCurrent()
+  }
+  saved.timers.discard()
+  const detail = ctx.unwrapResult(ctx.callFunction(saved.restore, ctx.undefined, ctx.false))
+  const error = boundRuntimeError('Script cancelled.' + ctx.getString(detail))
+  detail.dispose()
+  saved.restore.dispose()
+  for (const handle of saved.cell.watched) handle.dispose()
+  for (const promise of saved.cell.pending.values()) promise.dispose()
+  for (const entry of saved.cell.queued) entry.promise.dispose()
+  saved.cell.body?.dispose()
+  send({ type: 'done', cellId, status: 'cancelled', error })
+  pump()
+}
+
+function scheduleTurn() {
+  if (reservation?.granted) return
+  const next = Array.from(suspended.values()).find(saved => saved.inbox.length || saved.timers.ready())
+  if (!next && !reservation) return
+  // A permission prompt can be cancelled but never yields admission.
+  if (cell.running && (cell.waitRevision !== undefined || !canRetireWait())) return
+  const admit = reservation && canAdmit(reservation.references)
+  if (!next && !admit) return
+  if (cell.running) suspended.set(cell.current!, suspendCurrent())
+  if (!admit && next) {
+    cell = next.cell
+    suspended.delete(cell.current!)
+    ctx.unwrapResult(ctx.callFunction(next.restore, ctx.undefined)).dispose()
+    next.restore.dispose()
+    next.timers.restore()
+    for (const frame of next.inbox) receive(frame)
+    pump()
+  } else if (reservation) {
+    reservation.granted = true
+    send({ type: 'reserved', cellId: reservation.cellId })
+  }
+}
+
+function receive(data: Frame) {
+  if (data.type === 'set-human-wait') {
+    if (cell.current !== data.cellId || !cell.running) return
+    if (data.waiting) {
+      cell.waitRevision = data.revision
+    } else {
+      cell.waitRevision = undefined
+      if (cell.waitStarted !== undefined) cell.deadline += performance.now() - cell.waitStarted
+      cell.waitStarted = undefined
+    }
+    pump()
+  } else if (data.type === 'response-part') {
+    if (!cell.pending.has(data.id)) throw new Error('Unexpected response fragment')
+    const parts = cell.responseParts.get(data.id) ?? []
+    parts.push(data.text)
+    cell.responseParts.set(data.id, parts)
+  } else if (data.type === 'named-removals') {
+    if (!cell.pending.has(data.id) || typeof data.names !== 'string') throw new Error('Unexpected tool declaration removal')
+    applyNamedToolUpdate(data.names, true)
+  } else if (data.type === 'response') {
+    const promise = cell.pending.get(data.id)
+    if (!promise) return
+    cell.pending.delete(data.id)
+    const rejected = typeof data.error === 'string'
+    const parts = cell.responseParts.get(data.id)
+    cell.responseParts.delete(data.id)
+    if (!rejected && typeof data.names === 'string') applyNamedToolUpdate(data.names, false)
+    const text = rejected ? undefined : ctx.newString(parts ? parts.join('') + data.text : data.text)
+    const value = text ? ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, text)) : ctx.newError(data.error)
+    text?.dispose()
+    ctx.unwrapResult(ctx.callFunction(delivering, ctx.undefined, promise.handle)).dispose()
+    if (rejected) promise.reject(value)
+    else promise.resolve(value)
+    value.dispose(); promise.dispose(); pump()
+  }
+}
+
 scope.onmessage = async ({ data }) => {
   try {
     if (data.type === 'init') {
@@ -702,88 +974,72 @@ scope.onmessage = async ({ data }) => {
       return
     }
     if (data.type === 'run') {
+      if (cell.running || (reservation && (!reservation.granted || reservation.cellId !== data.cellId ||
+          reservation.source !== data.source)) || (!reservation && suspended.size)) {
+        throw new Error('Unexpected admission')
+      }
+      reservation = undefined
+      cell = new WorkerCell()
       let source: string
       try {
-        hasBash = data.hasBash === true
-        hasRead = data.hasRead === true
-        hasEdit = data.hasEdit === true
-        hasWrite = data.hasWrite === true
-        source = transform(data.source, hasBash, hasRead, hasEdit, hasWrite)
+        cell.hasBash = data.hasBash === true
+        cell.hasRead = data.hasRead === true
+        cell.hasEdit = data.hasEdit === true
+        cell.hasWrite = data.hasWrite === true
+        source = transform(data.source, cell.hasBash, cell.hasRead, cell.hasEdit, cell.hasWrite)
       } catch (error) {
         // Parsing and profile validation run before guest state can change.
         send({ type: 'failure', cellId: data.cellId })
         send({ type: 'done', cellId: data.cellId, status: 'error', error: String(error).slice(0, 2048) })
+        scheduleTurn()
         return
       }
-      current = data.cellId
-      deadline = performance.now() + limits.wallTimeMs
-      waitRevision = undefined
-      waitStarted = undefined
-      manualOutput = false
-      running = true; settled = false; selectedFlushed = false; failed = false; diagnostic = undefined; requests = 0; outputBytes = 0
-      refusals.clear()
-      outputLimitReported = false
+      cell.current = data.cellId
+      cell.deadline = performance.now() + limits.wallTimeMs
+      cell.running = true
       timers.beginCell()
       const names = ctx.newString(data.names)
       try { ctx.unwrapResult(ctx.callFunction(beginCell, ctx.undefined, names)).dispose() }
       finally { names.dispose() }
-      const result = ctx.evalCode(source, `cell-${current}.js`, { type: 'global' })
+      const result = ctx.evalCode(source, `cell-${cell.current}.js`, { type: 'global' })
       if (result.error) {
-        if (performance.now() >= deadline || heapExceeded) {
+        if (performance.now() >= cell.deadline || heapExceeded) {
           result.error.dispose()
           fatal(heapExceeded ? 'Retained heap limit' : 'Cell computation limit')
           return
         }
-        recordError(result.error); settled = true
+        recordError(result.error); cell.settled = true
       } else {
         const handle = ctx.unwrapResult(result)
         ctx.unwrapResult(ctx.callFunction(observeSelection, ctx.undefined, handle)).dispose()
-        void ctx.resolvePromise(handle).then(resolved => {
-          if (resolved.error) recordError(resolved.error)
-          else {
-            const value = ctx.unwrapResult(resolved)
-            const selected = ctx.callFunction(selectReturned, ctx.undefined, value)
-            value.dispose()
-            if (selected.error) recordError(selected.error)
-            else ctx.unwrapResult(selected).dispose()
-          }
-          settled = true; pump()
-        })
-        handle.dispose()
+        cell.body = handle
+        collectBody()
       }
-      pump()
-    } else if (data.type === 'set-human-wait') {
-      if (current !== data.cellId || !running) return
-      if (data.waiting) {
-        waitRevision = data.revision
-      } else {
-        waitRevision = undefined
-        if (waitStarted !== undefined) deadline += performance.now() - waitStarted
-        waitStarted = undefined
-      }
-      pump()
-    } else if (data.type === 'response-part') {
-      if (!pending.has(data.id)) throw new Error('Unexpected response fragment')
-      const parts = responseParts.get(data.id) ?? []
-      parts.push(data.text)
-      responseParts.set(data.id, parts)
-    } else if (data.type === 'named-removals') {
-      if (!pending.has(data.id) || typeof data.names !== 'string') throw new Error('Unexpected tool declaration removal')
-      applyNamedToolUpdate(data.names, true)
-    } else if (data.type === 'response') {
-      const promise = pending.get(data.id)
-      if (!promise) return
-      pending.delete(data.id)
-      const rejected = typeof data.error === 'string'
-      const parts = responseParts.get(data.id)
-      responseParts.delete(data.id)
-      if (!rejected && typeof data.names === 'string') applyNamedToolUpdate(data.names, false)
-      const text = rejected ? undefined : ctx.newString(parts ? parts.join('') + data.text : data.text)
-      const value = text ? ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, text)) : ctx.newError(data.error)
-      text?.dispose()
-      if (rejected) promise.reject(value)
-      else promise.resolve(value)
-      value.dispose(); promise.dispose(); pump()
+      pump(true)
+      return
     }
+    if (data.type === 'reserve') {
+      if (reservation) throw new Error('Duplicate admission request')
+      reservation = { cellId: data.cellId, source: data.source,
+        references: reservationReferences(data.source), granted: false }
+      pump()
+      return
+    }
+    if (data.type === 'cancel') {
+      cancelTurn(data.cellId)
+      return
+    }
+    if (data.type === 'abandon') {
+      if (reservation?.cellId === data.cellId) reservation = undefined
+      pump()
+      return
+    }
+    const parked = suspended.get(data.cellId)
+    if (parked) {
+      parked.inbox.push(data)
+      pump()
+      return
+    }
+    if (data.cellId === cell.current && cell.running) receive(data)
   } catch (e) { fatal(String(e).slice(0, 2048)) }
 }

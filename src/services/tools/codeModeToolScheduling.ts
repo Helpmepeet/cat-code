@@ -7,6 +7,32 @@ export type CodeModeToolSlot = {
   beginExecution(read: boolean): void
 }
 const lanes = new WeakMap<object, Lane>()
+type ReceiptOwner = NonNullable<ToolUseContext['interruptedToolRun']>
+const cancelling = new WeakMap<ReceiptOwner, Promise<void>>()
+
+/** A detached Script has just transferred its iterator to its receipt owner.
+ * A previously queued sibling can give the cancellation a chance to finish
+ * saving, without ever releasing work past an unresolved receipt. */
+export function markCodeModeCancellation(receipts: ReceiptOwner) {
+  if (!receipts.ownPending) return
+  const pending = receipts.whenSettled()
+  cancelling.set(receipts, pending)
+  void pending.then(() => {
+    if (cancelling.get(receipts) === pending) cancelling.delete(receipts)
+  })
+}
+
+async function waitForCancellation(context: ToolUseContext, receipts: ReceiptOwner, aborted: Promise<void>) {
+  const pending = cancelling.get(receipts)
+  if (!pending || !receipts.ownPending || receipts.waitingForRetry || context.agentId ||
+      !context.codeModeReceiptOwner?.isCurrent() || !context.codeModeReceiptOwner.requestCheckpoint(pending)) return
+  const stop = Promise.withResolvers<void>()
+  const unsubscribe = receipts.subscribe(() => {
+    if (receipts.waitingForRetry) stop.resolve()
+  })
+  try { await Promise.race([pending, aborted, stop.promise]) }
+  finally { unsubscribe() }
+}
 const owner = (context: ToolUseContext): object => context.interruptedToolRun ?? context.readFileState
 
 /** Ordinary direct scheduling is unchanged unless detached code can overlap it.
@@ -61,6 +87,9 @@ export async function acquireCodeModeToolLane(
     await Promise.race([previous, cancelled.promise])
     if (!signal.aborted && lane.reads.size && !canPrepareRead?.()) {
       await Promise.race([Promise.all(lane.reads), cancelled.promise])
+    }
+    if (canPrepareRead && !signal.aborted && context.interruptedToolRun?.ownPending) {
+      await waitForCancellation(context, context.interruptedToolRun, cancelled.promise)
     }
   } catch (error) {
     release()

@@ -33,5 +33,6 @@ test('missing compiled worker fails closed without host evaluation', async () =>
   const error = await new Response(run.stderr).text()
   expect(await run.exited).not.toBe(0)
   expect(error).toContain('Isolated runtime failed to load or execute')
+  expect(error).toContain('"status":"disposed"')
   } finally { await rm(directory, { recursive: true, force: true }) }
 }, 30_000)

@@ -17,6 +17,7 @@ export class ShellSpillStore {
     savedBytes: number
     stillAuthorized: () => boolean
     cellId: string
+    reviewed: boolean
   }>()
 
   remember(spill: ShellSpill, savedBytes: number, stillAuthorized: () => boolean, cellId: string): string {
@@ -24,11 +25,17 @@ export class ShellSpillStore {
       this.captures.delete(this.captures.keys().next().value!)
     }
     const token = randomUUID()
-    this.captures.set(token, { spill, savedBytes, stillAuthorized, cellId })
+    this.captures.set(token, { spill, savedBytes, stillAuthorized, cellId, reviewed: false })
     return token
   }
 
   clear(): void { this.captures.clear() }
+
+  allowReuse(cellId: string): void {
+    for (const capture of this.captures.values()) {
+      if (capture.cellId === cellId) capture.reviewed = true
+    }
+  }
 
   forgetCell(cellId: string): void {
     for (const [token, capture] of this.captures) {
@@ -36,7 +43,7 @@ export class ShellSpillStore {
     }
   }
 
-  async readRange(payload: Record<string, JsonValue>, signal: AbortSignal, stillCurrent: () => boolean): Promise<JsonValue> {
+  async readRange(payload: Record<string, JsonValue>, cellId: string, signal: AbortSignal, stillCurrent: () => boolean): Promise<JsonValue> {
     const { token, offset = 0, maxBytes = MAX_SHELL_RANGE_BYTES } = payload
     if (typeof token !== 'string' || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
         typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 4 || maxBytes > MAX_SHELL_RANGE_BYTES) {
@@ -52,6 +59,9 @@ export class ShellSpillStore {
       return !signal.aborted && stillCurrent()
     }
     if (!capture || !authorized()) throw new RuntimeRequestError('This saved shell output is no longer available to Script.')
+    if (!capture.reviewed && capture.cellId !== cellId) {
+      throw new RuntimeRequestError('This shell output belongs to a running Script. Wait for its output review before reading saved ranges.')
+    }
     if (offset > capture.savedBytes) throw new RuntimeRequestError('The byte offset exceeds the saved shell output.')
     const result = await readShellSpillRange(capture.spill, capture.savedBytes, offset, maxBytes, signal)
     if (!authorized()) throw new RuntimeRequestError('This saved shell output is no longer available to Script.')

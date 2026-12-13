@@ -495,7 +495,7 @@ export async function createContextualAttempt(
           ...(boundProjection && { resolvedAction: boundProjection.value }) },
         tool: tool.name, ...(scriptGrant && { script: {
           cellId: scriptGrant.cellId, generation: scriptGrant.generation,
-          ...scriptGrant.history.reviewEvidence(),
+          ...scriptGrant.history.reviewEvidence(scriptGrant.cellId),
         } }) },
       assignment: authority.assignment,
       conversation,
