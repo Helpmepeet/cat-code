@@ -155,6 +155,7 @@ import {
   CH_SUBMIT,
   CH_ABORT,
   CH_PERMISSION,
+  CH_APPROVE_PLAN,
   CH_ANSWER_QUESTIONS,
   CH_QUESTION_VERB,
   CH_SET_MODE,
@@ -265,7 +266,7 @@ import {
   isUserTurnSubmit,
   requiresWorkAdmission,
   canForwardWorkspaceInput,
-  inlineCommandRefusalFrame,
+  sidecarOperationRefusalFrame,
   validateSaveTextRequest,
 } from './mainDecisions.js'
 import {
@@ -2863,7 +2864,7 @@ function sendHostEvent(event: HostEvent): boolean {
  * Handlers that do more than relay stay hand-written below: CH_SUBMIT resolves
  * attachment tokens, CH_SET_MODE mints the requestId in
  * main, CH_PERMISSION and
- * CH_ANSWER_QUESTIONS carry engine-minted ids.
+ * CH_APPROVE_PLAN and CH_ANSWER_QUESTIONS carry engine-minted ids.
  */
 const RELAYED_VERB_CHANNELS: ReadonlyArray<
   readonly [channel: string, verbTypes: readonly string[]]
@@ -2991,6 +2992,22 @@ function registerIpcHandlers(): void {
       } else {
         forward(arg.sessionId, message)
       }
+    },
+  )
+
+  ipcMain.on(
+    CH_APPROVE_PLAN,
+    (_e, arg: { sessionId: SessionId; requestId: string; optionIndex: unknown }) => {
+      if (
+        typeof arg?.sessionId !== 'string' ||
+        typeof arg?.requestId !== 'string' ||
+        typeof arg?.optionIndex !== 'number'
+      ) return
+      forward(arg.sessionId, {
+        type: 'notification.planApprove',
+        requestId: arg.requestId,
+        optionIndex: arg.optionIndex,
+      })
     },
   )
 
@@ -5043,7 +5060,7 @@ function handOff(
 ): ErrorFrame['code'] | null {
   const refuseEarly = (code: ErrorFrame['code']): ErrorFrame['code'] => {
     if (audience === 'renderer') {
-      const frame = inlineCommandRefusalFrame(sessionId, message, audience, code)
+      const frame = sidecarOperationRefusalFrame(sessionId, message, audience, code)
       if (frame) deliver(attachmentGate.onFrame(sessionId, frame))
     }
     return code

@@ -23,6 +23,7 @@
 export const CH_SUBMIT = 'catcode:submit'
 export const CH_ABORT = 'catcode:abort'
 export const CH_PERMISSION = 'catcode:permission'
+export const CH_APPROVE_PLAN = 'catcode:approve-plan'
 export const CH_ANSWER_QUESTIONS = 'catcode:answer-questions'
 export const CH_QUESTION_VERB = 'catcode:question-verb'
 export const CH_SET_MODE = 'catcode:set-mode'

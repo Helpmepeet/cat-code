@@ -71,8 +71,8 @@ export function requiresWorkAdmission(message: Pick<SidecarClientMessage, 'type'
     message.type === 'inline-command.start'
 }
 
-/** Only inline requests need an answer on the historically silent early refusals. */
-export function inlineCommandRefusalFrame(
+/** Reply to early refusals for operations with a control waiting on an answer. */
+export function sidecarOperationRefusalFrame(
   sessionId: SessionId,
   message: SidecarClientMessage,
   audience: 'renderer' | 'internal',
@@ -80,7 +80,7 @@ export function inlineCommandRefusalFrame(
 ): ErrorFrame | null {
   if (audience !== 'renderer' || !(
     message.type === 'inline-command.start' || message.type === 'inline-command.get' ||
-    message.type === 'inline-command.stop'
+    message.type === 'inline-command.stop' || message.type === 'notification.planApprove'
   )) return null
   return {
     kind: 'error', protocolVersion: PROTOCOL_VERSION, sessionId,

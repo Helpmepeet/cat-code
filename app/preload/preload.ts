@@ -89,6 +89,7 @@ import {
   CH_SUBMIT,
   CH_ABORT,
   CH_PERMISSION,
+  CH_APPROVE_PLAN,
   CH_ANSWER_QUESTIONS,
   CH_QUESTION_VERB,
   CH_SET_MODE,
@@ -330,6 +331,11 @@ const bridge: CatCodeBridge & NotificationVisibilityBridge = {
     const payload = { sessionId, mode }
     sendGuard.assertAllowed(payload)
     ipcRenderer.send(CH_SET_MODE, payload)
+  },
+  approvePlan(sessionId: SessionId, requestId: string, optionIndex: number): void {
+    const payload = { sessionId, requestId, optionIndex }
+    sendGuard.assertAllowed(payload)
+    ipcRenderer.send(CH_APPROVE_PLAN, payload)
   },
   answerQuestions(
     sessionId: SessionId,

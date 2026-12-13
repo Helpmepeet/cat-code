@@ -259,6 +259,7 @@ async function runProductionHardeningSmoke(
       'remoteSettingsVerb',
       'rendererReady',
       'respondPermission',
+      'approvePlan',
       'restart',
       'recoverHandoff',
       'runControlVerb',

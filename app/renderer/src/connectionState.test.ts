@@ -13,7 +13,7 @@ import {
 import type { ConnectionSnapshot } from './connectionState.js'
 import { resolvePendingSubmit } from './composerState.js'
 import type { ServerFrame } from '../../shared/protocol.js'
-import { inlineCommandRefusalFrame } from '../../main/mainDecisions.js'
+import { sidecarOperationRefusalFrame } from '../../main/mainDecisions.js'
 
 test('stopped is engine-confirmed user-stop only and clears on the next abort lifecycle', () => {
   let state = { sessions: { a: { status: 'ready' as const, inputEnabled: false } } }
@@ -38,7 +38,7 @@ test('an aborted move refusal leaves the same live engine ready for composer inp
     { type: 'inline-command.get', requestId: 'get' },
   ] as const) {
     let state = reduceConnectionState(createConnectionState(), validReady as ServerFrame)
-    const refusal = inlineCommandRefusalFrame('session-1', message, 'renderer', 'session_not_ready')
+    const refusal = sidecarOperationRefusalFrame('session-1', message, 'renderer', 'session_not_ready')
     expect(refusal).not.toBeNull()
     state = reduceConnectionState(state, refusal!)
     expect(selectConnection(state, 'session-1')).toEqual({ status: 'ready', inputEnabled: true })

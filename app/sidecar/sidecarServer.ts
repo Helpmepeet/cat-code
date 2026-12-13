@@ -1684,7 +1684,7 @@ export class SidecarServer {
       ],
       [
         ['notification.planApprove'],
-        (server, connection, message) => server.handleNotificationPlanApprove(connection, message),
+        (server, connection, message) => server.handlePlanApprove(connection, message),
       ],
       // IDLE-PARK (decisions/IDLE-PARK.md §2/§3). The gate + latch live in the
       // handler because only the sidecar knows the true turn/permission/task
@@ -4974,15 +4974,15 @@ export class SidecarServer {
     }
   }
 
-  private handleNotificationPlanApprove(
+  private handlePlanApprove(
     connection: Connection,
     rawMessage: unknown,
   ): void {
     const requestId = (rawMessage as { requestId?: unknown }).requestId
-    const parsed = notificationPlanApproveMessageSchema.safeParse(rawMessage)
+    const parsed = planApproveMessageSchema.safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(connection, typeof requestId === 'string' ? requestId : undefined,
-        'bad_request', parsed.error.issues[0]?.message ?? 'invalid notification.planApprove', false)
+        'bad_request', parsed.error.issues[0]?.message ?? 'Invalid plan approval', false)
       return
     }
     const message = parsed.data
@@ -4995,7 +4995,7 @@ export class SidecarServer {
     }
     if (pending.request.tool_name !== 'ExitPlanMode') {
       this.sendError(connection, message.requestId, 'bad_request',
-        'notification.planApprove is only valid for an ExitPlanMode request', false)
+        'Plan approval requires a pending ExitPlanMode request', false)
       return
     }
     const permissions = this.requireDomain(connection, message.requestId, this.permissions, 'permission')
@@ -5005,7 +5005,7 @@ export class SidecarServer {
       pending.request, { behavior: 'allow', updatedInput: {} })
     if (!response) return
     // No await between the exact pending lookup, mode transition and resolution:
-    // an expired banner must never change mode or answer a replacement request.
+    // a stale action from either surface cannot change mode or answer a replacement request.
     try {
       permissions.setMode(option.mode)
       this.controller.respondToPermissionRequest(message.requestId, response)
@@ -7661,7 +7661,7 @@ const askUserQuestionAnswerSchema = z
   })
   .strict()
 
-const notificationPlanApproveMessageSchema = z.object({
+const planApproveMessageSchema = z.object({
   type: z.literal('notification.planApprove'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   optionIndex: z.number().int().min(0).max(PLAN_APPROVE_OPTIONS.length - 1),

@@ -40,6 +40,7 @@ import {
 } from './permissionState.js'
 import {
   selectNonPlanPermissionQueue,
+  PLAN_APPROVE_OPTIONS,
   selectPlanReview,
 } from './planState.js'
 import {
@@ -4331,29 +4332,19 @@ export function App() {
 	            }
 	            onApprovePlan={mode => {
 	              if (!sessionPlanReview || sessionPlanReview.submitted) return
+	              const requestId = sessionPlanReview.request.requestId
+	              const optionIndex = PLAN_APPROVE_OPTIONS.findIndex(option => option.mode === mode)
+	              if (optionIndex < 0) return
+	              dispatchPermission({ type: 'submitted', sessionId, requestId })
 	              try {
-	                getBridge().setPermissionMode(sessionId, mode)
+	                getBridge().approvePlan(sessionId, requestId, optionIndex)
 	                setTransportErrors(prev => reduceTransportErrorCleared(prev, sessionId))
 	              } catch (error) {
+	                dispatchPermission({ type: 'submissionFailed', sessionId, requestId })
 	                setTransportErrors(prev =>
                   reduceTransportErrorSet(prev, sessionId, errorMessage(error)),
                 )
-	                return
 	              }
-	              const requestId = sessionPlanReview.request.requestId
-	              const item = sessionPermissionQueue.find(
-	                candidate => candidate.request.requestId === requestId,
-	              )
-	              if (!item) return
-	              respondToPermission(
-	                sessionId,
-	                requestId,
-	                buildAllowResponse(item.request, []),
-	              )
-	              toast(
-	                `Plan approved · ${mode === 'acceptEdits' ? 'auto-accept edits' : 'ask per edit'}`,
-	                { tone: 'success' },
-	              )
 	            }}
 	            onRevisePlan={message => {
 	              if (!sessionPlanReview || sessionPlanReview.submitted) return

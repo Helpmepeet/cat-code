@@ -3136,7 +3136,7 @@ type SessionPaneProps = {
   snoozePermission?: (requestId: string) => void
   /** P4-11 — the pending ExitPlanMode review, or `null`; drives PlanBar/PlanPanel. */
   planReview: PlanReview | null
-  /** Composes `setPermissionMode` + a C1 allow on the plan-review request. */
+  /** Submits a mode selection for the pending plan-review request. */
   onApprovePlan: (mode: PlanApprovalMode) => void
   /** Denies the plan-review request with feedback (real "keep planning"). */
   onRevisePlan: (message: string) => void

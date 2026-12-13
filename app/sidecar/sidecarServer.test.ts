@@ -5123,14 +5123,15 @@ test('C1 — a selection resolves against ITS OWN request, not another pending o
  * C5 — askUserQuestion.answer (decisions/ASK-USER-QUESTION-ANSWER.md, P4-20)
  * ------------------------------------------------------------------------- */
 
-function notificationPlanAdapter(
+function planApprovalAdapter(
   toolName: string,
   onResolved: (response: AppPermissionResponse) => void,
 ): AppSessionControllerAdapter {
+  let planSequence = 0
   return {
     async *runTurn({ onPermissionRequest }) {
       onResolved(await onPermissionRequest({
-        requestId: 'plan-1',
+        requestId: `plan-${++planSequence}`,
         request: {
           subtype: 'can_use_tool',
           tool_name: toolName,
@@ -5143,14 +5144,18 @@ function notificationPlanAdapter(
 }
 
 for (const [optionIndex, option] of PLAN_APPROVE_OPTIONS.entries()) {
-  test(`notification plan approval resolves real pending request with ${option.mode}`, async () => {
+  test(`plan approval transitions to ${option.mode} before releasing the exact request`, async () => {
     let resolved: AppPermissionResponse | null = null
-    const controller = new AppSessionController(notificationPlanAdapter('ExitPlanMode', r => { resolved = r }))
+    const controller = new AppSessionController(planApprovalAdapter('ExitPlanMode', r => { resolved = r }))
     const store = makePermissionStore({ mode: 'plan' })
     const domain = createSidecarPermissionDomain(store)
     const modes: string[] = []
     const { server, conn, received } = connect(controller, {
       permissions: { ...domain, setMode(mode) { modes.push(mode); domain.setMode(mode) } },
+    })
+    let modeOnResolution: string | undefined
+    controller.subscribe(event => {
+      if (event.type === 'permission.resolved') modeOnResolution = domain.getToolPermissionContext().mode
     })
     void controller.submit('go')
     await waitFor(() => controller.getPendingPermissionRequests().length === 1)
@@ -5158,6 +5163,7 @@ for (const [optionIndex, option] of PLAN_APPROVE_OPTIONS.entries()) {
     server.handleData(conn, frame)
     expect(controller.getPendingPermissionRequests()).toHaveLength(0)
     expect(domain.getToolPermissionContext().mode).toBe(option.mode)
+    expect(modeOnResolution).toBe(option.mode)
     await waitFor(() => resolved !== null)
     expect(resolved as AppPermissionResponse | null).toEqual({
       behavior: 'allow', updatedInput: { plan: 'Engine plan', allowedPrompts: [] },
@@ -5171,8 +5177,8 @@ for (const [optionIndex, option] of PLAN_APPROVE_OPTIONS.entries()) {
   })
 }
 
-test('notification plan approval rejects malformed and replaced requests without mode changes', async () => {
-  const controller = new AppSessionController(notificationPlanAdapter('ExitPlanMode', () => {}))
+test('plan approval rejects malformed and unknown requests without mode changes', async () => {
+  const controller = new AppSessionController(planApprovalAdapter('ExitPlanMode', () => {}))
   const store = makePermissionStore({ mode: 'plan' })
   const domain = createSidecarPermissionDomain(store)
   const modes: string[] = []
@@ -5187,6 +5193,7 @@ test('notification plan approval rejects malformed and replaced requests without
     ...[-1, 2, 0.5, '0', null].map(optionIndex => ({ ...base, optionIndex })),
     { ...base, optionIndex: undefined },
     { ...base, mode: 'bypassPermissions' },
+    { ...base, updatedInput: { plan: 'Renderer-authored plan' } },
     { ...base, updatedPermissions: [] },
     { ...base, requestId: 'old-plan' },
     { ...base, requestId: '' },
@@ -5202,9 +5209,28 @@ test('notification plan approval rejects malformed and replaced requests without
   controller.abort()
 })
 
+test('approving a canceled plan cannot change the mode or approve its replacement', async () => {
+  const controller = new AppSessionController(planApprovalAdapter('ExitPlanMode', () => {}))
+  const domain = createSidecarPermissionDomain(makePermissionStore({ mode: 'plan' }))
+  const { server, conn, received } = connect(controller, { permissions: domain })
+  const original = controller.submit('Original plan')
+  await waitFor(() => controller.getPendingPermissionRequests()[0]?.requestId === 'plan-1')
+  controller.abort()
+  await original
+
+  const replacement = controller.submit('Replacement plan')
+  await waitFor(() => controller.getPendingPermissionRequests()[0]?.requestId === 'plan-2')
+  server.handleData(conn, clientFrame({ type: 'notification.planApprove', requestId: 'plan-1', optionIndex: 0 }))
+  expect(domain.getToolPermissionContext().mode).toBe('plan')
+  expect(controller.getPendingPermissionRequests().map(request => request.requestId)).toEqual(['plan-2'])
+  expect(received.at(-1)).toMatchObject({ kind: 'error', requestId: 'plan-1', code: 'permission_not_found' })
+  controller.abort()
+  await replacement
+})
+
 for (const toolName of ['Bash', 'ExitPlanMode']) {
-  test(`notification plan approval fails closed for ${toolName} without an available domain or valid tool`, async () => {
-    const controller = new AppSessionController(notificationPlanAdapter(toolName, () => {}))
+  test(`plan approval fails closed for ${toolName} without an available domain or valid tool`, async () => {
+    const controller = new AppSessionController(planApprovalAdapter(toolName, () => {}))
     const domain = createSidecarPermissionDomain(makePermissionStore({ mode: 'plan' }))
     const modes: string[] = []
     const { server, conn, received } = connect(controller, toolName === 'Bash' ? {

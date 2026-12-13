@@ -1047,8 +1047,8 @@ export type InlineCommandSnapshotFrame = {
   requests?: import('./inlineCommand.js').InlineCommandRequest[]
 }
 
-/** Host-originated plan selection, revalidated against the exact pending request. */
-export type NotificationPlanApproveMessage = {
+/** Plan selection from chat or a notification, bound to the exact pending request. */
+export type PlanApproveMessage = {
   type: 'notification.planApprove'
   requestId: string
   optionIndex: number
@@ -1060,7 +1060,7 @@ export type SidecarClientMessage =
   | LidWorkControl
   | AppClientMessage
   | PermissionSetModeMessage
-  | NotificationPlanApproveMessage
+  | PlanApproveMessage
   | AskUserQuestionAnswerMessage
   | import('./nonblockingQuestions.js').QuestionVerb
   | AccountSwitchMessage
@@ -4178,6 +4178,8 @@ export type CatCodeBridge = {
    * The updated `permission.context` snapshot frame is the acknowledgement.
    */
   setPermissionMode(sessionId: SessionId, mode: PermissionSetModeMode): void
+  /** Resolve an engine-owned plan request with one of the shared approval options. */
+  approvePlan(sessionId: SessionId, requestId: string, optionIndex: number): void
   /**
    * C5 (P4-20) — answer a pending `AskUserQuestion` request on the addressed
    * session. `requestId` is the engine-minted permission requestId (T5a); the

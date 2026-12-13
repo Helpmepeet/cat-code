@@ -90,8 +90,7 @@ export function PlanPanel({
   review: PlanReview | null
   open: boolean
   onClose: () => void
-  /** Composes the boundary's real plan-exit idiom: `setPermissionMode(mode)`
-   * then a C1 allow on the request (decisions/PERMISSION-BOUNDARY.md §3). */
+  /** The sidecar applies the mode before releasing the exact pending request. */
   onApprove: (mode: PlanApprovalMode) => void
   /** Denies the request with feedback — the real "keep planning" outcome
    * (mode stays `plan`; the TUI's own "No" + feedback path). */

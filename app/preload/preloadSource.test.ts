@@ -63,6 +63,8 @@ test('every fixed renderer-to-main sender passes through the shared IPC guard', 
   expect(source).toContain(
     'setPermissionMode(sessionId: SessionId, mode: PermissionSetModeMode): void',
   )
+  expect(channels).toContain("export const CH_APPROVE_PLAN = 'catcode:approve-plan'")
+  expect(source).toContain('ipcRenderer.send(CH_APPROVE_PLAN, payload)')
   // C5 (P4-20) — AskUserQuestion answer sender rides its own fixed channel.
   expect(channels).toContain(
     "export const CH_ANSWER_QUESTIONS = 'catcode:answer-questions'",
@@ -170,7 +172,7 @@ test('every fixed renderer-to-main sender passes through the shared IPC guard', 
   expect(source).toContain('setPeerWakeBlocked(')
   expect(channels).toContain("export const CH_NOTIFICATION_VISIBILITY = 'catcode:notification-visibility'")
   expect(source).toContain('reportNotificationVisibility(value: NotificationVisibility): void')
-  expect(source.match(/sendGuard\.assertAllowed/g)).toHaveLength(103)
+  expect(source.match(/sendGuard\.assertAllowed/g)).toHaveLength(104)
   expect(channels).toContain("export const CH_HOST_EXTERNAL_APP_ICON = 'catcode:host:external-app-icon'")
   expect(source).toContain('ipcRenderer.invoke(CH_HOST_EXTERNAL_APP_ICON, request)')
   expect(channels).toContain("export const CH_QUESTION_VERB = 'catcode:question-verb'")
@@ -229,7 +231,7 @@ test('preload and main ride one shared channel list, not two hand-copied ones', 
   const names = [...channels.matchAll(/^export const (CH_[A-Z_0-9]+) = '/gm)].map(
     match => match[1],
   )
-  expect(names.length).toBe(111)
+  expect(names.length).toBe(112)
 
   for (const source of [preload, main]) {
     expect(source).toContain("} from '../shared/ipcChannels.js'")
