@@ -4,10 +4,24 @@
 export const shellHelpers = String.raw`
     const shellParse = JSON.parse, shellSplit = String.prototype.split;
     const shellReplace = String.prototype.replaceAll;
-    const shellResults = new CompletionWeakSet();
+    const shellResults = new WeakMap();
     const shellMethod = (value, key, d) => !d.enumerable &&
       (key === 'text' || key === 'lines' || key === 'json' || key === 'toString' || key === 'readRange') &&
-      apply(completionHas, shellResults, [value]);
+      apply(lookup, shellResults, [value]) !== undefined;
+    // A dollar result's printable output repeats the structured fields. Fold
+    // it only for automatic display while those exact fields are still shown.
+    const shellTextFields = ['stdout', 'stderr', 'error', 'exitCode'];
+    const derivedShellText = (value, text) => {
+      const original = apply(lookup, shellResults, [value]);
+      if (!original || text !== original.output) return false;
+      for (let i = 0; i < shellTextFields.length; i++) {
+        const key = shellTextFields[i];
+        const d = descriptor(value, key);
+        if (d ? !d.enumerable || !completionHasOwn(d, 'value') || d.value !== original[key]
+              : original[key] !== undefined) return false;
+      }
+      return true;
+    };
     let pendingShell;
     const flushShell = () => { if (pendingShell) pendingShell(); };
     const shellEscape = value => {
@@ -117,7 +131,7 @@ export const shellHelpers = String.raw`
         delivered = { __proto__: null, stdout, stderr, exitCode, truncated: out.truncated, output: out.output,
           running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
         if (throwing && failed && !out.running) throw new ShellError(delivered, unavailable);
-        apply(completionAdd, shellResults, [out]);
+        apply(put, shellResults, [out, dollar ? delivered : null]);
         define(out, 'toString', { value: () => delivered.output });
         for (const type of ['text', 'json', 'lines']) define(out, type, { value: () => {
           if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);

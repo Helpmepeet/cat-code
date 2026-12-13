@@ -246,6 +246,32 @@ test('$ and sh expose exact shell evidence, retained readers and negative result
   })
 }, TEST_TIMEOUT_MS)
 
+test('a returned shell result shows captured output once and retains failure, range and exit evidence', async () => {
+  await withFixture(`
+    const [check, listing] = await Promise.all([
+      $("cat noisy.log; exit 1").nothrow(), $("printf fixture-listing")
+    ]);
+    const retained = await check.readRange(check.savedBytes - 10, 10);
+    return {check, listing, tail: retained.text,
+      printable: check.output.endsWith("[exit 1]") && String(check) === check.output};
+  `, async workspace => {
+    await writeFile(join(workspace, 'noisy.log'), 'fixture-begin\n' + 'ok\n'.repeat(24000) + '2 failures')
+  }, async cell => {
+    expect(cell.status).toBe('completed')
+    const text = selected(cell)
+    const value = JSON.parse(text)
+    expect(value.check).toMatchObject({ exitCode: 1, whole: false, truncated: true, spillComplete: true })
+    expect(value.check.stdout).toStartWith('fixture-begin')
+    expect(value.check.file).toBeString()
+    expect(value.listing).toMatchObject({ exitCode: 0, whole: true, stdout: 'fixture-listing' })
+    expect(value.tail).toBe('2 failures')
+    expect(value.printable).toBe(true)
+    expect(text.match(/fixture-begin/g)).toHaveLength(1)
+    expect(text.match(/fixture-listing/g)).toHaveLength(1)
+    expect(cell.calls.map(call => call.status)).toEqual(['failed', 'completed'])
+  })
+}, TEST_TIMEOUT_MS)
+
 test('$ distinguishes real command failure, malformed shell input, and recovery', async () => {
   await withFixture(`
     const bad = await $\`printf partial; printf notice >&2; exit 7\`.nothrow();

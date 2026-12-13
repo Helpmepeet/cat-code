@@ -147,6 +147,7 @@ export const completionHelpers = String.raw`
             const d = descriptor(value, key);
             if (!array && !d.enumerable) continue;
             if (!completionHasOwn(d, 'value')) { unsupported('Accessor properties cannot be displayed'); continue; }
+            if (key === 'output' && derivedShellText(value, d.value)) continue;
             const item = visit(d.value, depth + 1);
             if (!out || item === undefined) continue;
             if (!array) {

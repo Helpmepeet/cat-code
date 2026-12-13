@@ -41,6 +41,29 @@ test('sh.text reuses the eager Bash call and accepts empty command output', asyn
   }
 })
 
+test('only the automatic display of an unchanged dollar result folds its derived output', async () => {
+  const h = harness(() => ({ stdout: 'captured', stderr: 'notice', exitCode: 0, whole: true, truncated: false }))
+  try {
+    const run = (id: string, code: string) => h.run(id, code, { hasBash: true })
+    expect(await run('display', `const result = await $("echo value"); return {result, nested: [Promise.resolve(result)]}`)).toMatchObject({ status: 'ok' })
+    const fields = { stdout: 'captured', stderr: 'notice', exitCode: 0, whole: true, truncated: false }
+    const printable = 'captured\n[stderr] notice'
+    const exact = { ...fields, output: printable }
+    expect(h.output[0]).toEqual({ result: fields, nested: [fields] })
+    expect(await run('explicit', 'output(result)')).toMatchObject({ status: 'ok' })
+    expect(h.output[1]).toEqual(exact)
+    expect(await run('project', 'return [{...result}, result.output, String(result), {output: "custom"}]')).toMatchObject({ status: 'ok' })
+    expect(h.output[2]).toEqual([exact, printable, printable, {output: 'custom'}])
+    expect(await run('edit', 'result.stdout = "different"; return result')).toMatchObject({ status: 'ok' })
+    expect(h.output[3]).toEqual({ ...exact, stdout: 'different' })
+    expect(await run('replace', 'result.stdout = "captured"; result.output = "changed"; return result')).toMatchObject({ status: 'ok' })
+    expect(h.output[4]).toEqual({ ...fields, output: 'changed' })
+    expect(h.requests).toHaveLength(1)
+  } finally {
+    h.dispose()
+  }
+})
+
 test('sh.text refuses incomplete output even when the full result object is modified', async () => {
   const h = harness(() => ({
     isError: false,
