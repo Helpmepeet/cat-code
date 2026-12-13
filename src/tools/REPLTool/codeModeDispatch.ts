@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
@@ -33,6 +34,8 @@ import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
 import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
 import { expandPath } from '../../utils/path.js'
+import { getOriginalCwd } from '../../bootstrap/state.js'
+import { getCwd } from '../../utils/cwd.js'
 import type { PDFPageFailure, PDFPageImageOutcome } from '../../utils/pdf.js'
 import { codeModeCapabilities } from './codeModeCapabilities.js'
 import {
@@ -67,6 +70,17 @@ function checkScriptPaths(tool: Tool, input: unknown): void {
   }
 }
 
+// The transcript and its file actions are rooted in the workspace. Keep
+// relative tool arguments intact for execution, but pin a different cwd to
+// the child evidence. A later cd must not reinterpret an earlier file link.
+function fileInputForTranscript(tool: Tool, input: Record<string, unknown>, cwd: string): Record<string, unknown> {
+  const key = tool === FileReadTool || tool === FileWriteTool || tool === FileEditTool
+    ? 'file_path' : tool === NotebookEditTool ? 'notebook_path' : undefined
+  if (!key || !input || cwd === getOriginalCwd()) return input
+  const path = input[key]
+  return typeof path === 'string' && path && !isAbsolute(path) ? { ...input, [key]: expandPath(path, cwd) } : input
+}
+
 export type CodeModeCall = {
   toolUseId: string
   name: string
@@ -79,6 +93,13 @@ export type CodeModeCall = {
   savedOutput?: { path: string; bytes: number }
   outcomeUnknown?: true
 }
+function recordCallInput(call: CodeModeCall, input: Record<string, unknown>): void {
+  const bytes = Buffer.byteLength(JSON.stringify(input))
+  call.input = bytes <= 64 * 1024 ? input : { omitted: true, reason: 'Final executable input display limit', bytes }
+  if (bytes > 64 * 1024) call.inputOmission = { bytes }
+  else delete call.inputOmission
+}
+
 export type CodeModeIdentity = { cellId: string; generation: string; line?: number }
 
 function projectGuestData(value: unknown, limit: number): { complete: boolean; value?: unknown } {
@@ -371,9 +392,12 @@ export class CodeModeDispatch {
     this.bindPrincipal(name, dispatchedPrincipal)
     if (name !== tool.name) this.bindPrincipal(tool.name, dispatchedPrincipal)
     call.name = tool.name
+    const childCwd = getCwd()
+    const recordedInput = fileInputForTranscript(tool, input as Record<string, unknown>, childCwd)
+    if (recordedInput !== input) recordCallInput(call, recordedInput)
     const identity = { ...this.identity, ...(line === undefined ? {} : { line }) }
     const assistant = Object.assign(createAssistantMessage({
-      content: [{ type: 'tool_use', id: toolUseId, name: tool.name, input: input as Record<string, unknown> }],
+      content: [{ type: 'tool_use', id: toolUseId, name: tool.name, input: recordedInput }],
       isVirtual: true,
     }), { codeMode: identity })
     await this.deliver(assistant)
@@ -466,10 +490,7 @@ export class CodeModeDispatch {
               this.assertCurrentPrincipal(name, dispatchedPrincipal)
             }
             call.name = finalName
-            const bytes = Buffer.byteLength(JSON.stringify(finalInput))
-            call.input = bytes <= 64 * 1024 ? finalInput : { omitted: true, reason: 'Final executable input display limit', bytes }
-            if (bytes > 64 * 1024) call.inputOmission = { bytes }
-            else delete call.inputOmission
+            recordCallInput(call, fileInputForTranscript(current, finalInput, childCwd))
             const qualifiedPath = current.getPath?.(finalInput)
             const instructions = !current.isMcp && !current.mcpInfo || qualifiedPath
               ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
@@ -586,6 +607,12 @@ export class CodeModeDispatch {
               await this.following([createUserMessage({ content: extra, origin: { kind: 'human' }, isMeta: true })])
             }
             const auditMessage = Object.assign({ ...message, isVirtual: true as const }, { codeMode: identity })
+            const published = message.toolUseResult
+            if (childCwd !== getOriginalCwd() && (tool === FileEditTool || tool === FileWriteTool) &&
+                published && typeof published === 'object' && 'filePath' in published &&
+                typeof published.filePath === 'string' && !isAbsolute(published.filePath)) {
+              auditMessage.toolUseResult = { ...published, filePath: expandPath(published.filePath, childCwd) }
+            }
             if (expired) {
               // A contextual release can still refuse synchronously before tool.call.
               started = false

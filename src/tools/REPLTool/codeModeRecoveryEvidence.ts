@@ -1,7 +1,7 @@
 import type { Message } from '../../types/message.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { CodeModeResult } from './codeModeHost.js'
-import { codeModeChangedFilePaths } from './codeModeChangedFiles.js'
+import { codeModeChangedFilePaths, codeModeChangeKey } from './codeModeChangedFiles.js'
 import { isValidRuntimeCellId } from './runtime/protocol.js'
 
 export const SCRIPT_RECOVERY_CHARS = 16_384
@@ -100,7 +100,7 @@ export function collectScriptEffects(outcome: ScriptOutcome, messages: readonly 
   const { result, pending } = outcome
   const calls = new Map(result.calls.map(call => [call.toolUseId, { ...call }]))
   const sources = new Map(pending?.calls.flatMap(call => call.source ? [[call.id, call.source] as const] : []))
-  const changedFiles = new Map(result.changedFiles.map(file => [file.path, file]))
+  const changedFiles = new Map(result.changedFiles.map(file => [codeModeChangeKey(file.path), file]))
   for (const message of messages) {
     if ((message.type !== 'assistant' && message.type !== 'user') || !message.isVirtual ||
         message.codeMode?.cellId !== result.cellId || message.codeMode.generation !== result.generation) continue
@@ -121,7 +121,7 @@ export function collectScriptEffects(outcome: ScriptOutcome, messages: readonly 
         : message.permissionDecision ? (message.permissionDecision.humanDisposition === 'skip' ? 'skipped' : 'blocked')
         : block.is_error ? 'failed' : 'completed'
       if (call.status === 'completed') {
-        for (const path of codeModeChangedFilePaths(call.name, message.toolUseResult)) changedFiles.set(path, { path })
+        for (const path of codeModeChangedFilePaths(call.name, message.toolUseResult)) changedFiles.set(codeModeChangeKey(path), { path })
       }
     }
   }
@@ -147,7 +147,7 @@ export function compactPendingScripts(messages: readonly Message[]): PendingScri
       calls: [], paths: [], omitted: outcome.pending?.omitted ?? 0,
     }
     let remaining = budget - JSON.stringify(entry).length - 32
-    for (const path of changedFiles.keys()) {
+    for (const { path } of changedFiles.values()) {
       const size = JSON.stringify(path).length + 1
       if (size <= remaining) { entry.paths.push(path); remaining -= size }
       else entry.omitted++

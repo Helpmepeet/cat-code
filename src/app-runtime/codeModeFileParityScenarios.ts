@@ -2,6 +2,17 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export const fileParityScenarios: Record<string, string[]> = {
+  'file-parity-cwd': [`
+await write('target.txt', 'root');
+await write('part/target.txt', 'child');
+await $\`cd part && pwd\`;
+const here = (await file('target.txt').text());
+await edit('target.txt', 'child', 'edited');
+await write('new.txt', 'created');
+const fromRoot = await $\`cat target.txt\`.cwd('..').text();
+const stillHere = await file('target.txt').text();
+return {here, fromRoot, stillHere};
+`],
   'file-parity-reads': [`
 const doc = file('exact.txt');
 const before = await doc.text();

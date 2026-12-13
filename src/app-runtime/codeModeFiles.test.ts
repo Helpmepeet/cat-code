@@ -2,12 +2,20 @@ import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Message } from '../types/message.js'
 import type { CodeModeResult } from '../tools/REPLTool/codeModeHost.js'
 import { readFileInRange } from '../utils/readFileInRange.js'
 
 type Evidence = {
-  transcript: { toolUseResult?: { kind?: string } }[]
+  transcript: Message[]
   permissionRequests: { request: { tool_name: string; input: unknown } }[]
+}
+
+function scriptResults(evidence: Evidence): CodeModeResult[] {
+  return evidence.transcript.flatMap(message => {
+    const result = message.type === 'user' ? message.toolUseResult : undefined
+    return result && typeof result === 'object' && 'kind' in result && result.kind === 'code-mode' ? [result as CodeModeResult] : []
+  })
 }
 
 async function withFileHelpers(
@@ -33,7 +41,7 @@ async function withFileHelpers(
       if (code !== 0) throw new Error(`Code Mode file helper fixture failed (${code}): ${stderr}\n${stdout}`)
     } finally { clearTimeout(timer) }
     const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as Evidence
-    const result = evidence.transcript.find(message => message.toolUseResult?.kind === 'code-mode')?.toolUseResult as CodeModeResult | undefined
+    const result = scriptResults(evidence)[0]
     if (!result) throw new Error('Missing Script result')
     await check(result, workspace, evidence)
   } finally { await rm(root, { recursive: true, force: true }) }
@@ -398,9 +406,7 @@ test('file methods handle empty and large CRLF ranges and retain the original pa
       oversized: expect.stringContaining('Read returned only part'),
       oversizedTail: 'larger file tail',
     })
-    const results = evidence.transcript.flatMap(message =>
-      message.toolUseResult?.kind === 'code-mode' ? [message.toolUseResult as CodeModeResult] : [],
-    )
+    const results = scriptResults(evidence)
     expect(results).toHaveLength(2)
     const last = results[1]!
     expect(last.error ?? last.status).toBe('completed')
@@ -478,5 +484,41 @@ test('a Read post-hook can withhold an expanded native batch snapshot before any
     expect(result.calls.map(call => call.name)).toEqual(['Read'])
     expect(result.changedFiles).toEqual([])
     expect((await readFile(join(workspace, 'large.txt'), 'utf8')).startsWith('needle\n')).toBe(true)
+  })
+}, 35_000)
+
+test('relative changes after a persistent cd refer to the published files and scoped cwd stays local', async () => {
+  await withFileHelpers('file-parity-cwd', async (result, workspace, evidence) => {
+    expect(result.status).toBe('completed')
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
+      here: 'child', fromRoot: 'root', stillHere: 'edited',
+    })
+    expect(await readFile(join(workspace, 'target.txt'), 'utf8')).toBe('root')
+    expect(await readFile(join(workspace, 'part/target.txt'), 'utf8')).toBe('edited')
+    expect(await readFile(join(workspace, 'part/new.txt'), 'utf8')).toBe('created')
+    const paths = result.changedFiles.map(file => file.path.startsWith('/') ? file.path : join(workspace, file.path)).sort()
+    expect(paths).toEqual(['part/new.txt', 'part/target.txt', 'target.txt'].map(name => join(workspace, name)))
+    const nested = join(workspace, 'part/target.txt')
+    expect(result.calls.slice(3, 6)).toMatchObject([
+      { name: 'Read', input: { file_path: nested } },
+      { name: 'Edit', input: { file_path: nested } },
+      { name: 'Write', input: { file_path: join(workspace, 'part/new.txt') } },
+    ])
+    const { getOriginalCwd, setOriginalCwd } = await import('../bootstrap/state.js')
+    const { collectScriptEffects } = await import('../tools/REPLTool/codeModeRecoveryEvidence.js')
+    const previousCwd = getOriginalCwd()
+    try {
+      setOriginalCwd(workspace)
+      // Simulate losing the terminal frame. Reconstruct solely from the
+      // virtual child input/result pairs captured by the real engine.
+      const replay = collectScriptEffects({
+        result: { ...result, status: 'running', changedFiles: [], calls: [] }, source: 'fixture',
+      }, evidence.transcript)
+      expect([...replay.changedFiles.values()]).toEqual(result.changedFiles)
+      expect([...replay.calls.values()].slice(3, 6)).toMatchObject([
+        { input: { file_path: nested } }, { input: { file_path: nested } },
+        { input: { file_path: join(workspace, 'part/new.txt') } },
+      ])
+    } finally { setOriginalCwd(previousCwd) }
   })
 }, 35_000)

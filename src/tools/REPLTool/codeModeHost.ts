@@ -19,7 +19,7 @@ import { ShellSpillStore } from './codeModeShellResult.js'
 import { runCodeModeFileHelper } from './codeModeFiles.js'
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
 import type { Out as BashOutput } from '../BashTool/BashTool.js'
-import { codeModeChangedFilePaths } from './codeModeChangedFiles.js'
+import { codeModeChangedFilePaths, codeModeChangeKey } from './codeModeChangedFiles.js'
 import { captureCodeModeToolPrincipals } from './codeModeTools.js'
 import { backgroundCodeModeCell, closeCodeModeOwner, type CodeModeOwner, type CodeModeHostCompletion } from './codeModeBackground.js'
 import { getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
@@ -770,7 +770,7 @@ export class CodeModeHost {
             if (!bash?.backgroundTaskId && !bash?.interrupted) completedReviewChildren.add(call.toolUseId)
             changedPaths = codeModeChangedFilePaths(call.name, message.toolUseResult)
             for (const path of changedPaths) {
-              changedFiles.set(path, { path })
+              changedFiles.set(codeModeChangeKey(path), { path })
             }
           }
         }
