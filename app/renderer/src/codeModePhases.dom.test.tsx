@@ -26,6 +26,17 @@ function fixture(sessionId: string) {
     activity(phase: 'reviewing' | 'executing', toolUseId = 'script', startedAt = 1000) { event({ type: 'tool.activity', toolUseId, phase, startedAt }) },
     review(toolUseId = 'script', outcome: 'reviewing' | 'allowed' = 'reviewing') { event({ type: 'tool.review', toolUseId, attemptId: `phase-review:${toolUseId}`, outcome, startedAt: 1000, ...(outcome === 'allowed' ? { completedAt: 2000 } : {}) }) },
     approval(toolUseId = 'script') { event({ type: 'permission.requested', request: { requestId: `approval-${toolUseId}`, request: { subtype: 'can_use_tool', tool_use_id: toolUseId, tool_name: toolUseId === 'script' ? 'REPL' : 'Read', input: toolUseId === 'script' ? { code } : { file_path: '/repo/a' } } } }) },
+    shell(toolUseId: string, generation = 'phase-generation') {
+      message({ type: 'assistant', isVirtual: true, code_mode: { cellId: 'script', generation, line: 1 },
+        message: { id: 'build-msg-' + toolUseId, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'npm run build' } }] } })
+    },
+    output(toolUseId: string, output: string) {
+      event({ type: 'tool.activity', toolUseId, phase: 'executing', startedAt: Date.now() - 3000, output, totalLines: 8 })
+    },
+    finishChild(toolUseId: string) {
+      message({ type: 'user', isVirtual: true, code_mode: { cellId: 'script', generation: 'phase-generation', line: 1 },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'Done' }] } })
+    },
     child(toolUseId = 'inner', line = 1) { message({ type: 'assistant', isVirtual: true, code_mode: { cellId: 'script', generation: 'phase-generation', line }, message: { id: `phase-child:${toolUseId}`, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: { file_path: '/repo/a' } }] } }) },
     receipt(status: 'running' | 'completed' | 'failed' | 'unknown', taskId?: string, toolUseId = 'script', notification = false) {
       const tool_use_result = { kind: 'code-mode', cellId: toolUseId, generation: 'phase-generation', code, description: 'Inspect phases', status, calls: [], changedFiles: [], output: '', ...(taskId ? { taskId } : {}), ...(status === 'failed' ? { error: 'SyntaxError: invalid script' } : {}) }
@@ -164,6 +175,46 @@ for (const mode of ['full', 'focused'] as const) {
     expect(headline()).not.toContain('Waiting for approval')
   })
 }
+
+test('Focused follows only the running Script command without changing the row graph for progress', async () => {
+  const data = fixture('focused-command-progress')
+  data.submitted()
+  data.activity('executing')
+  data.shell('build')
+  data.activity('executing', 'build')
+  const rows = data.rows()
+  const tree = await harness.mount(view(data, 'focused'))
+  const line = () => tree.container.querySelector('.focused-live-out .focused-ticker')
+  expect(line()).toBeNull()
+  data.output('unrelated', 'other command')
+  data.output('build', 'earlier output\nbuilding modules\n')
+  expect(data.rows()).toBe(rows)
+  await tree.render(view(data, 'focused'))
+  const ticker = line()
+  expect(ticker?.textContent).toBe('building modules')
+  expect(tree.container.querySelector('.focused-live-count')?.textContent).toBe('8 lines')
+  data.output('build', 'bundling assets')
+  await tree.render(view(data, 'focused'))
+  expect(data.rows()).toBe(rows)
+  expect(line()).toBe(ticker)
+  expect(ticker?.textContent).toBe('bundling assets')
+  data.finishChild('build')
+  data.output('build', 'late stale output')
+  await tree.render(view(data, 'focused'))
+  expect(line()).toBeNull()
+  data.receipt('running', 'task')
+  data.shell('other-notebook', 'stale-generation')
+  data.output('other-notebook', 'other generation')
+  await tree.render(view(data, 'focused'))
+  expect(line()?.textContent).toBeUndefined()
+  data.shell('next')
+  data.output('next', 'checking')
+  await tree.render(view(data, 'focused'))
+  expect(line()?.textContent).toBe('checking')
+  data.receipt('completed', 'task', 'script', true)
+  await tree.render(view(data, 'focused'))
+  expect(line()).toBeNull()
+})
 
 test('Focused keeps a detached Script running after its launch turn finishes', async () => {
   const data = fixture('focused-detached-script')

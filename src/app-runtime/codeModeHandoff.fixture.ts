@@ -11,6 +11,7 @@ function refuseNetwork(): never { throw new Error('Network forbidden') }
 globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-handoff-test' } })
 
+const live = scenario === 'live-shell' || scenario === 'live-shell-reviewed'
 const earlyLog = scenario === 'overlap-log'
 const nestedBuild = scenario === 'nested-build'
 const overlap = scenario.startsWith('overlap-')
@@ -27,7 +28,10 @@ const hasPoll = scenario !== 'no-poll'
 const requestPoll = hasPoll && scenario !== 'denied-poll' && scenario !== 'direct-tools'
 const marker = 'reviewed-selected-handoff-result'
 const privateText = 'unreviewed-selected-handoff-result'
-const source = earlyLog || nestedBuild ? [
+const source = live ? [
+  'const cmd = await $`printf x >> effects.txt; printf "%04096d\\\\n" 1; cat step.txt; while [ ! -f release ]; do sleep 0.1; done`',
+  'return { exit: cmd.exitCode }',
+].join('\n') : earlyLog || nestedBuild ? [
   'const earlier = await file("before.txt").text();',
   'const build = $`printf x >> effects.txt; while [ ! -f release ]; do sleep 0.02; done; printf built`.nothrow()',
   '  .then(r => { self.log("late build", r.exitCode, r.text()); return r.exitCode });',
@@ -52,7 +56,7 @@ mock.module('../services/api/client.js', () => ({
     if (index > (resumeSession ? 3 : 1)) throw new Error('Unexpected provider request')
     const script = { name: 'REPL', id: 'handoff-script', args: {
       code: source, description: 'Record one isolated effect',
-      ...(scenario === 'explicit-foreground' ? { run_in_background: false } : {}),
+      ...(scenario === 'explicit-foreground' || live ? { run_in_background: false } : {}),
       ...(scenario === 'overlap-explicit' || resumeSession ? { run_in_background: true } : {}),
     } }
     const later = { name: 'REPL', id: 'independent-script', args: {
@@ -112,6 +116,7 @@ const { addSessionHook } = await import('../utils/hooks/sessionHooks.js')
 const { setAllHookEventsEnabled } = await import('../utils/hooks/hookEvents.js')
 const { flushSessionStorage, getTranscriptPath, recordTranscript } = await import('../utils/sessionStorage.js')
 
+if (live) await writeFile('step.txt', 'progress from a running build\n')
 await writeFile('before.txt', 'before')
 await writeFile('after.txt', privateText)
 if (overlapSpill) await writeFile('large.txt', 'HIDE' + 'x'.repeat(3 * 1024 * 1024))
@@ -156,7 +161,7 @@ let storageFailures = 0
 let resumed = false
 let resumedDeliveries = 0
 const host = new CodeModeHost({
-  foregroundMs: earlyLog ? 9000 : 2000, backgroundMs: 10000, runtimeMs: 10000,
+  foregroundMs: earlyLog || live ? 9000 : 2000, backgroundMs: 10000, runtimeMs: 10000,
   // The independent Script must run before the ordinary slow-cell threshold.
   handoffMs: earlyLog || nestedBuild ? 7000 : 200,
 })
@@ -189,9 +194,15 @@ const config: Parameters<typeof createQueryEngineAppSession>[0] = {
 const session = createQueryEngineAppSession(config)
 const controller = createQueryEngineSessionController(session)
 const events: unknown[] = []
+const activities: unknown[] = []
+const liveOutput = Promise.withResolvers<void>()
 const permissionRequests: unknown[] = []
 let taskCountBeforeApproval: number | undefined
 controller.subscribe(event => {
+  if (event.type === 'tool.activity') {
+    activities.push(event)
+    if (event.output?.includes('progress from a running build')) liveOutput.resolve()
+  }
   if (event.type === 'permission.requested') {
     permissionRequests.push(event.request)
     if (permissionWait) {
@@ -216,7 +227,7 @@ controller.subscribe(event => {
   }
 })
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^REPL$', {
+if (scenario !== 'live-shell') addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^REPL$', {
   type: 'command', command: `${quote(process.execPath)} ${quote(hookPath)}`,
 })
 if (holdProviderTerminal) {
@@ -253,7 +264,8 @@ let requestsBeforeRelease: number | undefined
 let requestsBeforeReviewRelease: number | undefined
 if (slow) {
   await waitForFile('effects.txt')
-  if (overlap) {
+  if (live) await Promise.race([liveOutput.promise, Bun.sleep(5000)])
+  else if (overlap) {
     // Keep the actual long Bash call pending until another Script returns.
     // The timeout is only a failure escape and the disk assertion detects it.
     await Promise.race([cancelOne ? secondChild.promise : followUpReady.promise, Bun.sleep(3500)])
@@ -290,7 +302,7 @@ await flushSessionStorage()
 const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
-  requests, events, records, taskIds: [...taskIds], permissionRequests,
+  requests, events, records, activities, taskIds: [...taskIds], permissionRequests,
   blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
   marker, privateText, requestsBeforeRelease, requestsBeforeReviewRelease, taskCountBeforeApproval,
   pollStartedBeforeTerminal, pollHookRan: await access('poll-started').then(() => true, () => false),

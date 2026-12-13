@@ -1,4 +1,4 @@
-import { duration, preparingCalls, rollingCalls, type FocusedCall } from './focusedLive.js'
+import { duration, preparingCalls, rollingCalls, scriptOutputActivity, type FocusedCall } from './focusedLive.js'
 import { focusedCallLine, focusedCallMark, type FocusedCallContext, type FocusedCallLine } from './focusedCallText.js'
 import { isPeerSpeechCall } from './peerSurfaces.js'
 import type { FocusedLiveState } from './transcriptProjector.js'
@@ -197,6 +197,7 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   }, [reveal?.sequence, revealMatch])
   const calls: FocusedCall[] = [...segment.rows.filter((row): row is Extract<NestedTranscriptRow, { kind: 'tool-use' }> => row.kind === 'tool-use').map((row): FocusedCall => ({
     ...row, activity: liveState?.activities[row.toolUseId] ?? row.activity,
+    scriptOutput: live ? scriptOutputActivity(row, liveState) : undefined,
     awaitingApproval: liveState?.awaitingApproval[row.toolUseId] || row.toolName === 'REPL' &&
       row.children.some(child => child.kind === 'tool-use' && !!liveState?.awaitingApproval[child.toolUseId]) ? true : undefined,
   })), ...preparing]
@@ -351,12 +352,14 @@ function BackgroundMeta({ background }: { background: FocusedCallLine['backgroun
 
 function LiveOutput({ call, className = '' }: { call: FocusedCall; className?: string }) {
   const now = useContext(FocusedClockContext)
-  const activity = call.activity
+  // An unpaired audit row may belong to a different notebook generation.
+  if (call.codeMode) return null
+  const activity = call.toolName === 'REPL' ? call.scriptOutput : call.activity
   if (call.status !== 'pending' || activity?.phase !== 'executing' || now - activity.startedAt < 1500 || activity.output === undefined) return null
   const line = activity.output.replace(/\r\n/g, '\n').replace(/\n$/, '').split(/[\n\r]/).at(-1) ?? ''
   const n = activity.totalLines ?? 0
   const count = n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
-  return <div className={`focused-live-out ${className}`}><FocusedTicker tickKey={call.toolUseId} className="">{line}</FocusedTicker><span className="focused-live-count">{count} lines</span></div>
+  return <div className={`focused-live-out ${className}`}><FocusedTicker tickKey={activity.toolUseId} className="">{line}</FocusedTicker><span className="focused-live-count">{count} lines</span></div>
 }
 
 function FocusedScriptMark({ row, rolling = false }: { row: FocusedCall; rolling?: boolean }) {

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
+type Scenario = 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
 
 async function runScenario(scenario: Scenario) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-handoff-')))
@@ -197,6 +197,27 @@ test('a returned pending build promise is part of the requested result and stays
   expect(JSON.parse(result.combined)).toEqual([{ test: 0 }, 'late build 0 built'])
   expect(audit(result.records, false).map(s => s.status)).toEqual(['completed'])
 }, 20_000)
+
+test.each(['live-shell', 'live-shell-reviewed'] as const)('pending Bash progress uses only bounded desktop activity in %s', async scenario => {
+  const result = await runScenario(scenario)
+  const [receipt] = audit(result.records, false)
+  expect(receipt.status).toBe('completed')
+  expect(receipt.calls.map((call: any) => call.name)).toEqual(['Bash'])
+  expect(result.requestsBeforeRelease).toBe(1)
+  const activity = result.activities.filter((event: any) => event.output !== undefined)
+  if (scenario === 'live-shell') {
+    expect(activity).toHaveLength(1)
+    expect(activity[0].toolUseId).toBe(receipt.calls[0].toolUseId)
+    expect(activity[0].output).toContain('progress from a running build')
+    expect(Buffer.byteLength(activity[0].output)).toBeLessThanOrEqual(2048)
+    expect(receipt.output).toContain('"exit":0')
+  } else {
+    expect(activity).toEqual([])
+    expect(receipt.output).toContain(result.marker)
+  }
+  expect(JSON.stringify(result.requests)).not.toContain('progress from a running build')
+  expect(result.records.some((row: any) => row.type === 'tool.activity')).toBe(false)
+}, 15_000)
 
 test('another Script cannot read a retained shell range before the owning output review', async () => {
   const result = await runScenario('overlap-spill')

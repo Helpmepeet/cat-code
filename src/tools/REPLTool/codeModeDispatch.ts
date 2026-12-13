@@ -32,10 +32,12 @@ import type { Attachment } from '../../utils/attachments.js'
 import { canOverlapCodeModeRead } from './codeModeConcurrency.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
-import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency } from './constants.js'
+import { CODE_MODE_GUEST_DATA_BYTES, getScriptToolConcurrency, REPL_TOOL_NAME } from './constants.js'
 import { expandPath } from '../../utils/path.js'
 import { getOriginalCwd } from '../../bootstrap/state.js'
 import { getCwd } from '../../utils/cwd.js'
+import { bindToolActivity, recordToolActivity, recordToolOutput } from '../../app-runtime/toolActivity.js'
+import { hasScriptOutputHooks } from '../../utils/hooks.js'
 import type { PDFPageFailure, PDFPageImageOutcome } from '../../utils/pdf.js'
 import { codeModeCapabilities } from './codeModeCapabilities.js'
 import {
@@ -119,6 +121,10 @@ export class CodeModeDispatch {
   private readonly activeCalls = new Set<CodeModeCall>()
   private readonly waitingCalls = new Set<CodeModeCall>()
   private readonly readConcurrency = getScriptToolConcurrency()
+  // Only carry shell activity out of the worker callback. Rebinding the
+  // entire tool runner would also change legacy Auto Mode review events.
+  private readonly shellStarted = bindToolActivity((id: string) => recordToolActivity(id, 'executing'))
+  private readonly shellProgress = bindToolActivity(recordToolOutput)
   private readonly preparing = new Set<AbortController>()
   private readonly cancelledBeforeStart = new Error('Cancelled before tool execution after an uncaught Script error')
   private uncaughtFailure = false
@@ -468,6 +474,7 @@ export class CodeModeDispatch {
               throw new Error('Read overlap eligibility changed before execution. Retry the read.')
             }
             started = true
+            if (tool === BashTool && !this.context.agentId) this.shellStarted(toolUseId)
             this.preparing.delete(childController)
             if (concurrentRead) {
               releaseReadLane()
@@ -674,11 +681,24 @@ export class CodeModeDispatch {
             continue
           }
         }
-        // Supplemental context is delivered independently of guest output.
-        if (message.type !== 'progress') {
-          if (contextModifier) activationMessages.push(message)
-          else await this.following([message])
+        if (message.type === 'progress') {
+          // Use the transient, throttled desktop channel only. Progress never
+          // becomes an audit result, a guest value or model context.
+          const data = message.data
+          if (tool === BashTool && !this.context.agentId && !childController.signal.aborted &&
+              data && typeof data === 'object' && 'type' in data && data.type === 'bash_progress' &&
+              'output' in data && typeof data.output === 'string' &&
+              'totalLines' in data && typeof data.totalLines === 'number' &&
+              !hasScriptOutputHooks(this.context, tool.name, REPL_TOOL_NAME)) {
+            const full = 'fullOutput' in data && typeof data.fullOutput === 'string' ? data.fullOutput : ''
+            const timeout = 'timeoutMs' in data && typeof data.timeoutMs === 'number' ? data.timeoutMs : undefined
+            this.shellProgress(toolUseId, full || data.output, data.totalLines, timeout)
+          }
+          continue
         }
+        // Supplemental context is delivered independently of guest output.
+        if (contextModifier) activationMessages.push(message)
+        else await this.following([message])
       }
       if (contextModifier && received && !failed) await this.following(activationMessages, contextModifier)
       for (const path of this.context.nestedMemoryAttachmentTriggers ?? []) {

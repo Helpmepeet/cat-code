@@ -1641,6 +1641,17 @@ function hasHookForEvent(
   return false
 }
 
+/** Live shell text precedes the final result. Leave it pending when a
+ * matching hook can replace or withhold the child or parent output. */
+export function hasScriptOutputHooks(context: ToolUseContext, child: string, parent: string): boolean {
+  const state = context.getAppState()
+  const sessionId = context.agentId ?? getSessionId()
+  if (context.codeModeBackgroundCell && hasHookForEvent('UserPromptSubmit', state, sessionId)) return true
+  return (['PostToolUse', 'PostToolUseFailure'] as const).some(event =>
+    hasHookForEvent(event, state, sessionId) && getHooksConfig(state, sessionId, event).some(rule =>
+      !rule.matcher || matchesPattern(child, rule.matcher) || matchesPattern(parent, rule.matcher)))
+}
+
 /** Match the tool across every hook source before admitting parallel reads. */
 export function hasScriptReadHooks(context: Pick<ToolUseContext, 'agentId' | 'getAppState'>, toolName: string): boolean {
   const state = context.getAppState()

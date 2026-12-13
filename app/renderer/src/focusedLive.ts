@@ -1,8 +1,26 @@
 import { deriveToolFamily, type FocusedLiveState, type NestedTranscriptRow } from './transcriptProjector.js'
 import type { ToolActivity } from '../../../src/app-runtime/toolActivityContract.js'
+import { codeModeForRow } from './codeMode.js'
 import { countWrittenLines } from './toolDiffs.js'
 
-export type FocusedCall = Extract<NestedTranscriptRow, { kind: 'tool-use' }> & { preparing?: true; awaitingApproval?: true; additions?: number; activity?: ToolActivity }
+export type FocusedCall = Extract<NestedTranscriptRow, { kind: 'tool-use' }> & { preparing?: true; awaitingApproval?: true; additions?: number; activity?: ToolActivity; scriptOutput?: ToolActivity }
+
+/** Read only transient activity for the live command. Attaching stdout to a
+ * transcript row would rebuild the whole Script subtree on every update. */
+export function scriptOutputActivity(row: FocusedCall, state: FocusedLiveState | null): ToolActivity | undefined {
+  if (!state || row.toolName !== 'REPL' || row.status !== 'pending') return
+  const receipt = codeModeForRow(row)
+  if (receipt && receipt.status !== 'running') return
+  for (let i = row.children.length - 1; i >= 0; i--) {
+    const child = row.children[i]!
+    if (child.kind !== 'tool-use' || child.status !== 'pending' || child.toolName !== 'Bash' ||
+        child.sessionId !== row.sessionId || child.codeMode?.cellId !== row.toolUseId ||
+        (receipt && child.codeMode.generation !== receipt.generation)) continue
+    const activity = state.activities[child.toolUseId]
+    if (activity?.phase === 'executing' && activity.output !== undefined) return activity
+  }
+}
+
 export function duration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`
