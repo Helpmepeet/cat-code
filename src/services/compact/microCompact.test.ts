@@ -117,6 +117,17 @@ describe('time-based microcompact accounting', () => {
     mock.restore()
   })
 
+  test('a recent Script child neither refreshes the API clock nor consumes a retained result slot', async () => {
+    const { microcompactMessages } = await import('./microCompact.js')
+    const codeMode = { cellId: 'script', generation: 'first' }
+    const child = { ...toolUseAssistant('child', new Date().toISOString()), isVirtual: true as const, codeMode }
+    const audit = { ...toolResultUser('child', RESULT_C), isVirtual: true as const, codeMode }
+    const result = await microcompactMessages([...conversation(), child, audit], undefined, 'repl_main_thread')
+    expect(clearedIds(result.messages)).toEqual(['t1', 't2'])
+    expect(result.tokensFreed).toBe(EXPECTED_FREED)
+    expect(result.messages.at(-1)).toBe(audit)
+  })
+
   test('reports tokensFreed for the content it cleared', async () => {
     const { microcompactMessages } = await import('./microCompact.js')
 

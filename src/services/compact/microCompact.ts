@@ -11,6 +11,7 @@ import { WEB_FETCH_TOOL_NAME } from '../../tools/WebFetchTool/prompt.js'
 import { WEB_SEARCH_TOOL_NAME } from '../../tools/WebSearchTool/prompt.js'
 import type { Message } from '../../types/message.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { isVirtualConversationMessage } from '../../utils/messagePredicates.js'
 import { getMainLoopModel } from '../../utils/model/model.js'
 import { SHELL_TOOL_NAMES } from '../../utils/shell/shellToolUtils.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
@@ -209,7 +210,7 @@ export function estimateMessageTokens(messages: Message[]): number {
   let totalTokens = 0
 
   for (const message of messages) {
-    if (message.type !== 'user' && message.type !== 'assistant') {
+    if ((message.type !== 'user' && message.type !== 'assistant') || isVirtualConversationMessage(message)) {
       continue
     }
 
@@ -278,6 +279,7 @@ function collectCompactableToolIds(messages: Message[]): string[] {
   for (const message of messages) {
     if (
       message.type === 'assistant' &&
+      !isVirtualConversationMessage(message) &&
       Array.isArray(message.message.content)
     ) {
       for (const block of message.message.content) {
@@ -399,7 +401,7 @@ async function cachedMicrocompactPath(
   const compactableToolIds = new Set(collectCompactableToolIds(messages))
   // Second pass: register tool results grouped by user message
   for (const message of messages) {
-    if (message.type === 'user' && Array.isArray(message.message.content)) {
+    if (message.type === 'user' && !isVirtualConversationMessage(message) && Array.isArray(message.message.content)) {
       const groupIds: string[] = []
       for (const block of message.message.content) {
         if (
@@ -457,7 +459,7 @@ async function cachedMicrocompactPath(
     // actual cache_deleted_input_tokens from the API instead of client-side estimates
     // Capture the baseline cumulative cache_deleted_input_tokens from the last
     // assistant message so we can compute a per-operation delta after the API call
-    const lastAsst = messages.findLast(m => m.type === 'assistant')
+    const lastAsst = messages.findLast(m => m.type === 'assistant' && !isVirtualConversationMessage(m))
     const baseline =
       lastAsst?.type === 'assistant'
         ? ((
@@ -517,7 +519,7 @@ export function evaluateTimeBasedTrigger(
   if (!config.enabled || !querySource || !isMainThreadSource(querySource)) {
     return null
   }
-  const lastAssistant = messages.findLast(m => m.type === 'assistant')
+  const lastAssistant = messages.findLast(m => m.type === 'assistant' && !isVirtualConversationMessage(m))
   if (!lastAssistant) {
     return null
   }
@@ -543,7 +545,7 @@ function applyToolResultClearing(
   let tokensSaved = 0
   let anchorTokensFreed = 0
   const result: Message[] = messages.map((message, messageIndex) => {
-    if (message.type !== 'user' || !Array.isArray(message.message.content)) {
+    if (message.type !== 'user' || isVirtualConversationMessage(message) || !Array.isArray(message.message.content)) {
       return message
     }
     let touched = false

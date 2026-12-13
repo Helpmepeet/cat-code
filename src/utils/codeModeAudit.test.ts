@@ -201,3 +201,38 @@ test('hidden linked refusals survive repeated compaction without promoting paylo
   }
   expect(collectPermissionDecisionContexts([messages[0]!, messages[3]!])).toEqual([])
 })
+
+test('an audit cannot inflate a provider estimate or split a Script from its receipt during compaction', async () => {
+  const { groupMessagesByApiRound } = await import('../services/compact/grouping.js')
+  const { canPrefixCompact } = await import('../services/compact/reactiveCompact.js')
+  const { tokenCountWithEstimation, doesMostRecentAssistantMessageExceed200k } = await import('./tokens.js')
+  const { roughTokenCountEstimationForMessages } = await import('../services/tokenEstimation.js')
+  const { estimateMessageTokens } = await import('../services/compact/microCompact.js')
+  const { child, messages } = fixture()
+  const visible = [messages[0]!, messages[3]!]
+  const large = createUserMessage({ codeMode, content: [{ type: 'tool_result', tool_use_id: 'child-1', content: 'x'.repeat(90_000) }] })
+  const complete = [visible[0]!, child, large, visible[1]!]
+  for (const provider of ['openai', 'firstParty'] as const) {
+    expect(normalizeMessagesForAPI(complete, [], provider)).toEqual(normalizeMessagesForAPI(visible, [], provider))
+  }
+  expect(roughTokenCountEstimationForMessages(complete)).toBe(roughTokenCountEstimationForMessages(visible))
+  expect(estimateMessageTokens(complete)).toBe(estimateMessageTokens(visible))
+  expect(tokenCountWithEstimation(complete)).toBe(tokenCountWithEstimation(visible))
+  expect(tokenCountWithEstimation([child, large])).toBe(0)
+  expect(groupMessagesByApiRound(complete)).toEqual([complete])
+  expect(canPrefixCompact(complete)).toBe(false)
+  const next = createAssistantMessage({ content: 'next visible answer' })
+  expect(groupMessagesByApiRound([...complete, next])).toEqual([complete, [next]])
+  expect(canPrefixCompact([...complete, next])).toBe(true)
+  expect(canPrefixCompact([child, large, next])).toBe(false)
+
+  const anchor = createAssistantMessage({ content: 'billed reply' })
+  anchor.message.model = 'claude-sonnet-5-5'
+  anchor.message.usage!.input_tokens = 215_000
+  const hiddenReply = createAssistantMessage({ isVirtual: true, content: 'temporary' })
+  hiddenReply.message.model = anchor.message.model
+  hiddenReply.message.usage!.input_tokens = 200
+  const auditTail = [anchor, hiddenReply, child, { ...large, isVirtual: undefined }]
+  expect(doesMostRecentAssistantMessageExceed200k(auditTail)).toBe(true)
+  expect(tokenCountWithEstimation(auditTail)).toBe(tokenCountWithEstimation([anchor]))
+})

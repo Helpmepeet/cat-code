@@ -16,6 +16,7 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growt
 import { logEvent } from '../services/analytics/index.js'
 import { sanitizeToolNameForAnalytics } from '../services/analytics/metadata.js'
 import type { Message } from '../types/message.js'
+import { isVirtualConversationMessage } from './messagePredicates.js'
 import { logForDebugging } from './debug.js'
 import { getErrnoCode, toError } from './errors.js'
 import { formatFileSize } from './format.js'
@@ -542,7 +543,7 @@ function contentSize(
 function buildToolNameMap(messages: Message[]): Map<string, string> {
   const map = new Map<string, string>()
   for (const message of messages) {
-    if (message.type !== 'assistant') continue
+    if (message.type !== 'assistant' || isVirtualConversationMessage(message)) continue
     const content = message.message.content
     if (!Array.isArray(content)) continue
     for (const block of content) {
@@ -632,6 +633,7 @@ function collectCandidatesByMessage(
   // message — so the budget must see them as one group too.
   const seenAsstIds = new Set<string>()
   for (const message of messages) {
+    if (isVirtualConversationMessage(message)) continue
     if (message.type === 'user') {
       current.push(...collectCandidatesFromMessage(message))
     } else if (message.type === 'assistant') {
@@ -711,7 +713,7 @@ function replaceToolResultContents(
   replacementMap: Map<string, string>,
 ): Message[] {
   return messages.map(message => {
-    if (message.type !== 'user' || !Array.isArray(message.message.content)) {
+    if (message.type !== 'user' || isVirtualConversationMessage(message) || !Array.isArray(message.message.content)) {
       return message
     }
     const content = message.message.content

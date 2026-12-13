@@ -2,6 +2,7 @@ import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messag
 import { roughTokenCountEstimationForMessages } from '../services/tokenEstimation.js'
 import type { AssistantMessage, Message } from '../types/message.js'
 import { findLastCompactBoundaryIndex, isCompactBoundaryMessage, SYNTHETIC_MODEL } from './messages.js'
+import { isVirtualConversationMessage } from './messagePredicates.js'
 import { getProviderForModel } from './model/providers.js'
 import { jsonStringify } from './slowOperations.js'
 
@@ -13,8 +14,8 @@ type ContextUsage = Pick<
 /**
  * Usage of a real API response, or undefined for synthetic/placeholder records.
  *
- * The SYNTHETIC_MODEL stamp is the only test applied, and it is both sufficient
- * and precise: every locally-constructed synthetic assistant record is built by
+ * Exclude virtual records before inspecting usage. For visible messages,
+ * the SYNTHETIC_MODEL stamp is sufficient. Every local synthetic record is built by
  * baseCreateAssistantMessage (messages.ts:379-436), which hardcodes
  * model: SYNTHETIC_MODEL, and the only two exported constructors
  * (createAssistantMessage, createAssistantAPIErrorMessage) both route through
@@ -27,6 +28,7 @@ type ContextUsage = Pick<
 export function getTokenUsage(message: Message): Usage | undefined {
   if (
     message?.type === 'assistant' &&
+    !isVirtualConversationMessage(message) &&
     'usage' in message.message &&
     message.message.model !== SYNTHETIC_MODEL
   ) {
@@ -44,6 +46,7 @@ export function getTokenUsage(message: Message): Usage | undefined {
 function getAssistantMessageId(message: Message): string | undefined {
   if (
     message?.type === 'assistant' &&
+    !isVirtualConversationMessage(message) &&
     'id' in message.message &&
     message.message.model !== SYNTHETIC_MODEL
   ) {
@@ -144,7 +147,7 @@ function getUsageWalkBounds(messages: readonly Message[]): {
 /**
  * Rough estimate for a request whose context could not be anchored on server
  * usage. Adds the non-message overhead the estimator cannot see, except for a
- * genuinely empty array — an empty session must still report 0.
+ * session with no messages apart from virtual audit records.
  *
  * `measured` is a caller-supplied measurement of that overhead (see
  * NON_MESSAGE_REQUEST_OVERHEAD_TOKENS). It only ever raises the number: a
@@ -155,7 +158,7 @@ function roughEstimateWithOverhead(
   slice: readonly Message[],
   measured: number | undefined,
 ): number {
-  if (slice.length === 0) return 0
+  if (!slice.some(message => !isVirtualConversationMessage(message))) return 0
   return (
     roughTokenCountEstimationForMessages(slice) +
     Math.max(NON_MESSAGE_REQUEST_OVERHEAD_TOKENS, measured ?? 0)
@@ -335,7 +338,7 @@ export function doesMostRecentAssistantMessageExceed200k(
 ): boolean {
   const THRESHOLD = 200_000
 
-  const lastAsst = messages.findLast(m => m.type === 'assistant')
+  const lastAsst = messages.findLast(m => m.type === 'assistant' && !isVirtualConversationMessage(m))
   if (!lastAsst) return false
   const usage = getTokenUsage(lastAsst)
   return usage ? getTokenCountFromUsage(usage) > THRESHOLD : false

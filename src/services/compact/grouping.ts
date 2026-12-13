@@ -1,4 +1,5 @@
 import type { Message } from '../../types/message.js'
+import { isVirtualConversationMessage } from '../../utils/messagePredicates.js'
 
 /**
  * Groups messages at API-round boundaries: one group per API round-trip.
@@ -41,6 +42,12 @@ export function groupMessagesByApiRound(messages: Message[]): Message[][] {
   // ensureToolResultPairing at claude.ts:1136 repairs the dangling tu at
   // API time.
   for (const msg of messages) {
+    // Preserve audit rows and their indices with the parent, even when a
+    // streaming child carries its own assistant message ID.
+    if (isVirtualConversationMessage(msg)) {
+      current.push(msg)
+      continue
+    }
     if (
       msg.type === 'assistant' &&
       msg.message.id !== lastAssistantId &&

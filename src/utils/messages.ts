@@ -2,6 +2,7 @@ import { shouldRestoreSkill } from './skillRestoration.js'
 import { feature } from 'bun:bundle'
 import { AUTO_MODE_REJECTION_PREFIX } from '../app-runtime/autoModeReviewContract.js'
 import { wrapCommandText } from './messageOrigin.js'
+import { isVirtualConversationMessage } from './messagePredicates.js'
 export { wrapCommandText } from './messageOrigin.js'
 import { parsePriorAssistantContext } from './permissions/priorAssistantContext.js'
 import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
@@ -2138,7 +2139,7 @@ export function normalizeMessagesForAPI(
 
   // Virtual audit must not reach the API or anchor the placement of context.
   const reorderedMessages = reorderAttachmentsForAPI(messages.filter(
-    m => !((m.type === 'user' || m.type === 'assistant') && (m.isVirtual || m.codeMode)),
+    m => !isVirtualConversationMessage(m),
   ))
 
   // Build a map from error text → which block types to strip from the preceding user message.

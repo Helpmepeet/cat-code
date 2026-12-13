@@ -201,3 +201,27 @@ test('TaskOutput keeps the terminal receipt while truncating a long authorized s
   expect(block.content).toContain('Truncated')
   expect(block.content).not.toContain(selected)
 })
+
+test('only wire-visible tool results share a message budget, even across a Script audit', async () => {
+  const { createAssistantMessage } = await import('../../utils/messages.js')
+  const { reconstructContentReplacementState } = await import('../../utils/toolResultStorage.js')
+  const codeMode = { cellId: 'audit-budget', generation: 'budget-generation' }
+  const child = createAssistantMessage({ codeMode, content: [{ type: 'tool_use', id: 'audit-child', name: 'Read', input: {} }] })
+  const limit = getPerMessageBudgetLimit()
+  const audit = createUserMessage({ codeMode, content: [{ type: 'tool_result', tool_use_id: 'audit-child', content: 'x'.repeat(limit + 1) }] })
+  const visible = (id: string, size: number) => createUserMessage({
+    content: [{ type: 'tool_result', tool_use_id: id, content: 'y'.repeat(size) }],
+  })
+  const messages = [visible('first-selection', Math.ceil(limit * .65)), child, audit, visible('second-selection', Math.ceil(limit * .55))]
+  const state = createContentReplacementState()
+  const reduced = await enforceToolResultBudget(messages, state)
+  expect(reduced.newlyReplaced.map(entry => entry.toolUseId)).toEqual(['first-selection'])
+  expect(reduced.messages[2]).toBe(audit)
+  expect(state.seenIds.has('audit-child')).toBe(false)
+  const restored = reconstructContentReplacementState(messages, [
+    ...reduced.newlyReplaced,
+    { kind: 'tool-result', toolUseId: 'audit-child', replacement: 'legacy audit replacement' },
+  ])
+  expect(restored.seenIds).toEqual(new Set(['first-selection', 'second-selection']))
+  expect(restored.replacements.has('audit-child')).toBe(false)
+})

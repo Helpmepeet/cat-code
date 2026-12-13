@@ -77,6 +77,7 @@ import {
 } from './compact.js'
 import { suppressCompactWarning } from './compactWarningState.js'
 import { groupMessagesByApiRound } from './grouping.js'
+import { isVirtualConversationMessage } from '../../utils/messagePredicates.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
 import { summarizedRelayedInput } from './relayProvenance.js'
 import {
@@ -259,7 +260,7 @@ function selectMessagesToKeep(active: Message[], pivot: number): Message[] {
  * prompt that produced it is worse than a full compaction.
  */
 function hasCompleteRoundsToSplit(groups: Message[][]): boolean {
-  return groups.filter(group => group[0]?.type === 'assistant').length >= 2
+  return groups.filter(group => group[0]?.type === 'assistant' && !isVirtualConversationMessage(group[0])).length >= 2
 }
 
 /**

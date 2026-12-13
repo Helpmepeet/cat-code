@@ -10,6 +10,7 @@ import type { Attachment } from '../utils/attachments.js'
 import { getModelBetas } from '../utils/betas.js'
 import { getVertexRegionForModel, isEnvTruthy } from '../utils/envUtils.js'
 import { logError } from '../utils/log.js'
+import { isVirtualConversationMessage } from '../utils/messagePredicates.js'
 import { normalizeAttachmentForAPI } from '../utils/messages.js'
 import {
   createBedrockRuntimeClient,
@@ -681,6 +682,7 @@ export function roughTokenCountEstimationForMessage(message: {
   message?: { content?: unknown }
   attachment?: Attachment
 }): number {
+  if (isVirtualConversationMessage(message)) return 0
   if (
     (message.type === 'assistant' || message.type === 'user') &&
     message.message?.content
