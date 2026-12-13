@@ -1,6 +1,7 @@
 import { feature } from 'bun:bundle'
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { APIConnectionTimeoutError } from '@anthropic-ai/sdk'
@@ -10,9 +11,10 @@ import {
   switchSession,
 } from '../../bootstrap/state.js'
 import type { ToolUseContext } from '../../Tool.js'
+import { asSessionId } from '../../types/ids.js'
 import type { AssistantMessage, Message } from '../../types/message.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
-import { createUserMessage } from '../../utils/messages.js'
+import { createAssistantMessage, createUserMessage, normalizeMessagesForAPI } from '../../utils/messages.js'
 // Spread into every claude.js module mock below. mock.module replaces the whole
 // module for the rest of the process — mock.restore() does not put it back — so
 // a mock that redefined getMaxOutputTokensForModel would follow this file into
@@ -180,7 +182,7 @@ describe('reactiveCompactOnPromptTooLong', () => {
 
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'reactive-compact-'))
-    switchSession('reactive-compact-session', tempDir)
+    switchSession(asSessionId(randomUUID()), tempDir)
     summarizerRequests = []
 
     // false keeps streamCompactSummary on the streaming path, which is the one
@@ -294,14 +296,14 @@ describe('reactiveCompactOnPromptTooLong', () => {
     })
   })
 
-  test('logical parent skips a summarized REPL-only round tail', async () => {
+  test('logical parent matches the persisted predecessor of the kept round after a Script', async () => {
     await mockSummarizer([
       assistant('summary', '<summary>Older rounds, summarized.</summary>'),
     ])
     const { reactiveCompactOnPromptTooLong } = await import(
       './reactiveCompact.js'
     )
-    const { messages } = fourRoundConversation()
+    const { messages, thirdResult, newestAnswer } = fourRoundConversation()
     const summarizedPrompt = messages[4]!
     const replCall = messages[5] as AssistantMessage
     replCall.message.content = [
@@ -321,9 +323,73 @@ describe('reactiveCompactOnPromptTooLong', () => {
     )
 
     expect(outcome.ok).toBe(true)
-    expect(outcome.result!.boundaryMarker.logicalParentUuid).toBe(
-      summarizedPrompt.uuid,
+    // The legacy export removes a REPL-only pair. A Code Mode build persists
+    // both rows even when the Script dispatched no children.
+    const expected = feature('CODE_MODE') ? thirdResult.uuid : summarizedPrompt.uuid
+    const storage = await import('../../utils/sessionStorage.js')
+    const { releaseActiveTranscriptLease } = await import('../../utils/transcriptLease.js')
+    const previous = process.env.TEST_ENABLE_SESSION_PERSISTENCE
+    process.env.TEST_ENABLE_SESSION_PERSISTENCE = '1'
+    storage.resetProjectForTesting()
+    try {
+      await storage.recordTranscript(messages)
+      await storage.flushCurrentTranscriptDurably()
+      const disk = await storage.loadTranscriptFile(storage.getTranscriptPath(), { strict: true })
+      const kept = [...disk.messages.values()].find(row => row.uuid === newestAnswer.uuid)
+      expect(kept).toMatchObject({ parentUuid: expected })
+      expect(outcome.result!.boundaryMarker).toMatchObject({ logicalParentUuid: expected })
+    } finally {
+      if (previous === undefined) delete process.env.TEST_ENABLE_SESSION_PERSISTENCE
+      else process.env.TEST_ENABLE_SESSION_PERSISTENCE = previous
+      storage.clearSessionMessagesCache()
+      storage.resetProjectForTesting()
+      await releaseActiveTranscriptLease()
+    }
+  })
+
+  const scriptTest = feature('CODE_MODE') ? test : test.skip
+  scriptTest('the latest Script round keeps its source, child records and selected result together', async () => {
+    await mockSummarizer([assistant('summary', '<summary>Earlier work.</summary>')])
+    const { reactiveCompactOnPromptTooLong } = await import('./reactiveCompact.js')
+    const { messages, newest } = fourRoundConversation()
+    const codeMode = { cellId: 'cell', generation: 'notebook', line: 1 }
+    const outer = createAssistantMessage({
+      content: [{ type: 'tool_use', name: 'REPL', id: 'cell', input: { code: 'return (await file("names").lines()).length' } }],
+    })
+    const child = createAssistantMessage({
+      codeMode, content: [{ type: 'tool_use', name: 'Read', id: 'child', input: { file_path: 'names' } }],
+    })
+    const result = createUserMessage({
+      codeMode, content: [{ type: 'tool_result', tool_use_id: 'child', content: 'hidden name' }],
+    })
+    const selected = toolResult('cell', '1')
+    const latest = [outer, child, result, selected, newest]
+    // An individual Script with a child can't provide two model rounds.
+    const single = [messages[4]!, ...latest]
+    const unsplittable = await reactiveCompactOnPromptTooLong(
+      single,
+      cacheSafeParamsFor(createToolUseContext(single), single),
+      { trigger: 'auto' },
     )
+    expect(unsplittable).toMatchObject({ ok: false, reason: 'too_few_groups' })
+    expect(summarizerRequests).toHaveLength(0)
+
+    const history = [...messages.slice(0, 5), ...latest]
+    const outcome = await reactiveCompactOnPromptTooLong(
+      history,
+      cacheSafeParamsFor(createToolUseContext(history), history),
+      { trigger: 'auto' },
+    )
+    expect(outcome.ok).toBe(true)
+    expect(outcome.result!.messagesToKeep).toEqual(latest)
+    expect(outcome.result!.boundaryMarker.compactMetadata?.preservedMessages?.durableUuids).toEqual(
+      latest.map(row => row.uuid),
+    )
+    for (const provider of ['firstParty', 'openai'] as const) {
+      expect(normalizeMessagesForAPI(outcome.result!.messagesToKeep!, [], provider)).toEqual(
+        normalizeMessagesForAPI([outer, selected, newest], [], provider),
+      )
+    }
   })
 
   test('preserves more trailing rounds when the summary request is itself too long', async () => {
