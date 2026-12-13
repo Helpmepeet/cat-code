@@ -38,6 +38,7 @@ test('the global palette layer is above every current modal owner it can interru
     'MetadataInspector.tsx',
     'PlanPanel.tsx',
     'SAModal.tsx',
+    'ScriptInspector.tsx',
     'StartupSurfaces.tsx',
     'TasksDialog.tsx',
     'TranscriptView.tsx',

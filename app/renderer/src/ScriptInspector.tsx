@@ -33,7 +33,7 @@ function scriptDescription(row: NestedToolUseRow): string {
 function InspectorText({ text, limit }: { text: string; limit: number }) {
   const truncated = text.length > limit
   return <>
-    <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-shell-seam bg-surface-panel p-3 font-mono text-xs text-text-primary">
+    <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-shell-seam p-3 font-mono text-xs text-text-primary">
       {truncated ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') : text}
     </pre>
     {truncated ? <p className="text-xs text-text-muted">Display limit reached. The remaining text is hidden.</p> : null}
