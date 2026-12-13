@@ -59,6 +59,7 @@ class WorkerCell {
   running = false
   settled = false
   selectedFlushed = false
+  returnedScalar = false
   failed = false
   diagnostic: string | undefined
   body: QuickJSHandle | undefined
@@ -187,7 +188,11 @@ function collectBody(): void {
     const selected = ctx.callFunction(selectReturned, ctx.undefined, state.value)
     state.value.dispose()
     if (selected.error) recordError(selected.error)
-    else ctx.unwrapResult(selected).dispose()
+    else {
+      const scalar = ctx.unwrapResult(selected)
+      cell.returnedScalar = ctx.eq(scalar, ctx.true)
+      scalar.dispose()
+    }
   }
   cell.settled = true
 }
@@ -260,6 +265,13 @@ function pump(initial = false) {
         cell = new WorkerCell()
         scheduleTurn()
         return
+      }
+      // A scalar such as "started" cannot depend on any of the outstanding
+      // calls. Let an eligible host hand off the existing owner while these
+      // finish. Keep the value and late logs together until final review.
+      if (cell.returnedScalar && !cell.manualOutput && cell.pending.size && canRetireWait()) {
+        cell.returnedScalar = false
+        send({ type: 'draining', cellId: cell.current })
       }
       // Outstanding bridge requests still drain after the body ends. They
       // cannot keep unrelated timers alive without a watched continuation.
@@ -723,6 +735,8 @@ async function initialize(l: RuntimeLimits) {
       const record = apply(lookup, completions, [envelope]);
       selected = record?.value;
       selectedStack = record?.stack;
+      return selected === null || typeof selected === 'boolean' ||
+        typeof selected === 'number' || typeof selected === 'string';
     };
     define(globalThis, '__cellBindings', { value: (hasBash, hasRead, hasEdit, hasWrite) => {
       canBash = hasBash;

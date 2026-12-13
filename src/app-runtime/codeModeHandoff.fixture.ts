@@ -11,6 +11,8 @@ function refuseNetwork(): never { throw new Error('Network forbidden') }
 globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-handoff-test' } })
 
+const earlyLog = scenario === 'overlap-log'
+const nestedBuild = scenario === 'nested-build'
 const overlap = scenario.startsWith('overlap-')
 const overlapSpill = scenario === 'overlap-spill'
 const failDelivery = scenario === 'overlap-save-failure'
@@ -25,7 +27,12 @@ const hasPoll = scenario !== 'no-poll'
 const requestPoll = hasPoll && scenario !== 'denied-poll' && scenario !== 'direct-tools'
 const marker = 'reviewed-selected-handoff-result'
 const privateText = 'unreviewed-selected-handoff-result'
-const source = [
+const source = earlyLog || nestedBuild ? [
+  'const earlier = await file("before.txt").text();',
+  'const build = $`printf x >> effects.txt; while [ ! -f release ]; do sleep 0.02; done; printf built`.nothrow()',
+  '  .then(r => { self.log("late build", r.exitCode, r.text()); return r.exitCode });',
+  nestedBuild ? '({ test: build })' : '"started"',
+].join('\n') : [
   overlap ? 'const earlier = await file("before.txt").text();' : 'await file("before.txt").text();',
   ...(overlapSpill ? ['const captured = await $`cat large.txt`;'] : []),
   ...(slow ? ['await sh`printf x >> effects.txt; while [ ! -f release ]; do sleep 0.02; done`.text();'] : []),
@@ -113,7 +120,8 @@ await writeFile(hookPath, `
 import fs from 'node:fs';
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 if (${overlap} && input.tool_input.description === 'Use a completed notebook binding') process.exit(0);
-if (${overlap && !cancelOne}) fs.writeFileSync('combined.json', JSON.stringify(input.tool_response.result));
+if (${earlyLog || nestedBuild}) fs.writeFileSync('combined.json', JSON.stringify([input.tool_response.result, input.tool_response.stdout]));
+else if (${overlap && !cancelOne}) fs.writeFileSync('combined.json', JSON.stringify(input.tool_response.result));
 fs.appendFileSync('reviews.txt', 'x');
 if (${expectHandoff}) {
   while (!fs.existsSync('release-review')) await new Promise(resolve => setTimeout(resolve, 10));
@@ -147,7 +155,11 @@ let refuseStorage = failDelivery
 let storageFailures = 0
 let resumed = false
 let resumedDeliveries = 0
-const host = new CodeModeHost({ foregroundMs: 2000, backgroundMs: 10000, runtimeMs: 10000, handoffMs: 200 })
+const host = new CodeModeHost({
+  foregroundMs: earlyLog ? 9000 : 2000, backgroundMs: 10000, runtimeMs: 10000,
+  // The independent Script must run before the ordinary slow-cell threshold.
+  handoffMs: earlyLog || nestedBuild ? 7000 : 200,
+})
 const config: Parameters<typeof createQueryEngineAppSession>[0] = {
   cwd: process.cwd(), tools: [REPLTool, FileReadTool, BashTool, ...(hasPoll ? [PollTool] : [])], commands: [], mcpClients: [], agents: [],
   codeModeHost: host,

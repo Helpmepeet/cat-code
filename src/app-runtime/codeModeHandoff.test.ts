@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
+type Scenario = 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
 
 async function runScenario(scenario: Scenario) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-handoff-')))
@@ -166,6 +166,37 @@ test.each(['overlap-handoff', 'overlap-auto', 'overlap-explicit'] as const)(
     expect(JSON.stringify(result.requests[1].messages)).not.toContain(result.privateText)
   }, 20_000,
 )
+
+test('a build with a late log lets another Script work and publishes its outcome exactly once', async () => {
+  const result = await runScenario('overlap-log')
+  expect(result.effects).toBe('x')
+  expect(result.reviews).toBe('x')
+  expect(result.taskIds).toHaveLength(1)
+  expect(JSON.parse(result.combined)).toEqual(['started', 'late build 0 built'])
+  const description = result.requests[0].tools.find((tool: {name: string}) => tool.name === 'REPL').description
+  expect(description).toMatch(/\.nothrow\(\)\.then\(.+self\.log\(.+exitCode.+preview\(/)
+  for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
+    const cells = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
+    expect(cells.map((cell: any) => [cell.cellId, cell.status])).toEqual([
+      ['handoff-script', 'running'], ['independent-script', 'completed'], ['handoff-script', 'completed'],
+    ])
+    expect(cells[0].output).not.toContain('late build')
+    expect(cells[1].output).toContain('BEFORE')
+    expect(cells[2].output).toContain('late build 0 built')
+    expect(cells[2].output).toContain(result.marker)
+    expect(cells[2].calls.map((call: any) => call.name)).toEqual(['Read', 'Bash'])
+  }
+  expect(result.requests).toHaveLength(2)
+  expect(JSON.stringify(result.requests[1].messages).match(/late build 0 built/g)).toHaveLength(1)
+}, 20_000)
+
+test('a returned pending build promise is part of the requested result and stays inline', async () => {
+  const result = await runScenario('nested-build')
+  expect(result.effects).toBe('x')
+  expect(result.taskIds).toEqual([])
+  expect(JSON.parse(result.combined)).toEqual([{ test: 0 }, 'late build 0 built'])
+  expect(audit(result.records, false).map(s => s.status)).toEqual(['completed'])
+}, 20_000)
 
 test('another Script cannot read a retained shell range before the owning output review', async () => {
   const result = await runScenario('overlap-spill')

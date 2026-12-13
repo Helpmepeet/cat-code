@@ -130,6 +130,8 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
           owner.waiting = true
           owner.cell.onHumanWaitChange?.(true)
         }
+      } else if (data.type === 'draining') {
+        if (owner.pending && !owner.failed && !owner.requestedWait) owner.cell.onDraining?.()
       } else if (data.type === 'failure') {
         if (!owner.failed) {
           owner.failed = true

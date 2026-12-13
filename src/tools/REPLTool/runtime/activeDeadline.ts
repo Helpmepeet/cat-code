@@ -16,6 +16,9 @@ export function activeDeadline(durationMs: number, onExpiry: () => void) {
     onExpiry()
   }
   return {
+    expireIfActive() {
+      if (began !== undefined) expire()
+    },
     extend(ms: number) {
       if (ended || ms <= 0) return
       const running = began !== undefined

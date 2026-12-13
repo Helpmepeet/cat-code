@@ -59,6 +59,8 @@ export interface RuntimeCell {
   /** Private bridge metadata applied before a discovery response resolves. */
   dispatch: (request: RuntimeRequest, signal: AbortSignal, publishNamedTools: (update: RuntimeNamedToolUpdate) => void) => Promise<JsonValue>
   onOutput?: (output: RuntimeOutput) => void
+  /** The body returned a scalar while independent, owned I/O is still pending. */
+  onDraining?: () => void
   onHumanWaitChange?: (waiting: boolean) => void
   /** Revoke queued work as soon as an uncaught guest failure is observed. */
   onFailure?: () => void

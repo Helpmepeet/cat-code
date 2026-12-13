@@ -862,6 +862,7 @@ export class CodeModeHost {
         cellId, source: input.code, signal: controller.signal,
         ...helpers,
         namedTools: dispatch.namedTools(),
+        onDraining: adaptive?.handoff.expireIfActive,
         onHumanWaitChange: waiting => {
           if (waiting) deadline.pause()
           else deadline.resume()
