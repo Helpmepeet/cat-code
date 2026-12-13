@@ -41,7 +41,7 @@ describe('Agent tool prompt', () => {
     }
   })
 
-  test('advertises normal-mode implementor and verification agent types', async () => {
+  test('advertises verification with Script but not the retired implementor profile', async () => {
     process.env.CLAUDE_CODE_AGENT_LIST_IN_MESSAGES = 'false'
 
     const prompt = await getPrompt(
@@ -51,9 +51,9 @@ describe('Agent tool prompt', () => {
       'openai',
     )
 
-    expect(prompt).toContain('- implementor:')
+    expect(prompt).not.toContain('- implementor:')
     expect(prompt).toContain('- verification:')
-    expect(prompt).toContain('Read-only async verification tools')
+    expect(prompt).toContain('Background verification tools when available: Script, Bash, Read')
     expect(prompt).not.toContain(`- verification: ${VERIFICATION_WHEN_TO_USE} (Tools: All tools except`)
   })
 

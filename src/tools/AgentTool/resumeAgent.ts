@@ -54,6 +54,7 @@ import {
   releaseAgentLifecycleOwnership,
   type AgentLifecycleOwnership,
 } from './agentLifecycleOwnership.js'
+import { getRetiredBuiltInAgentForResume } from './builtInAgents.js'
 import { AGENT_TOOL_NAME } from './constants.js'
 import { FORK_AGENT, isForkSubagentEnabled } from './forkSubagent.js'
 import { isBuiltInAgent } from './loadAgentsDir.js'
@@ -243,7 +244,7 @@ async function resumeAgentBackgroundLocked(
   const isResumedFork = agentType === FORK_AGENT.agentType
   const selectedAgent = isResumedFork ? FORK_AGENT : toolUseContext.options.agentDefinitions.activeAgents.find(
     agent => agent.agentType === agentType,
-  )
+  ) ?? getRetiredBuiltInAgentForResume(agentType)
   if (!selectedAgent) {
     throw new Error(`Cannot resume agent ${agentId}: agent type '${agentType}' is no longer available. Launch a new helper.`)
   }

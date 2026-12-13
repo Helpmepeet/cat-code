@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-poll' | 'async-poll-input' | 'resume' | 'cancel' | 'fork' | 'remote' | 'team') {
+async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-poll' | 'async-poll-input' | 'resume' | 'cancel' | 'fork' | 'remote' | 'team' | 'verification') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-agent-')))
   const workspace = join(root, 'workspace')
   try {
@@ -35,7 +35,7 @@ async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-
     } else {
       expect(evidence.spawned).toHaveLength(scenario === 'resume' ? 2 : 1)
       expect(evidence.spawned[0]).toMatchObject({
-        agentType: 'Explore',
+        agentType: scenario === 'verification' ? 'verification' : 'Explore',
         toolUseId: virtual?.message.content[0]?.id,
         script: { cellId: virtual?.codeMode.cellId, generation: virtual?.codeMode.generation },
       })
@@ -47,6 +47,26 @@ async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-
     await rm(root, { recursive: true, force: true })
   }
 }
+
+test('a background verifier can read with Script but does not get project edit tools', async () => {
+  const evidence = await runScenario('verification')
+  expect(evidence.result.calls[0]).toMatchObject({ name: 'Agent', status: 'completed' })
+  expect(evidence.finishedBeforeParent).toBe(false)
+  expect(evidence.workerRequests).toHaveLength(2)
+  expect(evidence.workerToolNames[0]).toContain('REPL')
+  const result = evidence.workerRequests[1]
+    .flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
+    .find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'worker-0')
+  expect(result?.is_error).toBeFalsy()
+  const selected = JSON.parse(result.content.split('\n\n[Code Mode]')[0])
+  expect(selected.text).toBe('isolated worker text')
+  expect(selected.names).toContain('Read')
+  expect(selected.names).toContain('Bash')
+  for (const name of ['Edit', 'apply_patch', 'Write', 'NotebookEdit', 'ask_parent_session']) {
+    expect(selected.names).not.toContain(name)
+    expect(evidence.workerToolNames[0]).not.toContain(name)
+  }
+}, 30_000)
 
 test('worker Poll wakes for its own Script without waiting for sidechain shutdown', async () => {
   const evidence = await runScenario('async-poll')

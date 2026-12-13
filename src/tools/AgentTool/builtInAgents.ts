@@ -20,13 +20,21 @@ export function areExplorePlanAgentsEnabled(): boolean {
   return false
 }
 
-export function getBuiltInAgents(): AgentDefinition[] {
-  // Allow disabling all built-in agents via env var (useful for SDK users who want a blank slate)
-  // Only applies in noninteractive mode (SDK/API usage)
-  if (
-    isEnvTruthy(process.env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS) &&
+// SDK consumers can opt out of built-ins in noninteractive sessions.
+function builtInAgentsDisabled(): boolean {
+  return isEnvTruthy(process.env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS) &&
     getIsNonInteractiveSession()
-  ) {
+}
+
+// Keep the original grants for recorded implementors without offering new launches.
+export function getRetiredBuiltInAgentForResume(agentType: string): AgentDefinition | undefined {
+  if (builtInAgentsDisabled()) return undefined
+  if (feature('COORDINATOR_MODE') && isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) return undefined
+  return agentType === IMPLEMENTOR_AGENT.agentType ? IMPLEMENTOR_AGENT : undefined
+}
+
+export function getBuiltInAgents(): AgentDefinition[] {
+  if (builtInAgentsDisabled()) {
     return []
   }
 
@@ -43,7 +51,6 @@ export function getBuiltInAgents(): AgentDefinition[] {
   const agents: AgentDefinition[] = [
     GENERAL_PURPOSE_AGENT,
     STATUSLINE_SETUP_AGENT,
-    IMPLEMENTOR_AGENT,
     VERIFICATION_AGENT,
   ]
 

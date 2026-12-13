@@ -17,7 +17,7 @@ import { type APIProvider } from '../../utils/model/providers.js'
 
 function getToolsDescription(agent: AgentDefinition): string {
   if (agent.agentType === 'verification') {
-    return 'Read-only async verification tools when available: Bash, Read, search, web, and MCP tools; excludes edit/write, recursive-agent, and worker-control tools'
+    return 'Background verification tools when available: Script, Bash, Read, search, web, and MCP tools; excludes direct edit/write tools, recursive-agent, and worker-control tools'
   }
 
   const { tools, disallowedTools } = agent

@@ -8,7 +8,8 @@ const workerPollInput = mode === 'async-poll-input'
 const workerPoll = mode === 'async-poll' || workerPollInput
 const resume = mode === 'resume'
 const workerInput = 'Fixture input directed to the waiting worker.'
-const asynchronous = mode === 'async' || mode === 'async-direct' || workerPoll
+const verification = mode === 'verification'
+const asynchronous = mode === 'async' || mode === 'async-direct' || workerPoll || verification
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) throw new Error('Isolated fixture required')
 function refuseNetwork(): never { throw new Error('Network forbidden') }
 globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
@@ -18,7 +19,8 @@ await writeFile('worker.txt', 'isolated worker text')
 const workerPrompt = 'SCRIPT-AGENT-FIXTURE: read worker.txt.'
 const agentInput = {
   description: 'Read an isolated worker file',
-  ...(mode === 'fork' ? {} : { subagent_type: 'Explore', run_in_background: asynchronous }),
+  ...(mode === 'fork' ? {} : verification ? { subagent_type: 'verification' }
+    : { subagent_type: 'Explore', run_in_background: asynchronous }),
   ...(mode === 'team' ? { team_name: 'fixture-team', name: 'worker' } : {}),
   prompt: workerPrompt,
 }
@@ -76,6 +78,7 @@ const { createQueryEngineAppSession } = await import('./createQueryEngineAppSess
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
 const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
+const { VERIFICATION_AGENT } = await import('../tools/AgentTool/built-in/verificationAgent.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
@@ -112,7 +115,7 @@ const setAppState = (update: (current: typeof state) => typeof state) => {
 }
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), tools: [REPLTool, AgentTool, FileReadTool, FileWriteTool, ...(workerPoll ? [PollTool] : []), ...(resume ? [ResumeAgentTool] : [])], commands: [], mcpClients: [],
-  agents: [{ ...EXPLORE_AGENT, model: 'inherit', tools: mode === 'async-direct' ? ['Read'] : ['REPL', 'Read', ...(workerPoll ? ['Poll'] : [])],
+  agents: verification ? [VERIFICATION_AGENT] : [{ ...EXPLORE_AGENT, model: 'inherit', tools: mode === 'async-direct' ? ['Read'] : ['REPL', 'Read', ...(workerPoll ? ['Poll'] : [])],
     ...(mode === 'remote' ? { isolation: 'remote' } : {}) }],
   codeModeHost: new CodeModeHost({ foregroundMs: 2000, backgroundMs: 10_000, runtimeMs: 2000 }),
   getAppState: () => state,

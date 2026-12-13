@@ -42,6 +42,7 @@ import {
   TranscriptNotFoundError,
 } from './resumeAgent.js'
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
+import { IMPLEMENTOR_AGENT } from './built-in/implementorAgent.js'
 import { FORK_AGENT } from './forkSubagent.js'
 
 function deferred<T>() {
@@ -133,6 +134,44 @@ describe('resumeAgentBackground', () => {
     expect(parentTranscript).toContain('"type":"subagent-spawned"')
     expect(parentTranscript).toContain('"toolUseId":"toolu-resume"')
     expect(parentTranscript).toContain('"agentId":"agent-resume"')
+  })
+
+  test('resumes a recorded implementor with its retired definition and original grant', async () => {
+    const originalToolNames = ['Bash', 'Read']
+    await writeAgentMetadata(asAgentId('agent-resume'), {
+      agentType: 'implementor',
+      originalToolNames,
+    })
+    const runAgent = spyOn(runAgentModule, 'runAgent').mockImplementation(async function* () {})
+    runAsyncAgentLifecycle.mockImplementation(mock(async ({ makeStream }) => {
+      await makeStream().next()
+    }) as never)
+
+    await resumeAgentBackground({
+      agentId: 'agent-resume',
+      prompt: 'continue',
+      canUseTool: (() => undefined) as never,
+      toolUseContext: createToolUseContext(),
+    })
+
+    expect(runAgent).toHaveBeenCalledWith(expect.objectContaining({
+      agentDefinition: IMPLEMENTOR_AGENT,
+      resume: { brief: 'continue', originalToolNames },
+    }))
+  })
+
+  test('resuming a retired implementor still honors a role deny rule', async () => {
+    await writeAgentMetadata(asAgentId('agent-resume'), { agentType: 'implementor' })
+    const context: ToolUseContext = createToolUseContext()
+    context.getAppState().toolPermissionContext.alwaysDenyRules.session = ['Agent(implementor)']
+
+    await expect(resumeAgentBackground({
+      agentId: 'agent-resume',
+      prompt: 'continue',
+      canUseTool: (() => undefined) as never,
+      toolUseContext: context,
+    })).rejects.toThrow("denied by permission rule 'Agent(implementor)'")
+    expect(runAsyncAgentLifecycle).not.toHaveBeenCalled()
   })
 
   test('keeps exact parent MCP inputs when resuming a fork', async () => {
