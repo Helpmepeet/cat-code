@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { layoutBrowser, runLayoutBrowser } from '../renderer/src/layoutBrowser.testSupport.js'
 import { BrowserPaneCdp, isUserBrowserInput } from './browserPaneCdp.js'
 import { browserCursorScript } from './browserPaneCursor.js'
 
@@ -89,6 +93,38 @@ test('screenshot points are translated for target checks, descriptions, clicks a
     expect(calls.filter(c => c.method === 'Input.dispatchMouseEvent').at(-1)?.params).toMatchObject({ x: 40, y: 50 })
   }
 })
+
+test.skipIf(!layoutBrowser)('a ref click hits the button immediately inside a smooth-scrolling pane', async () => {
+  const { cdp, calls } = fixture()
+  await cdp.read(() => {})
+  await cdp.act({ action: 'click', ref: 'g1r1' }, () => {})
+  // Replay the actual page functions in order, without waiting for an animation
+  // frame between scrolling and taking the coordinates used by mousePressed.
+  const press = calls.findIndex(call => call.params?.type === 'mousePressed')
+  expect(press).toBeGreaterThan(0)
+  const functions = calls.slice(0, press).filter(call => call.method === 'Runtime.callFunctionOn')
+    .map(call => '(' + call.params.functionDeclaration + ').call(button)')
+  const scratch = mkdtempSync(join(tmpdir(), 'browser-ref-click-'))
+  try {
+    const page = join(scratch, 'fixture.html')
+    writeFileSync(page, `<!doctype html>
+      <div style="height:100px;overflow:auto;scroll-behavior:smooth">
+        <div style="height:300px"></div><button id="target">Save</button>
+      </div>
+      <div style="height:500px" id="outside"></div><pre id="result"></pre>
+      <script>
+        const button = document.getElementById('target');
+        const { x, y } = [${functions.join(',')}].at(-1);
+        document.getElementById('result').textContent = document.elementFromPoint(x, y)?.id;
+      </script>`)
+    const { stdout, diagnostics } = runLayoutBrowser(page, join(scratch, 'profile'), 800)
+    const hit = stdout.match(/<pre id="result">(.*?)<\/pre>/)?.[1]
+    if (!hit) throw new Error(diagnostics)
+    expect(hit).toBe('target')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}, 30_000)
 
 test('opening retries reject missing frames and use the viewport of the returned frame after resize', async () => {
   const viewport = { width: 1024, height: 768 }

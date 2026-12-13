@@ -204,7 +204,8 @@ export class BrowserPaneCdp {
     if (!details) throw new Error('The browser target is unavailable')
     if (details.crossOrigin) throw new Error('Cross-origin iframe actions are refused')
     if (scrollIntoView && input.ref) {
-      await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function() { this.scrollIntoView({ block: \"center\", inline: \"center\" }); }' }, gate)
+      // Page CSS can animate the scroll, leaving the next measurement at the old position.
+      await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function() { this.scrollIntoView({ behavior: "instant", block: "center", inline: "center" }); }' }, gate)
       details = (await this.send('Runtime.callFunctionOn', { objectId, functionDeclaration: TARGET_DETAILS, returnByValue: true }, gate)).result?.value
       if (!details || details.crossOrigin) throw new Error('Cross-origin iframe actions are refused')
     }
