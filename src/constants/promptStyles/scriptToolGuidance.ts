@@ -2,7 +2,11 @@ import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { asSystemPrompt, type SystemPrompt } from '../../utils/systemPromptType.js'
 
 const introduction = `${REPL_TOOL_NAME} runs JavaScript over your granted tools and returns selected output.`
-const workflow = 'Use JavaScript to coordinate calls in one cell. Keep independent reads separate so each outcome is visible, use Promise.all when independent, and keep a shell pipeline together when its stages feed each other. Retain intermediate results, check them before acting and return just the evidence you need.'
+const workflow = [
+  `Use ${REPL_TOOL_NAME} as a persistent programming environment, not just a tool launcher. Carry work through to the next decision that requires your judgment. When the next steps follow from intermediate results, derive and execute them in JavaScript in the same cell rather than returning the results just to issue another call.`,
+  'Retain useful intermediate results and functions across cells. Process, correlate and filter data in JavaScript, returning only the evidence you need to reason further. Check results before relying on them, including inside reusable helpers. Distinguish empty results from failed or incomplete operations.',
+  'Keep independent reads separate so each outcome is visible. Use Promise.all to overlap them and await dependencies. Prefer the simplest effective approach: a single command or a pipeline whose stages feed each other can be enough.',
+].join('\n - ')
 
 export const DIRECT_SCRIPT_TOOL_GUIDANCE = `${introduction} Use it for multi-step workflows or filtering large results. The direct coding tools remain available. ${workflow}`
 

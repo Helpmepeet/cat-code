@@ -79,6 +79,9 @@ export function codeModeCallCompleted(call: CodeModeCall): boolean {
   return (call.status === 'completed' || call.status === 'success') && !call.error && !call.outcomeUnknown &&
     !(object(call.result) && call.result.isError === true)
 }
+export function bashResultHasExit(content?: string): boolean {
+  return /^Exit code \d+(?:\r?\n|$)/.test(content ?? '')
+}
 export function codeModeCallExecuted(call: CodeModeCall, pairedError?: string): boolean {
   if (call.status === 'blocked' || call.status === 'skipped') return false
   const result = object(call.result) ? call.result : undefined
@@ -88,7 +91,7 @@ export function codeModeCallExecuted(call: CodeModeCall, pairedError?: string): 
   // Legacy Bash receipts can prove a real exit through their paired tool
   // result. Validation and permission errors have no shell exit record.
   return call.name === 'Bash' && call.status === 'failed' && !call.outcomeUnknown &&
-    (Number.isInteger(result?.exitCode) || /^Exit code \d+(?:\r?\n|$)/.test(
+    (Number.isInteger(result?.exitCode) || bashResultHasExit(
       pairedError ?? (result?.isError === true && typeof result.content === 'string' ? result.content : ''),
     ))
 }

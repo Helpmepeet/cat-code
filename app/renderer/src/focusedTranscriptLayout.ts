@@ -2,7 +2,7 @@ import { backgroundAgentState, focusedCallLine, isDeclinedQuestion, type Focused
 import { isPeerSpeechCall } from './peerSurfaces.js'
 import type { NestedToolUseRow, NestedTranscriptRow, ToolFamily } from './transcriptProjector.js'
 import { deriveToolFamily } from './transcriptProjector.js'
-import { codeModeCallCompleted, codeModeCallExecuted, codeModeForRow, codeModeInput, type CodeModeEnvelope } from './codeMode.js'
+import { bashResultHasExit, codeModeCallCompleted, codeModeCallExecuted, codeModeForRow, codeModeInput, type CodeModeEnvelope } from './codeMode.js'
 import { codeModeChildView } from './codeModeChildView.js'
 import { codeModeLiveView, codeModeReviewingChild } from './codeModeLiveView.js'
 import { codeModeStepAutoDenied, codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
@@ -159,7 +159,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   const reads = new Set<string>(), edits = new Set<string>(), searches = new Set<string>()
   const other: Partial<Record<ToolFamily, number>> = {}
   let commands = 0, toolCalls = 0, additions = 0, deletions = 0, errorCount = 0, stoppedCount = 0, blockedCount = 0, notRunCount = 0, questions = 0, recalls = 0
-  let scripts = 0, runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
+  let hasTools = false, runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
   let scriptAutoDenied = false
   let activeCall: FocusedSummary['activeCall'] = null
   const failedEdits: NestedToolUseRow[] = [], attempted = new Set<string>()
@@ -167,10 +167,10 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     const hasError = rowHasError(row)
     if (hasError) errorCount++
     if (row.kind !== 'tool-use' || isPeerSpeechCall(row.toolName)) continue
+    hasTools = true
     const cell = codeModeLiveView(row)
     if ((cell && cell.cellId === row.toolUseId) || row.toolName === 'REPL') {
       const calls = cell?.calls ?? []
-      scripts++
       if (runningDetachedScript(cell)) {
         if (codeModeReviewingChild(row)) reviewingScripts++
         else runningScripts++
@@ -229,13 +229,14 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
       }
       continue
     }
-    toolCalls++
-    if (row.status === 'pending' && activeCall === null) {
-      activeCall = { toolUseId: row.toolUseId, target: focusedCallLine(row, { signalled: false, cwd: null, tasks: null, turnRows: rows }).target }
+    if (row.status === 'pending') {
+      activeCall ??= { toolUseId: row.toolUseId, target: focusedCallLine(row, { signalled: false, cwd: null, tasks: null, turnRows: rows }).target }
+      continue
     }
-    if (row.status === 'cancelled') stoppedCount++
-    // A refused call never ran, so it names no file, pattern or command.
+    if (row.status === 'cancelled') { stoppedCount++; continue }
     if (isBlocked(row)) { blockedCount++; continue }
+    if (row.toolFamily === 'bash' && row.status === 'error' && !bashResultHasExit(row.result?.content)) continue
+    toolCalls++
     if (row.status === 'error' && (row.toolFamily === 'edit' || row.toolFamily === 'write') && !selectToolDiffs(row.result).length) {
       failedEdits.push(row)
       const path = toolCardFilePath(row)
@@ -310,7 +311,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     parts.push(`${leading ? `${verb} ` : ''}${n} ${noun}${n === 1 ? '' : 's'}`)
     compact.push(`${label} ${n}`)
   }
-  const refusedAll = blockedCount > 0 && blockedCount === toolCalls
+  const refusedAll = blockedCount > 0 && toolCalls === 0
   const detachedScriptStatus = [
     reviewingScripts > 0 ? `${reviewingScripts} ${reviewingScripts === 1 ? 'script' : 'scripts'} reviewing` : '',
     runningScripts > 0 ? `${runningScripts} ${runningScripts === 1 ? 'script' : 'scripts'} running` : '',
@@ -328,7 +329,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     ? failedFamily : null
   const tried = `tried to ${failedFamily ?? 'change'}${attempted.size ? ` ${attempted.size} file${attempted.size === 1 ? '' : 's'}` : ''}`
   const summary = parts.join(', ') || (triedOnly ? tried : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
-    : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : scripts ? 'Script activity' : 'Reasoned')
+    : toolCalls ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : hasTools ? 'Tool activity' : 'Reasoned')
   return { readPaths: [...reads], editedPaths: [...editedPaths], failedAs, triedOnly, searchedPatterns: [...searches], commands,
     otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
     compact: compact.join(' · ') || (refusedAll || triedOnly ? '' : summary), activeCall }

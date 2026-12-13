@@ -72,7 +72,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   const preparingId = preparing[0]?.toolUseId
   const segments = useMemo(() => {
     const result = turn.segments.filter(segment => segment.kind !== 'stretch' || segment.toolCalls > 0 ||
-      segment.rows.some(row => row.kind === 'tool-use' && row.toolName === 'REPL'))
+      segment.rows.some(row => row.kind === 'tool-use'))
     if (preparingId && result.at(-1)?.kind !== 'stretch') {
       result.push({ kind: 'stretch', id: `focused-preparing:${preparingId}`, rows: [], ...summarizeFocusedWork([]) })
     }
@@ -248,7 +248,7 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
       : named
         ? [`named:${named.line.verb}:${named.line.target}`, <CallWords line={namedScriptLine(named.line,
           calls.find(call => call.toolUseId === named.toolUseId), summary, noteOmitted, namedScriptDenial)} call={null} kind="named" />]
-        : [`sum:${summary.summary}`, summary.summary === 'Reasoned' && live && activeCall ? 'Working' : capitalize(summary.summary)]
+        : [`sum:${summary.summary}`, summary.summary === 'Tool activity' && live && activeCall ? 'Working' : capitalize(summary.summary)]
   const mainTool = grouped ? undefined : liveHead ?? stoppedRow ?? calls[0]
   const first = calls[0]
   const groupMark = grouped && first?.toolName !== 'REPL' && calls.every(call => call.toolFamily === first?.toolFamily) ? first : undefined

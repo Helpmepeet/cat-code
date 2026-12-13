@@ -289,14 +289,21 @@ describe('focused transcript layout', () => {
       autoModeReview: { type: 'tool.review', toolUseId: 'b', attemptId: 'a', startedAt: 0, outcome: 'blocked' } } as NestedTranscriptRow
     const failed = { ...tool('f', 'grep'), status: 'error' } as NestedTranscriptRow
     const stopped = summarizeFocusedWork([cancelled])
-    expect(stopped).toMatchObject({ stoppedCount: 1, blockedCount: 0, errorCount: 0, hasErrors: false, toolCalls: 1, commands: 1 })
+    expect(stopped).toMatchObject({ stoppedCount: 1, blockedCount: 0, errorCount: 0, hasErrors: false, toolCalls: 0, commands: 0 })
     const refused = summarizeFocusedWork([blocked])
-    expect(refused).toMatchObject({ stoppedCount: 0, blockedCount: 1, errorCount: 0, hasErrors: false, toolCalls: 1, commands: 0 })
+    expect(refused).toMatchObject({ stoppedCount: 0, blockedCount: 1, errorCount: 0, hasErrors: false, toolCalls: 0, commands: 0 })
     expect(refused.summary).toBe('blocked 1 call')
     expect(refused.compact).toBe('')
     expect(summarizeFocusedWork([blocked, { ...blocked, id: 'b2', toolUseId: 'b2' } as NestedTranscriptRow]).summary).toBe('blocked 2 calls')
     const mixed = summarizeFocusedWork([blocked, failed, tool('ok', 'bash')])
-    expect(mixed).toMatchObject({ blockedCount: 1, errorCount: 1, commands: 1, toolCalls: 3, summary: 'searched 1 pattern, ran 1 command' })
+    expect(mixed).toMatchObject({ blockedCount: 1, errorCount: 1, commands: 1, toolCalls: 2, summary: 'searched 1 pattern, ran 1 command' })
+  })
+  test('direct Bash counts a shell exit but excludes validation and pending calls', () => {
+    const failed = (id: string, content: string) => ({ ...tool(id, 'bash'), status: 'error',
+      result: { isError: true, content, diff: null } }) as NestedTranscriptRow
+    const pending = { ...tool('queued', 'bash'), status: 'pending' } as NestedTranscriptRow
+    expect(summarizeFocusedWork([failed('shell', 'Exit code 1\nTests failed'), failed('validation', 'Invalid argument'), pending]))
+      .toMatchObject({ commands: 1, toolCalls: 1, errorCount: 2 })
   })
   test('a Script denial and a queued covering-refusal receipt have separate counts', () => {
     const fence = 'This Script did not receive a covering approval. Author a new Script after resolving the refusal.'
