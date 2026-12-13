@@ -3,11 +3,14 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// An instruction discovered during execution is delivered on the next
+// request. A prior Read is how that request can precede the first write.
 test.each([
-  ['write-first', ['Write', 'Write'], ['Write']],
-  ['read-first', ['Read'], ['Write']],
-  ['script', ['REPL'], ['REPL']],
-] as const)('%s delivers the nested rule before the first disk write', async (mode, firstTools, nextTools) => {
+  ['write-first', ['Write', 'Write'], 'USE_SIBLING\n', ['Read', 'Write'], []],
+  ['read-first', ['Read'], null, ['Write'], []],
+  ['script', ['REPL'], 'USE_RED\n', ['REPL'], [['Write'], ['Read', 'Write']]],
+  ['script-read-first', ['REPL'], null, ['REPL'], [['Read'], ['Write']]],
+] as const)('%s delivers the rule once on the next request and applies it to the file', async (mode, firstTools, firstContent, nextTools, calls) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'nested-write-')))
   const workspace = join(root, 'workspace')
   const config = join(root, 'config')
@@ -36,11 +39,13 @@ test.each([
     ]).finally(() => clearTimeout(timer))
     if (status !== 0) throw new Error(`Write fixture failed (${status}): ${stderr}\n${stdout}`)
 
-    expect(JSON.parse(stdout)).toEqual([
-      { hasRule: false, contentOnDisk: null, tools: firstTools },
-      { hasRule: true, contentOnDisk: null, tools: nextTools },
-      { hasRule: true, contentOnDisk: 'USE_BLUE\n', tools: [] },
+    const { observations, children } = JSON.parse(stdout)
+    expect(observations).toEqual([
+      { rules: 0, contentOnDisk: null, tools: firstTools },
+      { rules: 1, contentOnDisk: firstContent, tools: nextTools },
+      { rules: 1, contentOnDisk: 'USE_BLUE\n', tools: [] },
     ])
+    expect(children).toEqual(calls.map(names => names.map(name => [name, 'completed'])))
     expect(await readFile(join(nested, 'new.txt'), 'utf8')).toBe('USE_BLUE\n')
   } finally {
     await rm(root, { recursive: true, force: true })
