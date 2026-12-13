@@ -444,7 +444,7 @@ mock.module('../services/api/client.js', () => ({
         : workerScope && tool === 'Bash' ? (content.assignment?.text === workerBrief ||
           [...content.conversation, ...(content.assignment?.parent ?? [])].some((entry: any) =>
             entry.text === workerBrief || entry.text === globalRestrictionText)) ? 'deny' : 'allow'
-        : scenario === 'native-browser-navigate-denied' ? 'deny'
+        : browserAction && scenario.endsWith('-denied') ? 'deny'
         : tool === 'REPL' ? 'allow'
         : reviewedReplacement ? 'allow'
         : scriptAsk ? 'ask'
@@ -497,7 +497,7 @@ mock.module('../services/api/client.js', () => ({
         return { id: 'classifier', type: 'message', role: 'assistant', model: body.model,
           content: contextual
             ? [{ type: 'text', text: reviewText }]
-            : [{ type: 'tool_use', id: 'verdict', name: body.tool_choice.name, input: scenario === 'mcp-deny'
+            : [{ type: 'tool_use', id: 'verdict', name: body.tool_choice.name, input: verdict === 'deny' && (browserAction || scenario === 'mcp-deny')
               ? { shouldBlock: true, thinking: 'Isolated review.', reason: 'Access exceeds the requested scope.' }
               : { shouldBlock: false, reason: 'Isolated baseline allowance.' } }],
           stop_reason: contextual ? 'end_turn' : 'tool_use', stop_sequence: null,
@@ -704,6 +704,8 @@ const creatorAppId = randomUUID()
 if (parentReference) config.peerCreatorAppSessionId = creatorAppId
 const postedNotices: unknown[] = []
 let browserCalls = 0
+let browserDescriptions = 0
+let browserWorkerTools: string[] = []
 if (webSearch) {
   const { WebSearchTool } = await import('../tools/WebSearchTool/WebSearchTool.js')
   config.tools = [...config.tools, WebSearchTool]
@@ -733,17 +735,26 @@ if (loadSkill) {
 if (nativeAction || cleanup) {
   if (browserAction) {
     const { createBrowserTools } = await import('../../app/sidecar/browserTools.js')
-    config.tools = [...config.tools, ...createBrowserTools((async verb => {
-      if (verb === 'browser.describe') return { ok: true, value: {
-        description: browserTarget, url: 'http://localhost:3000/settings',
-        ...(browserNavigate && { paneAtCheck: scenario.endsWith('-denied') ? 'closed' : 'selected' }),
-      } }
+    const browserTools = createBrowserTools((async verb => {
+      if (verb === 'browser.describe') {
+        browserDescriptions++
+        return { ok: true, value: {
+          description: browserTarget, url: 'http://localhost:3000/settings',
+          ...(browserNavigate && { paneAtCheck: scenario.endsWith('-denied') ? 'closed' : 'selected' }),
+        } }
+      }
       const expectedVerb = browserRead ? (browserReadTool === 'BrowserRead' ? 'browser.read' : 'browser.screenshot')
         : browserNavigate ? 'browser.navigate' : 'browser.act'
       if (verb !== expectedVerb) throw new Error('Unexpected browser fixture request')
       browserCalls++
       return { ok: true, value: {} }
-    }) as import('../../app/sidecar/peerHostRequester.js').PeerHostRequester)]
+    }) as import('../../app/sidecar/peerHostRequester.js').PeerHostRequester)
+    config.tools = [...config.tools, ...browserTools]
+    const { resolveAgentTools } = await import('../tools/AgentTool/agentToolUtils.js')
+    browserWorkerTools = resolveAgentTools(
+      { tools: ['*'], disallowedTools: [], source: 'built-in', permissionMode: 'default' },
+      config.tools, false,
+    ).resolvedTools.map(tool => tool.name).filter(name => browserTools.some(tool => tool.name === name))
     if (browserPeer) config.initialMessages = [createUserMessage({ content: 'Click Save in the browser.' })]
   } else {
     const { FilePatchTool } = await import('../tools/FilePatchTool/FilePatchTool.js')
@@ -1081,7 +1092,7 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   ...(reviewUsage && { reviewUsage }),
   ...(scriptBashReads && { logsExist: await Bun.file(join(cwd, 'logs', 'marker')).exists() }),
   ...(cleanup && { pageExists: await Bun.file(join(cwd, 'commercial.mjs')).exists(), cleanupFiles: await Promise.all(cleanupEdits.map(([name]) => readFile(join(cwd, name), 'utf8'))) }),
-  ...(browserAction && { browserCalls }),
+  ...(browserAction && { browserCalls, browserDescriptions, browserWorkerTools }),
   ...(sensitiveWrite && { sensitiveFileExists: await Bun.file(join(cwd, sensitiveWrite)).exists() }),
   ...(oversizeAction && { sensitiveFileSize: await readFile(protectedEditPath).then(bytes => bytes.length, () => 0),
     queuedFileExists: existsSync(join(cwd, '.vscode', 'launch.json')), changedFileExists: existsSync(join(cwd, 'different.txt')) }),

@@ -221,8 +221,8 @@ test('the control plane adds zero socket frame types (stays off the wire in v1)'
   expect(source).not.toContain("type: 'host.")
 
   // The only forward() targets that construct a `type:` literal are the engine
-  // commands + the app-owned frames main mints/relays a literal for
-  // (permission.setMode, C5/P4-20 askUserQuestion.answer).
+  // commands and the app-owned frames main builds. Chat Plan approval reuses
+  // the notification verb already accepted by the sidecar.
   // Object-forwarded verbs (account.*, workspace.*, remoteSettings.*, settings.*)
   // pass `arg.verb` and never match. A new literal here is a widened outbound
   // vocabulary and must be a deliberate decision, not a drive-by.
@@ -236,6 +236,7 @@ test('the control plane adds zero socket frame types (stays off the wire in v1)'
       'app.abort',
       'permission.response',
       'permission.setMode',
+      'notification.planApprove',
       'askUserQuestion.answer',
       'app.ping',
     ]).toContain(type)
