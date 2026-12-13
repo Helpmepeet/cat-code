@@ -290,6 +290,39 @@ test('a hook cannot add an uncut reference to an originally short result by maki
   })
 }, 15000)
 
+for (const hidden of [false, true]) {
+  test(`document limit notices follow output review (hidden=${hidden})`, async () => {
+    await execute('foreground-media-cap-' + (hidden ? 'hide-documents' : 'keep'), evidence => {
+      const response = evidence.inputs.find(input => input.tool_name === 'REPL')!.tool_response
+      expect(response.documentsOmitted).toBe(1)
+      expect(response.documents).toHaveLength(4)
+      const output = JSON.stringify(evidence.requests.at(-1))
+      expect(output.split(evidence.document!)).toHaveLength(hidden ? 1 : 5)
+      expect(output.includes('1 PDF omitted')).toBe(!hidden)
+      expect(finalResult(evidence).status).toBe('completed')
+    })
+  }, 15_000)
+}
+
+test('the named Read example returns metadata and sends each reviewed file once', async () => {
+  await execute('foreground-media-named', evidence => {
+    const result = finalResult(evidence)
+    expect(result.status).toBe('completed')
+    const selected = JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)
+    expect(selected).toMatchObject({
+      image: { type: 'image', file: { type: 'image/png', originalSize: expect.any(Number) } },
+      pdf: { type: 'pdf', file: { originalSize: expect.any(Number) } },
+    })
+    expect(selected.image.error).toBeUndefined()
+    expect(selected.pdf.error).toBeUndefined()
+    const wire = JSON.stringify(evidence.requests.at(-1))
+    for (const data of [evidence.pixel!, evidence.document!]) {
+      expect(result.output).not.toContain(data)
+      expect(wire.split(data)).toHaveLength(2)
+    }
+  })
+}, 15_000)
+
 for (const scenario of ['foreground-media-hide-images', 'background-media-hide-documents']) {
   test(`REPL output hook withholds only the requested media in ${scenario}`, async () => {
     await execute(scenario, evidence => {

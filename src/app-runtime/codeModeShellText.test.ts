@@ -337,6 +337,22 @@ test('$ reads verified success and failure spills while preserving their preview
   })
 }, TEST_TIMEOUT_MS)
 
+test('the named Bash service example returns a task that can be collected without relaunching it', async () => {
+  await withFixture(`
+    const service = await Bash({command:"printf ready; /bin/sleep 0.2; printf done", run_in_background:true, work_lifetime:"service"});
+    const collected = await TaskOutput({task_id:service.backgroundTaskId, block:true, timeout:5000});
+    return {id:service.backgroundTaskId, partial:service.outputIncomplete, collected};
+  `, async () => {}, async (cell, audit) => {
+    expect(cell.status).toBe('completed')
+    expect(audit[0]?.backgroundTaskId).toEqual(expect.any(String))
+    expect(JSON.parse(selected(cell))).toMatchObject({
+      id: audit[0]!.backgroundTaskId, partial: true,
+      collected: { retrieval_status: 'success', task: { status: 'completed', output: expect.stringContaining('readydone') } },
+    })
+    expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'TaskOutput'])
+  })
+}, TEST_TIMEOUT_MS)
+
 test('$ returns a real timed-out background task and resolves it once with TaskOutput', async () => {
   await withFixture(`
     const cmd = $("printf start; /bin/sleep 0.5; printf end", 60);

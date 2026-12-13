@@ -23,6 +23,7 @@ type OutputSelection = {
   cancelled?: boolean
   media?: readonly UserMessage[]
   imagePagesFailed?: readonly PDFPageFailure[]
+  mediaOmitted?: { image: number; document: number }
 }
 
 const outputReplacement = lazySchema(() => z.object({
@@ -96,6 +97,7 @@ export async function reviewCodeModeOutput(
   replaced: boolean
   media: readonly UserMessage[]
   imagePagesFailed: readonly PDFPageFailure[]
+  mediaNotices: string[]
   delivery: CodeModeOutputDelivery
 }> {
   const ownerSignal = context.abortController.signal
@@ -129,6 +131,8 @@ export async function reviewCodeModeOutput(
     ...(uncutOutputNote !== undefined && { uncutOutputNote }),
     ...(images.length ? { images } : {}),
     ...(documents.length ? { documents } : {}),
+    ...(selection.mediaOmitted?.image && { imagesOmitted: selection.mediaOmitted.image }),
+    ...(selection.mediaOmitted?.document && { documentsOmitted: selection.mediaOmitted.document }),
     ...(selection.imagePagesFailed?.length ? { imagePagesFailed: selection.imagePagesFailed } : {}),
   }
   const hookName = `PostToolUse:${REPL_TOOL_NAME}`
@@ -245,8 +249,16 @@ export async function reviewCodeModeOutput(
     : previewSelection({
       result, stdout: text('stdout'), stderr: text('stderr'), error,
     }, result === resultText(effectiveResult) ? effectiveResult : undefined)
+  const omitted = selection.mediaOmitted
+  const mediaNotices: string[] = []
+  if (omitted && !stopped && !selection.cancelled) {
+    if (omitted.image && !removeImages) mediaNotices.push(
+      `${omitted.image} image${omitted.image === 1 ? '' : 's'} omitted. Request up to 8 images per Script.`)
+    if (omitted.document && !removeDocuments) mediaNotices.push(
+      `${omitted.document} PDF${omitted.document === 1 ? '' : 's'} omitted. Request up to 4 PDFs per Script.`)
+  }
   return {
-    selected, error: error === undefined ? undefined : boundRuntimeError(error), messages, stopped, replaced,
+    selected, mediaNotices, error: error === undefined ? undefined : boundRuntimeError(error), messages, stopped, replaced,
     imagePagesFailed: stopped || selection.cancelled || removePageErrors ? [] : selection.imagePagesFailed ?? [],
     media: effectiveMedia, delivery: { preview, allowUncut, artifactId },
   }

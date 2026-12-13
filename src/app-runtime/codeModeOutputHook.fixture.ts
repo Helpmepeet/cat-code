@@ -25,7 +25,14 @@ const childRead = mode.endsWith('-named') ? `tools.Read({file_path: ${JSON.strin
   : `tools.call({name:"Read",input:{file_path:${JSON.stringify(childPath)}}})`
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP9sAAAAASUVORK5CYII='
 const document = 'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA0MCA0MF0gL0NvbnRlbnRzIDQgMCBSID4+CmVuZG9iago0IDAgb2JqCjw8IC9MZW5ndGggMyA+PgpzdHJlYW0KcSBRCmVuZHN0cmVhbQplbmRvYmoKeHJlZgowIDUKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMjAwIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNSAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKMjUyCiUlRU9GCg=='
-const code = childHookProbe || uncaughtMedia ? [
+const code = mode.includes('media-cap-') ? [
+  'for (let n = 0; n < 5; n++) await Read({file_path:"page-" + n + ".pdf"});',
+  'return "inspected";',
+].join('\n') : mode === 'foreground-media-named' ? [
+  'const image = await Read({file_path:"pixel.png"});',
+  'const pdf = await Read({file_path:"page.pdf"});',
+  'return {image, pdf};',
+].join('\n') : childHookProbe || uncaughtMedia ? [
   `const selected = await ${childRead};`,
   ...(uncaughtMedia ? ['throw Error("Fixture uncaught failure after media read");'] : [
     'output(selected);',
@@ -64,6 +71,9 @@ await writeFile('input.txt', implicitLarge
 if (media) {
   await writeFile('pixel.png', Buffer.from(pixel, 'base64'))
   await writeFile('page.pdf', Buffer.from(document, 'base64'))
+  if (mode.includes('media-cap-')) {
+    for (let n = 0; n < 5; n++) await writeFile('page-' + n + '.pdf', Buffer.from(document, 'base64'))
+  }
 }
 if (renderPages) {
   // A renderer can finish while one of its files cannot be read. Keep
@@ -102,7 +112,7 @@ if (input.tool_name === 'Read') {
   process.exit(0);
 }
 if (input.tool_name !== 'REPL') process.exit(0);
-if (mode.includes('-child-') || mode === 'foreground-media-uncaught') process.exit(0);
+if (mode.includes('-child-') || mode === 'foreground-media-uncaught' || mode === 'foreground-media-named') process.exit(0);
 if (mode === 'background-stop') await new Promise(resolve => setTimeout(resolve, 20_000));
 if (mode.startsWith('background-media-')) {
   const release = ${JSON.stringify(join(root, 'release-review'))};

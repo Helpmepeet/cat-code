@@ -576,6 +576,7 @@ test('Script bounds image delivery without stopping later children', async () =>
     expect(blocks.filter(block => block.type === 'image')).toHaveLength(8)
     const result = scriptResultInRequest(request, 'cell-0')
     expect(result).toContain('MEDIA-FOLLOW-UP')
+    expect(result).toContain('2 images omitted')
     expect(result).toContain('11 child calls completed; 0 failed')
   })
 }, 35_000)

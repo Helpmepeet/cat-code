@@ -7,7 +7,7 @@ import { findToolByName, type Tool, type ToolUseContext } from '../../Tool.js'
 import type { Message, UserMessage } from '../../types/message.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
 import { runToolUse, withholdsScriptChildOutput } from '../../services/tools/toolExecution.js'
-import { FileReadTool } from '../FileReadTool/FileReadTool.js'
+import { FileReadTool, type Output as ReadOutput } from '../FileReadTool/FileReadTool.js'
 import { FileEditTool } from '../FileEditTool/FileEditTool.js'
 import { FileWriteTool } from '../FileWriteTool/FileWriteTool.js'
 import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
@@ -47,6 +47,19 @@ import {
 } from './codeModeFiles.js'
 
 type MediaBlock = Extract<ContentBlockParam, { type: 'image' | 'document' }>
+
+// Named reads can succeed without returning the file's binary payload.
+// Keep ordinary native metadata, never base64 or temporary renderer paths.
+function mediaMetadata(tool: Tool, output: unknown) {
+  if (tool === BashTool && (output as BashOutput | undefined)?.isImage) return { isImage: true }
+  if (tool !== FileReadTool) return undefined
+  const read = output as ReadOutput | undefined
+  switch (read?.type) {
+    case 'image': return { type: read.type, file: { type: read.file.type, originalSize: read.file.originalSize, dimensions: read.file.dimensions } }
+    case 'pdf': return { type: read.type, file: { filePath: read.file.filePath, originalSize: read.file.originalSize } }
+    case 'parts': return { type: read.type, file: { filePath: read.file.filePath, originalSize: read.file.originalSize, count: read.file.count } }
+  }
+}
 
 function checkScriptPaths(tool: Tool, input: unknown): void {
   if (!input || typeof input !== 'object') return
@@ -133,8 +146,8 @@ export class CodeModeDispatch {
   private fence?: string
   private inputBytes = 0
   private resultBytes = 0
-  private modelImages = 0
-  private modelDocuments = 0
+  private readonly mediaSlots = { image: 8, document: 4 }
+  readonly mediaOmitted = { image: 0, document: 0 }
   private readonly principals: Map<string, string>
   private readonly namedPrincipals = new Map<string, string>()
   permissionBlocked = false
@@ -174,14 +187,6 @@ export class CodeModeDispatch {
 
   private syncHumanWait(): void {
     this.context.onHumanPermissionWait?.(this.activeCalls.size > 0 && this.activeCalls.size === this.waitingCalls.size)
-  }
-
-  private takeMedia<Block extends { type: string }>(blocks: readonly Block[]): Array<Block & MediaBlock> {
-    return blocks.filter((block): block is Block & MediaBlock => {
-      if (block.type === 'image' && this.modelImages < 8) { this.modelImages++; return true }
-      if (block.type === 'document' && this.modelDocuments < 4) { this.modelDocuments++; return true }
-      return false
-    })
   }
 
   stop(reason: string): void { this.fence ??= reason }
@@ -425,6 +430,19 @@ export class CodeModeDispatch {
     let shellWithheld = false
     let withheld = false
     const childMedia: UserMessage[] = []
+    // Reserve only what fits before buffering supplemental messages. A late
+    // hook veto releases this child's slots and discards its omission counts.
+    const reserved = { image: 0, document: 0 }
+    const omitted = { image: 0, document: 0 }
+    const takeMedia = <Block extends { type: string }>(blocks: readonly Block[]) =>
+      blocks.filter((block): block is Block & MediaBlock => {
+        const { type } = block
+        if (type !== 'image' && type !== 'document') return false
+        if (!this.mediaSlots[type]) { omitted[type]++; return false }
+        this.mediaSlots[type]--
+        reserved[type]++
+        return true
+      })
     let pdfPages: { filePath: string; pages: PDFPageImageOutcome[] } | undefined
     let deliveredPages = 0
     let preparedRead: unknown
@@ -556,7 +574,7 @@ export class CodeModeDispatch {
             const releaseExpiry = this.context.contextualScriptGrant?.releaseExpiry
             const expired = failed && releaseExpiry?.toolUseId === toolUseId ? releaseExpiry.reason : undefined
             const modelMedia = (tool === FileReadTool || tool === BashTool || tool.isMcp || tool.mcpInfo) && !failed && Array.isArray(paired.content)
-              ? this.takeMedia(paired.content)
+              ? takeMedia(paired.content)
               : []
             // Effective content is produced after applicable PostToolUse replacement.
             // Never expose pre-hook data, MCP metadata, or host objects to the guest.
@@ -595,10 +613,14 @@ export class CodeModeDispatch {
             const mediaData = (tool === BashTool && (message.toolUseResult as BashOutput | undefined)?.isImage) ||
               (message.toolUseResult && typeof message.toolUseResult === 'object' && 'type' in message.toolUseResult &&
                 ['image', 'pdf', 'parts', 'notebook'].includes(String(message.toolUseResult.type)))
-            if (mediaData) result = {
-              ...(result as Record<string, unknown>),
-              dataComplete: false,
-              dataUnavailable: 'Structured media is unavailable to the interpreter',
+            if (mediaData) {
+              const metadata = failed ? undefined : mediaMetadata(tool, message.toolUseResult)
+              result = {
+                ...(result as Record<string, unknown>),
+                ...(metadata && { media: metadata }),
+                dataComplete: false,
+                dataUnavailable: 'Structured media is unavailable to the interpreter',
+              }
             }
             if (!expired && !tool.isMcp && !mediaData && (typeof paired.content === 'string' || !(paired.content ?? []).some(block => block.type !== 'text')) && message.toolUseResult !== undefined) {
               const data = projectGuestData(message.toolUseResult, CODE_MODE_GUEST_DATA_BYTES)
@@ -681,7 +703,7 @@ export class CodeModeDispatch {
           if (tool === FileReadTool && received && !failed && message.sourceToolAssistantUUID === assistant.uuid &&
               Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block.type === 'image' || block.type === 'document')) {
             // FileRead emits PDF documents and rendered pages as supplemental messages.
-            const media = this.takeMedia(blocks)
+            const media = takeMedia(blocks)
             if (pdfPages) deliveredPages += media.length
             if (media.length) childMedia.push({ ...message, message: { ...message.message, content: labelMedia(media) } })
             continue
@@ -719,7 +741,13 @@ export class CodeModeDispatch {
       if (!received) throw new RuntimeRequestError(started
         ? 'Child started without a final result receipt. Its effects are unknown.' : 'Child execution ended before starting')
       let shellGuest: JsonValue | undefined
-      if (!withheld && !shellWithheld) {
+      if (withheld || shellWithheld) {
+        this.mediaSlots.image += reserved.image
+        this.mediaSlots.document += reserved.document
+      } else {
+        // Rendered pages have a more useful per-page diagnostic below.
+        if (!pdfPages) this.mediaOmitted.image += omitted.image
+        this.mediaOmitted.document += omitted.document
         this.media.push(...childMedia)
         if (pdfPages && !failed) {
           for (const { page, error } of pdfPages.pages) {

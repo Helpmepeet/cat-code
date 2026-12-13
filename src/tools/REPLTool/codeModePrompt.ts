@@ -11,7 +11,7 @@ export const shellGuidance = [
   'Legacy await sh`command` returns a nonthrowing receipt. await sh`command`.text() requires successful complete inline text. ' + SCRIPT_SH_INTERPOLATION_GUIDANCE,
 ].join('\n')
 
-export const fileGuidance = 'file(path) has .name and reads on each call, relative to the current directory or by absolute path. Use await file(path).text() for exact text, .lines(), .json(), .exists(), or .slice(offset, limit) for at most limit lines from offset (1-based). For large files select a range.'
+export const fileGuidance = 'file(path) has .name and reads on each call, relative to the current directory or by absolute path. Use await file(path).text() for exact text, .lines(), .json(), .exists(), or .slice(offset, limit) for at most limit lines from offset (1-based). For large files select a range. To see images or PDFs, use await Read({file_path:"shot.png"}) or await Read({file_path:"report.pdf", pages:"1-4"}). Up to 8 images and 4 PDFs accompany a successful Script result on the next model request. An uncaught error drops them.'
 export const writeGuidance = 'await write(path, content) writes a whole file, creating parent directories, and returns the byte count.'
 export function editGuidance(batch: boolean): string {
   return [
@@ -57,6 +57,8 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
     signatures.length && ['Coding tools available here (input types)', ...signatures].join('\n'),
     'For a receipt use await tools.call({name,input}). Check dataComplete and contentComplete. Add nothrow:true and check isError to handle failures. Invalid requests and host stops still reject. tools.discover({op:"search",query}) and tools.discover({op:"describe",name}) also work.',
     grants.hasBash && shellGuidance,
+    grants.hasBash && process.platform === 'win32' && 'Bash uses Git Bash on Windows. In PowerShell, aliases take precedence over functions of the same name.',
+    grants.hasBash && background && 'For a dev server in Auto or bypass, use await Bash({command:"npm run dev", run_in_background:true, work_lifetime:"service"}). It appears in Tasks. Keep its backgroundTaskId.',
     grants.hasRead && fileGuidance,
     grants.hasWrite && writeGuidance,
     grants.hasEdit && editGuidance(grants.hasRead),

@@ -56,10 +56,11 @@ export function formatCodeModeReceipt(
   result: CodeModeResult, guestOutput: string, background: boolean,
   permissionFailures: ReadonlyMap<CodeModeCall, string>, refusals: ReadonlyMap<string, number>,
   omissions: readonly string[], hostNotices: readonly string[] = [],
-  { restricted = false, delivery, imagePagesFailed = [], pendingAtFailure }: {
+  { restricted = false, delivery, imagePagesFailed = [], mediaNotices = [], pendingAtFailure }: {
     restricted?: boolean
     delivery?: CodeModeOutputDelivery
     imagePagesFailed?: readonly PDFPageFailure[]
+    mediaNotices?: readonly string[]
     pendingAtFailure?: ReadonlySet<string>
   } = {},
 ): { receipt: string; selected: string; backgroundDiagnostics: string; delivery?: CodeModeOutputDelivery } {
@@ -94,6 +95,7 @@ export function formatCodeModeReceipt(
       ? [`#${index + 1} ${call.name}${call.line ? ` (line ${call.line})` : ''}`] : []) : []
   const diagnostics = [
     ...(pending.length ? [`Awaiting results at failure: ${boundedItems(pending, 900, 'pending call').join(', ')}.`] : []),
+    ...mediaNotices,
     ...boundedItems(imagePagesFailed.map(({ filePath, page, error }) =>
       `PDF page ${page} not shown for ${JSON.stringify(filePath)}. ${errorText(error, 360)}`), 2048, 'additional PDF page error'),
     ...(reportedError ? [errorText(reportedError, 2048)] : []),

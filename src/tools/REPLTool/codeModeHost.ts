@@ -990,6 +990,7 @@ export class CodeModeHost {
           cancelled: result.status === 'cancelled' || controller.signal.aborted,
           media: result.status === 'completed' ? dispatch.media : [],
           imagePagesFailed: dispatch.imagePagesFailed,
+          mediaOmitted: result.status === 'completed' ? dispatch.mediaOmitted : undefined,
         },
       )
       following.push(...review.messages)
@@ -1004,7 +1005,10 @@ export class CodeModeHost {
       }
       const { receipt, selected, backgroundDiagnostics: diagnostics, delivery } = formatCodeModeReceipt(
         result, review.selected, background, dispatch.permissionFailures, dispatch.refusals, omissions, hostNotices,
-        { restricted, delivery: review.delivery, imagePagesFailed: review.imagePagesFailed, pendingAtFailure: dispatch.pendingAtFailure },
+        {
+          restricted, delivery: review.delivery, imagePagesFailed: review.imagePagesFailed,
+          mediaNotices: review.mediaNotices, pendingAtFailure: dispatch.pendingAtFailure,
+        },
       )
       if (hostNotices.length) result.error = [result.error, ...hostNotices].filter(Boolean).join(' ')
       backgroundDiagnostics = diagnostics

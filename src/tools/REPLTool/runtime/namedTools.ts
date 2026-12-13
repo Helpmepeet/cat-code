@@ -48,7 +48,12 @@ export const namedToolHelpers = String.raw`
         throw error;
       }
       if (!mcp) {
-        if (namedField(result, 'dataComplete') === true) return namedField(result, 'data');
+        const data = namedField(result, 'data');
+        if (namedField(result, 'dataComplete') === true) return data;
+        // Incomplete command output can still have a complete launch receipt.
+        if (name === 'Bash' && namedField(data, 'outputIncomplete') === true) return data;
+        const media = namedField(result, 'media');
+        if (media) return media;
         return { error: namedField(result, 'dataUnavailable') || 'Complete structured tool data is unavailable. Use tools.call for the tool receipt.' };
       }
       if (namedField(result, 'structuredContentComplete') === true) return namedField(result, 'structuredContent');
