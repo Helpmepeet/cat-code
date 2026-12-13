@@ -1,3 +1,4 @@
+import { codeModeCallSummary } from '../../../src/tools/REPLTool/codeModeCallSummary.js'
 import type { CodeModeEnvelope } from './codeMode.js'
 
 /** Keep otherwise empty completed cards useful without opening a separate output view. */
@@ -19,9 +20,10 @@ export function codeModeDisplayOutput(cell: CodeModeEnvelope, visibleReasons: Re
   const start = last < 0 ? 0 : last + separator.length
   const lines = output.slice(start + heading.length + 1).split('\n')
   const unsuccessful = calls.filter(call => call.status !== 'completed')
-  const count = `${calls.length - unsuccessful.length} child calls completed; ${unsuccessful.length} failed, blocked, or cancelled.`
+  const legacyCount = `${calls.length - unsuccessful.length} child calls completed; ${unsuccessful.length} failed, blocked, or cancelled.`
   const truncated = lines[0] === 'Selected output was truncated at the cell delivery limit.'
-  if (lines[truncated ? 1 : 0] !== count) return output
+  const recorded = lines[truncated ? 1 : 0]
+  if (recorded !== legacyCount && recorded !== codeModeCallSummary(calls)) return output
 
   const details = lines.slice(truncated ? 2 : 1).join('\n')
   const changes = changedFiles.length

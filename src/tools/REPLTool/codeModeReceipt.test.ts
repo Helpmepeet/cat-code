@@ -36,6 +36,26 @@ const result: CodeModeResult = {
   calls: [], changedFiles: [{ path: '/fixture/partial.txt' }],
 }
 
+test('receipts distinguish skipped decisions and running calls from failures', () => {
+  const calls: CodeModeCall[] = [
+    { toolUseId: 'done', name: 'Read', status: 'completed', input: {} },
+    { toolUseId: 'skip', name: 'Bash', status: 'skipped', input: {}, error: 'Skipped' },
+    { toolUseId: 'deny', name: 'Write', status: 'blocked', input: {}, error: 'Denied' },
+    { toolUseId: 'pending', name: 'Grep', status: 'running', input: {} },
+  ]
+  const decisions = new Map([[calls[1]!, 'Skipped'], [calls[2]!, 'Denied']])
+  for (const background of [false, true]) {
+    const { receipt } = formatCodeModeReceipt({ ...result, calls }, '', background, decisions, new Map(), [])
+    expect(receipt).toContain('1 child call completed; 1 failed, blocked, or cancelled. 1 skipped. 1 still pending.')
+    if (background) expect(receipt).toContain('1 child permission decision refused execution.')
+    else expect(receipt).toContain('Bash (skipped)')
+  }
+  const skipped = formatCodeModeReceipt({ ...result, calls: [calls[1]!] }, '', true,
+    new Map([[calls[1]!, 'Skipped']]), new Map(), [])
+  expect(skipped.receipt).toContain('0 child calls completed; 0 failed, blocked, or cancelled. 1 skipped.')
+  expect(skipped.receipt).not.toContain('refused execution')
+})
+
 test('child errors, saved references and omitted file paths leave space for outcome and counts', () => {
   const calls: CodeModeCall[] = Array.from({ length: 6 }, (_, i) => ({
     toolUseId: String(i), name: 'Bash', status: 'failed', input: {},

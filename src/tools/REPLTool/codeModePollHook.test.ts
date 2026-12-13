@@ -292,7 +292,7 @@ test.each(['block', 'allow'] as const)('background failures honor a content-depe
         expect(input[i].prompt).toContain(marker)
         for (const projection of projections) {
           expect(projection).toContain('[Code Mode] failed')
-          expect(projection).toContain('child calls completed')
+          expect(projection).toContain('1 child call completed; ')
           expect(projection).toContain(path)
           expect(projection.includes(marker)).toBe(!withhold)
         }

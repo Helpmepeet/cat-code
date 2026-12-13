@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import type { SDKMessage } from '@cat-code/engine/sdk'
 import { PROTOCOL_VERSION, type ServerFrame } from '../../shared/protocol.js'
 import type { CodeModeEnvelope } from './codeMode.js'
+import { codeModeDisplayOutput } from './codeModeDisplayOutput.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { summarizeFocusedWork } from './focusedTranscriptLayout.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
@@ -75,6 +76,21 @@ test('an otherwise empty completed Script shows a bounded result without a separ
   await tree.render(view(project([use, result(receipt({ output: footer }))])))
   expect(body().textContent).toBe('No child calls ran.')
   await tree.unmount()
+})
+
+test('the displayed result recognizes both generations of skipped-call summaries and retains mismatches', () => {
+  const { cellId, generation, receipt } = script()
+  const header = `kept\n\n[Code Mode] blocked; cell ${cellId}; generation ${generation}.\n`
+  const display = (summary: string) => codeModeDisplayOutput(receipt({
+    status: 'blocked', output: header + summary, calls: [
+      { toolUseId: 'done', name: 'Read', input: {}, status: 'completed' },
+      { toolUseId: 'skip', name: 'Bash', input: {}, status: 'skipped' },
+    ],
+  }), new Set())
+  expect(display('1 child calls completed; 1 failed, blocked, or cancelled.')).toBe('kept')
+  expect(display('1 child call completed; 0 failed, blocked, or cancelled. 1 skipped.')).toBe('kept')
+  const mismatch = '1 child call completed; 0 failed, blocked, or cancelled. 2 skipped.'
+  expect(display(mismatch)).toBe(header + mismatch)
 })
 
 test('a skipped child preserves completed calls and the changed-file receipt during replay', async () => {

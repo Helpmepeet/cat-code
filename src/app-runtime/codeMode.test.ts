@@ -186,7 +186,7 @@ test('Script sh returns a count over complete stdout and saves output that only 
     const counted = scriptResultInRequest(request, 'cell-0')
     expect(counted.split('\n\n')).toEqual([
       '48718',
-      expect.stringMatching(/^\[Code Mode\] completed;[^\n]+\n1 child calls completed; 0 failed/),
+      expect.stringMatching(/^\[Code Mode\] completed;[^\n]+\n1 child call completed; 0 failed/),
     ])
     expect(JSON.stringify(request)).not.toContain('PRIVATE-STDOUT-TAIL')
     expect(JSON.stringify(request)).not.toContain('a'.repeat(200))

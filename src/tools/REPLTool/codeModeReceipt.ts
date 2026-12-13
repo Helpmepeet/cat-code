@@ -8,6 +8,7 @@ import {
   buildLargeToolResultMessage, generatePreview, getPersistenceThreshold,
   isPersistError, persistToolResult, PREVIEW_SIZE_BYTES, PERSISTED_OUTPUT_TAG, PERSISTED_OUTPUT_CLOSING_TAG,
 } from '../../utils/toolResultStorage.js'
+import { codeModeCallSummary } from './codeModeCallSummary.js'
 import { REPL_TOOL_NAME } from './constants.js'
 
 const SELECTED_OUTPUT_CHARS = 240 * 1024
@@ -65,6 +66,7 @@ export function formatCodeModeReceipt(
   } = {},
 ): { receipt: string; selected: string; backgroundDiagnostics: string; delivery?: CodeModeOutputDelivery } {
   const failed = result.calls.filter(call => call.status !== 'completed')
+  const denied = [...permissionFailures.keys()].filter(call => call.status !== 'skipped').length
   const permissionReasons = new Set(restricted ? [] : permissionFailures.values())
   const reportedError = result.error && !permissionReasons.has(result.error) ? result.error : undefined
   const childErrors = new Set<string>()
@@ -104,12 +106,12 @@ export function formatCodeModeReceipt(
   ]
   const receipt = [
     `[Code Mode] ${result.status}; cell ${result.cellId}; generation ${result.generation}.`,
-    `${result.calls.length - failed.length} child calls completed; ${failed.length} failed, blocked, or cancelled.`,
+    codeModeCallSummary(result.calls),
     ...hostNotices,
     ...(refused ? [`${refused} request${refused === 1 ? '' : 's'} refused before dispatch.`,
       ...(!background ? refusalDetails : [])] : []),
     ...(!background ? diagnostics : []),
-    ...((background || restricted) && permissionFailures.size ? [`${permissionFailures.size} child permission decision${permissionFailures.size === 1 ? '' : 's'} refused execution.`] : []),
+    ...((background || restricted) && denied ? [`${denied} child permission decision${denied === 1 ? '' : 's'} refused execution.`] : []),
     ...(background && failed.length ? ['Earlier effects were not rolled back.'] : []),
     ...(unknown ? [`Effects are unknown for ${unknown} child call${unknown === 1 ? '' : 's'} without a final receipt.`] : []),
     ...(fileList.length ? [`Structured file-change receipts: ${fileList.join(', ')}. Bash effects are not enumerated here.`] : []),
