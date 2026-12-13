@@ -72,7 +72,8 @@ const ScriptDetails = memo(function ScriptDetails({ row }: { row: NestedToolUseR
 }, (before, after) => before.row.input === after.row.input &&
   before.row.toolUseId === after.row.toolUseId && before.row.result?.codeMode === after.row.result?.codeMode)
 
-export function ScriptInspector({ rows, onClose }: { rows: readonly NestedTranscriptRow[]; onClose: () => void }) {
+// Output-only activity updates the Focused line while leaving these rows intact.
+export const ScriptInspector = memo(function ScriptInspector({ rows, onClose }: { rows: readonly NestedTranscriptRow[]; onClose: () => void }) {
   const titleId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const scripts = useMemo(() => selectScripts(rows), [rows])
@@ -103,4 +104,4 @@ export function ScriptInspector({ rows, onClose }: { rows: readonly NestedTransc
       {selected ? <ScriptDetails key={selected.id} row={selected} /> : null}
     </div>
   </>
-}
+})

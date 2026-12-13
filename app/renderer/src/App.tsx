@@ -739,6 +739,7 @@ export function App() {
   const [shellError, setShellError] = useState<string | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [scriptInspectorSessionId, setScriptInspectorSessionId] = useState<SessionId | null>(null)
+  const closeScriptInspector = useCallback(() => setScriptInspectorSessionId(null), [])
   const [activeSessionId, setActiveSessionId] = useState<SessionId | null>(null)
   const activeSessionIdRef = useRef(activeSessionId)
   activeSessionIdRef.current = activeSessionId
@@ -5498,7 +5499,7 @@ export function App() {
           <ScriptInspector
             key={scriptInspectorChat}
             rows={selectNestedTranscriptRows(scriptInspectorTranscript, scriptInspectorChat)}
-            onClose={() => setScriptInspectorSessionId(null)}
+            onClose={closeScriptInspector}
           />
         ) : null}
 

@@ -1,8 +1,9 @@
-import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
 import type { HostEvent } from '../../shared/hostApi.js'
 import { PROTOCOL_VERSION, type CatCodeBridge, type ServerFrame } from '../../shared/protocol.js'
 import { App } from './App.js'
+import { TranscriptModeContext } from './transcriptMode.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { sessionDescriptor } from './sessionDescriptorFixture.js'
 
@@ -59,7 +60,7 @@ async function click(element: HTMLElement) {
   await act(async () => { element.click() })
 }
 
-test('the App palette opens Scripts for the active chat, retains selection, and never carries a drawer across chats', async () => {
+async function mountApp(focused = false) {
   let receive!: (frames: ServerFrame[]) => void
   let receiveHost!: (event: HostEvent) => void
   const first = sessionDescriptor(firstSession, { title: 'First chat' })
@@ -72,7 +73,14 @@ test('the App palette opens Scripts for the active chat, retains selection, and 
     getSessionFolderState: async () => ({ ok: true, value: 'available' }),
     listWorkspaceBranches: async () => ({ ok: true, value: { current: null, branches: [], dirty: false } }),
   } satisfies Partial<CatCodeBridge> as unknown as CatCodeBridge
-  const tree = await dom.mount(<App />)
+  const tree = await dom.mount(focused
+    ? <TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}><App /></TranscriptModeContext.Provider>
+    : <App />)
+  return { tree, receive, receiveHost, second }
+}
+
+test('the App palette opens Scripts for the active chat, retains selection, and never carries a drawer across chats', async () => {
+  const { tree, receive, receiveHost, second } = await mountApp()
   const action = () => tree.container.querySelector<HTMLElement>('[aria-label="Inspect Scripts"]')
   const drawer = () => Array.from(tree.container.querySelectorAll('[role="dialog"]')).find(dialog => dialog.querySelector('h2')?.textContent === 'Inspect Scripts')
   const selectedTab = () => tree.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent
@@ -140,4 +148,50 @@ test('the App palette opens Scripts for the active chat, retains selection, and 
   await openPalette()
   expect(action()).toBeNull()
   expect(tree.container.querySelector('[aria-label="Command palette"]')).not.toBeNull()
+})
+
+test('Bash activity updates the Focused line without rebinding inspector keyboard controls', async () => {
+  const { tree, receive } = await mountApp(true)
+  const startedAt = Date.now() - 3000
+  const activity = (toolUseId: string, output?: string): ServerFrame => ({
+    kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: firstSession,
+    event: { type: 'tool.activity', phase: 'executing', toolUseId, startedAt, ...(output ? { output } : {}) },
+  })
+  const source = 'return $("npm run build")'
+  await act(async () => { receive([
+    ready(firstSession),
+    { kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: firstSession, event: { type: 'turn.status', activeTurn: true } },
+    event(firstSession, { type: 'user', uuid: 'task', message: { role: 'user', content: 'Build' } }),
+    script(firstSession, 'active', 'Build project', source),
+    event(firstSession, { type: 'assistant', uuid: 'child', isVirtual: true, code_mode: { cellId: 'active', generation, line: 1 },
+      message: { role: 'assistant', id: 'build', content: [{ type: 'tool_use', id: 'child', name: 'Bash', input: { command: 'npm run build' } }] } }),
+    activity('active'), activity('child', 'Starting'),
+  ]) })
+  const ticker = () => tree.container.querySelector('.focused-live-out .focused-ticker')?.textContent
+  expect(ticker()).toBe('Starting')
+  const listeners = spyOn(dom.document, 'addEventListener')
+  const stream = async (phase: string) => {
+    listeners.mockClear()
+    for (let i = 1; i <= 4; i++) {
+      const text = phase + ' ' + i
+      await act(async () => { receive([activity('child', text)]) })
+      expect(ticker()).toBe(text)
+    }
+    return listeners.mock.calls.filter(([name]) => name === 'keydown').length
+  }
+  try {
+    const closed = await stream('Building')
+    await openPalette()
+    await click(tree.container.querySelector<HTMLElement>('[aria-label="Inspect Scripts"]')!)
+    const drawer = tree.container.querySelector('[role="dialog"]')!
+    expect(drawer.textContent).toContain(source)
+    expect(await stream('Bundling')).toBe(closed)
+    expect(drawer.textContent).not.toContain('Bundling')
+    await act(async () => {
+      dom.document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(drawer.isConnected).toBe(false)
+  } finally {
+    listeners.mockRestore()
+  }
 })
