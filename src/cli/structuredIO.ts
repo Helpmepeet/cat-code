@@ -645,6 +645,10 @@ export class StructuredIO {
         onPermissionPrompt?.(
           buildRequiresActionDetails(tool, heldInput, toolUseID, requestId),
         )
+        // Older interactive SDK hosts can still show the scope in their reason text.
+        const heldReason = mainPermissionResult.approvalScope === 'script_review'
+          ? `${mainPermissionResult.message} Approval covers Auto Mode review for the rest of this Script. Tool permissions and required confirmations still apply.`
+          : mainPermissionResult.message
         const sdkPromise = this.sendRequest<PermissionToolOutput>(
           {
             subtype: 'can_use_tool',
@@ -657,7 +661,7 @@ export class StructuredIO {
             ...(mainPermissionResult.title && { title: mainPermissionResult.title }),
             permission_suggestions: humanOnly ? undefined : mainPermissionResult.suggestions,
             blocked_path: mainPermissionResult.blockedPath,
-            decision_reason: humanOnly ? mainPermissionResult.message : serializeDecisionReason(
+            decision_reason: humanOnly ? heldReason : serializeDecisionReason(
               mainPermissionResult.decisionReason,
             ),
             tool_use_id: toolUseID,
