@@ -1580,41 +1580,37 @@ test('a slow document candidate keeps the painted file header and app choice unt
   const { pane, sessionId, firstPath, imagePath, external } = setup()
   const lookups: string[] = []
   let releaseLookup!: () => void
-  let reachedLookup!: () => void
-  let finishedLookup!: () => void
   const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve })
-  const lookupReached = new Promise<void>(resolve => { reachedLookup = resolve })
-  const lookupFinished = new Promise<void>(resolve => { finishedLookup = resolve })
+  releases.push(releaseLookup)
   const list = window.catcode.getFilePreviewApplications
   window.catcode.getFilePreviewApplications = async (id, path) => {
     lookups.push(path)
-    if (path === imagePath) { reachedLookup(); await lookupGate }
+    if (path === imagePath) await lookupGate
     const result = await list(id, path)
-    if (path === imagePath) finishedLookup()
     return { ...result, selected: path === firstPath ? 'vscode' : 'default' }
   }
   const tree = await harness.mount(pane())
+  const headerPath = () => tree.container.querySelector('.file-pane-path')?.getAttribute('title')
+  const defaultApp = () => tree.container.querySelector<HTMLButtonElement>('[aria-label="Open in Default application"]')
   await act(async () => { await requestOpenFile(sessionId, firstPath) })
-  await settle()
-  expect(tree.container.querySelector('[aria-label="Open in Visual Studio Code"]')).not.toBeNull()
+  await paintedMarkdown(tree.container, sessionId, firstPath)
+  await probeState(() => !!tree.container.querySelector('[aria-label="Open in Visual Studio Code"]'), 'Markdown app choice')
   lookups.length = 0
   await act(async () => { await requestOpenFile(sessionId, imagePath) })
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 320)) })
-  expect(tree.container.querySelector('.file-pane-path')?.getAttribute('title')).toBe(firstPath)
-  expect(tree.container.querySelector('.file-pane-note')?.textContent).toBe('Opening image.png')
+  await probeState(() => tree.container.querySelector('.file-pane-note')?.textContent === 'Opening image.png', 'slow image notice')
+  expect(headerPath()).toBe(firstPath)
   expect(lookups).toEqual([])
   await click(tree.container, 'Open in Visual Studio Code')
-  expect(external.at(-1)).toMatchObject({path: firstPath,target: 'vscode'})
+  expect(external.at(-1)).toMatchObject({ path: firstPath, target: 'vscode' })
   await dispatchStaged(tree.container, '.file-pane-staging img', 'load')
-  await settle()
-  expect(tree.container.querySelector('.file-pane-path')?.getAttribute('title')).toBe(imagePath)
-  await lookupReached
+  await probeState(() => lookups.length > 0, 'image app lookup')
+  expect(headerPath()).toBe(imagePath)
   expect(lookups).toEqual([imagePath])
   expect(tree.container.querySelector('[aria-label="Open in Visual Studio Code"]')).toBeNull()
-  expect(tree.container.querySelector<HTMLButtonElement>('[aria-label="Open in Default application"]')?.disabled).toBe(true)
+  expect(defaultApp()?.disabled).toBe(true)
   expect(tree.container.querySelector<HTMLButtonElement>('[aria-label="Choose an app"]')?.disabled).toBe(true)
-  await act(async () => { releaseLookup(); await lookupFinished })
-  expect(tree.container.querySelector<HTMLButtonElement>('[aria-label="Open in Default application"]')?.disabled).toBe(false)
+  releaseLookup()
+  await probeState(() => defaultApp()?.disabled === false, 'enabled image app choice')
 })
 
 test.each(['commit', 'failure', 'close'] as const)('Opened retains the painted file position while a replacement stages (%s)', async outcome => {
