@@ -1297,11 +1297,9 @@ function isHistoryBoundaryItem(item: TranscriptLayoutItem): boolean {
  * a case.
  */
 /**
- * Items that draw NO container of their own under `lines`, so a run of them can
- * sit flush. Deliberately excludes the shells that keep a box in both styles:
- * a delegate group (the box is what says "group") and an orphaned agent (dashed
- * chrome is what says "parent missing"). Butting a bare line against either of
- * those reads as a mistake, not as density.
+ * Tool items that can sit flush with their neighbours under `lines`.
+ * Worker groups and orphaned workers keep their spacing so their indented
+ * blocks stay distinct from adjacent tool calls.
  */
 function isContainerlessToolItem(item: TranscriptLayoutItem): boolean {
   if (item.kind === 'tool-run') return true
@@ -4609,6 +4607,7 @@ function OrphanedAgentCard({ row }: { row: OrphanedAgentNestedRow }) {
 const MAX_STACKED_GROUP_FACES = 5
 
 function DelegateGroup({ members }: { members: NestedToolUseRow[] }) {
+  const { style } = useContext(ToolCardStyleContext)
   const { turnLive } = useContext(TranscriptMotionContext)
   const faces = useAgentFaceRegistry()
   const memberKeys = useMemo(() => members.map(member => member.id), [members])
@@ -4626,8 +4625,10 @@ function DelegateGroup({ members }: { members: NestedToolUseRow[] }) {
   }`
   const tail = runningCount > 0 ? { text: `${runningCount} still running`, tone: 'text-blue-400' } : null
   return (
-    <div className="w-full overflow-hidden rounded-md border border-shell-seam bg-white/[0.02]">
-      <div className="flex items-center gap-[9px] border-b border-shell-seam px-3 py-1.5">
+    <div className={style === 'cards'
+      ? 'w-full overflow-hidden rounded-md border border-shell-seam bg-white/[0.02]'
+      : TOOL_CARD_SHELL_CLASS.lines}>
+      <div className={`flex items-center gap-[9px] ${style === 'cards' ? 'border-b border-shell-seam px-3 py-1.5' : 'py-0.5'}`}>
         <span className="inline-flex shrink-0 items-center">
           {members.slice(0, MAX_STACKED_GROUP_FACES).map((member, index) => {
             const vocab = vocabs[index]
@@ -4663,7 +4664,7 @@ function DelegateGroup({ members }: { members: NestedToolUseRow[] }) {
       </div>
       {/* Bounded: the header above keeps counting every member. */}
       <BoundedChildList
-        className="flex flex-col gap-2 p-2"
+        className={`flex flex-col gap-2 ${style === 'cards' ? 'p-2' : TOOL_CARD_BODY_CLASS.lines}`}
         childGap={8}
         estimatedChildHeight={DELEGATE_MEMBER_ESTIMATED_HEIGHT}
         keys={memberKeys}

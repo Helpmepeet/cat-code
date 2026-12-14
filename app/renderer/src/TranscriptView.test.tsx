@@ -2878,6 +2878,31 @@ test('D2/§3: two co-spawned Agent rows (same messageId) render as ONE DelegateG
   expect(html).toContain('audit B') // member B card
 })
 
+test('a worker group is boxed in Cards and indented without a box in Lines', () => {
+  const rows = [
+    agentRow('a', { description: 'audit A' }, 'pending'),
+    agentRow('b', { description: 'audit B' }, 'pending'),
+  ]
+  const renderGroup = (style: ToolCardStyle) => renderToStaticMarkup(
+    <ToolCardStyleContext.Provider value={{ style, setStyle: () => {} }}>
+      <TranscriptRowsView rows={rows} />
+    </ToolCardStyleContext.Provider>,
+  )
+  const cards = renderGroup('cards')
+  const lines = renderGroup('lines')
+
+  expect(cards).toContain('rounded-md border border-shell-seam bg-white/[0.02]')
+  expect(cards).toContain('border-b border-shell-seam')
+  expect(lines).not.toContain('rounded-md border border-shell-seam')
+  expect(lines).not.toContain('bg-white/[0.02]')
+  expect(lines).not.toContain('border-b border-shell-seam')
+  expect(lines).toContain('ml-6 border-l border-shell-seam pl-3')
+  expect(lines).toContain('2 workers')
+  expect(lines).toContain('2 still running')
+  expect(lines).toContain('audit A')
+  expect(lines).toContain('audit B')
+})
+
 test('the task is the only element on the card allowed to shrink', () => {
   const html = render(
     agentRow(

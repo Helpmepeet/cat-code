@@ -1135,9 +1135,9 @@ html[data-glass='on'] [data-window-frame] {
  * row container's `gap-2.5` (0.625rem) in `TranscriptView.tsx`; if that gap
  * changes, change this with it or the rows overlap or drift apart.
  *
- * Only rows that draw no container of their own carry `data-tool-row` (see
- * `isContainerlessToolItem`), so a boxed delegate group or a dashed orphan card
- * keeps its normal spacing from its neighbours.
+ * Only rows that can sit flush carry `data-tool-row` (see
+ * `isContainerlessToolItem`). Worker groups and orphaned workers keep their
+ * normal spacing from their neighbours.
  */
 [data-card-style='lines'] > [data-tool-row] + [data-tool-row] {
   margin-top: -0.625rem;
