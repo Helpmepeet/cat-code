@@ -53,7 +53,7 @@ export function mayChangeState(tool: Tool | undefined, input?: Input): boolean {
 
 const toolEffects: Readonly<Record<string, string>> = {
   Bash: 'Execute the complete shell command in the effective working directory.',
-  BrowserNavigate: 'Navigate the user-facing session browser. This changes the page in the selected pane or can open a visible browser pane alongside the chat, even for local HTML. The host does not request foreground app or keyboard focus. This is not a private background check.',
+  BrowserNavigate: 'Navigate Cat Code’s separate session browser in the right sidebar of the existing Cat Code window. This changes its page or can reveal a visible browser pane beside the chat, even for local HTML. It does not control the personal browser, move the system cursor, raise or activate a window, or request foreground keyboard focus. This is not a private background check.',
   BrowserScreenshot: 'Capture the current session browser page without opening a pane or requesting focus.',
   BrowserRead: 'Read the session browser page. This can reveal the browser pane alongside the chat without requesting foreground app focus.',
   BrowserAct: 'Interact with the session browser page. This can reveal the browser pane and change focus within the page without requesting foreground app focus.',

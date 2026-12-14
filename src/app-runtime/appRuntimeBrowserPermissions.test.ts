@@ -15,20 +15,25 @@ for (const mode of ['experimental', 'legacy']) {
   }
 }
 
-for (const denied of [true, false]) {
-  test(`contextual navigation reviews the resolved action and pane state (denied=${denied})`, async () => {
-    const proof = await run(denied ? 'native-browser-navigate-denied' : 'native-browser-navigate')
+for (const { suffix, paneAtCheck, dispatches } of [
+  { suffix: '', paneAtCheck: 'selected', dispatches: 1 },
+  { suffix: '-hidden', paneAtCheck: 'hidden', dispatches: 1 },
+  { suffix: '-denied', paneAtCheck: 'closed', dispatches: 0 },
+]) {
+  test(`contextual navigation distinguishes ${paneAtCheck} sidebar visibility from screen takeover`, async () => {
+    const proof = await run(`native-browser-navigate${suffix}`)
     expect(proof.requests).toHaveLength(1)
     expect(proof.requests[0]).toMatchObject({ contextual: true, tool: 'BrowserNavigate' })
     const action = proof.requests[0].content.action
     expect(action.execution.resolvedAction).toMatchObject({
       description: 'navigate to http://localhost:3000/settings',
-      paneAtCheck: denied ? 'closed' : 'selected',
+      paneAtCheck,
     })
-    expect(action.effect).toContain('visible browser pane')
-    expect(action.effect).toContain('foreground')
+    expect(action.effect).toContain('right sidebar of the existing Cat Code window')
+    expect(action.effect).toContain('reveal a visible browser pane')
+    expect(action.effect).toContain('does not control the personal browser, move the system cursor, raise or activate a window, or request foreground keyboard focus')
     expect(proof.browserDescriptions).toBe(1)
-    expect(proof.browserCalls).toBe(denied ? 0 : 1)
+    expect(proof.browserCalls).toBe(dispatches)
     expect(proof.browserWorkerTools).toEqual([])
   }, 30_000)
 }

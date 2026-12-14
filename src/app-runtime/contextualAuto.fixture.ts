@@ -740,7 +740,7 @@ if (nativeAction || cleanup) {
         browserDescriptions++
         return { ok: true, value: {
           description: browserTarget, url: 'http://localhost:3000/settings',
-          ...(browserNavigate && { paneAtCheck: scenario.endsWith('-denied') ? 'closed' : 'selected' }),
+          ...(browserNavigate && { paneAtCheck: scenario.endsWith('-denied') ? 'closed' : scenario.endsWith('-hidden') ? 'hidden' : 'selected' }),
         } }
       }
       const expectedVerb = browserRead ? (browserReadTool === 'BrowserRead' ? 'browser.read' : 'browser.screenshot')
