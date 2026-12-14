@@ -132,7 +132,7 @@ test('a key with nothing focused runs the command once', async () => {
   expect(recorded.allow).toHaveLength(1)
   expect(recorded.deny).toBe(0)
   expect(recorded.allow[0]).toEqual([])
-  expect(tree.container.textContent).toContain('↵')
+  expect(cardOf(tree).querySelector('[aria-label="Run"]')?.getAttribute('aria-keyshortcuts')).toBe('Enter')
 })
 
 test('Enter aimed at a control on the card never answers as an allow', async () => {
@@ -248,7 +248,7 @@ test('a permission arriving under a modal leaves focus and response keys with th
   await press(harness.document, { key: '1' })
   expect(recorded.allow).toEqual([])
   expect(recorded.deny).toBe(0)
-  expect(tree.container.textContent).not.toContain('↵')
+  expect(cardOf(tree).querySelector('[aria-keyshortcuts="Enter"]')).toBeNull()
   await modal.unmount()
 })
 
@@ -266,7 +266,7 @@ test('a modal opening before delayed permission focus suppresses the takeover an
   expect(harness.document.activeElement?.closest('[aria-modal="true"]') != null).toBe(true)
   await press(harness.document, { key: 'Enter' })
   expect(recorded.allow).toEqual([])
-  expect(tree.container.textContent).not.toContain('↵')
+  expect(cardOf(tree).querySelector('[aria-keyshortcuts="Enter"]')).toBeNull()
   await modal.unmount()
 })
 

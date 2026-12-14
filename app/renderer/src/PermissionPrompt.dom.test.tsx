@@ -33,7 +33,7 @@ async function key(target: EventTarget, key: string, extra: KeyboardEventInit = 
 async function settleFocus() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) }) }
 
 function button(container: HTMLElement, name: string) {
-  const result = [...container.querySelectorAll('button')].find(node => (node.querySelector('span')?.textContent ?? node.textContent)?.trim() === name)
+  const result = [...container.querySelectorAll('button')].find(node => (node.getAttribute('aria-label') ?? node.querySelector('span')?.textContent ?? node.textContent)?.trim() === name)
   if (!result) throw new Error(`Missing ${name} button`)
   return result
 }
@@ -108,7 +108,9 @@ test('decision keys deny, repeat and unrelated navigation pass through, and chec
   expect(allowed).toEqual([])
   const checkbox = tree.container.querySelector<HTMLInputElement>('input')!
   await act(async () => { checkbox.focus() })
-  expect(tree.container.textContent).not.toContain('↵')
+  expect(button(tree.container, 'Run').hasAttribute('aria-keyshortcuts')).toBe(false)
+  expect(button(tree.container, 'Run').dataset.tooltip).toBe('Run')
+  expect(button(tree.container, 'Deny').dataset.tooltip).toBe('Deny')
   for (const owned of ['Enter', 'Escape', ' ']) expect((await key(checkbox, owned)).defaultPrevented).toBe(false)
   expect(denied).toBe(4)
   expect(allowed).toEqual([])
@@ -127,8 +129,9 @@ test('Deny never applies checked suggestions and submitted decisions disable eve
   expect(snoozed).toBe(1)
   await tree.render(view(true))
   expect([...tree.container.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, .command-permission-actions button, .command-permission-later')].every(node => node.disabled)).toBe(true)
-  expect(button(tree.container, 'Run').textContent).not.toContain('↵')
-  expect(button(tree.container, 'Deny').textContent).not.toContain('esc')
+  expect(tree.container.querySelector('fieldset')?.disabled).toBe(true)
+  expect(button(tree.container, 'Run').hasAttribute('aria-keyshortcuts')).toBe(false)
+  expect(button(tree.container, 'Deny').hasAttribute('aria-keyshortcuts')).toBe(false)
   await key(harness.document, 'Enter')
   await key(harness.document, 'Escape')
   expect(allowed).toEqual([])
@@ -168,45 +171,58 @@ test('an engine-identified Script child can deny with a comment while Deny and E
   const tree = await harness.mount(view())
   await settleFocus()
   const [card, directCard, workerCard] = [...tree.container.querySelectorAll<HTMLElement>('section')]
-  expect(card!.textContent).toContain('from script · line 4')
-  expect(directCard!.textContent).not.toContain('Deny with comment')
-  expect(workerCard!.textContent).toContain('from script · line 4')
-  expect(workerCard!.textContent).not.toContain('Deny with comment')
-
-  await act(async () => { button(card!, 'Deny with comment').click() })
-  const field = card!.querySelector('textarea')!
-  const send = button(card!, 'Send refusal')
-  expect(harness.document.activeElement).toBe(field)
-  expect(send.disabled).toBe(true)
+  expect(tree.container.querySelector('.code-mode-permission-badge')).toBeNull()
+  expect(directCard!.querySelector('input[type="text"]')).toBeNull()
+  expect(workerCard!.querySelector('input[type="text"]')).toBeNull()
+  expect(workerCard!.querySelector('header [title="Relayed from a coding worker"] svg')).not.toBeNull()
+  expect(card!.querySelectorAll('.command-permission-footer input[type="checkbox"]')).toHaveLength(3)
+  const field = card!.querySelector<HTMLInputElement>('.command-permission-footer input[type="text"]')!
+  expect(field.placeholder).toBe('Deny with a reason...')
+  expect(harness.document.activeElement).toBe(card!)
+  const deny = button(card!, 'Deny')
+  expect(deny.dataset.tooltip).toBe('Deny (esc)')
+  expect(deny.querySelector('svg')).not.toBeNull()
+  await act(async () => { field.focus() })
   const write = (value: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  await write('  \n ')
-  expect(send.disabled).toBe(true)
-  await write('Denied by user')
-  await tree.render(view())
-  expect(field.value).toBe('Denied by user')
-  expect((await key(field, 'n')).defaultPrevented).toBe(false)
+  await write('   ')
   expect((await key(field, 'Enter')).defaultPrevented).toBe(false)
+  expect(button(card!, 'Deny')).toBe(deny)
+  await write('  Try a read-only check instead.  ')
+  await tree.render(view())
+  expect(field.value).toBe('  Try a read-only check instead.  ')
+  const send = button(card!, 'Send refusal')
+  expect(send).toBe(deny)
+  expect(send.dataset.tooltip).toBe('Send refusal (↵)')
+  for (const typing of ['n', 'Backspace']) expect((await key(field, typing)).defaultPrevented).toBe(false)
+  for (const modifier of [{ repeat: true }, { isComposing: true }, { metaKey: true }]) {
+    expect((await key(field, 'Enter', modifier)).defaultPrevented).toBe(false)
+  }
   expect(answers).toEqual([])
-  expect(send.disabled).toBe(false)
+  expect((await key(field, 'Enter')).defaultPrevented).toBe(true)
   await act(async () => { send.click() })
-  await act(async () => { button(card!, 'Deny').click() })
   expect((await key(field, 'Escape')).defaultPrevented).toBe(true)
-  await act(async () => { card!.focus() })
+  await write('')
+  expect(button(card!, 'Deny')).toBe(deny)
+  await act(async () => { deny.click(); card!.focus() })
   expect((await key(card!, 'Escape')).defaultPrevented).toBe(true)
   expect(answers).toEqual([
-    [request.requestId, { behavior: 'deny', message: 'Denied by user', interrupt: false }],
+    [request.requestId, { behavior: 'deny', message: 'Try a read-only check instead.' }],
+    [request.requestId, { behavior: 'deny', message: 'Try a read-only check instead.' }],
     [request.requestId, { behavior: 'deny', message: 'Denied by user' }],
     [request.requestId, { behavior: 'deny', message: 'Denied by user' }],
     [request.requestId, { behavior: 'deny', message: 'Denied by user' }],
   ])
+  await write('Another reason')
   await tree.render(view(true))
   expect(field.disabled).toBe(true)
   expect(send.disabled).toBe(true)
+  await key(field, 'Enter')
+  await key(field, 'Escape')
   await act(async () => { send.click() })
-  expect(answers).toHaveLength(4)
+  expect(answers).toHaveLength(5)
 })
 
 test('folding measures wrapped rendered height, survives expansion and resizes without remeasuring on streamed renders', async () => {
@@ -260,30 +276,41 @@ test('folding measures wrapped rendered height, survives expansion and resizes w
   } finally { globalThis.ResizeObserver = previousObserver; style.mockRestore(); bounds.mockRestore() }
 })
 
-test('the footer discloses full command input without answering the request', async () => {
-  const input = { command, description: 'Check the beta build', dangerouslyDisableSandbox: true }
-  const approval = { ...request, request: { ...request.request, input, permission_suggestions: [] } }
-  let allowed = 0, denied = 0
-  const tree = await harness.mount(<PermissionPrompt keyboardTarget request={approval} onAllow={() => { allowed++ }} onDeny={() => { denied++ }} />)
-  await settleFocus()
-  expect(tree.container.textContent).toContain('Requested to run outside the Bash sandbox.')
-  const toggle = button(tree.container, 'Full input')
-  expect(toggle.parentElement?.contains(button(tree.container, 'Run'))).toBe(true)
-  const panel = harness.document.getElementById(toggle.getAttribute('aria-controls')!)!
-  expect(panel.hidden).toBe(true)
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
-  await act(async () => { toggle.focus() })
-  expect(harness.document.activeElement).toBe(toggle)
-  expect((await key(toggle, 'Enter')).defaultPrevented).toBe(false)
-  // Happy DOM does not synthesize native keyboard activation from keydown.
-  await act(async () => { toggle.click() })
-  expect(panel.hidden).toBe(false)
-  expect(toggle.getAttribute('aria-expanded')).toBe('true')
-  expect(JSON.parse(panel.textContent!)).toEqual(input)
-  await act(async () => { toggle.click() })
-  expect(panel.hidden).toBe(true)
-  expect(allowed).toBe(0)
-  expect(denied).toBe(0)
+test('reason and options go above the command and Later moves to the footer on a plain card', async () => {
+  const reason = 'Confirm this touches the staging workspace.'
+  const render = (options: boolean, canSnooze = true) => <PermissionPrompt
+    keyboardTarget request={{ ...request, request: {
+      ...request.request,
+      decision_reason: options ? reason : undefined,
+      blocked_path: options ? '/reports/today.txt' : undefined,
+      input: options ? { command, description: 'Check the beta build', dangerouslyDisableSandbox: true, timeout: 90_000 } : { command },
+      permission_suggestions: options ? request.request.permission_suggestions : [],
+    } }}
+    onAllow={() => {}} onDeny={() => {}} onSnooze={canSnooze ? () => {} : undefined}
+  />
+  const { container, render: rerender } = await harness.mount(render(true))
+  expect(container.querySelector('header h2')?.textContent).toBe(reason)
+  expect(container.querySelector('header .command-permission-description')?.textContent).toBe('Check the beta build')
+  expect(container.querySelector('header .command-permission-shield svg')).not.toBeNull()
+  expect([...container.querySelectorAll('header .command-permission-chip')].map(node => node.textContent)).toEqual([
+    'Outside sandbox', 'Blocked path /reports/today.txt', 'Timeout 90s',
+  ])
+  expect(button(container, 'Later').closest('header')).not.toBeNull()
+  expect(container.querySelectorAll('pre')).toHaveLength(1)
+  expect(container.textContent).not.toContain('Full input')
+
+  await rerender(render(false))
+  expect(container.querySelector('header')).toBeNull()
+  const titleId = container.querySelector('[role="alertdialog"]')?.getAttribute('aria-labelledby')
+  expect(harness.document.getElementById(titleId!)?.textContent).toBe('Command permission')
+  const actions = [...container.querySelectorAll<HTMLButtonElement>('.command-permission-footer button')]
+  expect(actions.map(node => [node.getAttribute('aria-label'), node.dataset.tooltip])).toEqual([
+    ['Later', 'Later'], ['Deny', 'Deny (esc)'], ['Run', 'Run (↵)'],
+  ])
+  expect(actions.every(node => node.textContent === '' && node.querySelector('svg'))).toBe(true)
+  expect(container.querySelectorAll('pre')).toHaveLength(1)
+  await rerender(render(false, false))
+  expect(container.querySelector('button[aria-label="Later"]')).toBeNull()
 })
 
 test('copy uses the complete original command and the shared copied check state', async () => {

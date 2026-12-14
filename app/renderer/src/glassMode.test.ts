@@ -52,8 +52,10 @@ function rendererTags(file: string) {
         }
       }
       const classes = attributes.get('className') ?? ''
+      // Chat's permission alertdialog is docked above the composer in normal flow.
       floating ||= /\b(fixed|absolute)\b/.test(classes) ||
-        /"?(dialog|listbox|menu)"?/.test(attributes.get('role') ?? '') ||
+        /^(['"])(dialog|listbox|menu)\1$/.test(attributes.get('role') ?? '') ||
+        /^(['"])true\1$/.test(attributes.get('aria-modal') ?? '') ||
         ['SAModal', 'ComposerPopoverPanel'].includes(opening.tagName.getText(source))
       tags.push({
         tag: opening.tagName.getText(source),

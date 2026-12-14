@@ -455,9 +455,11 @@ test('a permission request uses engine Script origin even before transcript rows
   const request = { requestId: 'approval', request: { subtype: 'can_use_tool' as const, tool_name: 'Bash', tool_use_id: 'r', input: { command: 'date' } } }
   const child = { ...request, request: { ...request.request, script_source } }
   const tree = await harness.mount(<PermissionQueue items={[{ request: child, dismissed: false, submitted: false }]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
-  expect(tree.container.querySelector('.code-mode-permission-badge')?.textContent).toBe('from script · line 2')
-  await tree.render(<PermissionQueue items={[{ request: { ...request, request: { ...request.request, tool_use_id: 'unrelated', input: { command: 'date', codeMode: script_source } } }, dismissed: false, submitted: false }]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
+  expect(tree.container.querySelector('input[aria-label="Deny with a reason"]')).not.toBeNull()
   expect(tree.container.querySelector('.code-mode-permission-badge')).toBeNull()
+  expect(tree.container.querySelector('[aria-label="Run"]')).not.toBeNull()
+  await tree.render(<PermissionQueue items={[{ request: { ...request, request: { ...request.request, tool_use_id: 'unrelated', input: { command: 'date', codeMode: script_source } } }, dismissed: false, submitted: false }]} onAllow={() => {}} onDeny={() => {}} onRestore={() => {}} />)
+  expect(tree.container.querySelector('input[aria-label="Deny with a reason"]')).toBeNull()
 })
 
 test('streaming input, live children and waiting permissions retain the Script object', async () => {

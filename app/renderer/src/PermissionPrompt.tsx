@@ -341,7 +341,8 @@ export function PermissionPrompt({
   return (
     <section
       aria-labelledby={titleId}
-      className={`${editCard ? 'edit-permission-card' : commandCard ? 'command-permission-card bg-text-primary/[0.04]' : 'border-l-2 border-accent px-4 py-3 bg-text-primary/[0.04]'} transition-opacity duration-[var(--motion-fast)] focus:outline-none ${submitted ? 'opacity-55' : ''} ${animateArrival ? 'animate-toast-in' : ''}`}
+      data-window-card={commandCard ? '' : undefined}
+      className={`${editCard ? 'edit-permission-card' : commandCard ? 'command-permission-card' : 'border-l-2 border-accent px-4 py-3 bg-text-primary/[0.04]'} transition-opacity duration-[var(--motion-fast)] focus:outline-none ${submitted ? 'opacity-55' : ''} ${animateArrival ? 'animate-toast-in' : ''}`}
       onAnimationEnd={onArrivalAnimationEnd}
       // Literal because JSX needs a literal attribute name; the reader is
       // `PERMISSION_KEY_HOST_ATTR` in `permissionPromptModel.ts`.
@@ -381,14 +382,15 @@ export function PermissionPrompt({
           request={request.request}
           titleId={titleId}
           worker={relayed ? { name: workerName, role: workerRole, face: workerFace } : undefined}
-          scriptSource={scriptSource}
+          isScriptChild={scriptSource !== undefined}
           pendingCount={pendingCount}
           submitted={submitted === true}
           keysLive={hintVisible && !submitted}
+          escapeFromRefusal={keyboardTarget === true && !modalOpen}
           selectedSuggestions={selectedSuggestions}
           onSelectionChange={changeSuggestion}
           onAllow={() => { if (!submitted) onAllow(selectedSuggestions) }}
-          onDeny={() => { if (!submitted) onDeny() }}
+          onDeny={message => { if (!submitted) onDeny(message) }}
           onSnooze={onSnooze}
         />
       ) : <>
@@ -549,7 +551,7 @@ export function PermissionPrompt({
         ) : null}
       </div>
       </>}
-      {scriptSource && !relayed ? (
+      {!commandCard && scriptSource && !relayed ? (
         <ScriptRefusalComment
           disabled={submitted === true}
           onDeny={onDeny}

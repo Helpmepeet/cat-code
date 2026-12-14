@@ -34,14 +34,14 @@ function renderRestoredRequest(pending: PermissionRequest) {
 }
 
 test('a restored command approval shows its Script review scope without a reason or transcript', () => {
-  expect(renderRestoredRequest(request)).toContain('Run script')
+  expect(renderRestoredRequest(request)).toContain('<span>Run script</span>')
 
   const oldWording = 'Yes covers the rest of this Script without another model review. Tool permissions and required confirmations still apply.'
   const oneAction = renderRestoredRequest({ ...request, request: {
     ...request.request, approval_scope: 'one_action', decision_reason: oldWording,
   } })
   expect(oneAction).toContain(oldWording)
-  expect(oneAction).toContain('Run once')
+  expect(oneAction).toContain('<span>Run once</span>')
   expect(oneAction).not.toContain('Run script')
 })
 

@@ -21,9 +21,6 @@
     "return 'text-tone-warn'": 1,
     "return 'text-tone-danger'": 1
   },
-  "CommandPermissionContent.tsx": {
-    "{sandboxOverride ? <p className=\"text-tone-warn\">Requested to run outside the Bash sandbox.</p> : null}": 1
-  },
   "ComposerActionsBar.tsx": {
     "{fast === true ? <span className=\"flex shrink-0 text-tone-warn\"><FastGlyph active /></span> : null}": 1,
     "<span className={snapshot.fast.active ? 'text-tone-warn' : 'text-text-ghost'}><FastGlyph active /></span>": 1,

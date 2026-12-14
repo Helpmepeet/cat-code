@@ -1,18 +1,29 @@
 .command-permission-card {
-  padding: 13px 16px 14px;
+  --command-card-seam: light-dark(rgb(9 9 11 / .10), rgb(255 255 255 / .08));
+  --command-control-seam: light-dark(rgb(9 9 11 / .18), rgb(255 255 255 / .14));
+  --command-card-fill: light-dark(#f8f8fa, #141416);
+  --command-well: light-dark(#f1f1f4, #0d0d0f);
+  padding: 14px;
+  border: 1px solid var(--command-card-seam);
   border-radius: 12px;
+  background: var(--command-card-fill);
   min-width: 0;
 }
-.command-permission-header { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.command-permission-mark { flex: none; width: 14px; font: 500 13.5px var(--font-mono); text-align: center; }
-.command-permission-title { min-width: 0; font-size: 13.5px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; text-wrap: pretty; }
-.command-permission-context { display: grid; gap: 3px; margin-top: 6px; font-size: 12px; color: var(--text-subtle); overflow-wrap: anywhere; }
-.command-permission-header-actions { display: flex; flex: none; align-items: baseline; gap: 8px; margin-left: auto; }
-.command-permission-count { font: 10px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-faint); }
-.command-permission-later { font-size: 12px; color: var(--text-subtle); }
-.command-permission-later:hover:not(:disabled) { color: var(--text-primary); }
-.command-permission-worker { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 11px; color: var(--text-subtle); }
-.command-permission-shell { margin-top: 10px; }
+.command-permission-header { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; padding-left: 2px; }
+.command-permission-shield { display: grid; place-items: center; flex: none; width: 18px; height: 22px; color: var(--tone-warn); }
+.command-permission-heading { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.command-permission-title { max-width: 64ch; font-size: 15px; line-height: 1.42; font-weight: 600; color: var(--text-primary); }
+.command-permission-description { max-width: 66ch; margin-top: 3px; font-size: 12.5px; line-height: 1.45; color: var(--text-subtle); }
+.command-permission-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+:is(.command-permission-title, .command-permission-description) + .command-permission-chips { margin-top: 7px; }
+.command-permission-chip { min-width: 0; padding: 2px 7px; border: 1px solid var(--command-card-seam); border-radius: 5px; color: var(--text-muted); font-size: 11px; }
+.command-permission-chip-risk { color: var(--tone-warn); border-color: color-mix(in srgb, var(--tone-warn) 30%, transparent); }
+.command-permission-header-actions { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 50%; margin-left: auto; }
+.command-permission-count { flex: none; font: 10px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-subtle); }
+.command-permission-worker { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; color: var(--text-subtle); }
+.command-permission-worker svg { flex: none; }
+.command-permission-worker > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-permission-shell { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--shell-seam); border-radius: 8px; background: var(--command-well); }
 .command-permission-shell pre { margin: 0; padding: 11px 44px 11px 14px; }
 .command-permission-source { display: block; }
 .command-permission-folded { max-height: calc(12 * 1.65em + 22px); overflow-x: auto; overflow-y: hidden; }
@@ -20,12 +31,12 @@
 /* A flag moves to the next line intact rather than breaking at a hyphen. */
 .command-permission-shell .shell-token-flag, .command-permission-flag { white-space: nowrap; }
 .command-permission-fold { display: block; width: 100%; border-top: 1px solid var(--shell-seam); padding: 6px 14px; text-align: left; font-size: 12px; color: var(--text-subtle); }
-.command-permission-fold:hover { color: var(--text-primary); background: var(--shell-hover); }
-.command-permission-input-toggle { flex: none; min-height: 30px; font-size: 12px; color: var(--text-subtle); }
-.command-permission-input-toggle:hover { color: var(--text-primary); }
-.command-permission-input { max-height: 9rem; margin-top: 8px; padding: 8px; border: 1px solid var(--shell-seam); border-radius: 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: var(--text-subtle); }
-.command-permission-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; }
-.command-permission-suggestions { flex: 1 1 14rem; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.command-permission-fold:hover:not(:disabled) { color: var(--text-primary); background: var(--shell-hover); }
+.command-permission-footer { display: flex; align-items: flex-end; gap: 12px; margin-top: 10px; }
+.command-permission-footer-fields { flex: 1; min-width: 0; display: grid; gap: 8px; }
+.command-permission-refusal { width: 100%; min-width: 0; height: 32px; padding-inline: 10px; border: 1px solid var(--command-control-seam); border-radius: 7px; background: var(--command-well); color: var(--text-primary); font-size: 12.5px; }
+.command-permission-refusal::placeholder { color: var(--text-subtle); }
+.command-permission-suggestions { min-width: 0; min-height: 32px; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
 .command-permission-suggestion { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 20px; color: var(--text-muted); cursor: pointer; }
 .command-permission-suggestion input { flex: none; width: 14px; height: 14px; padding: 0; margin: 3px 2px 0 0; accent-color: var(--accent); cursor: pointer; }
 .command-permission-suggestion-body { min-width: 0; overflow-wrap: anywhere; }
@@ -33,12 +44,32 @@
 .command-permission-destination { color: var(--text-subtle); }
 .command-permission-suggestion:hover { color: var(--text-primary); }
 .command-permission-selection-limit { font-size: 12px; color: var(--text-subtle); }
-.command-permission-actions { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
-.command-permission-button { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; font-size: 12.5px; line-height: 16px; white-space: nowrap; }
-.command-permission-run { padding-inline: 16px; }
-.command-permission-button svg { flex: none; width: 13px; height: 13px; }
-.command-permission-run svg { width: 11px; height: 11px; }
+.command-permission-actions { display: flex; flex: none; align-items: center; gap: 7px; margin-left: auto; }
+.command-permission-button { position: relative; display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 7px; color: var(--text-muted); }
+.command-permission-button:hover:not(:disabled) { background: var(--shell-hover); color: var(--text-primary); }
+.command-permission-button:disabled { opacity: .45; }
+.command-permission-button:not(:disabled):is(:hover, :focus-visible)::after {
+  content: attr(data-tooltip) / '';
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  padding: 4px 7px;
+  border: 1px solid var(--command-control-seam);
+  border-radius: 5px;
+  background: var(--command-card-fill);
+  color: var(--text-primary);
+  font: 400 11px/1.3 var(--font-sans);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.command-permission-header-actions .command-permission-later { width: 28px; height: 24px; }
+.command-permission-deny { border: 1px solid var(--command-control-seam); }
+.command-permission-deny[data-refusal] { border-color: var(--text-muted); background: var(--shell-hover); color: var(--text-primary); }
+.command-permission-run { width: 38px; }
+.command-permission-run, .command-permission-run:hover:not(:disabled) { background: var(--accent); color: var(--on-fill); }
+.command-permission-run[data-scoped] { display: inline-flex; justify-content: center; gap: 6px; width: auto; padding-inline: 10px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.command-permission-run svg { margin-left: 1px; }
 .command-permission-run:hover:not(:disabled) { filter: brightness(1.08); }
-.command-permission-deny:hover:not(:disabled) { background: var(--shell-hover); color: var(--text-primary); }
-.command-permission-key { font: 10.5px var(--font-mono); opacity: .65; }
-.command-permission-card :is(button, input, pre[tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.command-permission-card :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.command-permission-shell button:focus-visible { outline-offset: -2px; }

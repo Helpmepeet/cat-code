@@ -59,8 +59,8 @@ test('an ordinary command offers Run and Deny', () => {
       onRestore={() => {}}
     />,
   )
-  expect(html).toContain('>Run</span>')
-  expect(html).toContain('>Deny</span>')
+  expect(html).toContain('aria-label="Run"')
+  expect(html).toContain('aria-label="Deny"')
 })
 
 test('threads the engine worker snapshot to a relayed card', () => {
@@ -112,13 +112,13 @@ test('a mixed queue restricts only the AskUserQuestion card', () => {
       onRestore={() => {}}
     />,
   )
-  // Exactly one allow row (the Bash card) and two refusals.
-  expect(html.split('>Run</span>').length - 1).toBe(1)
+  // Exactly one allow action (the Bash card) and two refusals.
+  expect(html.split('aria-label="Run"').length - 1).toBe(1)
   expect(html.split(REFUSE_ROW).length - 1).toBe(1)
-  expect(html.split('>Deny</span>').length - 1).toBe(1)
+  expect(html.split('aria-label="Deny"').length - 1).toBe(1)
 })
 
-test('only the keyboard card gets the cursor, and only the head card counts', () => {
+test('only the keyboard card advertises active shortcuts, and only the head card counts', () => {
   const html = renderToStaticMarkup(
     <PermissionQueue
       items={[queueItem(BASH), queueItem(MALFORMED_ASK)]}
@@ -128,8 +128,8 @@ test('only the keyboard card gets the cursor, and only the head card counts', ()
       onRestore={() => {}}
     />,
   )
-  // The ↵ chip rides the cursor, and only one card has one.
-  expect(html.split('>↵<').length - 1).toBe(1)
+  expect(html.split('aria-keyshortcuts="Enter"').length - 1).toBe(1)
+  expect(html.split('aria-keyshortcuts="Escape"').length - 1).toBe(1)
   // The count is the prototype's per-card header element (`Permissions.jsx:452-456`),
   // not a line above the stack — but it belongs to the ONE head card. Printing
   // "2 pending" beside each of two visible cards is an artefact of stacking.
@@ -183,7 +183,7 @@ test('Later appears only when the queue offers snooze', () => {
       onSnooze={() => {}}
     />,
   )
-  expect(withLane).toContain('>Later<')
+  expect(withLane).toContain('aria-label="Later"')
 
   const withoutLane = renderToStaticMarkup(
     <PermissionQueue
@@ -193,5 +193,5 @@ test('Later appears only when the queue offers snooze', () => {
       onRestore={() => {}}
     />,
   )
-  expect(withoutLane).not.toContain('>Later<')
+  expect(withoutLane).not.toContain('aria-label="Later"')
 })

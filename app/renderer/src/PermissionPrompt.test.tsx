@@ -49,14 +49,15 @@ function worker(
   }
 }
 
-test('a command uses a title, full shell preview and explicit decisions', () => {
+test('a plain command uses the shell preview and icon decisions without a header or JSON', () => {
   const html = renderToStaticMarkup(<PermissionPrompt keyboardTarget onAllow={() => {}} onDeny={() => {}} request={REQUEST} />)
-  expect(html).toContain('>Run command</h2>')
+  expect(html).not.toContain('<header')
   expect(html).toContain('>date<')
-  expect(html).toContain('>Run</span>')
-  expect(html).toContain('>Deny</span>')
-  expect(html).toContain('>↵<')
-  expect(html).toContain('>esc<')
+  expect(html).toContain('aria-label="Run" data-tooltip="Run (↵)"')
+  expect(html).toContain('aria-label="Deny" data-tooltip="Deny (esc)"')
+  expect(html.match(/<pre\b/g)).toHaveLength(1)
+  expect(html).not.toContain('&quot;command&quot;')
+  expect(html).not.toContain('Full input')
   expect(html).toContain('Copy code')
   expect(html).not.toContain('Response options')
   expect(html).not.toContain('Show input')
@@ -68,7 +69,7 @@ test('a multi-line command keeps every line in the shell preview', () => {
   const command = 'for f in *.ts; do\n  echo "$f"\ndone'
   const html = renderToStaticMarkup(<PermissionPrompt onAllow={() => {}} onDeny={() => {}}
     request={{ ...REQUEST, request: { ...REQUEST.request, input: { command } } }} />)
-  expect(html).toContain('>Run command</h2>')
+  expect(html).not.toContain('<header')
   expect(html).toContain('echo')
   expect(html).toContain('&quot;$f&quot;')
   expect(html).toContain('done')
@@ -336,7 +337,7 @@ test('an empty title or agent_id is treated as absent, not as present', () => {
   expect(emptyAgent).not.toContain('Worker request')
   expect(emptyAgent).not.toContain('>worker<')
   expect(emptyAgent).not.toContain('Relayed from worker')
-  expect(emptyAgent).toContain('>Run command</h2>')
+  expect(emptyAgent).not.toContain('<header')
 })
 
 test('a relayed card agrees with itself across all four surfaces', () => {
@@ -783,13 +784,12 @@ test('only the card the shortcuts act on hosts them, takes focus, and says so', 
   // card be focused at all.
   expect(target).toContain(`${PERMISSION_KEY_HOST_ATTR}=""`)
   expect(target).toContain('tabindex="-1"')
-  expect(target).toContain('>↵<')
-  expect(target).toContain('>esc<')
+  expect(target).toContain('aria-keyshortcuts="Enter"')
+  expect(target).toContain('aria-keyshortcuts="Escape"')
   expect(target).not.toContain('↑↓')
 
   // Every other card in a stacked queue: the keys do not act on it, so it neither
-  // claims them nor advertises them, and it shows no cursor — a highlighted row
-  // on a card no key can reach is the same dead affordance in another form.
+  // claims them nor exposes them as active shortcuts to assistive technology.
   // `selectVisiblePermission` picks exactly one.
   const other = renderToStaticMarkup(
     <PermissionPrompt onAllow={() => {}} onDeny={() => {}} request={REQUEST} />,
@@ -797,7 +797,9 @@ test('only the card the shortcuts act on hosts them, takes focus, and says so', 
   expect(other).not.toContain(PERMISSION_KEY_HOST_ATTR)
   expect(other.match(/^<section[^>]*>/)?.[0]).not.toContain('tabindex')
   expect(other).not.toContain('↑↓ · 1–9')
-  expect(other).not.toContain('>↵<')
+  expect(other).not.toContain('aria-keyshortcuts')
+  expect(other).toContain('data-tooltip="Run"')
+  expect(other).toContain('data-tooltip="Deny"')
 })
 
 test('the cursor marks the row the keyboard would confirm, and only that row', () => {
@@ -840,20 +842,19 @@ test('the cursor marks the row the keyboard would confirm, and only that row', (
   // `permissionKeyIntent` is unit-tested above, and the rest is operator-GUI.
 })
 
-test('command decision reasons and blocked paths are visible even with a description', () => {
+test('command decision reasons take precedence over descriptions and retain blocked paths', () => {
   for (const tool_name of ['Bash', 'PowerShell']) {
     const render = (description: string | undefined, decision_reason: string) => renderToStaticMarkup(
       <PermissionPrompt request={{ ...REQUEST, request: { ...REQUEST.request, tool_name, input: { command: 'date', description }, decision_reason, blocked_path: '/reports/today.txt' } }} onAllow={() => {}} onDeny={() => {}} />,
     )
     const reason = 'This command contains multiple operations. Approval is needed for git add, git commit.'
     const described = render('Commit the changes', reason)
-    expect(described).toContain('>Commit the changes</h2>')
-    expect(described).toContain(`>${reason}</p>`)
+    expect(described).toContain('>Commit the changes</p>')
+    expect(described).toContain(`>${reason}</h2>`)
     expect(described).toContain('/reports/today.txt</code>')
     const fallback = render(undefined, reason)
-    expect(fallback).toContain('>Run command</h2>')
-    expect(fallback).toContain(`>${reason}</p>`)
-    expect(render(undefined, `Claude requested permissions to use ${tool_name}, but you haven't granted it yet.`)).not.toContain('requested permissions')
+    expect(fallback).toContain(`>${reason}</h2>`)
+    expect(render('Commit the changes', `Claude requested permissions to use ${tool_name}, but you haven't granted it yet.`)).toContain('>Commit the changes</h2>')
   }
 })
 
