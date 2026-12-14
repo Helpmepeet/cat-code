@@ -68,7 +68,7 @@ test.skipIf(!layoutBrowser)('the narrow outline clears the full Focused hit targ
       const rail = q('.transcript-outline-rail'), tick = q('.transcript-outline-tick');
       const column = q('.workspace-transcript-column'), fold = q('.focused-fold-head'), step = q('.focused-step-head');
       const queue = q('[aria-label="Send next queued message now"]').closest('[class*="max-w-"]');
-      const recovered = q('[aria-label="Recovered inputs for review"]');
+      const recovered = q('details[aria-label="Saved messages"]');
       for (const disclosure of document.querySelectorAll('.focused-disclosure')) disclosure.setAttribute('data-open', '');
       tick.dataset.distance = '0';
       rail.children[1].dataset.distance = '1';
@@ -92,15 +92,22 @@ test.skipIf(!layoutBrowser)('the narrow outline clears the full Focused hit targ
         };
       };
       const narrow = measure(480), wide = measure(1100);
+      const collapsedHeight = rect(recovered).height;
+      recovered.querySelector('summary').click();
+      const expandedHeight = rect(recovered).height;
+      recovered.querySelector('summary').click();
+      const reclosedHeight = rect(recovered).height;
       outline.remove();
       const withoutRail = measure(480);
-      q('#result').textContent = JSON.stringify({ narrow, wide, withoutRail });
+      q('#result').textContent = JSON.stringify({ narrow, wide, withoutRail, collapsedHeight, expandedHeight, reclosedHeight });
     </script>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1240)
     const output = run.stdout.match(/<pre id="result">(.+?)<\/pre>/)?.[1]
     expect(output, run.diagnostics).toBeDefined()
-    const { narrow, wide, withoutRail, error } = JSON.parse(output!)
+    const { narrow, wide, withoutRail, error, collapsedHeight, expandedHeight, reclosedHeight } = JSON.parse(output!)
     expect(error).toBeUndefined()
+    expect(expandedHeight).toBeGreaterThan(collapsedHeight)
+    expect(reclosedHeight).toBe(collapsedHeight)
     expect(narrow).toEqual({ top: 16, railLeft: 2, dashWidths: ['14px', '12px'], railClear: true,
       foldReachable: true, stepReachable: true, padding: [56, 56, 56] })
     expect(wide).toEqual({ top: 16, railLeft: 10, dashWidths: ['28px', '21px'], railClear: true,

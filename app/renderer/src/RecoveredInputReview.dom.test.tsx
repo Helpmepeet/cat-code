@@ -12,7 +12,7 @@ afterAll(async () => { await harness.teardown() })
 
 const id = '00000000-0000-4000-8000-000000000101'
 const recoveredId = '00000000-0000-4000-8000-000000000102'
-async function mountReview() {
+async function mountReview(recoveredPromptCount = 1) {
   let receive!: (frames: ServerFrame[]) => void
   const recalls: PromptRecallMessage[] = []
   let submits = 0, stops = 0
@@ -36,21 +36,26 @@ async function mountReview() {
   const tree = await harness.mount(<App />)
   await act(async () => { receive([{
     kind: 'queued-prompts.snapshot', protocolVersion: PROTOCOL_VERSION, sessionId: id, prompts: [],
-    recoveredPrompts: [{ id: recoveredId, text: 'Legacy input preview' }], recoveredPromptCount: 3,
+    recoveredPrompts: [{ id: recoveredId, text: 'Legacy input preview' }], recoveredPromptCount,
   }]) })
   return { tree, receive, recalls, submits: () => submits, stops: () => stops, settleStop }
 }
 
-test('recovered input is visibly uncertain, separate from executable queue, and returns original text/media for explicit send', async () => {
+const savedMessages = 'details[aria-label="Saved messages"]'
+
+test('a saved message stays collapsed and out of the send queue until explicitly copied to a draft', async () => {
   const h = await mountReview()
-  const section = h.tree.container.querySelector('section[aria-label="Recovered inputs for review"]')!
-  expect(section.textContent).toContain('Delivery unknown')
-  expect(section.textContent).toContain('will not be sent automatically')
-  expect(section.textContent).toContain('keeps the saved input here')
-  expect(section.textContent).toContain('2 more saved inputs')
+  const section = h.tree.container.querySelector<HTMLDetailsElement>(savedMessages)!
+  expect(section.open).toBe(false)
+  expect(section.querySelector('summary')?.textContent).toBe('1 saved message')
   expect(h.tree.container.querySelector('[aria-label="Send next queued message now"]')).toBeNull()
   expect(h.tree.container.querySelectorAll('[data-user-bubble]')).toHaveLength(0)
+  expect(h.recalls).toHaveLength(0)
   expect(h.submits()).toBe(0)
+  await act(async () => { section.querySelector('summary')!.click() })
+  expect(section.open).toBe(true)
+  expect(section.textContent).toContain("We couldn't confirm this message was sent.")
+  expect(section.textContent).toContain('Nothing here will be sent automatically.')
   await act(async () => { section.querySelector<HTMLButtonElement>('button')!.click() })
   expect(h.recalls).toHaveLength(1)
   expect(h.recalls[0]?.recoveredPromptId).toBe(recoveredId)
@@ -67,15 +72,18 @@ test('recovered input is visibly uncertain, separate from executable queue, and 
 })
 
 test('removing a saved review copy is explicit and does not erase or submit the copied draft', async () => {
-  const h = await mountReview()
-  const section = h.tree.container.querySelector('section[aria-label="Recovered inputs for review"]')!
+  const h = await mountReview(3)
+  const section = h.tree.container.querySelector<HTMLDetailsElement>(savedMessages)!
+  expect(section.querySelector('summary')?.textContent).toBe('3 saved messages')
+  await act(async () => { section.querySelector('summary')!.click() })
+  expect(section.textContent).toContain('Not all saved messages are shown.')
   await act(async () => { section.querySelector<HTMLButtonElement>('button')!.click() })
   await act(async () => { h.receive([{
     kind: 'prompt-recall.result', protocolVersion: PROTOCOL_VERSION, sessionId: id,
     requestId: h.recalls[0]!.requestId, ok: true, alreadyDelivered: 0, message: 'Copied.',
     recalled: [{ id: recoveredId, prompt: 'Copied text remains in the draft' }],
   }]) })
-  const remove = [...section.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Remove from review')!
+  const remove = [...section.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Discard saved copy')!
   await act(async () => { remove.click() })
   expect(h.recalls[1]).toMatchObject({ recoveredPromptId: recoveredId, discard: true })
   await act(async () => { h.receive([{
@@ -83,6 +91,7 @@ test('removing a saved review copy is explicit and does not erase or submit the 
     requestId: h.recalls[1]!.requestId, ok: true, alreadyDelivered: 0, message: 'Removed from review.', recalled: [],
   }, { kind: 'queued-prompts.snapshot', protocolVersion: PROTOCOL_VERSION, sessionId: id,
     prompts: [], recoveredPrompts: [], recoveredPromptCount: 0 }]) })
+  expect(h.tree.container.querySelector(savedMessages)).toBeNull()
   expect(h.tree.container.querySelector('[contenteditable="true"][role="textbox"]')?.textContent).toContain('Copied text remains in the draft')
   expect(h.submits()).toBe(0)
   h.settleStop()
@@ -90,7 +99,9 @@ test('removing a saved review copy is explicit and does not erase or submit the 
 
 test('a late recovered recall and close acknowledgement cannot reopen a dismissed tab', async () => {
   const h = await mountReview()
-  await act(async () => { h.tree.container.querySelector<HTMLButtonElement>('section[aria-label="Recovered inputs for review"] button')!.click() })
+  const section = h.tree.container.querySelector<HTMLDetailsElement>(savedMessages)!
+  await act(async () => { section.querySelector('summary')!.click() })
+  await act(async () => { section.querySelector<HTMLButtonElement>('button')!.click() })
   await act(async () => { h.tree.container.querySelector<HTMLButtonElement>('[aria-label="Close session Live"]')!.click() })
   expect(h.stops()).toBe(1)
   expect(h.tree.container.querySelector('[aria-label="Close session Live"]')).toBeNull()
