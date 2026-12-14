@@ -2,16 +2,52 @@ import { test, expect } from 'bun:test'
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { BrowserPanePolicy } from './browserPanePolicy.js'
 import { parseBrowserArgs } from '../shared/browserPane.js'
 
-test('navigation rejects internet, dev origin and raw file URLs', async () => {
+test('navigation rejects internet, dev origin and files outside the allowed folders', async () => {
   const policy = new BrowserPanePolicy({ folders: () => [], devOrigin: 'http://localhost:5173' })
   for (const url of ['https://localhost:3000', 'http://example.com', 'http://localhost:5173/a', 'file:///tmp/a.html']) {
     await expect(policy.navigate('a', url)).rejects.toThrow()
   }
   expect(await policy.navigate('a', 'http://127.0.0.1:3000/a')).toBe('http://127.0.0.1:3000/a')
   expect(await policy.navigate('a', 'http://[::1]:3000')).toBe('http://[::1]:3000/')
+})
+
+test('a file URL keeps page state without granting the raw file protocol or other folders', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'browser-file-link-'))
+  try {
+    const allowed = join(root, 'allowed')
+    const repairs = join(allowed, 'repairs')
+    await mkdir(repairs, { recursive: true })
+    const policy = new BrowserPanePolicy({ folders: id => id === 'a' ? [allowed] : null, devOrigin: null })
+    const page = join(repairs, 'job #8.html')
+    const home = join(allowed, 'home.html')
+    const privateFile = join(root, 'private.html')
+    await writeFile(page, 'finance fixture')
+    await writeFile(home, '')
+    await writeFile(privateFile, 'outside the workspace')
+    await symlink(privateFile, join(repairs, 'escape.html'))
+    const source = await policy.navigate('a', home)
+    const original = pathToFileURL(page)
+    original.search = '?job=8&tab=money'; original.hash = '#receipt'
+    const mapped = await policy.navigate('a', original.href)
+    expect(new URL(mapped)).toMatchObject({ protocol: 'cat-browser-local:', search: '?job=8&tab=money', hash: '#receipt' })
+    expect(await policy.localPath('a', mapped)).toBe(await policy.localPath('a', await policy.navigate('a', page)))
+    expect(await (await policy.respond('a', mapped)).text()).toBe('finance fixture')
+    expect(await policy.navigate('a', original.href.replace('file:///', 'file://localhost/'))).toBe(mapped)
+    expect(policy.allowRequest('a', mapped.split('#', 1)[0]!, source, mapped)).toBe(true)
+    expect(policy.allowRequest('a', mapped, source)).toBe(false)
+    expect(policy.allowRequest('a', mapped.replace('money', 'admin'), source, mapped)).toBe(false)
+    expect(policy.allowRequest('a', original.href, source, original.href)).toBe(false)
+    expect((await policy.respond('a', original.href)).status).toBe(403)
+    expect(await policy.localPath('b', mapped)).toBeNull()
+    for (const blocked of [pathToFileURL(privateFile).href, pathToFileURL(join(repairs, 'escape.html')).href,
+      original.href.replace('file:///', 'file://remote.example/'), original.href.replace('/job', '/%2fjob'), 'file:relative.html']) {
+      await expect(policy.navigate('a', blocked)).rejects.toThrow()
+    }
+  } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 test('the dev listener is excluded through every loopback alias for navigation and requests', async () => {

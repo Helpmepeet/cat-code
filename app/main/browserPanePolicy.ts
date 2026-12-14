@@ -1,6 +1,7 @@
 import { realpath, stat, readFile } from 'node:fs/promises'
 import { dirname, relative, isAbsolute, resolve, extname, sep } from 'node:path'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 
 export const BROWSER_LOCAL_SCHEME = 'cat-browser-local'
 export type BrowserLinkDestination = { url: string; partsOmitted: boolean }
@@ -40,15 +41,17 @@ export class BrowserPanePolicy {
       if ((await this.resolveLocal(id, target)) === null) throw new Error('Local document is not allowed')
       return new URL(target).href
     }
-    if (!isAbsolute(target)) throw new Error('Only loopback HTTP or local paths are allowed')
-    const path = await realpath(target)
+    const fileUrl = /^file:\/\/(?:localhost)?\//i.test(target) ? new URL(target) : undefined
+    const filePath = fileUrl ? fileURLToPath(fileUrl) : target
+    if (!isAbsolute(filePath)) throw new Error('Only loopback HTTP, absolute local paths, or local file URLs are allowed')
+    const path = await realpath(filePath)
     if (!await this.authorized(id, path) || !(await stat(path)).isFile()) throw new Error('Local document is outside the session folders')
     const dir = dirname(path)
     const host = createHash('sha256').update(dir).digest('hex')
     let origins = this.directories.get(id)
     if (!origins) this.directories.set(id, origins = new Map())
     origins.set(host, dir)
-    return `${BROWSER_LOCAL_SCHEME}://${host}/${encodeURIComponent(relative(dir, path))}`
+    return `${BROWSER_LOCAL_SCHEME}://${host}/${encodeURIComponent(relative(dir, path))}${fileUrl?.search ?? ''}${fileUrl?.hash ?? ''}`
   }
   private async resolveLocal(id: string, value: string): Promise<string | null> {
     try {
@@ -65,10 +68,12 @@ export class BrowserPanePolicy {
   async displayUrl(id: string, url: string): Promise<string> { return await this.localPath(id, url) ?? url }
   allowRequest(id: string, target: string, source: string, navigationTarget?: string): boolean {
     try {
-      // Main supplies this only for an explicitly requested top-level navigation.
-      if (navigationTarget && (target === navigationTarget || this.loopback(navigationTarget) && this.loopback(target))) source = ''
       const url = new URL(target)
       const local = url.protocol === `${BROWSER_LOCAL_SCHEME}:` && !!this.directories.get(id)?.has(url.hostname)
+      // Main supplies this only for top-level navigation. Requests omit fragments.
+      if (navigationTarget && (target === navigationTarget ||
+        local && target === navigationTarget.split('#', 1)[0] ||
+        this.loopback(navigationTarget) && this.loopback(target))) source = ''
       if (source.startsWith(`${BROWSER_LOCAL_SCHEME}:`)) return local && new URL(source).host === url.host
       return local || this.loopback(target)
     } catch { return false }

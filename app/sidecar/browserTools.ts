@@ -7,7 +7,7 @@ type BrowserToolVerb = Exclude<keyof BrowserRequestArgs, 'browser.describe'>
 type Output = { ok: true; value: BrowserRequestValues[BrowserToolVerb] } | { ok: false; message: string }
 const navigateSchema = z.strictObject({
   action: z.enum(['navigate', 'back', 'forward', 'reload']),
-  target: z.string().min(1).max(8192).optional().describe('A loopback HTTP URL, local HTML path, or route on the current localhost page.'),
+  target: z.string().min(1).max(8192).optional().describe('A loopback HTTP URL, absolute local HTML path, local file URL (keeps query and fragment), or route on the current localhost page.'),
 })
 const actSchema = z.strictObject({
   action: z.enum(['click', 'hover', 'type', 'key', 'scroll', 'select', 'acceptConfirm']),
@@ -78,7 +78,7 @@ export function createBrowserTools(requestHost: PeerHostRequester = requestPeerH
     }) as Tool
   }
   return [
-    create('BrowserNavigate', 'browser.navigate', navigateSchema, 'Open a localhost page or local HTML file in the session browser, or go back, forward, or reload.'),
+    create('BrowserNavigate', 'browser.navigate', navigateSchema, 'Open a localhost page or local HTML file in the session browser. Use a file URL to preserve a local page’s query and fragment. Also supports back, forward, and reload.'),
     create('BrowserRead', 'browser.read', z.strictObject({}), 'Read page text, accessibility roles and states, and the viewport size in CSS pixels with horizontal overflow. An hrefHint omits a query string or fragment and is not the full link. Use current refs for browser actions.'),
     create('BrowserScreenshot', 'browser.screenshot', z.strictObject({}), 'Capture the session browser page as an image.'),
     create('BrowserAct', 'browser.act', actSchema, 'Click, hover, type, press a key, scroll, or select in the session browser by current ref or point in the last BrowserScreenshot image. Password typing is refused. acceptConfirm arms acceptance of the next confirm dialog.'),

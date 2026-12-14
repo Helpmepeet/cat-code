@@ -1,7 +1,11 @@
 import { test, expect } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { BrowserPaneHost, type BrowserPaneAdapter, type BrowserPaneView } from './browserPaneHost.js'
 
-function fixture() {
+function fixture(folders: readonly string[] | null = null) {
   const events: string[] = []
   let release: (() => void) | undefined
   let clearing!: () => void
@@ -15,7 +19,7 @@ function fixture() {
       } satisfies BrowserPaneView
     },
   }
-  return { host: new BrowserPaneHost({ adapter, folders: () => null, devOrigin: null }), events, clearStarted,
+  return { host: new BrowserPaneHost({ adapter, folders: () => folders, devOrigin: null }), events, clearStarted,
     delayClear: () => { release = () => {} }, releaseClear: () => { const resolve = release; release = undefined; resolve?.() } }
 }
 const request = { verb: 'browser.navigate' as const, args: { action: 'navigate' as const, target: 'http://localhost:3000' } }
@@ -120,6 +124,24 @@ test('loopback routes resolve against current page without overriding existing a
   expect(events).toContain('http://localhost:3000/browser-route-not-a-real-file')
   expect(await host.navigate('a', { action: 'navigate', target: '/etc/hosts' })).toMatchObject({ ok: false, error: { code: 'bad_request' } })
   await host.dispose()
+})
+
+test('file URL preflight and dispatch resolve the same isolated page with its query and fragment', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'browser-file-navigation-'))
+  const { host, events } = fixture([root])
+  try {
+    const file = join(root, 'job.html')
+    await writeFile(file, '<title>Garage fixture</title>')
+    const target = pathToFileURL(file).href + '?job=8&tab=money#receipt'
+    const navigate = { action: 'navigate', target } as const
+    const checked = await host.handleRequest('a', { verb: 'browser.describe', args: { operation: 'navigate', navigate } })
+    if (!checked.ok || !('paneAtCheck' in checked.value)) throw new Error('Expected successful browser preflight')
+    const url = checked.value.url
+    expect(new URL(url)).toMatchObject({ protocol: 'cat-browser-local:', search: '?job=8&tab=money', hash: '#receipt' })
+    expect(events).toEqual([])
+    expect(await host.navigate('a', navigate)).toEqual({ ok: true, value: { url } })
+    expect(events).toEqual(['startup', 'create:a', url])
+  } finally { await host.dispose(); await rm(root, { recursive: true, force: true }) }
 })
 
 test('host routes read, describe and screenshot through CDP/capture and wires genuine input', async () => {
