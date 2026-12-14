@@ -71,12 +71,17 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     ?.match(/```js\n([\s\S]*?)\n```/)?.[1]
   const runExample = { name: 'REPL', input: { code: example, description: 'Run the example from this worker’s actual request' } }
   const restricted = worker === 'Explore' || worker === 'read-script'
+  const write = (path: string) => ({ name: 'Write', input: { file_path: join(process.cwd(), path), content: 'direct write' } })
   let invocation
   if (!worker && parent && phase === 0) invocation = { name: 'Agent', input: launch(parent) }
+  if (!worker && parent === 'general-purpose' && phase === 1) invocation = gpt
+    ? { name: 'apply_patch', input: { input: '*** Begin Patch\n*** Add File: direct-main.txt\n+unexpected\n*** End Patch' } }
+    : write('direct-main.txt')
+  if (worker === 'fixed-list' && phase === 0) invocation = write('fixed-list.txt')
   if (restricted && phase === 0) invocation = { name: 'REPL', input: { code: denialCheck, description: 'Inspect read-only grant in Script' } }
   if (restricted && phase === 1) invocation = runExample
   if (worker === 'general-purpose') {
-    if (phase > 0) edits.push(await readFile('src/retry.ts', 'utf8'))
+    if (phase > 0 && phase <= 3) edits.push(await readFile('src/retry.ts', 'utf8'))
     if (phase === 1) {
       await writeFile('src/retry.ts', definition)
       await writeFile('src/second.ts', definition)
@@ -85,8 +90,11 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
       await writeFile('src/second.ts', '// no definition\n')
     } else if (phase === 3) await writeFile('src/retry.ts', definition)
     if (phase < 3) invocation = runExample
+    if (phase === 3) invocation = gpt ? write('direct-worker.txt') : {
+      name: 'Edit', input: { file_path: join(process.cwd(), 'src/retry.ts'), old_string: 'maxAttempts: 3', new_string: 'maxAttempts: 99' },
+    }
   }
-  if ((invocation === runExample && !example) || phase > 3 || (!worker && !parent)) {
+  if ((invocation === runExample && !example) || phase > 4 || (!worker && !parent)) {
     throw new Error(`Unexpected request ${key} ${phase}`)
   }
 
@@ -156,7 +164,7 @@ if (gpt) {
 switchSession(getSessionId(), null, { fresh: true })
 const fixed: AgentDefinition = {
   agentType: 'fixed-list', source: 'projectSettings', whenToUse: 'Exercise a fixed tool list.',
-  tools: ['Read'], getSystemPrompt: () => 'Read-only fixture with the declared tool.',
+  tools: ['Read', 'Write'], getSystemPrompt: () => 'Fixture with direct Read and Write.',
 }
 const readScript: AgentDefinition = {
   agentType: 'read-script', source: 'projectSettings', whenToUse: 'Exercise Script with Read only.',
@@ -181,6 +189,9 @@ try {
   }
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
     requests, edits, file: await readFile(file, 'utf8'),
+    fixedWrite: await readFile('fixed-list.txt', 'utf8').catch(() => null),
+    directWrite: await Bun.file('direct-main.txt').exists() || await Bun.file('direct-worker.txt').exists(),
+    finalRetry: await readFile('src/retry.ts', 'utf8'),
     forbidden: await Bun.file('forbidden.txt').exists() || await Bun.file('forbidden-patch.txt').exists(),
   }))
 } finally { session.dispose?.() }

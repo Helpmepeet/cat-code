@@ -1014,16 +1014,17 @@ async function* queryLoop(
     const continuedWorkerAnswer = () => toolUseContext.agentId
       ? [...(state.workerAnswerPrefix ?? []), ...assistantMessages.flatMap(workerAnswerText)]
       : undefined
-    const scriptFirst = !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
-      appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled
     const executable = toolUseContext.options.tools
+    const scriptFirst = !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
+      appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled && hasScriptTool(executable)
+    toolUseContext.scriptFirstFileEdits = scriptFirst
     // A tool_use block schedules execution and a subsequent model round.
     // The provider's stop_reason is insufficient to detect tool calls.
     const toolUseBlocks: ToolUseBlock[] = []
     let pollRequestStartedAt: number | undefined
     let pollCacheTtl: '1h' | undefined
     if (executable.some(tool => tool.name === POLL_TOOL_NAME && !tool.mcpInfo && !tool.isMcp)) {
-      if (scriptFirst && hasScriptTool(executable)) {
+      if (scriptFirst) {
         const agentId = toolUseContext.agentId
         toolUseContext.codeModePoll = {
           getQueuedEvent: () => {
@@ -1267,7 +1268,7 @@ async function* queryLoop(
             messagesForQuery.push(attachment)
             yield attachment
           }
-          if (scriptFirst && hasScriptTool(modelTools)) {
+          if (scriptFirst) {
             const update = codeModeServerUpdate(toolUseContext, messagesForQuery)
             if (update) {
               const attachment = createAttachmentMessage(update)

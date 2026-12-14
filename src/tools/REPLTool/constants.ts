@@ -1,7 +1,14 @@
 import { feature } from 'bun:bundle'
+import type { Tool } from '../../Tool.js'
 import { isEnvDefinedFalsy } from '../../utils/envUtils.js'
 
 export const REPL_TOOL_NAME = 'REPL'
+export const SCRIPT_FIRST_FILE_MUTATIONS = ['Write', 'Edit', 'apply_patch', 'NotebookEdit'] as const
+
+export function isScriptFirstFileMutation(tool: Tool): boolean {
+  return !tool.isMcp && !tool.mcpInfo && SCRIPT_FIRST_FILE_MUTATIONS.some(name => name === tool.name)
+}
+
 export const SCRIPT_SH_INTERPOLATION_GUIDANCE = 'Put sh values in separate arguments outside quotes after a literal command, as in sh`cat ${path}`. sh single-quotes each value or array item for you.'
 
 export const CODE_MODE_DEFAULT_FOR_NEW_SESSIONS = true

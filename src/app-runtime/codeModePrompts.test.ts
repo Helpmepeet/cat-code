@@ -46,7 +46,10 @@ for (const provider of ['gpt', 'claude']) {
         child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
       ]).finally(() => clearTimeout(timer))
       if (code !== 0) throw new Error(`Script prompt fixture exited with ${code}\n${stderr}\n${stdout}`)
-      const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as { requests: CapturedRequest[]; edits: string[]; file: string; forbidden: boolean }
+      const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as {
+        requests: CapturedRequest[]; edits: string[]; file: string; forbidden: boolean;
+        fixedWrite: string | null; directWrite: boolean; finalRetry: string;
+      }
       const initial = evidence.requests.filter(request => request.phase === 0)
       expect(new Set(initial.map(request => request.role)))
         .toEqual(new Set(['main', 'general-purpose', 'Explore', 'read-script', 'fixed-list']))
@@ -54,6 +57,7 @@ for (const provider of ['gpt', 'claude']) {
         const tools = declarations.map(tool => tool.name)
         if (role === 'fixed-list') {
           expect(tools).toContain('Read')
+          expect(tools).toContain('Write')
           expect(tools).not.toContain('REPL')
           expect(system).not.toContain('Promise.all')
           expect(system).not.toContain('Use REPL')
@@ -147,6 +151,13 @@ for (const provider of ['gpt', 'claude']) {
           shell: role === 'Explore' ? 'function' : 'undefined', edit: 'undefined', write: 'undefined',
         })
       }
+      const mainEdit = provider === 'gpt' ? 'apply_patch' : 'Write'
+      const workerEdit = provider === 'gpt' ? 'Write' : 'Edit'
+      expect(lastResult(evidence.requests, 'main', 2)).toContain(`Use ${mainEdit} inside Script (REPL)`)
+      expect(lastResult(evidence.requests, 'general-purpose', 4)).toContain(`Use ${workerEdit} inside Script (REPL)`)
+      expect(evidence.directWrite).toBe(false)
+      expect(evidence.finalRetry).toBe(definition + '\n')
+      expect(evidence.fixedWrite).toBe('direct write')
       expect(evidence.file).toBe('read-only-fixture-source')
       expect(evidence.forbidden).toBe(false)
     } finally { await rm(root, { recursive: true, force: true }) }

@@ -3,7 +3,7 @@ import { createContextualAttempt } from '../../utils/permissions/contextualAutho
 import { basename } from 'path'
 import { bindCodeModeWrapperApproval, captureCodeModePermissionPolicy } from '../../tools/REPLTool/codeModeAdmission.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
-import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
+import { isScriptFirstFileMutation, REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { POLL_TOOL_NAME } from '../../tools/PollTool/constants.js'
 import { deliverCodeModeOutput, scriptReceiptForTool } from '../../tools/REPLTool/codeModeReceipt.js'
 import { acquireCodeModeToolLane, type CodeModeToolSlot } from './codeModeToolScheduling.js'
@@ -633,6 +633,16 @@ async function* runToolUseUnscheduled(
   // execution. Looking an alias up in the global registry would reintroduce a
   // capability that the current worker/session deliberately excluded.
   const tool = findToolByName(toolUseContext.options.tools, toolName)
+  // Only the host attaches Script provenance to a child call.
+  if (tool && toolUseContext.scriptFirstFileEdits && !assistantMessage.codeMode && isScriptFirstFileMutation(tool)) {
+    const content = `Use ${tool.name} inside Script (REPL). Code Mode does not accept standalone file edits.`
+    yield { message: createUserMessage({
+      content: [{ type: 'tool_result', tool_use_id: toolUse.id, is_error: true, content }],
+      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
+      toolUseResult: content,
+    }) }
+    return
+  }
   const messageId = assistantMessage.message.id
   const requestId = assistantMessage.requestId
   const mcpServerType = getMcpServerType(

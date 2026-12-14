@@ -1,12 +1,11 @@
 import type { Tool, Tools, ToolUseContext } from '../../Tool.js'
-import { REPL_TOOL_NAME } from './constants.js'
+import { REPL_TOOL_NAME, SCRIPT_FIRST_FILE_MUTATIONS } from './constants.js'
 import type { Attachment } from '../../utils/attachments.js'
 import type { Message } from '../../types/message.js'
 import { codeModeMcpServerNames, isScriptFirstMcpToolEligible } from './codeModeTools.js'
 
 const scriptFirstTools = new Set([
-  'Bash', 'PowerShell', 'Read', 'Glob', 'Grep', 'Write', 'Edit',
-  'apply_patch', 'NotebookEdit',
+  'Bash', 'PowerShell', 'Read', 'Glob', 'Grep', ...SCRIPT_FIRST_FILE_MUTATIONS,
 ])
 
 export function isScriptCodingTool(tool: Tool): boolean {

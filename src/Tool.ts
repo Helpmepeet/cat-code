@@ -218,6 +218,8 @@ export type ToolUseContext = {
   }
   /** Model-facing session mode for an interactive worker with its own Script host. */
   inheritCodeMode?: boolean
+  /** Routing for the current model request, not a grant to use any file tool. */
+  scriptFirstFileEdits?: boolean
   /** Outer executor's virtual-child stream; never inherited by worker model loops. */
   onCodeModeAudit?: (message: Message) => void
   /** Rechecked after scheduler admission; queued guest work cannot cross a barrier. */

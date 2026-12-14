@@ -98,7 +98,8 @@ const { normalizeMessagesForAPI } = await import('../utils/messages.js')
 const { cleanMessagesForLogging, recordTranscript } = await import('../utils/sessionStorage.js')
 type Message = import('../types/message.js').Message
 enableConfigs()
-if (directHookAsk) {
+// Exercise the standalone permission path in a legacy chat.
+if (directHookAsk || directEdit) {
   const { getSessionId, switchSession } = await import('../bootstrap/state.js')
   switchSession(getSessionId())
 }

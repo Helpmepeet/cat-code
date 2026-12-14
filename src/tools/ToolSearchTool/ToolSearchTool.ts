@@ -15,6 +15,7 @@ import { logForDebugging } from '../../utils/debug.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { escapeRegExp } from '../../utils/stringUtils.js'
 import { isToolSearchEnabledOptimistic } from '../../utils/toolSearch.js'
+import { isScriptFirstFileMutation } from '../REPLTool/constants.js'
 import { getPrompt, isDeferredTool, TOOL_SEARCH_TOOL_NAME } from './prompt.js'
 
 export const inputSchema = lazySchema(() =>
@@ -308,13 +309,14 @@ export const ToolSearchTool = buildTool({
   get outputSchema(): OutputSchema {
     return outputSchema()
   },
-  async call(input, { options, getAppState }) {
+  async call(input, { options, getAppState, scriptFirstFileEdits }) {
     const { query, max_results = 5 } = input
 
     // A server may have connected while the model was generating this call.
     // Use the caller's filtered pool and its matching connection state.
     const runtime = options.refreshMcpRuntime?.()
-    const tools = runtime?.tools ?? options.refreshTools?.() ?? options.tools
+    const pool = runtime?.tools ?? options.refreshTools?.() ?? options.tools
+    const tools = scriptFirstFileEdits ? pool.filter(tool => !isScriptFirstFileMutation(tool)) : pool
     const clients = runtime?.mcpClients ?? getAppState().mcp.clients
     const deferredTools = tools.filter(isDeferredTool)
     maybeInvalidateCache(deferredTools)
