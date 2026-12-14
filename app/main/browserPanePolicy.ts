@@ -3,6 +3,7 @@ import { dirname, relative, isAbsolute, resolve, extname, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 
 export const BROWSER_LOCAL_SCHEME = 'cat-browser-local'
+export type BrowserLinkDestination = { url: string; partsOmitted: boolean }
 export type BrowserPanePolicyDependencies = { folders: (id: string) => readonly string[] | null; devOrigin: string | null }
 function isLoopbackHost(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '[::1]' || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(hostname)
@@ -73,18 +74,19 @@ export class BrowserPanePolicy {
     } catch { return false }
   }
   /** A read-only destination hint, not an authorization to navigate. */
-  async readLinkDestination(id: string, value: string, source: string): Promise<string | undefined> {
+  async readLinkDestination(id: string, value: string, source: string): Promise<BrowserLinkDestination | undefined> {
     if (value.length > 8192) return
     try {
       const url = new URL(value)
       if (url.username || url.password) return
+      const full = url.href
       url.search = ''
       url.hash = ''
       const target = url.href
       // Use the policy for page-initiated requests, without the explicit navigation exception.
       if (target.length > 1024 || !this.allowRequest(id, target, source)) return
       if (url.protocol === `${BROWSER_LOCAL_SCHEME}:` && !await this.resolveLocal(id, target)) return
-      return target
+      return { url: target, partsOmitted: target !== full }
     } catch { return undefined }
   }
   async respond(id: string, url: string): Promise<Response> {

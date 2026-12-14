@@ -10,6 +10,8 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
   const calls: { method: string; params: any }[] = []
   let password = false
   let crossOrigin = false
+  let covered = false
+  let foreignFrameAtPoint = false
   const cdp = new BrowserPaneCdp({
     command: async (method, params: any) => {
       calls.push({ method, params })
@@ -17,7 +19,11 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
       if (method === 'DOM.resolveNode') return { object: { objectId: 'element' } }
       if (method === 'Runtime.evaluate' && params.expression.includes('innerText')) return { result: { value: { text: 'page text', viewport: { ...viewport, horizontalOverflow: false } } } }
       if (method === 'Runtime.evaluate' && params.expression.includes('window.innerWidth')) return { result: { value: { ...viewport } } }
+      if (method === 'Runtime.evaluate' && foreignFrameAtPoint && params.expression.includes('elementFromPoint')) {
+        return { exceptionDetails: { text: 'Cross-origin iframe actions are refused' } }
+      }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'element' } }
+      if (method === 'Runtime.callFunctionOn' && params.functionDeclaration.includes('root.elementFromPoint')) return { result: { value: covered ? null : { x: 20, y: 30 } } }
       if (method === 'Runtime.callFunctionOn' && params.returnByValue) return { result: { value: { password, crossOrigin, x: 20, y: 30, role: 'textbox', name: 'Display name', tag: 'INPUT' } } }
       if (method === 'Runtime.callFunctionOn') return { result: { objectId: 'element' } }
       return {}
@@ -25,7 +31,8 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
     url: () => 'http://localhost:3000/',
     capture,
   })
-  return { cdp, calls, password: () => { password = true }, crossOrigin: () => { crossOrigin = true } }
+  return { cdp, calls, password: () => { password = true }, crossOrigin: () => { crossOrigin = true }, cover: () => { covered = true },
+    foreignFrameAtPoint: () => { foreignFrameAtPoint = true } }
 }
 
 test('read creates short generation refs and navigation invalidates them', async () => {
@@ -39,7 +46,7 @@ test('read creates short generation refs and navigation invalidates them', async
   expect(calls.some(c => c.method === 'Input.dispatchMouseEvent')).toBe(false)
 })
 
-test('read only reports explicit supported AX booleans, not field values or unrelated properties', async () => {
+test('read only reports explicit supported AX states, not field values or unrelated properties', async () => {
   function property(name: string, type: string, value: unknown) { return { name, value: { type, value } } }
   const node = (role: string, name: string, properties: ReturnType<typeof property>[] = []) => ({ role: { value: role }, name: { value: name }, properties })
   const nodes = [
@@ -63,7 +70,7 @@ test('read only reports explicit supported AX booleans, not field values or unre
     url: () => 'http://localhost:3000/', capture: async () => undefined,
   })
   expect((await cdp.read(() => {})).snapshot.trim().split('\n').map(line => line.trim())).toEqual([
-    'checkbox "Checked" checked=true', 'radio "Unchecked" checked=false', 'checkbox "Mixed"',
+    'checkbox "Checked" checked=true', 'radio "Unchecked" checked=false', 'checkbox "Mixed" checked=mixed',
     'option "Selected" selected=true', 'option "Unselected" selected=false', 'button "Unavailable" disabled=true',
     'button "Collapsed" expanded=false', 'button "Expanded" expanded=true', 'button "Ordinary"',
     'textbox "Password"', 'StaticText "Visible text"',
@@ -77,7 +84,7 @@ test('navigation during link validation stops the read without reviving stale re
       nodes: [{ backendDOMNodeId: 10, role: { value: 'link' }, name: { value: 'Next' },
         properties: [{ name: 'url', value: { type: 'string', value: 'http://localhost:3000/next' } }] }],
     } : { result: { value: { text: '' } } },
-    readLinkDestination: async url => { if (!navigated) { navigated = true; cdp.navigated() }; return url },
+    readLinkDestination: async url => { if (!navigated) { navigated = true; cdp.navigated() }; return { url, partsOmitted: false } },
     url: () => 'http://localhost:3000/', capture: async () => undefined,
   })
   await expect(cdp.read(() => {})).rejects.toThrow('page changed')
@@ -132,7 +139,7 @@ test('cross-origin targets and modifier keys are refused; description uses real 
 })
 
 test('hover moves only the page pointer at a ref or a scaled screenshot point', async () => {
-  const { cdp, calls, crossOrigin } = fixture({ data: 'png', width: 1200, height: 800 }, { width: 600, height: 400 })
+  const { cdp, calls, crossOrigin, cover, foreignFrameAtPoint } = fixture({ data: 'png', width: 1200, height: 800 }, { width: 600, height: 400 })
   await cdp.read(() => {})
   await cdp.screenshot(() => {})
   const ref = { action: 'hover', ref: 'g1r1' } as const
@@ -147,6 +154,11 @@ test('hover moves only the page pointer at a ref or a scaled screenshot point', 
   ])
   expect(calls.some(call => call.params?.functionDeclaration?.includes('this.focus()'))).toBe(false)
 
+  foreignFrameAtPoint()
+  await expect(cdp.act(ref, () => {})).rejects.toThrow('Cross-origin')
+  await expect(cdp.act(point, () => {})).rejects.toThrow('Cross-origin')
+  cover()
+  await expect(cdp.act(ref, () => {})).rejects.toThrow('covered or outside the page')
   cdp.navigated()
   await expect(cdp.act(ref, () => {})).rejects.toThrow('stale')
   crossOrigin()

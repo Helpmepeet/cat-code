@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { BrowserActInput, BrowserDescribeInput, BrowserRequestValues } from '../shared/browserPane.js'
 import { BROWSER_ARM_CONFIRM_SCRIPT, BROWSER_DIALOG_BINDING, BROWSER_DIALOG_SCRIPT } from './browserPaneDialogs.js'
 import { browserCursorScript } from './browserPaneCursor.js'
+import type { BrowserLinkDestination } from './browserPanePolicy.js'
 
 export type BrowserDispatchGate = () => void
 export type BrowserCdpCommand = (method: string, params?: any, sessionId?: string) => Promise<any>
@@ -27,12 +28,13 @@ const READ_PAGE = `(() => {
 })()`
 const READ_STATES = ['checked', 'selected', 'disabled', 'expanded'] as const
 type AxProperty = { name: string; value?: { type?: string; value?: unknown } }
-function readState(name: typeof READ_STATES[number], property: AxProperty['value']): boolean | undefined {
+function readState(name: typeof READ_STATES[number], property: AxProperty['value']): boolean | 'mixed' | undefined {
   if ((property?.type === 'boolean' || property?.type === 'booleanOrUndefined') && typeof property.value === 'boolean') return property.value
   // Chromium encodes checked as a tri-state token, including native checkboxes.
   if (name === 'checked' && property?.type === 'tristate') {
     if (property.value === 'true') return true
     if (property.value === 'false') return false
+    if (property.value === 'mixed') return 'mixed'
   }
 }
 export function isUserBrowserInput(input: { type: string; _modifiers?: number }): boolean {
@@ -51,6 +53,25 @@ const TARGET_DETAILS = `function() {
   return { crossOrigin, password: e.tagName === 'INPUT' && e.type === 'password', x, y,
     tag: e.tagName, role: e.getAttribute('role') || (e.tagName === 'INPUT' ? 'textbox' : e.tagName.toLowerCase()),
     name: (e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.innerText || e.getAttribute('placeholder') || '').slice(0, 200) };
+}`
+// A ref names an element, but a mouse move hits whatever is on top at that point.
+const HOVER_POINT = `function() {
+  let element = this, w = element.ownerDocument.defaultView;
+  const box = element.getBoundingClientRect();
+  if (!element.isConnected || box.width <= 0 || box.height <= 0) return null;
+  let x = box.left + box.width / 2, y = box.top + box.height / 2;
+  for (let depth = 0; depth < 20; depth++) {
+    const root = element.getRootNode(), hit = root.elementFromPoint(x, y);
+    if (!hit || !element.contains(hit)) return null;
+    if (root.host) { element = root.host; continue; }
+    if (w === w.top) return { x, y };
+    const frame = w.frameElement;
+    if (!frame) return null;
+    const bounds = frame.getBoundingClientRect();
+    x += bounds.left + frame.clientLeft; y += bounds.top + frame.clientTop;
+    element = frame; w = w.parent;
+  }
+  return null;
 }`
 function targetExpression(input: BrowserActInput): string {
   const point = input.x !== undefined
@@ -90,7 +111,7 @@ export class BrowserPaneCdp {
     command: BrowserCdpCommand
     url: () => string
     displayUrl?: () => Promise<string>
-    readLinkDestination?: (url: string, source: string) => Promise<string | undefined>
+    readLinkDestination?: (url: string, source: string) => Promise<BrowserLinkDestination | undefined>
     capture: (maxPixels: number) => Promise<BrowserCapturedPage | undefined>
     onDialog?: (report: { type: string; message: string; accepted: boolean }) => void
     onNativeDialog?: (open: boolean) => void
@@ -164,7 +185,7 @@ export class BrowserPaneCdp {
     const nodes: any[] = tree.nodes
     let snapshot = '', truncated = nodes.length > MAX_NODES
     const refs = new Map<string, number>()
-    const destinations = new Map<string, string | undefined>()
+    const destinations = new Map<string, BrowserLinkDestination | undefined>()
     for (const node of nodes.slice(0, MAX_NODES)) {
       if (node.ignored) continue
       const role = String(node.role?.value ?? 'element').slice(0, 100)
@@ -177,7 +198,7 @@ export class BrowserPaneCdp {
         return state === undefined ? [] : [` ${key}=${state}`]
       }).join('')
       const ref = typeof node.backendDOMNodeId === 'number' ? `g${generation}r${++this.nextRef}` : ''
-      let destination: string | undefined
+      let destination: BrowserLinkDestination | undefined
       if (role === 'link' && this.deps.readLinkDestination) {
         const target = properties.find(property => property.name === 'url')?.value
         if (target?.type === 'string' && typeof target.value === 'string') {
@@ -189,7 +210,8 @@ export class BrowserPaneCdp {
           destination = destinations.get(target.value)
         }
       }
-      const line = `${ref} ${role} ${JSON.stringify(name)}${states}${destination ? ` href=${JSON.stringify(destination)}` : ''}\n`
+      const href = destination ? ` ${destination.partsOmitted ? 'hrefHint' : 'href'}=${JSON.stringify(destination.url)}` : ''
+      const line = `${ref} ${role} ${JSON.stringify(name)}${states}${href}\n`
       if (snapshot.length + line.length > MAX_TEXT) { truncated = true; break }
       if (ref) refs.set(ref, node.backendDOMNodeId)
       snapshot += line
@@ -306,7 +328,20 @@ export class BrowserPaneCdp {
         await dispatch('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
         await dispatch('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
       } else if (input.action === 'hover') {
-        await dispatch('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+        if (input.ref !== undefined) {
+          const { result } = await dispatch('Runtime.callFunctionOn', {
+            objectId: target.objectId, functionDeclaration: HOVER_POINT, returnByValue: true,
+          })
+          const point = result?.value
+          if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y) || point.x < 0 || point.y < 0) {
+            throw new Error('The hover target is covered or outside the page. Read the page again or choose a visible point.')
+          }
+          markX = point.x; markY = point.y
+        }
+        // The element’s visible center can hit a descendant iframe. Apply the same
+        // origin check to the final point for both ref and coordinate hovers.
+        await this.target({ action: 'hover', x: markX, y: markY }, actionGate)
+        await dispatch('Input.dispatchMouseEvent', { type: 'mouseMoved', x: markX, y: markY })
       } else if (input.action === 'scroll') {
         await dispatch('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: input.deltaX ?? 0, deltaY: input.deltaY ?? 0 })
       } else {

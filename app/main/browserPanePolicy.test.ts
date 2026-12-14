@@ -35,8 +35,8 @@ test('the dev listener is excluded through every loopback alias for navigation a
 test('read reports only bounded, credential-free destinations allowed for the source page', async () => {
   const policy = new BrowserPanePolicy({ folders: () => [], devOrigin: 'http://localhost:5173' })
   const source = 'http://localhost:3000/start'
-  expect(await policy.readLinkDestination('a', 'http://127.0.0.1:3000/path%20name?token=secret#secret', source)).toBe('http://127.0.0.1:3000/path%20name')
-  expect(await policy.readLinkDestination('a', 'http://[::1]:3000/#section', source)).toBe('http://[::1]:3000/')
+  expect(await policy.readLinkDestination('a', 'http://127.0.0.1:3000/path%20name?token=secret#secret', source)).toEqual({ url: 'http://127.0.0.1:3000/path%20name', partsOmitted: true })
+  expect(await policy.readLinkDestination('a', 'http://[::1]:3000/#section', source)).toEqual({ url: 'http://[::1]:3000/', partsOmitted: true })
   for (const target of [
     'http://example.com/', 'http://localhost.example.com/', 'http://127.0.0.2:5173/a', 'https://localhost:3000/',
     'http://username:password@localhost:3000/', 'file:///tmp/secret.html', 'javascript:void(0)', 'data:text/html,x', 'mailto:test@example.com',
@@ -67,7 +67,8 @@ test('local origin is per canonical directory and reads cannot escape or reach n
     expect(new URL(other).host).not.toBe(new URL(url).host)
     expect(policy.allowRequest('a', other, url)).toBe(false)
     expect(policy.allowRequest('b', url, url)).toBe(false)
-    expect(await policy.readLinkDestination('a', url + '?token=secret#secret', url)).toBe(url)
+    expect(await policy.readLinkDestination('a', url, url)).toEqual({ url, partsOmitted: false })
+    expect(await policy.readLinkDestination('a', url + '?token=secret#secret', url)).toEqual({ url, partsOmitted: true })
     expect(await policy.readLinkDestination('a', 'http://localhost:3000/', url)).toBeUndefined()
     expect(await policy.readLinkDestination('a', other, url)).toBeUndefined()
     expect(await policy.readLinkDestination('b', url, url)).toBeUndefined()

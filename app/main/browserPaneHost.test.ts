@@ -158,7 +158,7 @@ test('host routes read, describe and screenshot through CDP/capture and wires ge
   await host.handleRequest('a', request)
   expect(await host.handleRequest('a', { verb: 'browser.read', args: {} })).toMatchObject({ ok: true, value: {
     text: 'Hello', viewport: { width: 10, height: 10, horizontalOverflow: true },
-    snapshot: expect.stringMatching(/^g\d+r1 link "Next" href="http:\/\/localhost:3000\/next"\ng\d+r2 link "Outside"\ng\d+r3 RootWebArea "Page"\n$/),
+    snapshot: expect.stringMatching(/^g\d+r1 link "Next" hrefHint="http:\/\/localhost:3000\/next"\ng\d+r2 link "Outside"\ng\d+r3 RootWebArea "Page"\n$/),
   } })
   expect(await host.handleRequest('a', { verb: 'browser.describe', args: { operation: 'screenshot' } })).toMatchObject({ ok: true, value: { description: 'screenshot on http://localhost:3000/' } })
   const sequence = host.get('a')!.agentUseSequence
