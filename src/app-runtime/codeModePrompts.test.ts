@@ -48,7 +48,8 @@ for (const provider of ['gpt', 'claude']) {
       if (code !== 0) throw new Error(`Script prompt fixture exited with ${code}\n${stderr}\n${stdout}`)
       const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as {
         requests: CapturedRequest[]; edits: string[]; file: string; forbidden: boolean;
-        fixedWrite: string | null; directWrite: boolean; finalRetry: string;
+        fixedWrite: string | null; mainDirectResult: string | null; workerDirectResult?: string;
+        workerSecondWrite: string | null; deniedWrite: boolean;
       }
       const initial = evidence.requests.filter(request => request.phase === 0)
       expect(new Set(initial.map(request => request.role)))
@@ -151,12 +152,21 @@ for (const provider of ['gpt', 'claude']) {
           shell: role === 'Explore' ? 'function' : 'undefined', edit: 'undefined', write: 'undefined',
         })
       }
-      const mainEdit = provider === 'gpt' ? 'apply_patch' : 'Write'
-      const workerEdit = provider === 'gpt' ? 'Write' : 'Edit'
-      expect(lastResult(evidence.requests, 'main', 2)).toContain(`Use ${mainEdit} inside Script (REPL)`)
-      expect(lastResult(evidence.requests, 'general-purpose', 4)).toContain(`Use ${workerEdit} inside Script (REPL)`)
-      expect(evidence.directWrite).toBe(false)
-      expect(evidence.finalRetry).toBe(definition + '\n')
+      const reminder = 'Prefer Script (REPL) for file edits in Code Mode.'
+      const reminders = (role: string, phase: number) => JSON.stringify(
+        evidence.requests.find(request => request.role === role && request.phase === phase)?.messages,
+      ).split(reminder).length - 1
+      expect(reminders('general-purpose', 3)).toBe(0) // Previous edits ran inside Script.
+      expect(reminders('general-purpose', 4)).toBe(1)
+      expect(reminders('general-purpose', 5)).toBe(1)
+      expect(reminders('main', 2)).toBe(1)
+      expect(reminders('main', 3)).toBe(1)
+      expect(reminders('fixed-list', 1)).toBe(0)
+      expect(evidence.mainDirectResult).toBe(provider === 'gpt' ? 'direct patch\n' : 'direct write')
+      expect(evidence.workerDirectResult).toBe(provider === 'gpt' ? 'direct write' : definition.replace('3', '99') + '\n')
+      expect(evidence.workerSecondWrite).toBe('direct write')
+      expect(evidence.deniedWrite).toBe(false)
+      expect(lastResult(evidence.requests, 'main', 3)).toMatch(/denied|permission/i)
       expect(evidence.fixedWrite).toBe('direct write')
       expect(evidence.file).toBe('read-only-fixture-source')
       expect(evidence.forbidden).toBe(false)

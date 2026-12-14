@@ -22,6 +22,7 @@ await writeFile('test/retry.test.ts', [
   'test("checks the edited policy", () => expect(retryPolicy().maxAttempts).toBe(5))',
 ].join('\n'))
 const edits: string[] = []
+let workerDirectResult: string | undefined
 const requests: { role: string; phase: number; system: string; tools: unknown[]; messages: unknown[] }[] = []
 const unexpectedRequests: string[] = []
 const counts = new Map<string, number>()
@@ -75,8 +76,9 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   let invocation
   if (!worker && parent && phase === 0) invocation = { name: 'Agent', input: launch(parent) }
   if (!worker && parent === 'general-purpose' && phase === 1) invocation = gpt
-    ? { name: 'apply_patch', input: { input: '*** Begin Patch\n*** Add File: direct-main.txt\n+unexpected\n*** End Patch' } }
+    ? { name: 'apply_patch', input: { input: '*** Begin Patch\n*** Add File: direct-main.txt\n+direct patch\n*** End Patch' } }
     : write('direct-main.txt')
+  if (!worker && parent === 'general-purpose' && phase === 2) invocation = write('denied-edit.txt')
   if (worker === 'fixed-list' && phase === 0) invocation = write('fixed-list.txt')
   if (restricted && phase === 0) invocation = { name: 'REPL', input: { code: denialCheck, description: 'Inspect read-only grant in Script' } }
   if (restricted && phase === 1) invocation = runExample
@@ -93,8 +95,13 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     if (phase === 3) invocation = gpt ? write('direct-worker.txt') : {
       name: 'Edit', input: { file_path: join(process.cwd(), 'src/retry.ts'), old_string: 'maxAttempts: 3', new_string: 'maxAttempts: 99' },
     }
+    if (phase === 4) {
+      workerDirectResult = await readFile(gpt ? 'direct-worker.txt' : 'src/retry.ts', 'utf8').catch(() => undefined)
+      if (!gpt) await writeFile('src/retry.ts', definition)
+      invocation = write('direct-worker-second.txt')
+    }
   }
-  if ((invocation === runExample && !example) || phase > 4 || (!worker && !parent)) {
+  if ((invocation === runExample && !example) || phase > 5 || (!worker && !parent)) {
     throw new Error(`Unexpected request ${key} ${phase}`)
   }
 
@@ -171,7 +178,9 @@ const readScript: AgentDefinition = {
   tools: ['REPL', 'Read'], getSystemPrompt: () => 'Read-only fixture using Script.',
 }
 let state = getDefaultAppState()
-state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true } }
+state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'bypassPermissions',
+  isBypassPermissionsModeAvailable: true, alwaysDenyRules: { session: ['Edit(denied-edit.txt)'] },
+} }
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool],
   agents: [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, readScript, fixed], commands: [], mcpClients: [],
@@ -190,8 +199,9 @@ try {
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
     requests, edits, file: await readFile(file, 'utf8'),
     fixedWrite: await readFile('fixed-list.txt', 'utf8').catch(() => null),
-    directWrite: await Bun.file('direct-main.txt').exists() || await Bun.file('direct-worker.txt').exists(),
-    finalRetry: await readFile('src/retry.ts', 'utf8'),
+    mainDirectResult: await readFile('direct-main.txt', 'utf8').catch(() => null),
+    workerDirectResult, workerSecondWrite: await readFile('direct-worker-second.txt', 'utf8').catch(() => null),
+    deniedWrite: await Bun.file('denied-edit.txt').exists(),
     forbidden: await Bun.file('forbidden.txt').exists() || await Bun.file('forbidden-patch.txt').exists(),
   }))
 } finally { session.dispose?.() }

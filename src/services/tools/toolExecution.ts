@@ -118,6 +118,7 @@ import {
   createToolResultStopMessage,
   createUserMessage,
   withMemoryCorrectionHint,
+  wrapInSystemReminder,
 } from '../../utils/messages.js'
 import type {
   PermissionDecisionReason,
@@ -585,7 +586,26 @@ export async function* runToolUse(
       }) }
       return
     }
-    yield* runToolUseUnscheduled(toolUse, assistantMessage, canUseTool, toolUseContext, slot)
+    const updates = runToolUseUnscheduled(toolUse, assistantMessage, canUseTool, toolUseContext, slot)
+    const reminderHost = resolvedTool && toolUseContext.scriptFirstFileEdits &&
+      !assistantMessage.codeMode && isScriptFirstFileMutation(resolvedTool) ? toolUseContext.codeModeHost : undefined
+    if (!reminderHost) {
+      yield* updates
+      return
+    }
+    for await (const update of updates) {
+      yield update
+      const result = update.message
+      if (result.type === 'user' && result.toolResultStatus !== 'cancelled' && Array.isArray(result.message.content) &&
+          result.message.content.some(block => block.type === 'tool_result' && block.tool_use_id === toolUse.id) &&
+          !toolUseContext.abortController.signal.aborted && reminderHost.takeStandaloneEditReminder()) {
+        yield { message: createUserMessage({
+          content: wrapInSystemReminder('Prefer Script (REPL) for file edits in Code Mode. The result above describes this standalone call; do not repeat a completed edit.'),
+          isMeta: true,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
+        }) }
+      }
+    }
   } finally {
     leaveWorkspace?.()
     slot?.release()
@@ -633,16 +653,6 @@ async function* runToolUseUnscheduled(
   // execution. Looking an alias up in the global registry would reintroduce a
   // capability that the current worker/session deliberately excluded.
   const tool = findToolByName(toolUseContext.options.tools, toolName)
-  // Only the host attaches Script provenance to a child call.
-  if (tool && toolUseContext.scriptFirstFileEdits && !assistantMessage.codeMode && isScriptFirstFileMutation(tool)) {
-    const content = `Use ${tool.name} inside Script (REPL). Code Mode does not accept standalone file edits.`
-    yield { message: createUserMessage({
-      content: [{ type: 'tool_result', tool_use_id: toolUse.id, is_error: true, content }],
-      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
-      toolUseResult: content,
-    }) }
-    return
-  }
   const messageId = assistantMessage.message.id
   const requestId = assistantMessage.requestId
   const mcpServerType = getMcpServerType(

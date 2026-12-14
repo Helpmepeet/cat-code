@@ -122,6 +122,7 @@ export class CodeModeHost {
   private scriptReviewHistory?: ScriptReviewHistory
   private notebookReads?: { generation: string; cache: FileStateCache }
   private disposed = false
+  private showedStandaloneEditReminder = false
   private readonly shellSpills = new ShellSpillStore()
   private lane: Promise<void> = Promise.resolve()
   private queued = 0
@@ -141,6 +142,12 @@ export class CodeModeHost {
   private backgroundOwners = new Map<string, CodeModeOwner>()
   private readonly backgroundModelOutput = createSignal()
   readonly subscribeBackgroundModelOutput = this.backgroundModelOutput.subscribe
+
+  takeStandaloneEditReminder(): boolean {
+    if (this.disposed || this.showedStandaloneEditReminder) return false
+    this.showedStandaloneEditReminder = true
+    return true
+  }
 
   getPollOwner(context: Pick<ToolUseContext, 'agentId' | 'agentRunId'>): CodeModeOwner | undefined {
     if (this.disposed) return
