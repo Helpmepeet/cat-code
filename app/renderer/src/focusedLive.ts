@@ -1,5 +1,6 @@
 import { deriveToolFamily, type FocusedLiveState, type NestedTranscriptRow } from './transcriptProjector.js'
 import type { ToolActivity } from '../../../src/app-runtime/toolActivityContract.js'
+import { POLL_TOOL_NAME } from '../../../src/tools/PollTool/constants.js'
 import { codeModeForRow } from './codeMode.js'
 import { countWrittenLines } from './toolDiffs.js'
 
@@ -39,7 +40,7 @@ function partialField(json: string, field: string): string {
   try { return JSON.parse(`"${found.replace(/\\$/, '')}"`) as string } catch { return found }
 }
 export function preparingCalls(state: FocusedLiveState | null, sessionId: string): FocusedCall[] {
-  return Object.values(state?.preparing ?? {}).map(tool => {
+  return Object.values(state?.preparing ?? {}).filter(tool => tool.toolName !== POLL_TOOL_NAME).map(tool => {
     const input = Object.fromEntries(['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'code', 'prompt', 'notebook_path', 'to', 'agentId', 'skill'].map(key => [key, partialField(tool.json, key)]))
     const patch = tool.json.startsWith('***') ? tool.json : partialField(tool.json, 'patch') || partialField(tool.json, 'input')
     const file = partialField(tool.json, 'file_path') || partialField(tool.json, 'path') || /\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/.exec(patch)?.[1] || ''

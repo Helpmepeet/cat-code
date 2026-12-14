@@ -236,6 +236,11 @@ html:not([data-glass='on']) .focused-turn[data-focused-live] > .focused-fold-hea
 .focused-caret { display: inline-block; width: 6px; height: 12px; margin-left: 1px; vertical-align: -2px; background: var(--text-faint); animation: focused-caret 1s steps(1) infinite; }
 @keyframes focused-caret { 50% { opacity: 0; } }
 .focused-thinking, .focused-bg { display: flex; align-items: center; gap: 10px; min-height: 22px; margin-left: calc(-1 * var(--focused-hang)); font-size: 12px; color: var(--text-subtle); }
+.focused-poll-wait { display: flex; align-items: center; gap: 10px; min-height: 27px; font-size: 12px; font-weight: 500; color: var(--text-primary); }
+.focused-poll-clock { width: 16px; flex-shrink: 0; color: var(--tone-warn); }
+@media (prefers-reduced-motion: no-preference) {
+  .focused-poll-clock { animation: focused-status-pulse 1.8s ease-in-out infinite; }
+}
 .focused-thinking .focused-reasoning-gutter { height: 21px; }
 .focused-thinking .focused-reasoning-node { top: 8px; }
 .focused-bg-mark { width: 16px; flex-shrink: 0; text-align: center; font-family: var(--font-mono); font-size: 11px; color: light-dark(#4d7c0f, #a3e635); }

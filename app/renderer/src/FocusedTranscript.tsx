@@ -37,10 +37,21 @@ export function RestingStatus({ until }: { until: number }) {
   </time></span>
 }
 
-export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderRows, renderReasoning, liveState = null, tasks = null, cwd = null, latestLive = true, restingUntil }: {
+export const PollWaitStatus = memo(function PollWaitStatus({ startedAt }: { startedAt: number }) {
+  const now = useLiveClock(true)
+  return <div className="focused-poll-wait" role="status">
+    <svg className="focused-poll-clock" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round">
+      <circle cx="8" cy="8" r="5.75" /><path d="M8 4.8v3.5l2.1 1.2" />
+    </svg>
+    <span>Waiting for an update</span><span className="focused-meta" aria-hidden="true">{duration(now - startedAt)}</span>
+  </div>
+})
+
+export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderRows, renderReasoning, liveState = null, tasks = null, cwd = null, latestLive = true, restingUntil, waitingForUpdate = false }: {
   turn: FocusedTurnItem
   latestLive?: boolean
   restingUntil?: number
+  waitingForUpdate?: boolean
   liveState?: FocusedLiveState | null
   tasks?: TasksSnapshot | null
   /** Project folder trimmed from path targets, as Full does. */
@@ -128,7 +139,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
           }}
           footer={<>
           {background.length ? <FocusedBackground jobs={background} /> : null}
-          {turn.live && latestLive && !resting && !turn.answering && !pending && !liveState?.streaming
+          {turn.live && latestLive && !resting && !waitingForUpdate && !turn.answering && !pending && !liveState?.streaming
             ? <FocusedThinking liveState={liveState} /> : null}
           </>}
         />

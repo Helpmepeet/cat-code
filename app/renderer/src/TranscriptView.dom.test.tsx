@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { act } from 'react'
 
 import { createDomTestHarness } from './domTestHarness.js'
-import { TranscriptRowsView } from './TranscriptView.js'
+import { TranscriptRowsView, TranscriptView } from './TranscriptView.js'
+import { PROTOCOL_VERSION, type ServerFrame } from '../../shared/protocol.js'
+import type { SDKMessage } from '@cat-code/engine/session-events'
 import { ToolCardExpansionContext, createToolCardExpansionStore } from './toolCardExpansion.js'
 import { TranscriptModeContext } from './transcriptMode.js'
 import type { WorkspaceMoveDisplay } from '../../shared/hostApi.js'
-import type { NestedTranscriptRow } from './transcriptProjector.js'
+import { createTranscriptState, projectServerFrame, type NestedTranscriptRow } from './transcriptProjector.js'
 import type { DomTestHarness } from './domTestHarness.js'
 
 let harness: DomTestHarness
@@ -43,6 +45,72 @@ const row: NestedTranscriptRow = {
   content,
   isReplay: false,
   children: [],
+}
+
+for (const mode of ['focused', 'full'] as const) {
+  test('Poll is live-only in the ' + mode + ' transcript', async () => {
+    const sessionId = row.sessionId
+    const ready: ServerFrame = {
+      kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId, engineSessionId: sessionId,
+      payload: { type: 'app.ready', protocolVersion: 1, inputEnabled: true, activeTurn: false,
+        abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [] },
+    }
+    const message = (value: SDKMessage): ServerFrame => ({
+      kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId,
+      event: { type: 'message', message: value },
+    })
+    const user = message({
+      type: 'user', uuid: '00000000-0000-0000-0000-000000000001', session_id: sessionId,
+      parent_tool_use_id: null, message: { role: 'user', content: 'Check the inspector' },
+    })
+    const call = message({
+      type: 'assistant', uuid: '00000000-0000-0000-0000-000000000002', session_id: sessionId,
+      parent_tool_use_id: null,
+      message: { id: 'msg-poll', role: 'assistant', content: [{ type: 'tool_use', id: 'poll-id', name: 'Poll', input: {} }] },
+    })
+    const activity = (phase: 'reviewing' | 'executing'): ServerFrame => ({
+      kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId,
+      event: { type: 'tool.activity', toolUseId: 'poll-id', phase, startedAt: Date.now() - 3000 },
+    })
+    const result = message({
+      type: 'user', uuid: '00000000-0000-0000-0000-000000000003', session_id: sessionId,
+      parent_tool_use_id: null, message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'poll-id', content: '{"reason":"script_completed","pending":[]}' },
+      ] },
+    })
+    let state = [ready, user, call, activity('reviewing')].reduce(projectServerFrame, createTranscriptState())
+    const render = (turnLive = true) => (
+      <TranscriptModeContext.Provider value={{ mode, setMode: () => {} }}>
+        <TranscriptView state={state} activeSessionId={sessionId} turnLive={turnLive} />
+      </TranscriptModeContext.Provider>
+    )
+    const tree = await harness.mount(render())
+    const wait = () => tree.container.querySelector('.focused-poll-wait')
+    expect(wait()).toBeNull()
+    expect(tree.container.textContent).not.toContain('Poll')
+
+    state = projectServerFrame(state, activity('executing'))
+    await tree.render(render())
+    expect(wait()?.textContent).toMatch(/^Waiting for an update[3-9]s$/)
+    if (mode === 'focused') expect(tree.container.querySelector('.focused-thinking')).toBeNull()
+
+    await tree.render(render(false))
+    expect(wait()).toBeNull()
+    await tree.render(render())
+    expect(wait()).not.toBeNull()
+
+    state = projectServerFrame(state, result)
+    await tree.render(render())
+    expect(wait()).toBeNull()
+    expect(tree.container.textContent).not.toContain('script_completed')
+    expect(tree.container.textContent).not.toContain('Poll')
+    expect(tree.container.textContent).toContain('Check the inspector')
+
+    state = [ready, user, { ...call, replay: true }].reduce(projectServerFrame, createTranscriptState())
+    await tree.render(render())
+    expect(wait()).toBeNull()
+    expect(tree.container.textContent).not.toContain('Poll')
+  })
 }
 
 test('agent finishes fold their result independently in both transcript modes and retain the choice on remount', async () => {

@@ -41,6 +41,7 @@ import { isAutoModeReview, type AutoModeReview } from '../../../src/app-runtime/
 
 import type { SDKMessage } from '@cat-code/engine/session-events'
 import { isFilePatchToolName } from '../../../src/tools/FilePatchTool/constants.js'
+import { POLL_TOOL_NAME } from '../../../src/tools/PollTool/constants.js'
 import {
   HISTORY_REPLAY_TRUNCATION_REQUEST_ID,
   PREVIEW_REPLAY_TRUNCATION_REQUEST_ID,
@@ -825,6 +826,7 @@ export function selectTranscriptRows(
     }
     const isHidden = revealHidden && hidden[row.frameId] === true
     if (row.kind !== 'tool-use') return [isHidden ? markHidden(row) : row]
+    if (row.toolName === POLL_TOOL_NAME) return []
     const rawResult = session.toolResultsByUseId[row.toolUseId] ?? null
     let storedResult: ToolResultProjection | null = rawResult?.codeModeCompletionPending ? null : rawResult
     if (row.toolName === 'REPL' && storedResult?.codeMode?.taskId &&
@@ -4437,6 +4439,20 @@ function visibleWorkChanged(previous: TranscriptSessionState | undefined, next: 
     !(('content' in row) && typeof row.content === 'string' && !row.content.trim()))
   const before = visible(previous), after = visible(next)
   return before.length !== after.length || after.some((row, index) => row !== before[index])
+}
+
+export function selectPollWaitStartedAt(state: TranscriptState, sessionId: SessionId | null): number | null {
+  const session = sessionId ? state.sessions[sessionId] : undefined
+  if (!session) return null
+  const pending = new Set(Object.values(session.activities)
+    .filter(activity => activity.phase === 'executing' && !session.toolResultsByUseId[activity.toolUseId])
+    .map(activity => activity.toolUseId))
+  for (let i = session.rows.length - 1; i >= 0 && pending.size > 0; i--) {
+    const row = session.rows[i]!
+    if (row.kind === 'tool-use' && pending.delete(row.toolUseId) && row.toolName === POLL_TOOL_NAME &&
+        !row.parentToolUseId && !session.hiddenFrameIds[row.frameId]) return session.activities[row.toolUseId]!.startedAt
+  }
+  return null
 }
 
 const focusedLiveByActivities = new WeakMap<TranscriptSessionState['activities'], FocusedLiveState>()

@@ -119,6 +119,49 @@ test('live clock uses one-second ticks, suspends hidden work, catches up on resu
   }
 })
 
+test('Poll uses one visible clock and releases it with no completed row', async () => {
+  let visibility: DocumentVisibilityState = 'visible'
+  const restoreVisibility = mockVisibility(() => visibility)
+  const dispatchVisibility = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  try {
+    const state = activity(message(start(), {
+      type: 'assistant', uuid: 'poll', parent_tool_use_id: null,
+      message: { id: 'msg-poll', role: 'assistant', content: [{ type: 'tool_use', id: 'poll', name: 'Poll', input: {} }] },
+    }), 'poll', 'executing')
+    const tree = await harness.mount(view(state))
+    const elapsed = () => tree.container.querySelector('.focused-poll-wait .focused-meta')?.textContent
+    expect(elapsed()).toBe('0s')
+    expect([...intervals.values()].map(timer => timer.delay)).toEqual([1000])
+    const activeRow = tree.container.querySelector('.focused-poll-wait')
+    const edits: MutationRecord[] = []
+    const observer = new MutationObserver(records => edits.push(...records))
+    observer.observe(tree.container, { subtree: true, childList: true, characterData: true })
+    now += 1000
+    try {
+      await act(async () => { for (const timer of intervals.values()) timer.callback() })
+      expect(elapsed()).toBe('1s')
+      edits.push(...observer.takeRecords())
+      expect(edits.length).toBeGreaterThan(0)
+      expect(edits.every(record => activeRow?.contains(record.target))).toBe(true)
+    } finally {
+      observer.disconnect()
+    }
+    visibility = 'hidden'
+    await dispatchVisibility()
+    expect(intervals.size).toBe(0)
+    now += 4000
+    expect(elapsed()).toBe('1s')
+    visibility = 'visible'
+    await dispatchVisibility()
+    expect(elapsed()).toBe('5s')
+    await tree.render(view(finish(state, 'poll', false, '{"reason":"idle","pending":[]}'), 'focused', null, false))
+    expect(elapsed()).toBeUndefined()
+    expect(intervals.size).toBe(0)
+  } finally {
+    restoreVisibility()
+  }
+})
+
 test('a turn mounted hidden starts its clock only when visible', async () => {
   let visibility: DocumentVisibilityState = 'hidden'
   const restoreVisibility = mockVisibility(() => visibility)

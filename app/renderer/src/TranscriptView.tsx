@@ -1,7 +1,7 @@
 import type { TurnRetryResult } from '../../shared/notificationNavigation.js'
 import type { DesktopProject } from '../../shared/projects.js'
 import { isMemoryRecall, selectMemoryNote } from './memoryRecall.js'
-import { selectFocusedLiveState, type FocusedLiveState } from './transcriptProjector.js'
+import { selectFocusedLiveState, selectPollWaitStartedAt, type FocusedLiveState } from './transcriptProjector.js'
 /**
  * Renders the projector's view models from transcriptProjector.ts.
  *
@@ -142,7 +142,7 @@ import { ToolsExpandedContext } from './toolsExpanded.js'
 import { FocusedNamedCallContext, TranscriptModeContext, type TranscriptMode } from './transcriptMode.js'
 import { deriveFocusedTranscript, type FocusedTranscriptItem, type FocusedTurnItem } from './focusedTranscriptLayout.js'
 import { preparingCalls } from './focusedLive.js'
-import { FocusedChevron, FocusedTranscript } from './FocusedTranscript.js'
+import { FocusedChevron, FocusedTranscript, PollWaitStatus } from './FocusedTranscript.js'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import './taskNotification.css'
 import {
@@ -493,6 +493,7 @@ export const TranscriptView = memo(function TranscriptView({
       turnLive={turnLive}
       restingUntil={restingUntil}
       focusedLiveState={selectFocusedLiveState(state, activeSessionId)}
+      pollWaitStartedAt={turnLive && !restorePhase ? selectPollWaitStartedAt(state, activeSessionId) : null}
       focusedTasks={focusedTasks}
       accounts={accounts ?? null}
       accountsUsagePending={accountsUsagePending}
@@ -621,6 +622,7 @@ function ContextTransitionRow({
 export const TranscriptRowsView = memo(function TranscriptRowsView({
   rows,
   focusedLiveState = null,
+  pollWaitStartedAt = null,
   boundaryRows = rows,
   compacting = false,
   turnLive = false,
@@ -662,6 +664,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
 }: {
   rows: NestedTranscriptRow[]
   focusedLiveState?: FocusedLiveState | null
+  pollWaitStartedAt?: number | null
   /** Pre-display row order, including tool rows hidden by the Todo panel. */
   boundaryRows?: NestedTranscriptRow[]
   /** A compaction is running: mounts the live seam under the last row. */
@@ -884,7 +887,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     if (entry.kind === 'transition') return renderTransition(entry.transition, entryKeys[index])
     if (entry.kind === 'focused') return (
       <div data-row-key={entry.turn.id} data-transcript-entry={entryKeys[index]} key={entry.turn.id}>
-        <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} restingUntil={entry.turn.live ? restingUntil : undefined} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
+        <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} restingUntil={entry.turn.live ? restingUntil : undefined} waitingForUpdate={entry.turn.live && pollWaitStartedAt !== null} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
       </div>
     )
     const item = entry.item
@@ -931,7 +934,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   const revealEntryKey = entryKeys[revealIndex] ?? null
 
   let content: ReactNode
-  if (rows.length === 0) {
+  if (rows.length === 0 && pollWaitStartedAt === null) {
     // IS-C (M5) — a restore in flight must never read as an empty pane / hang.
     // The no-cache `connecting` path and a cached preview that distilled to zero
     // rows (truncation-only edge) both render the restore skeleton instead of
@@ -1017,6 +1020,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
           {preparingScripts.length ? <ToolOutputContext.Provider value={null}>
             {preparingScripts.map(row => <ToolCard key={row.toolUseId} row={row} />)}
           </ToolOutputContext.Provider> : null}
+          {pollWaitStartedAt !== null ? <PollWaitStatus startedAt={pollWaitStartedAt} /> : null}
           {compacting ? <CompactingSeam /> : null}
         </>}
       />
