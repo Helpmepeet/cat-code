@@ -10,7 +10,7 @@ const navigateSchema = z.strictObject({
   target: z.string().min(1).max(8192).optional().describe('A loopback HTTP URL, local HTML path, or route on the current localhost page.'),
 })
 const actSchema = z.strictObject({
-  action: z.enum(['click', 'type', 'key', 'scroll', 'select', 'acceptConfirm']),
+  action: z.enum(['click', 'hover', 'type', 'key', 'scroll', 'select', 'acceptConfirm']),
   ref: z.string().min(1).max(128).optional().describe('A current BrowserRead ref.'),
   x: z.number().finite().optional().describe('Horizontal pixel coordinate in the last BrowserScreenshot image.'),
   y: z.number().finite().optional().describe('Vertical pixel coordinate in the last BrowserScreenshot image.'),
@@ -81,6 +81,6 @@ export function createBrowserTools(requestHost: PeerHostRequester = requestPeerH
     create('BrowserNavigate', 'browser.navigate', navigateSchema, 'Open a localhost page or local HTML file in the session browser, or go back, forward, or reload.'),
     create('BrowserRead', 'browser.read', z.strictObject({}), 'Read page text, accessibility roles and states, and the viewport size in CSS pixels with horizontal overflow. Link destinations omit query strings and fragments. Use current refs for browser actions.'),
     create('BrowserScreenshot', 'browser.screenshot', z.strictObject({}), 'Capture the session browser page as an image.'),
-    create('BrowserAct', 'browser.act', actSchema, 'Click, type, press a key, scroll, or select in the session browser by current ref or point in the last BrowserScreenshot image. Password typing is refused. acceptConfirm arms acceptance of the next confirm dialog.'),
+    create('BrowserAct', 'browser.act', actSchema, 'Click, hover, type, press a key, scroll, or select in the session browser by current ref or point in the last BrowserScreenshot image. Password typing is refused. acceptConfirm arms acceptance of the next confirm dialog.'),
   ]
 }

@@ -1,6 +1,6 @@
 export type BrowserNavigateInput = { action: 'navigate' | 'back' | 'forward' | 'reload'; target?: string }
 export type BrowserTarget = { ref?: string; x?: number; y?: number }
-export type BrowserActInput = BrowserTarget & { action: 'click' | 'type' | 'key' | 'scroll' | 'select' | 'acceptConfirm'; text?: string; key?: string; deltaX?: number; deltaY?: number; value?: string }
+export type BrowserActInput = BrowserTarget & { action: 'click' | 'hover' | 'type' | 'key' | 'scroll' | 'select' | 'acceptConfirm'; text?: string; key?: string; deltaX?: number; deltaY?: number; value?: string }
 export type BrowserDescribeInput = { operation: 'navigate' | 'read' | 'screenshot' | 'act'; navigate?: BrowserNavigateInput; act?: BrowserActInput }
 export const BROWSER_PANE_AT_CHECK = ['closed', 'hidden', 'selected'] as const
 export type BrowserRequestArgs = {
@@ -33,10 +33,11 @@ function navigate(value: unknown): BrowserNavigateInput {
 }
 function act(value: unknown): BrowserActInput {
   const v = object(value, ['action', 'ref', 'x', 'y', 'text', 'key', 'deltaX', 'deltaY', 'value'])
-  if (!['click', 'type', 'key', 'scroll', 'select', 'acceptConfirm'].includes(v.action as string)) throw new Error('Invalid browser action')
+  if (!['click', 'hover', 'type', 'key', 'scroll', 'select', 'acceptConfirm'].includes(v.action as string)) throw new Error('Invalid browser action')
   for (const k of ['ref', 'text', 'key', 'value']) if (v[k] !== undefined && typeof v[k] !== 'string') throw new Error('Invalid action string')
   for (const k of ['x', 'y', 'deltaX', 'deltaY']) if (v[k] !== undefined && (typeof v[k] !== 'number' || !Number.isFinite(v[k]))) throw new Error('Invalid action number')
   if ((v.x === undefined) !== (v.y === undefined) || (v.ref !== undefined && v.x !== undefined)) throw new Error('Invalid action target')
+  if (v.action === 'hover' && v.ref === undefined && v.x === undefined) throw new Error('Hover needs a ref or point')
   if (v.action === 'type' && typeof v.text !== 'string' || v.action === 'key' && typeof v.key !== 'string' || v.action === 'select' && typeof v.value !== 'string') throw new Error('Missing action value')
   return v as BrowserActInput
 }

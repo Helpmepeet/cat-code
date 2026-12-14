@@ -131,6 +131,29 @@ test('cross-origin targets and modifier keys are refused; description uses real 
   await expect(cdp.act({ action: 'click', x: 3, y: 4 }, () => {})).rejects.toThrow('Cross-origin')
 })
 
+test('hover moves only the page pointer at a ref or a scaled screenshot point', async () => {
+  const { cdp, calls, crossOrigin } = fixture({ data: 'png', width: 1200, height: 800 }, { width: 600, height: 400 })
+  await cdp.read(() => {})
+  await cdp.screenshot(() => {})
+  const ref = { action: 'hover', ref: 'g1r1' } as const
+  const point = { action: 'hover', x: 200, y: 100 } as const
+  expect((await cdp.describe({ operation: 'act', act: ref }, () => {})).description).toContain('hover textbox "Display name"')
+  expect(calls.some(call => call.method.startsWith('Input.'))).toBe(false)
+  await cdp.act(ref, () => {})
+  await cdp.act(point, () => {})
+  expect(calls.filter(call => call.method.startsWith('Input.'))).toEqual([
+    { method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 20, y: 30 } },
+    { method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 100, y: 50 } },
+  ])
+  expect(calls.some(call => call.params?.functionDeclaration?.includes('this.focus()'))).toBe(false)
+
+  cdp.navigated()
+  await expect(cdp.act(ref, () => {})).rejects.toThrow('stale')
+  crossOrigin()
+  await expect(cdp.act(point, () => {})).rejects.toThrow('Cross-origin')
+  expect(calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(2)
+})
+
 test('screenshots use injected capturePage, not CDP screenshot; gate before each dispatch', async () => {
   const { cdp, calls } = fixture()
   expect(await cdp.screenshot(() => {})).toEqual({ data: 'png', mimeType: 'image/png', width: 800, height: 600 })

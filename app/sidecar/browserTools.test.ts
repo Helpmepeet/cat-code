@@ -32,6 +32,20 @@ test('every browser tool passes through permissions in every mode and projects i
   expect(calls.every(call => call.verb === 'browser.describe' && call.timeout === 30_000)).toBe(true)
 })
 
+test('hover accepts a ref or point and runs the existing permission preflight', async () => {
+  const { tools, calls } = fixture()
+  const act = tools[3]!
+  const context = { toolUseId: 'hover' } as ToolUseContext
+  const input = act.inputSchema.parse({ action: 'hover', ref: 'g1r1' })
+  expect(act.inputSchema.safeParse({ action: 'hover', x: 10, y: 20 }).success).toBe(true)
+  expect((await act.checkPermissions(input, context)).behavior).toBe('passthrough')
+  expect(calls.map(({ verb, args }) => ({ verb, args }))).toEqual([
+    { verb: 'browser.describe', args: { operation: 'act', act: { action: 'hover', ref: 'g1r1' } } },
+  ])
+  expect((await act.checkPermissions({ action: 'hover' }, context)).behavior).toBe('deny')
+  expect(calls).toHaveLength(1)
+})
+
 test('browser screenshot maps to an image result and workers cannot dispatch browser tools', async () => {
   const { tools, calls } = fixture()
   const screenshot = tools[2]!

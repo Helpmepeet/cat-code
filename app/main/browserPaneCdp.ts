@@ -293,17 +293,20 @@ export class BrowserPaneCdp {
       description = await this.description(input)
     } else {
       const generation = this.generation
-      const target = await this.target(input, gate, input.action === 'click' || input.action === 'scroll')
+      const pointAction = input.action === 'click' || input.action === 'hover' || input.action === 'scroll'
+      const target = await this.target(input, gate, pointAction)
       if (target.details.password && (input.action === 'type' || input.action === 'key')) throw new Error('Typing into password fields is refused; take over to type it')
       description = await this.description(input, target.details)
       const x = input.x ?? target.details.x, y = input.y ?? target.details.y
       let markX = x, markY = y
-      if ((input.action === 'click' || input.action === 'scroll') && (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0)) throw new Error('The browser target has no usable point')
+      if (pointAction && (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0)) throw new Error('The browser target has no usable point')
       const actionGate = () => { gate(); if (generation !== this.generation) throw new Error('The page changed before the action completed') }
       const dispatch = (method: string, params: any) => { actionGate(); return this.send(method, params, gate) }
       if (input.action === 'click') {
         await dispatch('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
         await dispatch('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+      } else if (input.action === 'hover') {
+        await dispatch('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
       } else if (input.action === 'scroll') {
         await dispatch('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: input.deltaX ?? 0, deltaY: input.deltaY ?? 0 })
       } else {
