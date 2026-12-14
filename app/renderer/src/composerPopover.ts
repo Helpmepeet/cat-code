@@ -1,6 +1,9 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +16,8 @@ import {
 } from './overlayFocus.js'
 
 export { handleMenuRovingKeyDown, nextMenuRovingIndex } from './overlayFocus.js'
+
+export const ComposerPopoverInertContext = createContext(false)
 
 const POPOVER_ITEM_SELECTOR =
   `${MENU_ITEM_SELECTOR}, [role="dialog"] button:not([disabled])`
@@ -35,7 +40,9 @@ export function usePopover(
   onFocusComposer?: () => void,
   focusOptions?: { selector: string; prioritySelector: string },
 ) {
-  const [open, setOpen] = useState(false)
+  const inert = useContext(ComposerPopoverInertContext)
+  const [requestedOpen, setOpen] = useState(false)
+  const open = requestedOpen && !inert
   const ref = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -59,6 +66,12 @@ export function usePopover(
     setOpen(false)
     restoreTriggerFocus()
   }, [restoreTriggerFocus])
+
+  // Portals are outside the toolbar's inert DOM. Close without restoring
+  // focus to the editor or the now-disabled trigger, and do not reopen later.
+  useLayoutEffect(() => {
+    if (inert && requestedOpen) dismissWithoutRestore()
+  }, [inert, requestedOpen, dismissWithoutRestore])
 
   useEffect(() => {
     if (!open) return

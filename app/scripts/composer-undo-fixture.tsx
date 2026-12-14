@@ -5,6 +5,7 @@ import { SessionPane } from '../renderer/src/SessionPane.js'
 import { idleSessionPaneProps } from '../renderer/src/sessionPaneTestProps.js'
 import * as composer from '../renderer/src/composerState.js'
 import { composerSelectionOffsets, placeComposerSelection } from '../renderer/src/composerDom.js'
+import type { RunControlsSnapshot } from '../shared/protocol.js'
 import type { PasteEntry, PasteState } from '../renderer/src/composerState.js'
 import './composer-undo-fixture.css'
 
@@ -13,14 +14,34 @@ let entries: PasteEntry[] = []
 let original: Node | null = null
 const trustedKeys: Array<{ key: string; trusted: boolean }> = []
 document.addEventListener('keydown', event => trustedKeys.push({ key: event.key, trusted: event.isTrusted }), true)
-const field = () => document.querySelector<HTMLDivElement>('[contenteditable="true"]')!
-let control: { reset(value: string): void; bind(id: string): void }
+const field = () => document.querySelector<HTMLDivElement>('[data-composer-input]')!
+type JumpStage = 'source' | 'managed' | 'accepted' | 'moving' | 'arrived'
+const runControls: RunControlsSnapshot = {
+  model: { current: 'test-model', selected: 'test-model', currentLabel: 'Test model', contextWindow: null,
+    provider: 'openai', providerSwitchLocked: false, options: [] },
+  effort: { current: null, selected: null, supported: false, options: [] },
+  fast: { active: false, supportedByModel: false, available: false, unavailableReason: null },
+  autoCompact: { enabled: false, threshold: null, warningThreshold: null },
+}
+const permissionContext = {
+  mode: 'default', alwaysAllowRules: {}, alwaysDenyRules: {}, alwaysAskRules: {},
+  ruleMetadata: [], managedRulesOnly: false, permissionClassifierEnabled: false,
+  additionalWorkingDirectories: [], isBypassPermissionsModeAvailable: false,
+}
+Object.assign(window, { catcode: {
+  getSessionFolderState: async () => ({ ok: true, value: 'available' }),
+  listWorkspaceBranches: async () => ({ ok: false, error: { message: 'not a Git repository' } }),
+} })
+let control: { reset(value: string): void; bind(id: string): void; jump(stage: JumpStage): void }
 function Fixture() {
   const [sessionId, setSessionId] = useState('session-1')
   const [prompts, setPrompts] = useState<Record<string, string>>({})
   const [pastes, setPastes] = useState<PasteState>({})
   const [historyNav, setHistoryNav] = useState(composer.EMPTY_HISTORY_NAV)
   const [revision, setRevision] = useState(0)
+  const [jumpStage, setJumpStage] = useState<JumpStage>('source')
+  const moving = jumpStage === 'moving'
+  const arrived = jumpStage === 'arrived'
   const prompt = prompts[sessionId] ?? ''
   draft = prompt
   entries = composer.selectSessionPasteList(pastes, sessionId)
@@ -33,10 +54,25 @@ function Fixture() {
       )
     })
   }
-  control = { reset: value => { setRevision(value => value + 1); setPastes({}); setPrompts({ [sessionId]: value }); setHistoryNav(composer.EMPTY_HISTORY_NAV) }, bind: setSessionId }
+  control = {
+    reset: value => { setRevision(value => value + 1); setPastes({}); setPrompts({ [sessionId]: value }); setHistoryNav(composer.EMPTY_HISTORY_NAV); setJumpStage('source') },
+    bind: setSessionId,
+    jump: setJumpStage,
+  }
   return <SessionPane key={revision} {...idleSessionPaneProps()} activeSessionId={sessionId} prompt={prompt} pastes={entries}
+    activeConnection={{ status: moving ? 'connecting' : 'ready', inputEnabled: !moving }}
+    activeDescriptor={jumpStage === 'source' ? undefined : {
+      appSessionId: sessionId, engineSessionId: 'engine-session-1', cwd: arrived ? '/tmp/project' : '/tmp/chat',
+      binding: arrived ? { kind: 'project' } : { kind: 'managed', storageRootId: 'root', storageId: 'chat' },
+      title: null, titleUpdatedAt: null, forked: false, status: moving ? 'spawning' : 'ready',
+      restorable: false, parked: false, createdAt: 0, lastAttachedAt: 0, lastMessageSentAt: null, moving,
+      workspaceMove: jumpStage === 'managed' ? null : { id: 'jump', agentJump: true, phase: arrived ? 'arrived' : 'moving',
+        continuation: arrived ? 'finished' : 'waiting', target: { kind: 'project', name: 'project', path: '/tmp/project' } },
+    }}
     history={['previous local prompt']} historyNav={historyNav} onHistoryNavChange={setHistoryNav}
     mentionItems={[{ label: 'explore' }]}
+    runControls={jumpStage === 'source' ? null : runControls}
+    permissionContext={jumpStage === 'source' ? null : permissionContext}
     setPrompt={write}
     onPaste={(text, start, end) => {
       const result = composer.reducePasteAdded(pastes, sessionId, text)
@@ -58,9 +94,14 @@ Object.assign(window, { composerUndoRegression: {
   otherEditor() {
     const other = document.createElement('textarea')
     other.id = 'other-editor'
+    document.getElementById(other.id)?.remove()
     document.body.append(other)
     other.focus()
   },
+  jump(stage: JumpStage) { flushSync(() => control.jump(stage)) },
+  hasToolbarPopover() { return document.querySelector('.composer-popover') !== null },
+  canSend() { return document.querySelector<HTMLButtonElement>('button[aria-label="Send prompt"]')?.disabled === false },
+  focusedEditor() { return document.activeElement === field() ? 'composer' : document.activeElement?.id || document.activeElement?.tagName },
   otherValue() { return document.querySelector<HTMLTextAreaElement>('#other-editor')?.value },
   capture() { original = field().firstChild },
   paste(text: string) {

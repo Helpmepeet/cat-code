@@ -27,7 +27,7 @@ import {
   listComposerAnthropicAccounts,
   toggleAccountChip,
 } from './composerAccountChip.js'
-import { handleMenuRovingKeyDown, usePopover } from './composerPopover.js'
+import { ComposerPopoverInertContext, handleMenuRovingKeyDown, usePopover } from './composerPopover.js'
 import { ComposerPopoverPanel } from './ComposerPopoverPanel.js'
 import { ContextGauge } from './ContextGauge.js'
 import {
@@ -1625,6 +1625,7 @@ function ContextChip({
 }
 
 export function ComposerActionsBar({
+  inert,
   attachDisabled,
   onAttach,
   model,
@@ -1657,6 +1658,7 @@ export function ComposerActionsBar({
   workspaceBranch = null,
   commandsRef,
 }: {
+  inert?: boolean
   attachDisabled: boolean
   onAttach: () => void
   /** The RESOLVED model this session runs; null before the snapshot → face omitted. */
@@ -1756,6 +1758,7 @@ export function ComposerActionsBar({
   const [openRequest, setOpenRequest] = useState<CardOpenRequest | null>(null)
   useImperativeHandle(commandsRef, () => ({
     run: command => {
+      if (inert) return
       if (command === 'fast') {
         if (runControls && onSetFast) onSetFast(!runControls.fast.active)
       } else if (command === 'plan') {
@@ -1764,7 +1767,7 @@ export function ComposerActionsBar({
         setOpenRequest(previous => ({ target: command, nonce: (previous?.nonce ?? 0) + 1 }))
       }
     },
-  }), [onSetFast, onSetMode, permissionContext, runControls])
+  }), [inert, onSetFast, onSetMode, permissionContext, runControls])
 
   // Roving navigation among the faces. Runs at the toolbar level, so it also fires
   // for keydowns bubbling out of an open popover — those are guarded out and left to
@@ -1849,8 +1852,10 @@ export function ComposerActionsBar({
   }
 
   return (
+    <ComposerPopoverInertContext.Provider value={inert === true}>
     <div
       ref={toolbarRef}
+      inert={inert}
       role="toolbar"
       aria-label="Composer actions"
       aria-orientation="horizontal"
@@ -1996,5 +2001,6 @@ export function ComposerActionsBar({
         </div>
       </div>
     </div>
+    </ComposerPopoverInertContext.Provider>
   )
 }

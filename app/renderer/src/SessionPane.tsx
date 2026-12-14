@@ -559,7 +559,6 @@ export function SessionPane({
   // Rail commands never reach the engine: an unavailable one is held like a
   // `/clear` that cannot run yet, rather than sent as a prompt.
   const railCommand = parseDesktopRailCommand(prompt)
-  const railCommandReady = railCommand !== null && railCommands.includes(railCommand)
 
   // Reset selection (and re-open after an Escape) whenever the query text
   // changes — i.e. the user typed. Keyed on the query so an Escape (which does
@@ -873,18 +872,25 @@ export function SessionPane({
   // prompt; only terminal/no-session states keep the separate connection copy.
   const routeCancellable = projectRoute !== null &&
     projectRoute.phase !== 'recovery'
-  const branchSwitchPending = checkoutSwitchPending || activeDescriptor?.moving === true
+  const workspaceSwitchPending = checkoutSwitchPending || activeDescriptor?.moving === true
+  const workspaceMoving = activeDescriptor?.moving === true || activeDescriptor?.workspaceMove?.phase === 'moving'
+  const agentJumpMoving = jumpMove !== null && workspaceMoving
+  const composerSubmitBlocked = workspaceSwitchPending || agentJumpMoving || completionBlocked || recoveryPending
+  const railCommandReady = !composerSubmitBlocked && railCommand !== null && railCommands.includes(railCommand)
+  // An agent can move the engine while the user is typing. Lock submission,
+  // not the editor: making its form inert drops the current focus and caret.
+  const composerInert = checkoutSwitchPending || (workspaceSwitchPending && !agentJumpMoving)
   const canExecuteDesktopCommand = canExecuteDesktopNewChat({
     hasOrigin: activeSessionId !== null && activeDescriptor?.appSessionId === activeSessionId,
     hasQueuedPrompt: pendingSubmit !== null || queuedPrompts.length > 0,
     hasProjectRoute: projectRoute !== null,
-    workspaceBusy: branchSwitchPending || activeDescriptor?.workspaceMove?.phase === 'moving',
+    workspaceBusy: checkoutSwitchPending || workspaceMoving,
     preparingAttachment: preparingImage || pickingFile,
     managedFolderUnavailable,
     creationPending: desktopCommandPending,
   })
   const composerReadOnly =
-    branchSwitchPending || managedFolderUnavailable || (!composerGate.editable && !completionBlocked)
+    composerInert || managedFolderUnavailable || (!composerGate.editable && !agentJumpMoving && !completionBlocked)
   useEffect(() => {
     if (
       !isActivePane ||
@@ -906,7 +912,6 @@ export function SessionPane({
   // peers use for it too. A row with no name (one that predates the field and
   // has not been spawned since) keeps the original prompt verbatim. The
   // connection copy is untouched either way.
-  const workspaceMoving = activeDescriptor?.moving === true || activeDescriptor?.workspaceMove?.phase === 'moving'
   const composerPlaceholder = workspaceMoving ? composerPromptPlaceholder(activeDescriptor?.name ?? null) : managedFolderUnavailable
     ? 'Recreate the chat folder to continue'
     : composerGate.editable
@@ -1731,7 +1736,7 @@ export function SessionPane({
             const rail = picked && event.key === 'Enter' && !inlineSlash
               ? parseDesktopRailCommand(`/${picked.name}`)
               : null
-            if (rail && railCommands.includes(rail)) runRailCommand(rail)
+            if (rail && !composerSubmitBlocked && railCommands.includes(rail)) runRailCommand(rail)
             else if (picked) pickSlashCommand(picked.name)
           }
           return
@@ -1780,7 +1785,7 @@ export function SessionPane({
       closeFilePane(activeSessionId)
       return
     }
-    if (event.key === 'Escape' && (generating || routeCancellable)) {
+    if (event.key === 'Escape' && !workspaceSwitchPending && (generating || routeCancellable)) {
       event.preventDefault()
       stopTurn()
       return
@@ -1855,6 +1860,7 @@ export function SessionPane({
       // rejection of this binding got right, is on `shouldRecallWaitingMessages`.
       // Same handler the button fires, so the two paths cannot drift.
       if (
+        !workspaceSwitchPending &&
         shouldRecallWaitingMessages(
           direction,
           queuedPrompts.length,
@@ -1903,7 +1909,7 @@ export function SessionPane({
       results={activeSessionId ? transcript.sessions[activeSessionId]?.inlineCommandResults : undefined}
       {...getInlineCommandAvailability({
         connected: !!activeSessionId && (composerGate.engineInputEnabled || composerGate.turnPending),
-        workspaceBusy: composerReadOnly || completionBlocked || recoveryPending || projectRoute !== null,
+        workspaceBusy: composerReadOnly || composerSubmitBlocked || projectRoute !== null,
       })}
     >
     <AgentFaceRegistryContext.Provider value={paneFaces}>
@@ -2041,7 +2047,7 @@ export function SessionPane({
             onRetryTurn={!generating && !retryComposerBlocked({
               draft: prompt, imageCount: images.length, hasFile: !!fileAttachment,
               attachmentPending: preparingImage || pickingFile,
-              workspaceBusy: !!activeDescriptor?.moving || branchSwitchPending,
+              workspaceBusy: workspaceSwitchPending,
               folderUnavailable: managedFolderUnavailable, hasProjectRoute: projectRoute !== null,
             }) &&
               (composerGate.engineInputEnabled || (composerGate.connectPending && pendingSubmit === null)) &&
@@ -2413,8 +2419,8 @@ export function SessionPane({
       <form
         aria-keyshortcuts="ArrowUp ArrowDown"
         aria-label="Composer"
-        aria-busy={branchSwitchPending}
-        inert={branchSwitchPending}
+        aria-busy={workspaceSwitchPending}
+        inert={composerInert}
         // `shrink-0`: the one child of the dock that never gives. A multi-line
         // draft would otherwise be squeezed back toward a single line before
         // the panel scroller above had finished giving up its own height.
@@ -2422,7 +2428,7 @@ export function SessionPane({
         onKeyDown={onComposerKeyDown}
         onPaste={handlePaste}
         onSubmit={event => {
-          if (completionBlocked || recoveryPending) { event.preventDefault(); return }
+          if (composerSubmitBlocked) { event.preventDefault(); return }
           if (railCommand) {
             event.preventDefault()
             if (railCommandReady) runRailCommand(railCommand)
@@ -2438,10 +2444,6 @@ export function SessionPane({
             return
           }
           if (managedFolderUnavailable) {
-            event.preventDefault()
-            return
-          }
-          if (branchSwitchPending) {
             event.preventDefault()
             return
           }
@@ -2652,6 +2654,7 @@ export function SessionPane({
               aria-keyshortcuts="Escape"
               className="flex h-[30px] w-[30px] shrink-0 items-center justify-center self-end rounded-lg text-tone-danger transition-colors hover:bg-tone-danger/10"
               onClick={stopTurn}
+              disabled={workspaceSwitchPending}
               type="button"
             >
               <svg
@@ -2670,13 +2673,12 @@ export function SessionPane({
               aria-label="Send prompt"
               title="Send"
               className="flex h-[30px] w-[30px] shrink-0 items-center justify-center self-end rounded-lg text-accent transition-colors disabled:text-text-ghost"
-              disabled={completionBlocked || recoveryPending || (
+              disabled={composerSubmitBlocked || (
                 railCommand
                   ? !railCommandReady
                   : desktopCommand
                   ? !canExecuteDesktopCommand
                   : projectRoute !== null ||
-                    branchSwitchPending ||
                     managedFolderUnavailable ||
                     !composerGate.editable ||
                     preparingImage ||
@@ -2716,6 +2718,7 @@ export function SessionPane({
          * model override · permission MODE · —— · active account · context donut.
          * Real data only — see `ComposerActionsBar` for the per-chip backing. */}
         <ComposerActionsBar
+          inert={workspaceSwitchPending}
           workspaceBranch={workspaceBranch}
           attachDisabled={
             !composerGate.editable ||
@@ -2751,7 +2754,7 @@ export function SessionPane({
           // No engine to take it, no row. `canSendUntypedSubmit` owns which gate
           // arms qualify and why `editable` is not one of them.
           onCompact={
-            !managedFolderUnavailable && canSendUntypedSubmit(composerGate)
+            !composerSubmitBlocked && !managedFolderUnavailable && canSendUntypedSubmit(composerGate)
               ? onCompact
               : undefined
           }
