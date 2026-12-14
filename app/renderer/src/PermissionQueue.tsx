@@ -5,6 +5,7 @@ import type { LiveWorkerItem } from '../../shared/protocol.js'
 import {
   isAskUserQuestionRequest,
   type PermissionQueueItem,
+  type PermissionRequest,
 } from './permissionState.js'
 
 /**
@@ -25,6 +26,7 @@ export function PermissionQueue({
   onDeny,
   onRestore,
   onSnooze,
+  resolveScriptSource,
 }: {
   items: PermissionQueueItem[]
   /** This session's engine-sourced workers, for relayed-card identity only. */
@@ -40,6 +42,7 @@ export function PermissionQueue({
   onDeny: (requestId: string, message?: string) => void
   onRestore: (requestId: string) => void
   onSnooze?: (requestId: string) => void
+  resolveScriptSource?: (source: NonNullable<PermissionRequest['request']['script_source']>) => string | undefined
 }) {
   // This component stays mounted when the queue is empty. A new request can
   // then be distinguished from one restored with the pane on its first render.
@@ -73,6 +76,9 @@ export function PermissionQueue({
       {active.map((item, index) => {
         const isKeyboardTarget =
           item.request.requestId === keyboardTargetRequestId
+        const { approval_scope, script_source } = item.request.request
+        const scriptCode = script_source && (approval_scope === 'script_review' || approval_scope === 'one_action')
+          ? resolveScriptSource?.(script_source) : undefined
         return (
           <PermissionPrompt
             // An AskUserQuestion only reaches this generic queue when its
@@ -98,6 +104,7 @@ export function PermissionQueue({
             // happening to fall under the card's own render threshold.
             pendingCount={index === 0 ? awaitingAnswer : undefined}
             request={item.request}
+            scriptCode={scriptCode}
             submitted={item.submitted}
             animateArrival={entrance.active.has(item.request.requestId)}
             arrivalRef={entrance.refFor(item.request.requestId, 'animate-toast-in')}

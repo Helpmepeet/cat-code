@@ -10,6 +10,7 @@ import { describeCommandSuggestion, selectPermissionPreview, selectPermissionSug
 import type { PermissionRequest } from './permissionState.js'
 import { readSourceLanguage } from './readSource.js'
 import { selectHighlightedSourceRows } from './sourceHighlight.js'
+import { ScriptPermissionWell } from './ScriptPermissionWell.js'
 import { FAMILY_STYLE } from './toolCardPalette.js'
 import './EditPermissionContent.css'
 
@@ -17,13 +18,13 @@ const DEFAULT_REASON = "Claude requested permissions to use Edit, but you haven'
 const FOLDED_LINES = 12
 
 export function EditPermissionContent({
-  request, titleId, worker, scriptSource, pendingCount, submitted, denyOnly,
+  request, titleId, worker, scriptCode, pendingCount, submitted, denyOnly,
   selectedSuggestions, onSelectionChange, onAllow, onDeny, onSnooze,
 }: {
   request: PermissionRequest['request']
   titleId: string
   worker?: { name: string | null; role: string; face: AgentFaceIdentity }
-  scriptSource?: { line?: number }
+  scriptCode?: string
   pendingCount?: number
   submitted: boolean
   denyOnly: boolean
@@ -33,7 +34,7 @@ export function EditPermissionContent({
   onDeny: () => void
   onSnooze?: () => void
 }) {
-  const { input, decision_reason, blocked_path } = request
+  const { input, decision_reason, blocked_path, script_source: scriptSource } = request
   const path = typeof input?.file_path === 'string' ? input.file_path : ''
   const reason = decision_reason === DEFAULT_REASON ? undefined : decision_reason
   const scriptReview = request.approval_scope === 'script_review'
@@ -67,18 +68,20 @@ export function EditPermissionContent({
           : null}
         {reason ? <PermissionReasonMark heading={reasonHeading} reason={reason} /> : null}
       </div>
-      {worker || scriptSource || blocked_path || input?.replace_all === true ? (
+      {worker || (scriptSource && !scriptCode) || blocked_path || input?.replace_all === true ? (
         <div className="edit-permission-context">
           {worker ? <span className="edit-permission-worker" title={`Relayed from ${worker.name ?? `a ${worker.role}`}`}>
             <AgentFace axes={worker.face.axes} fill={worker.face.fill} size={13} />
             <span>{worker.name ?? worker.role}</span>
           </span> : null}
-          {scriptSource ? <span className="code-mode-permission-badge">from script{scriptSource.line ? ` · line ${scriptSource.line}` : ''}</span> : null}
+          {scriptSource && !scriptCode ? <span className="code-mode-permission-badge">from script{!scriptReview && scriptSource.line ? ` · line ${scriptSource.line}` : ''}</span> : null}
           {input?.replace_all === true ? <span>Replace all matches</span> : null}
           {blocked_path ? <span>Blocked path <code>{blocked_path}</code></span> : null}
         </div>
       ) : null}
-      <EditDiff rows={rows} path={path} />
+      {scriptCode ? <ScriptPermissionWell source={scriptCode} line={scriptSource?.line} disabled={submitted}>
+        <EditDiff rows={rows} path={path} />
+      </ScriptPermissionWell> : <EditDiff rows={rows} path={path} />}
     </div>
     <div className="edit-permission-answer">
       {suggestions.length > 0 ? <div className="edit-permission-suggestions">

@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
 import { MAX_SUGGESTION_SELECTIONS } from '../../shared/limits.js'
+import { PROTOCOL_VERSION, type ServerFrame } from '../../shared/protocol.js'
 import { PermissionPrompt } from './PermissionPrompt.js'
 import { PermissionQueue } from './PermissionQueue.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { buildDenyResponse, type PermissionRequest } from './permissionState.js'
+import { createTranscriptState, projectServerFrames, selectScriptSource } from './transcriptProjector.js'
 
 let harness: DomTestHarness
 beforeAll(async () => { harness = await createDomTestHarness() })
@@ -323,6 +325,67 @@ test('copy uses the complete original command and the shared copied check state'
   } finally { write.mockRestore() }
 })
 
+test.each(['script_review', 'one_action'] as const)('%s starts with the held command and toggles the exact transcript source in place', async scope => {
+  const source = ['// Already reached', '', 'await tools.Bash({ command: "date" })', 'await tools.Bash({ command: "pwd" })'].join('\r\n')
+  const sessionId = 'script-preview'
+  const generation = 'generation-1'
+  const cellId = 'cell'
+  const transcript = projectServerFrames(createTranscriptState(), [
+    { kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId, engineSessionId: 'engine',
+      payload: { type: 'app.ready', protocolVersion: 1, activeTurn: true, inputEnabled: true,
+        abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [] } },
+    { kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId, event: { type: 'message', message: {
+      type: 'assistant', session_id: 'engine', uuid: 'script-message', parent_tool_use_id: null,
+      message: { id: 'script-message', role: 'assistant', content: [{ type: 'tool_use', id: cellId, name: 'REPL', input: { code: source } }] },
+    } } } as unknown as ServerFrame,
+  ])
+  const decisionReason = 'Review both commands in this Script.'
+  const item = { submitted: false, dismissed: false, request: { ...request, request: {
+    ...request.request, input: { command: 'date', description: 'Check the current date' },
+    decision_reason: decisionReason, approval_scope: scope,
+    script_source: { cellId, generation, line: 3 },
+  } } }
+  const decisions: number[][] = []
+  const tree = await harness.mount(<PermissionQueue items={[item]}
+    keyboardTargetRequestId={item.request.requestId}
+    resolveScriptSource={reference => selectScriptSource(transcript, sessionId, reference)}
+    onAllow={(_, indices) => decisions.push(indices)} onDeny={() => {}} onRestore={() => {}} />)
+  const well = tree.container.querySelector<HTMLElement>('.command-permission-shell')!
+  const fold = well.querySelector<HTMLButtonElement>('.command-permission-fold')!
+  const action = scope === 'script_review' ? 'Run script' : 'Run once'
+  expect(fold.textContent).toBe('Show script (4 lines)')
+  expect(fold.getAttribute('aria-expanded')).toBe('false')
+  expect(well.querySelector('pre')?.textContent).toContain('date')
+  expect(well.textContent).not.toContain('pwd')
+  expect(well.textContent).not.toContain('paused at line')
+  expect(tree.container.querySelector('h2')?.textContent).toBe(decisionReason)
+  expect(tree.container.querySelector('.command-permission-description')?.textContent).toBe(scope === 'one_action' ? 'Check the current date' : undefined)
+  expect(tree.container.querySelector('input[type="checkbox"]')).toBeNull()
+
+  const write = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+  try {
+    await act(async () => { button(well, 'Copy command').click() })
+    await act(async () => { fold.click() })
+    expect(fold.getAttribute('aria-expanded')).toBe('true')
+    expect(fold.textContent).toBe('Show held command onlypaused at line 3')
+    expect(well.querySelector('.command-permission-held')).toBeNull()
+    expect(well.querySelectorAll('[data-before-pause="true"]')).toHaveLength(2)
+    expect(well.querySelector('[data-paused="true"]')?.textContent).toBe('3await tools.Bash({ command: "date" })')
+    expect(well.querySelector('.command-permission-script')?.textContent).toContain('pwd')
+    const preview = well.querySelector<HTMLElement>('.command-permission-script')!
+    await act(async () => { preview.focus() })
+    await key(preview, 'Enter')
+    expect(decisions).toEqual([])
+    await act(async () => { button(well, 'Copy script').click() })
+    expect(write.mock.calls).toEqual([['date'], [source]])
+    await act(async () => { fold.click() })
+    expect(fold.textContent).toBe('Show script (4 lines)')
+    expect(button(well, 'Copy command')).not.toBeNull()
+    await act(async () => { button(tree.container, action).click() })
+    expect(decisions).toEqual([[]])
+  } finally { write.mockRestore() }
+})
+
 const editRequest: PermissionRequest = {
   requestId: 'edit-approval',
   request: {
@@ -392,6 +455,30 @@ test('one-action approval shows the exact input and offers only one-time approva
   expect(allowed).toEqual([[]])
   expect(declined).toBe(1)
 })
+
+test.each([['Edit', 'script_review'], ['Write', 'script_review'], ['Edit', 'one_action']] as const)(
+  '%s offers the same in-place Script preview for %s', async (tool_name, approval_scope) => {
+    const approval: PermissionRequest = { ...editRequest, request: {
+      ...editRequest.request, tool_name, approval_scope, script_source: { cellId: 'cell', generation: 'g', line: 2 },
+    } }
+    const source = 'await tools.Read({ file_path: "input.txt" })\nawait applyChanges()'
+    const view = (scriptCode?: string) => <PermissionPrompt request={approval} scriptCode={scriptCode}
+      onAllow={() => {}} onDeny={() => {}} />
+    const tree = await harness.mount(view())
+    expect(tree.container.querySelector('.command-permission-fold')).toBeNull()
+    await tree.render(view(source))
+    const well = tree.container.querySelector<HTMLElement>('.command-permission-shell')!
+    const fold = button(well, 'Show script (2 lines)')
+    expect(well.textContent).not.toContain('input.txt')
+    expect(well.textContent).not.toContain('paused at line')
+    const allowLabel = approval_scope === 'one_action' ? 'Run once' : 'Approve Script review'
+    expect([...tree.container.querySelectorAll('button')].some(node => node.textContent?.includes(allowLabel))).toBe(true)
+    await act(async () => { fold.click() })
+    expect(well.querySelector('.command-permission-script')?.textContent).toContain('input.txt')
+    expect(well.querySelector('[data-paused="true"]')?.textContent).toContain('applyChanges()')
+    expect(button(well, 'Copy script')).not.toBeNull()
+  },
+)
 
 test('Edit previews the file and its syntax-colored changes without a file gutter or generic controls', async () => {
   const { container } = await harness.mount(

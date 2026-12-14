@@ -60,7 +60,7 @@ export function CodeModeStepHeader({ className, expanded, onToggle, family, labe
       {outcomeLabel || status === 'failed' ? <span className="code-mode-status">{outcomeLabel ?? 'Failed'}</span> : null}
     </Head>
     {review}
-    {status === 'not-run' || status === 'skipped' ? <span className="code-mode-not-run-note">{status === 'skipped' ? 'Skipped' : 'Not run'}</span>
+    {status === 'not-run' || status === 'skipped' || status === 'held' ? <span className="code-mode-not-run-note">{status === 'held' ? 'Held' : status === 'skipped' ? 'Skipped' : 'Not run'}</span>
       : phase ? <span className="code-mode-member-status">{phase}</span>
         : status === 'blocked' || status === 'unknown' || status === 'cancelled' ? <span className="code-mode-status">{STATUS_LABELS[status]}</span> : null}
     {fileOpen}
@@ -68,18 +68,19 @@ export function CodeModeStepHeader({ className, expanded, onToggle, family, labe
   </div>
 }
 
-export function CodeModeNotRunMember({ row, file, cwd, skipped }: {
-  row: NestedToolUseRow; file: string | null; cwd: string | null; skipped?: boolean
+export function CodeModeNotRunMember({ row, file, cwd, status }: {
+  row: NestedToolUseRow; file: string | null; cwd: string | null; status: 'held' | 'not-run' | 'skipped'
 }) {
   const [open, setOpen] = useToolCardExpanded(row.toolUseId, false)
   return <>
     {row.codeModeInputOmitted ? <div className="code-mode-input-note">Final input is too large to display</div> : null}
     <CodeModeStepHeader className="code-mode-single" expanded={open} onToggle={() => setOpen(!open)}
-      family={row.toolFamily} status={skipped ? 'skipped' : 'not-run'}
+      family={row.toolFamily} status={status}
       label={file ? <CodeModePath path={file} cwd={cwd} sessionId={row.sessionId} />
         : <span className="code-mode-member-main">{deriveTarget(row, cwd)}</span>} />
     {open ? <div className="code-mode-member-body">
-      <div className="code-mode-not-run-explanation">{skipped ? 'You skipped this call.' : <>The script stopped before this {row.toolFamily === 'bash' ? 'command' : 'step'} could run.</>}</div>
+      <div className="code-mode-not-run-explanation">{status === 'held' ? 'Auto Mode held this call while reviewing the Script. This call did not run.'
+        : status === 'skipped' ? 'You skipped this call.' : <>The script stopped before this {row.toolFamily === 'bash' ? 'command' : 'step'} could run.</>}</div>
     </div> : null}
   </>
 }

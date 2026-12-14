@@ -7,18 +7,19 @@ import { ActionCloseIcon, ActionRunIcon, Glyph } from './SessionActionIcons.js'
 import { isModalOverlayOpen } from './overlayFocus.js'
 import { describeCommandSuggestion, formatPermissionInput, permissionKeyIntent, selectPermissionSuggestions } from './permissionPromptModel.js'
 import type { PermissionRequest } from './permissionState.js'
+import { ScriptPermissionWell } from './ScriptPermissionWell.js'
 import { shellPromptLines } from './shellTokens.js'
 
 type Suggestion = NonNullable<PermissionRequest['request']['permission_suggestions']>[number]
 
 export function CommandPermissionContent({
-  request, titleId, worker, isScriptChild, pendingCount = 0, submitted, keysLive,
+  request, titleId, worker, scriptCode, pendingCount = 0, submitted, keysLive,
   selectedSuggestions, onSelectionChange, onAllow, onDeny, escapeFromRefusal, onSnooze,
 }: {
   request: PermissionRequest['request']
   titleId: string
   worker?: { name: string | null; role: string; face: AgentFaceIdentity }
-  isScriptChild: boolean
+  scriptCode?: string
   pendingCount?: number
   submitted: boolean
   keysLive: boolean
@@ -31,9 +32,10 @@ export function CommandPermissionContent({
 }) {
   const input = typeof request.input === 'object' && request.input !== null
     ? request.input as Record<string, unknown> : null
-  const description = typeof input?.description === 'string' ? input.description.trim() : ''
+  const scriptReview = request.approval_scope === 'script_review'
   const rationale = request.decision_reason?.trim() ?? ''
   const reason = rationale === `Claude requested permissions to use ${request.tool_name}, but you haven't granted it yet.` ? '' : rationale
+  const description = (!scriptReview || !reason) && typeof input?.description === 'string' ? input.description.trim() : ''
   const command = typeof input?.command === 'string' ? input.command : undefined
   const source = useMemo(() => command ?? formatPermissionInput(request.input), [command, request.input])
   const sandboxOverride = input?.dangerouslyDisableSandbox === true || input?.dangerouslyDisableSandbox === 'true'
@@ -46,11 +48,11 @@ export function CommandPermissionContent({
   const hasChips = Boolean(sandboxOverride || request.blocked_path || timeoutLabel || background || lifetime)
   const hasHeader = Boolean(reason || description || hasChips || worker || pendingCount > 1)
   const [draft, setDraft] = useState('')
-  const showRefusal = isScriptChild && !worker
+  const showRefusal = request.script_source !== undefined && !worker
   const comment = showRefusal ? draft.trim() : ''
   const atSelectionLimit = selectedSuggestions.length >= MAX_SUGGESTION_SELECTIONS
   const suggestions = selectPermissionSuggestions(request)
-  const scopedRunAction = request.approval_scope === 'script_review' ? 'Run script' : request.approval_scope === 'one_action' ? 'Run once' : undefined
+  const scopedRunAction = scriptReview ? 'Run script' : request.approval_scope === 'one_action' ? 'Run once' : undefined
   const runAction = scopedRunAction ?? 'Run'
   const later = onSnooze ? <button type="button" className="command-permission-button command-permission-later" aria-label="Later" data-tooltip="Later" disabled={submitted} onClick={onSnooze}>
     <Glyph><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Glyph>
@@ -82,7 +84,8 @@ export function CommandPermissionContent({
         {later}
       </div> : null}
     </header> : null}
-    <PermissionShellBlock command={source} bash={request.tool_name === 'Bash' && command !== undefined} disabled={submitted} />
+    <PermissionShellBlock command={source} bash={request.tool_name === 'Bash' && command !== undefined} disabled={submitted}
+      scriptCode={scriptCode} scriptLine={request.script_source?.line} />
     <div className="command-permission-footer">
       {suggestions.length > 0 || showRefusal ? <div className="command-permission-footer-fields">
         {suggestions.length > 0 ? <div className="command-permission-suggestions">
@@ -138,14 +141,18 @@ export function CommandPermissionContent({
   </>
 }
 
-const PermissionShellBlock = memo(function PermissionShellBlock({ command, bash, disabled }: { command: string; bash: boolean; disabled: boolean }) {
+const PermissionShellBlock = memo(function PermissionShellBlock({ command, bash, disabled, scriptCode, scriptLine }: {
+  command: string; bash: boolean; disabled: boolean; scriptCode?: string; scriptLine?: number
+}) {
   const lines = useMemo(() => bash ? shellPromptLines(command) : null, [command, bash])
   const [expanded, setExpanded] = useState(false)
   const [moreLines, setMoreLines] = useState(0)
   const sourceRef = useRef<HTMLElement>(null)
   const preRef = useRef<HTMLPreElement>(null)
   const sourceId = useId()
+  const hasScript = scriptCode !== undefined
   useEffect(() => {
+    if (hasScript) return
     const source = sourceRef.current
     const pre = preRef.current
     if (!source || !pre) return
@@ -167,11 +174,14 @@ const PermissionShellBlock = memo(function PermissionShellBlock({ command, bash,
     observer?.observe(source)
     void document.fonts?.ready.then(measure)
     return () => { active = false; observer?.disconnect() }
-  }, [command, bash])
+  }, [command, bash, hasScript])
+  const commandCode = <code ref={sourceRef} id={sourceId} className="hljs command-permission-source">{lines ? lines.map((line, index) => <span key={index} className="inline-command-line">{line.prompt ? <span className="inline-command-prompt" aria-hidden>$</span> : null}{line.tokens.map((token, index) => <span key={index} className={`shell-token-${token.kind}`}>{token.text}</span>)}</span>) : command.split(/(\s+)/).map((text, index) => <span key={index} className={text.startsWith('-') ? 'command-permission-flag' : undefined}>{text}</span>)}</code>
+  const commandClass = 'inline-command-code whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.65]'
+  if (scriptCode !== undefined) return <ScriptPermissionWell source={scriptCode} line={scriptLine} disabled={disabled} heldCommand={command}>
+    <pre className={`${commandClass} command-permission-held`}>{commandCode}</pre>
+  </ScriptPermissionWell>
   return <fieldset className="command-permission-shell" disabled={disabled} data-window-recess>
-    <pre ref={preRef} className={`inline-command-code whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.65] ${expanded ? 'command-permission-expanded' : 'command-permission-folded'}`}>
-      <code ref={sourceRef} id={sourceId} className="hljs command-permission-source">{lines ? lines.map((line, index) => <span key={index} className="inline-command-line">{line.prompt ? <span className="inline-command-prompt" aria-hidden>$</span> : null}{line.tokens.map((token, index) => <span key={index} className={`shell-token-${token.kind}`}>{token.text}</span>)}</span>) : command.split(/(\s+)/).map((text, index) => <span key={index} className={text.startsWith('-') ? 'command-permission-flag' : undefined}>{text}</span>)}</code>
-    </pre>
+    <pre ref={preRef} className={`${commandClass} ${expanded ? 'command-permission-expanded' : 'command-permission-folded'}`}>{commandCode}</pre>
     <CodeCopyButton code={command} />
     {moreLines > 0 ? <button type="button" className="command-permission-fold" aria-controls={sourceId} aria-expanded={expanded} onClick={() => {
       if (expanded && preRef.current) preRef.current.scrollTop = 0

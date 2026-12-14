@@ -13,10 +13,10 @@ import { AgentRevealContext, containsAgentTool } from './transcriptAgentReveal.j
 import { TranscriptMotionContext } from './transcriptMotion.js'
 import { FocusedNamedCallContext } from './transcriptMode.js'
 import { AutoModeReviewMark } from './AutoModeReviewMark.js'
-import { summarizeAutoModeReviews } from './autoModeReview.js'
+import { commandAutoModeReview, summarizeAutoModeReviews } from './autoModeReview.js'
 import { classifyCodeModeCommandIcon } from './codeModeCommandIcon.js'
 import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
-import { codeModeLiveView, codeModeReviewingChild } from './codeModeLiveView.js'
+import { codeModeLiveView, codeModeReviewingChild, codeModeScriptReview } from './codeModeLiveView.js'
 import './focusedTranscript.css'
 
 type RowRenderer = (rows: readonly NestedTranscriptRow[], narration: boolean, output?: ReadonlyMap<string, ReactNode>) => ReactNode
@@ -255,9 +255,9 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   const groupMark = grouped && first?.toolName !== 'REPL' && calls.every(call => call.toolFamily === first?.toolFamily) ? first : undefined
   const mainMark = mainTool ? focusedCallMark(mainTool) : groupMark ? focusedCallMark(groupMark) : null
   const scriptHeading = mainTool?.toolName === 'REPL'
-  const reviewSummary = summarizeAutoModeReviews(grouped
-    ? calls.map(call => call.autoModeReview)
-    : [mainTool?.autoModeReview ?? reviewingChild?.autoModeReview])
+  const review = scriptHeading ? codeModeScriptReview(mainTool) : mainTool?.autoModeReview
+  const reviewSummary = grouped ? summarizeAutoModeReviews(calls.map(call =>
+    call.toolName === 'REPL' ? undefined : commandAutoModeReview(call.autoModeReview))) : undefined
   const screenshot = latestComputerScreenshot(segment.rows)
   // A running agent's own newest calls show what it is doing; child calls get no activity reports, so none is "queued".
   const agentHead = live && !open && liveHead?.toolFamily === 'agent' && liveHead.status === 'pending' ? liveHead : null
@@ -283,7 +283,7 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
           <span className="focused-step-chevron"><FocusedChevron /></span>
         </span>
         <FocusedTicker tickKey={key} className="focused-step-text">{text}</FocusedTicker>
-        <AutoModeReviewMark summary={reviewSummary} script={namedScriptDenial} />
+        <AutoModeReviewMark review={review} summary={reviewSummary} script={scriptHeading} />
         <DiffTotals summary={summary} />
         <StepInterruptions summary={summary} omitStopped={stoppedNamed} />
         {liveHead && headLine && !liveDenial ? <CallMeta call={liveHead} line={headLine} reviewStartedAt={reviewStartedAt} />
@@ -406,7 +406,7 @@ function RollingCalls({ calls, callContext, scriptDenials }: {
         {call.toolName === 'REPL' ? <FocusedScriptMark row={call} rolling />
           : <span className={`focused-call-mark ${line.markClass}`} aria-hidden>{line.mark}</span>}
         <FocusedTicker tickKey={`${call.toolUseId}:${line.phase}:${line.verb}`} className=""><CallWords line={line} call={call} kind="row" /></FocusedTicker>
-        <AutoModeReviewMark review={call.autoModeReview} script={call.toolName === 'REPL'} />
+        <AutoModeReviewMark review={call.toolName === 'REPL' ? codeModeScriptReview(call) : call.autoModeReview} script={call.toolName === 'REPL'} />
         {denial ? <StepInterruptions summary={denial} /> : <CallMeta call={call} line={line} />}
       </div>{present ? <LiveOutput activity={liveOutputActivity(call)} /> : null}<AgentLatest call={call} callContext={callContext} /></div>
     </div>

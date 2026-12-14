@@ -52,6 +52,6 @@ test('Edit and ordinary permission cards identify Script review scope', () => {
       decision_reason: 'Check the changes in this workspace.',
     } })
     expect(html).toContain('Approve Script review')
-    expect(html).toContain('from script · line 4')
+    expect(html).toContain('from script')
   }
 })

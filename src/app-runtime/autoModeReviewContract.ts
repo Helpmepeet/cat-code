@@ -15,6 +15,7 @@ export type AutoModeReview = {
   startedAt: number
   completedAt?: number
   outcome: 'reviewing' | 'allowed' | 'blocked' | 'asking' | 'inconclusive'
+  scope?: 'script' | 'one_action'
   reason?: string
   reviewer?: {
     kind: 'contextual'
@@ -44,11 +45,12 @@ function isReviewer(value: unknown): value is NonNullable<AutoModeReview['review
 export function isAutoModeReview(value: unknown): value is AutoModeReview {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const v = value as Record<string, unknown>
-  if (Object.keys(v).some(key => !['type', 'toolUseId', 'attemptId', 'startedAt', 'completedAt', 'outcome', 'reason', 'reviewer'].includes(key))) return false
+  if (Object.keys(v).some(key => !['type', 'toolUseId', 'attemptId', 'startedAt', 'completedAt', 'outcome', 'scope', 'reason', 'reviewer'].includes(key))) return false
   if (v.type !== 'tool.review') return false
   if (![v.toolUseId, v.attemptId].every(id => typeof id === 'string' && id.length > 0 && id.length <= 200)) return false
   if (typeof v.startedAt !== 'number' || !Number.isSafeInteger(v.startedAt) || v.startedAt < 0) return false
   if (!['reviewing', 'allowed', 'blocked', 'asking', 'inconclusive'].includes(v.outcome as string)) return false
+  if (v.scope !== undefined && v.scope !== 'script' && v.scope !== 'one_action') return false
   if (v.reason !== undefined && typeof v.reason !== 'string') return false
   if (v.reviewer !== undefined && !isReviewer(v.reviewer)) return false
   if (v.outcome === 'reviewing') return v.completedAt === undefined && v.reason === undefined

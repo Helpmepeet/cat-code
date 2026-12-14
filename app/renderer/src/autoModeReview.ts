@@ -26,6 +26,28 @@ export function visibleAutoModeReason(review?: AutoModeReview): string | undefin
   return review?.reason || undefined
 }
 
+export function commandAutoModeReview(review?: AutoModeReview): AutoModeReview | undefined {
+  return review?.scope === 'script' ? undefined : review
+}
+
+export function describeAutoModeReview(review: AutoModeReview, script: boolean): ReviewSummary {
+  const { outcome, startedAt, completedAt, reviewer } = review
+  const subject = script ? 'Script' : 'Command'
+  const ms = (completedAt ?? startedAt) - startedAt
+  const elapsed = ms < 10_000 ? `${Math.round(ms / 100) / 10}s` : duration(ms)
+  const retryAttempt = outcome === 'reviewing' ? reviewer?.retryAttempt : undefined
+  const text = outcome === 'allowed'
+    ? review.scope === 'one_action' ? 'Command approved once'
+      : script && reviewer?.verdict === 'ask' ? 'Script approved'
+        : `${subject} reviewed for ${elapsed}`
+    : outcome === 'blocked' ? `${subject} blocked after ${elapsed}`
+    : outcome === 'reviewing' ? `Reviewing ${subject.toLowerCase()}${retryAttempt ? ` (attempt ${retryAttempt})` : ''}`
+    : outcome === 'asking' ? `Auto Mode requested ${script ? 'Script' : 'command'} approval`
+    : script && !review.reason ? 'Script review ended without a decision'
+    : autoModeDecisionLabel(outcome, reviewer, review.reason)
+  return { outcome, count: 1, text, retryAttempt }
+}
+
 export function isDuplicateAutoModeDenial(review: AutoModeReview | undefined, content: string): boolean {
   return review?.outcome === 'blocked' && !!review.reason && content === AUTO_MODE_REJECTION_PREFIX + review.reason
 }

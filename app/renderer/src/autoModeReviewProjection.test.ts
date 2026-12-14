@@ -45,3 +45,12 @@ test('replaying into an empty renderer restores the mark independent of message 
   state = projectServerFrame(state, message)
   expect(selectTranscriptRows(state, sessionId)[0]).not.toHaveProperty('autoModeReview')
 })
+
+test('a released one-time approval replaces the whole-Script review attempt and resists stale replay', () => {
+  let state = projectServerFrame(projectServerFrame(createTranscriptState(), ready), message)
+  const script: AutoModeReview = { ...reviewing, scope: 'script' }
+  const asking: AutoModeReview = { ...decided, outcome: 'asking', scope: 'one_action' }
+  const approved: AutoModeReview = { ...asking, outcome: 'allowed', completedAt: 14000 }
+  for (const review of [script, asking, approved, script, asking]) state = projectServerFrame(state, event(review))
+  expect(selectTranscriptRows(state, sessionId)[0]).toHaveProperty('autoModeReview', approved)
+})

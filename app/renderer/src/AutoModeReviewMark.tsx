@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AutoModeReview } from '../../../src/app-runtime/autoModeReviewContract.js'
-import { autoModeDecisionLabel, summarizeAutoModeReviews, type ReviewSummary } from './autoModeReview.js'
+import { autoModeDecisionLabel, describeAutoModeReview, type ReviewSummary } from './autoModeReview.js'
 import './autoModeReview.css'
 
 function useReviewTooltip<T extends HTMLElement>(visible: boolean, text: string | undefined, hide: () => void) {
@@ -34,21 +34,23 @@ function ReviewShield({ outcome, size = 13 }: { outcome?: ReviewSummary['outcome
   )
 }
 
-export function AutoModeReviewMark({ review, summary = review ? summarizeAutoModeReviews([review]) : null, script = false }: {
+export function AutoModeReviewMark({ review, summary, script = false }: {
   review?: AutoModeReview; summary?: ReviewSummary | null; script?: boolean
 }) {
-  const text = script && summary?.outcome === 'blocked' ? 'Blocked by Auto Mode' : summary?.text
+  const mark = review?.scope === 'script' && !script ? null
+    : summary === undefined && review ? describeAutoModeReview(review, script) : summary
+  const text = mark?.text
   const [visible, setVisible] = useState(false)
   const hide = useCallback(() => setVisible(false), [])
   const { anchor, tooltip, id } = useReviewTooltip<HTMLSpanElement>(visible, text, hide)
-  if (!summary) return null
+  if (!mark) return null
   return <>
-    <span ref={anchor} className="auto-mode-review" data-outcome={summary.outcome} role="img" aria-label={text}
+    <span ref={anchor} className="auto-mode-review" data-outcome={mark.outcome} role="img" aria-label={text}
       aria-describedby={visible ? id : undefined} tabIndex={0}
       onMouseEnter={() => setVisible(true)} onMouseLeave={() => setVisible(false)}
       onFocus={() => setVisible(true)} onBlur={() => setVisible(false)} onKeyDown={event => { if (event.key === 'Escape') setVisible(false) }}>
-      <ReviewShield outcome={summary.outcome} />
-      {summary.retryAttempt ? `Retry ${summary.retryAttempt - 1}` : summary.count > 1 ? summary.count : null}
+      <ReviewShield outcome={mark.outcome} />
+      {mark.retryAttempt ? `Retry ${mark.retryAttempt - 1}` : mark.count > 1 ? mark.count : null}
     </span>
     {visible && typeof document !== 'undefined' ? createPortal(<span ref={tooltip} id={id} role="tooltip" className="auto-mode-review-tooltip">{text}</span>, document.body) : null}
   </>
@@ -108,13 +110,15 @@ export function PermissionReasonMark({ heading, reason }: { heading: string; rea
 }
 
 export function AutoModeReviewReason({ review, script = false }: { review?: AutoModeReview; script?: boolean }) {
-  if (!review || review.outcome === 'allowed' || review.outcome === 'reviewing' || !review.reason) return null
-  const label = autoModeDecisionLabel(review.outcome, review.reviewer, review.reason)
-  return <div className={script && review.outcome === 'blocked' ? 'auto-mode-review-field code-mode-review-field' : 'auto-mode-review-field'} data-outcome={review.outcome}>
+  if (!review || review.outcome === 'allowed' || review.outcome === 'reviewing' || (review.scope === 'script' && !script)) return null
+  const scriptBlocked = script && review.outcome === 'blocked'
+  if (!scriptBlocked && !review.reason) return null
+  const label = scriptBlocked ? 'Script blocked by Auto Mode' : autoModeDecisionLabel(review.outcome, review.reviewer, review.reason)
+  return <div className="auto-mode-review-field" data-outcome={review.outcome}>
     <span className="auto-mode-review-verdict">
       <ReviewShield outcome={review.outcome} size={12} />
       <span className="auto-mode-review-label">{label}</span>
     </span>
-    {label !== review.reason && <div className="auto-mode-review-value">{review.reason}</div>}
+    {review.reason && label !== review.reason && <div className="auto-mode-review-value">{review.reason}</div>}
   </div>
 }

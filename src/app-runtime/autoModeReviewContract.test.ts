@@ -11,11 +11,14 @@ test('review contract is closed, validates chronology, and retains arbitrarily l
   expect(isAutoModeReview({ ...start, reviewer: { ...reviewer, retryAttempt: 4 } })).toBe(false)
   const end = { ...start, completedAt: 30, outcome: 'allowed', reason: 'full reason\n'.repeat(1000) }
   expect(isAutoModeReview(end)).toBe(true)
+  expect(isAutoModeReview({ ...start, scope: 'script' })).toBe(true)
+  expect(isAutoModeReview({ ...end, scope: 'one_action' })).toBe(true)
   expect(isAutoModeReview({ ...start, outcome: 'inconclusive' })).toBe(true)
   for (const invalid of [
     { ...start, reason: 'premature verdict' }, { ...start, input: 'secret' }, { ...start, completedAt: 30 },
     { ...end, completedAt: 9 }, { ...end, completedAt: NaN }, { ...end, completedAt: undefined },
     { ...end, startedAt: -1 }, { ...end, attemptId: '' }, { ...end, outcome: 'deny' }, { ...end, reason: {} },
+    { ...end, scope: 'another_scope' },
   ]) expect(isAutoModeReview(invalid)).toBe(false)
 })
 

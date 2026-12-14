@@ -201,8 +201,11 @@ function scriptDenial() {
   return { parent: { ...parent, children: [child] }, child, denied, reason, fence, raw }
 }
 
-test('Script reviewing becomes a visible denial; only the queued receipt becomes Not run', async () => {
-  const { parent, child, reason, fence } = scriptDenial()
+test('whole-Script reviewing, asking, and blocking stay on the Script header', async () => {
+  const fixture = scriptDenial()
+  const child = { ...fixture.child, autoModeReview: { ...fixture.child.autoModeReview!, scope: 'script' as const, completedAt: 2400 } }
+  const { reason, fence } = fixture
+  const parent = { ...fixture.parent, children: [child] }
   const reviewing = { ...parent, status: 'pending' as const, result: null, children: [{
     ...child, status: 'pending' as const, result: null,
     autoModeReview: { ...child.autoModeReview!, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined },
@@ -212,32 +215,67 @@ test('Script reviewing becomes a visible denial; only the queued receipt becomes
   </ToolsExpandedContext.Provider>
   const tree = await harness.mount(view(reviewing))
   expect(tree.container.querySelectorAll('.code-mode-linked-call')).toHaveLength(1)
-  expect(tree.container.querySelector('.code-mode-linked-call .auto-mode-review')?.getAttribute('aria-label')).toBe('Auto mode is reviewing this')
-  expect(tree.container.querySelector('.code-mode-review-field')).toBeNull()
+  const headerShield = () => tree.container.querySelector<HTMLElement>('.code-mode-header .auto-mode-review')!
+  expect(headerShield().getAttribute('aria-label')).toBe('Reviewing script')
+  expect(tree.container.querySelector('.code-mode-linked-call .auto-mode-review')).toBeNull()
+  expect(tree.container.querySelector('.auto-mode-review-field')).toBeNull()
+  await tree.render(view({ ...reviewing, children: [{ ...reviewing.children[0]!,
+    autoModeReview: { ...child.autoModeReview, outcome: 'asking' },
+  }] }))
+  expect(headerShield().getAttribute('aria-label')).toBe('Auto Mode requested Script approval')
+  expect(tree.container.querySelector('.code-mode-linked-call .auto-mode-review')).toBeNull()
   await tree.render(view({ ...reviewing, children: [child] }))
   expect(tree.container.querySelectorAll('.code-mode-linked-call')).toHaveLength(1)
-  expect(tree.container.querySelector('.code-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
+  expect(tree.container.querySelector('.code-mode-body')?.firstElementChild?.textContent).toBe(`Script blocked by Auto Mode${reason}`)
   await tree.render(view(parent))
 
-  const [denied, held] = [...tree.container.querySelectorAll('.code-mode-linked-call')]
+  const [held, queued] = [...tree.container.querySelectorAll('.code-mode-linked-call')]
   expect(tree.container.querySelectorAll('.code-mode-linked-call')).toHaveLength(2)
-  expect(denied!.querySelector('button.code-mode-member')?.getAttribute('aria-expanded')).toBe('true')
-  expect(denied!.querySelector('.code-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
-  expect(denied!.querySelector('.code-mode-member-body')?.children).toHaveLength(1)
-  expect(denied!.querySelector('.code-mode-dot')).toBeNull()
-  const shield = denied!.querySelector<HTMLElement>('.auto-mode-review')!
-  expect(shield.getAttribute('aria-label')).toBe('Blocked by Auto Mode')
+  expect(held!.querySelector('.code-mode-not-run-note')?.textContent).toBe('Held')
+  expect(held!.querySelector('.auto-mode-review, .auto-mode-review-field, .code-mode-dot')).toBeNull()
+  await click(held!.querySelector('button.code-mode-member')!)
+  expect(held!.querySelector('.code-mode-not-run-explanation')?.textContent).toContain('This call did not run.')
+  const shield = headerShield()
+  expect(shield.getAttribute('aria-label')).toBe('Script blocked after 1.4s')
   await act(async () => { shield.focus() })
-  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Blocked by Auto Mode')
+  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Script blocked after 1.4s')
   await act(async () => { shield.blur() })
 
-  expect(held!.querySelector('.code-mode-not-run-note')?.textContent).toBe('Not run')
-  expect(held!.querySelector('.code-mode-dot, .auto-mode-review')).toBeNull()
-  expect(held!.querySelector('.code-mode-member-body')).toBeNull()
-  await click(held!.querySelector('button.code-mode-member')!)
-  expect(held!.querySelector('.code-mode-not-run-explanation')?.textContent).toBe('The script stopped before this command could run.')
+  expect(queued!.querySelector('.code-mode-not-run-note')?.textContent).toBe('Not run')
+  expect(queued!.querySelector('.code-mode-dot, .auto-mode-review')).toBeNull()
+  expect(queued!.querySelector('.code-mode-member-body')).toBeNull()
+  await click(queued!.querySelector('button.code-mode-member')!)
+  expect(queued!.querySelector('.code-mode-not-run-explanation')?.textContent).toBe('The script stopped before this command could run.')
   expect(tree.container.textContent).not.toContain(fence)
 
+})
+
+test.each(['full', 'focused'] as const)('%s shows a one-action shield and a later whole-Script shield in the same Script', async mode => {
+  const calls = ['fallback', 'trigger', 'covered'].map((toolUseId, index) => ({
+    name: 'Bash', toolUseId, input: { command: `echo ${toolUseId}` }, status: 'completed', line: index + 1,
+  }))
+  const script = row('mixed-review', {
+    code: calls.map(call => call.input.command).join('\n'), status: 'completed', changedFiles: [], calls,
+  })
+  script.children = calls.map((call, index) => ({
+    ...neighboringBash(call.toolUseId, 'success'),
+    input: call.input, parentToolUseId: script.toolUseId,
+    codeMode: { cellId: script.toolUseId, generation: 'g', line: index + 1 },
+    autoModeReview: index === 2 ? undefined : {
+      type: 'tool.review', toolUseId: call.toolUseId, attemptId: `review-${index}`,
+      startedAt: 1000, completedAt: 2800, outcome: 'allowed', scope: index === 0 ? 'one_action' : 'script',
+    },
+  }))
+  const tree = await harness.mount(mode === 'focused' ? focusedScriptDenialView([script]) : transcript([script]))
+  const header = tree.container.querySelector(mode === 'focused' ? '.focused-step-head' : '.code-mode-disclosure')!
+  expect(header.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Script reviewed for 1.8s')
+  if (header.getAttribute('aria-expanded') === 'false') await click(header)
+  const members = [...tree.container.querySelectorAll('.code-mode-linked-call')]
+  expect(members).toHaveLength(3)
+  expect(members[0]!.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Command approved once')
+  expect(members[1]!.querySelector('.auto-mode-review')).toBeNull()
+  expect(members[2]!.querySelector('.auto-mode-review')).toBeNull()
+  expect(tree.container.querySelectorAll('.auto-mode-review')).toHaveLength(2)
 })
 
 test('restored Script denials keep distinct guidance and substantive output', async () => {
@@ -253,7 +291,7 @@ test('restored Script denials keep distinct guidance and substantive output', as
   const tree = await harness.mount(transcript([value]))
   const body = tree.container.querySelectorAll('.code-mode-member-body')
   expect(body).toHaveLength(1)
-  expect(body[0]!.querySelector('.code-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
+  expect(body[0]!.querySelector('.auto-mode-review-field')?.textContent).toBe(`Blocked by Auto mode${reason}`)
   expect(body[0]!.querySelector('.code-mode-error')?.textContent).toBe(detail)
   expect(body[0]!.querySelector('.inline-tool-output')?.textContent).toContain(guidance)
 
@@ -261,7 +299,7 @@ test('restored Script denials keep distinct guidance and substantive output', as
   await tree.unmount()
   const auditOnly = await harness.mount(transcript([{ ...value, children: [] }]))
   expect(auditOnly.container.querySelector('.code-mode-linked-call .code-mode-status')?.textContent).toBe('Blocked')
-  expect(auditOnly.container.querySelector('.code-mode-review-field')).toBeNull()
+  expect(auditOnly.container.querySelector('.auto-mode-review-field')).toBeNull()
   expect(auditOnly.container.querySelectorAll('.code-mode-not-run-note')).toHaveLength(1)
   expect(auditOnly.container.querySelector('.code-mode-member-body')?.textContent).toContain(guidance)
 })
@@ -276,7 +314,7 @@ test('a restored Script shows the ledger result until the matching child result 
   const view = (restored: NestedToolUseRow) => transcript([{ ...saved, children: [restored] }])
   const tree = await harness.mount(view({ ...child, result: null, status: 'pending' }))
   const denial = () => tree.container.querySelector('.code-mode-linked-call .code-mode-member-body')!
-  expect(denial().querySelector('.code-mode-review-field')).not.toBeNull()
+  expect(denial().querySelector('.auto-mode-review-field')).not.toBeNull()
   expect(denial().querySelector('.inline-tool-output')?.textContent).toContain('Advice retained in the ledger.')
   await tree.render(view({ ...child, result: { ...child.result!, content: 'Actual child output.' } }))
   expect(denial().querySelector('.inline-tool-output')?.textContent).toContain('Actual child output.')
@@ -297,20 +335,25 @@ function neighboringBash(id: string, status: 'pending' | 'success'): NestedToolU
 }
 
 test.each([false, true])('Focused announces a child denial before the Script receipt (prior work: %s)', async prior => {
-  const { parent, child } = scriptDenial()
+  const fixture = scriptDenial()
+  const child = { ...fixture.child, autoModeReview: { ...fixture.child.autoModeReview!, scope: 'script' as const } }
+  const parent = { ...fixture.parent, children: [child] }
   const pending = { ...parent, status: 'pending' as const, result: null }
   const reviewing = { ...child, status: 'pending' as const, result: null,
     autoModeReview: { ...child.autoModeReview!, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined } }
   const view = (script: NestedToolUseRow) => focusedScriptDenialView(prior ? [neighboringBash('prior', 'success'), script] : [script])
   const tree = await harness.mount(view({ ...pending, children: [reviewing] }))
   const head = () => tree.container.querySelector('.focused-step-head')!
+  if (!prior) expect(head().querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Reviewing script')
   expect(head().querySelector('.focused-fail-note')).toBeNull()
   await tree.render(view({ ...pending, children: [{ ...child, status: 'pending', result: null }] }))
   expect(head().hasAttribute('data-running')).toBe(false)
   expect(head().querySelector('.focused-step-text > :not([aria-hidden])')?.textContent).toBe(prior ? 'Ran 1 command' : 'Blocked Inspect project')
   expect(head().querySelector('.focused-fail-note')).toBeNull()
   expect(head().querySelector('.code-mode-not-run-note')).toBeNull()
-  expect(tree.container.querySelector('.focused-step-body .code-mode-review-field')).not.toBeNull()
+  expect(tree.container.querySelector('.focused-step-body .code-mode-body')?.firstElementChild?.textContent)
+    .toBe(`Script blocked by Auto Mode${fixture.reason}`)
+  if (!prior) expect(head().querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Script blocked after 2s')
   await tree.render(view(parent))
   expect(head().querySelector('.focused-fail-note')).toBeNull()
   expect(head().querySelector('.code-mode-not-run-note')?.textContent).toBe('1 not run')
@@ -347,7 +390,7 @@ test('Focused shows the Script title and separate denial notes, with no failed c
   expect(head.getAttribute('aria-expanded')).toBe('true')
   const body = tree.container.querySelector('.focused-step-body')!
   expect(body.querySelector('.code-mode-header')).toBeNull()
-  expect(body.querySelector('.code-mode-review-field')?.textContent).toContain(reason)
+  expect(body.querySelector('.auto-mode-review-field')?.textContent).toContain(reason)
   expect(body.querySelector('.code-mode-not-run-explanation')).toBeNull()
 })
 
@@ -645,7 +688,7 @@ test('approved launch-only Skills use a static title with or without a Script pa
   const skillHeaders = [...tree.container.querySelectorAll('button[aria-expanded]')]
     .filter(button => button.textContent?.includes('/notes'))
   expect(skillHeaders).toHaveLength(0)
-  expect(tree.container.querySelectorAll('[data-outcome="allowed"][aria-label="Reviewed for 1s"]')).toHaveLength(2)
+  expect(tree.container.querySelectorAll('[data-outcome="allowed"][aria-label="Command reviewed for 1s"]')).toHaveLength(2)
   expect(tree.container.textContent).not.toContain(approvalReason)
   expect(tree.container.querySelector('.code-mode-single .code-mode-member-target')?.textContent).toContain('/notes')
 })

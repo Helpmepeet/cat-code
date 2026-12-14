@@ -10,6 +10,7 @@ import { useAgentFaceRegistry } from './agentFace.js'
 import { Glyph } from './SessionActionIcons.js'
 import { CommandPermissionContent } from './CommandPermissionContent.js'
 import { EditPermissionContent } from './EditPermissionContent.js'
+import { ScriptPermissionWell } from './ScriptPermissionWell.js'
 import './PermissionPrompt.css'
 import type { PermissionRequest } from './permissionState.js'
 import './codeMode.css'
@@ -56,6 +57,7 @@ const PREVIEW_LINE_SIGN: Record<PermissionPreviewLine['kind'], string> = {
  */
 export function PermissionPrompt({
   request,
+  scriptCode,
   workers = [],
   submitted,
   animateArrival = false,
@@ -69,6 +71,7 @@ export function PermissionPrompt({
   onSnooze,
 }: {
   request: PermissionRequest
+  scriptCode?: string
   /** Engine-sourced worker snapshot used only to label a relayed request. */
   workers?: readonly LiveWorkerItem[]
   /** True while an answer for this card is in flight. */
@@ -100,6 +103,7 @@ export function PermissionPrompt({
   const scriptSource = request.request.script_source
   const scriptReview = request.request.approval_scope === 'script_review'
   const oneAction = isOneActionPermissionRequest(request.request)
+  const scopedScriptCode = scriptSource && (scriptReview || oneAction) ? scriptCode : undefined
   const commandCard = !denyOnly && (toolName === 'Bash' || toolName === 'PowerShell')
   const editCard = !oneAction && toolName === 'Edit'
   const compactCard = commandCard || editCard
@@ -367,7 +371,7 @@ export function PermissionPrompt({
           request={request.request}
           titleId={titleId}
           worker={relayed ? { name: workerName, role: workerRole, face: workerFace } : undefined}
-          scriptSource={scriptSource}
+          scriptCode={scopedScriptCode}
           pendingCount={pendingCount}
           submitted={submitted === true}
           denyOnly={denyOnly === true}
@@ -382,7 +386,7 @@ export function PermissionPrompt({
           request={request.request}
           titleId={titleId}
           worker={relayed ? { name: workerName, role: workerRole, face: workerFace } : undefined}
-          isScriptChild={scriptSource !== undefined}
+          scriptCode={scopedScriptCode}
           pendingCount={pendingCount}
           submitted={submitted === true}
           keysLive={hintVisible && !submitted}
@@ -407,7 +411,7 @@ export function PermissionPrompt({
             worker
           </span>
         ) : null}
-        {scriptSource ? <span className="code-mode-permission-badge">from script{scriptSource.line ? ` · line ${scriptSource.line}` : ''}</span> : null}
+        {scriptSource && !scopedScriptCode ? <span className="code-mode-permission-badge">from script{!scriptReview && !oneAction && scriptSource.line ? ` · line ${scriptSource.line}` : ''}</span> : null}
         {pendingCount !== undefined && pendingCount > 1 ? (
           <span className="ml-auto font-mono text-[10px] tabular-nums text-text-faint">
             <b className="text-text-muted">{pendingCount}</b> pending
@@ -468,9 +472,6 @@ export function PermissionPrompt({
           {oneAction ? '' : 'Why: '}{request.request.decision_reason}
         </p>
       ) : null}
-      {!denyOnly && scriptReview ? (
-        <p className="mt-1 text-xs text-text-subtle">Auto Mode review covers the rest of this Script. Tool permissions and required confirmations still apply.</p>
-      ) : null}
       {request.request.blocked_path ? (
         <p className="mt-1 font-mono text-xs text-text-subtle">
           Path: {request.request.blocked_path}
@@ -485,11 +486,15 @@ export function PermissionPrompt({
 
       {/* The thing being approved. Skipped when the headline already IS the
        * command, and kept when the headline had to shorten it. */}
-      {preview && (!inlineCommand || inlineCommand.truncated) ? (
+      {scopedScriptCode ? <div className="command-permission-generic-well">
+        <ScriptPermissionWell source={scopedScriptCode} line={scriptSource?.line} disabled={submitted === true}>
+          <pre className="command-permission-held whitespace-pre-wrap break-words font-mono text-xs text-text-muted">{formatPermissionInput(request.request.input)}</pre>
+        </ScriptPermissionWell>
+      </div> : preview && (!inlineCommand || inlineCommand.truncated) ? (
         <PermissionPreviewBlock preview={preview} />
       ) : null}
 
-      {inputShown ? (
+      {!scopedScriptCode && inputShown ? (
         <pre className="mt-3 max-h-36 overflow-auto whitespace-pre-wrap rounded-[9px] border border-white/[0.07] bg-black/30 p-3 font-mono text-xs text-text-muted">
           {formatPermissionInput(request.request.input)}
         </pre>
@@ -532,14 +537,14 @@ export function PermissionPrompt({
        * strip used to be. */}
       <div className="mt-2.5 flex items-center gap-3 border-t border-shell-seam pt-2 font-mono text-[10px] text-text-faint">
         <span>{hintVisible ? '↑↓ · 1–9 · ↵ · esc' : null}</span>
-        <button
+        {!scopedScriptCode ? <button
           aria-expanded={inputShown}
           className="ml-auto bg-transparent font-mono text-[10px] text-text-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           onClick={() => setInputShown(shown => !shown)}
           type="button"
         >
           {inputShown ? 'Hide input' : 'Show input'}
-        </button>
+        </button> : null}
         {onSnooze ? (
           <button
             className="bg-transparent font-mono text-[10px] text-text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"

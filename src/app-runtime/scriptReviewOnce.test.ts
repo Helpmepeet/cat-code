@@ -218,6 +218,9 @@ for (const answer of ['approve', 'decline', 'unavailable']) {
     })
     expect(proof.effect).toBe(answer === 'approve' ? 'effectqueuedeffect' : null)
     expect(proof.scripts[0].status).toBe(answer === 'approve' ? 'completed' : 'blocked')
+    expect(proof.reviewEvents.map(({ scope, outcome }: { scope: string; outcome: string }) => [scope, outcome]))
+      .toEqual(answer === 'approve' ? [['script', 'reviewing'], ['script', 'asking'], ['script', 'allowed']]
+        : [['script', 'reviewing'], ['script', 'asking']])
   }, 30_000)
 }
 
@@ -228,6 +231,9 @@ test('the reviewer can refuse an earlier held child based on a later effect in t
   expect(proof.requests[0].content.action.script.source).toContain('fixtureProtected')
   expect(proof.effect).toBeNull()
   expect(proof.scripts[0].calls.map((call: any) => call.status)).toEqual(['failed', 'blocked'])
+  expect(proof.reviewEvents.at(-1)).toMatchObject({
+    scope: 'script', outcome: 'blocked', toolUseId: proof.scripts[0].calls[0].toolUseId,
+  })
 }, 30_000)
 
 test('a covering allow leaves the later mandatory ask in charge of dispatch', async () => {
@@ -494,6 +500,7 @@ test('DNS recovery retries one held review without replaying earlier Script step
     ['reviewing', undefined], ['reviewing', 2], ['allowed', undefined],
   ])
   expect(new Set(proof.reviewEvents.map((event: any) => event.attemptId)).size).toBe(1)
+  expect(proof.savedReviews[0]).toMatchObject({ scope: 'script', outcome: 'allowed' })
   expect(proof.savedReviews).toEqual([proof.reviewEvents[2]])
   expect(proof.scripts[0].calls.map((call: any) => call.name)).toEqual(['Read', 'Edit', 'Bash', 'Bash'])
   expect(proof.files.a).toBe('new')
@@ -525,6 +532,12 @@ test('a persistent outage offers one action only and leaves the next Script chil
   })])
   expect(proof.observedBeforeReply).toBeNull()
   expect(proof.effect).toBe('effectqueued')
+  expect(proof.reviewEvents.slice(-4).map(({ scope, outcome }: { scope: string; outcome: string }) => [scope, outcome]))
+    .toEqual([['one_action', 'asking'], ['one_action', 'allowed'], ['script', 'reviewing'], ['script', 'allowed']])
+  expect(proof.reviewEvents.filter((event: { outcome: string }) => event.outcome === 'allowed')).toEqual([
+    expect.objectContaining({ scope: 'one_action', outcome: 'allowed', toolUseId: proof.scripts[0].calls[0].toolUseId }),
+    expect.objectContaining({ scope: 'script', outcome: 'allowed', toolUseId: proof.scripts[0].calls[1].toolUseId }),
+  ])
 }, 30_000)
 
 test('a persistent outage without an approver holds all queued effects', async () => {

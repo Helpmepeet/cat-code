@@ -299,7 +299,7 @@ export function buildPermissionOptions(
     esc: true,
   }
   if (denyOnly) return [deny]
-  if (oneAction || scriptReview) return [{ id: 'allow', pre: scriptReview ? 'Approve Script review' : 'Allow once', effect: 'allow' }, deny]
+  if (oneAction || scriptReview) return [{ id: 'allow', pre: scriptReview ? 'Approve Script review' : request.script_source ? 'Run once' : 'Allow once', effect: 'allow' }, deny]
   const suggestions = selectPermissionSuggestions(request)
   return [
     { id: 'allow', pre: 'Yes', effect: 'allow' },

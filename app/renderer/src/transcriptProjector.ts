@@ -756,6 +756,19 @@ export function removeTranscriptSession(
   return { ...state, sessions }
 }
 
+export function selectScriptSource(
+  state: TranscriptState, sessionId: SessionId | null,
+  { cellId, generation }: { cellId: string; generation: string },
+): string | undefined {
+  const session = sessionId ? state.sessions[sessionId] : undefined
+  if (!session) return undefined
+  const receipt = session.toolResultsByUseId[cellId]?.codeMode
+  if (receipt && receipt.generation !== generation) return undefined
+  const parent = session.rows.find(row => row.kind === 'tool-use' && row.toolName === 'REPL' && row.toolUseId === cellId)
+  const code = parent?.kind === 'tool-use' ? parent.input.code : undefined
+  return typeof code === 'string' && code ? code : receipt?.code || undefined
+}
+
 /**
  * Rows are stored as pure producer facts; tool status/result are joined in
  * HERE from the correlation map at read time, never mutated onto a stored
@@ -1753,8 +1766,12 @@ export function projectServerFrames(
         const review = frame.event
         const previous = draft.session.autoModeReviews[review.toolUseId]
         // A recovered start cannot replace a decision already received live.
+        // A scoped decision can advance on release or expiry.
+        const advancesScopedDecision = previous?.scope !== undefined && previous.scope === review.scope &&
+          ((previous.outcome === 'asking' && review.outcome === 'allowed') ||
+           ((previous.outcome === 'asking' || previous.outcome === 'allowed') && review.outcome === 'inconclusive'))
         if (!previous || previous.startedAt < review.startedAt ||
-            (previous.attemptId === review.attemptId && previous.completedAt === undefined)) {
+            (previous.attemptId === review.attemptId && (previous.completedAt === undefined || advancesScopedDecision))) {
           draft.session.autoModeReviews = { ...draft.session.autoModeReviews, [review.toolUseId]: review }
           draft.changed = true
         }

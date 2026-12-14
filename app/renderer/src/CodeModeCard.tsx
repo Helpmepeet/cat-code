@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useMemo, useReducer, type ReactNode } from 'react'
 import { AutoModeReviewMark, AutoModeReviewReason } from './AutoModeReviewMark.js'
-import { summarizeAutoModeReviews, visibleAutoModeReason } from './autoModeReview.js'
+import { commandAutoModeReview, summarizeAutoModeReviews, visibleAutoModeReason } from './autoModeReview.js'
 import { BoundedChildList } from './BoundedChildList.js'
 import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
 import { CodeModePartialChanges } from './CodeModePartialChanges.js'
@@ -9,7 +9,7 @@ import { codeModeCallCompleted, codeModeCallExecuted, codeModeForRow, type CodeM
 import { codeModeChildView } from './codeModeChildView.js'
 import { classifyCodeModeCommandIcon } from './codeModeCommandIcon.js'
 import { codeModeDisplayOutput, codeModeEmptyResult } from './codeModeDisplayOutput.js'
-import { codeModeChildIsReviewing, codeModeLiveView } from './codeModeLiveView.js'
+import { codeModeChildIsReviewing, codeModeLiveView, codeModeScriptReview } from './codeModeLiveView.js'
 import { codeModeMcpName, codeModeStepDirectory, codeModeStepHasError, codeModeSteps, isDuplicateScriptDenial, type CodeModeStep } from './codeModeSteps.js'
 import { FilePathMenuContext } from './filePathActions.js'
 import { focusedCallPhase } from './focusedCallText.js'
@@ -20,7 +20,7 @@ import { ToolsExpandedContext } from './toolsExpanded.js'
 import { TranscriptFileScopeContext, scopedTranscriptFilePath } from './transcriptFileScope.js'
 import { FocusedNamedCallContext } from './transcriptMode.js'
 import type { FocusedLiveState, NestedToolUseRow } from './transcriptProjector.js'
-import { displayFilePath } from './transcriptToolTarget.js'
+import { displayFilePath, toolCardFilePath } from './transcriptToolTarget.js'
 import './codeMode.css'
 
 const NO_CALLS: readonly CodeModeCall[] = []
@@ -37,7 +37,8 @@ export type CodeModeMemberPresentation = {
 }
 
 function codeModeGroupDefaultOpen(step: CodeModeStep, echoedCall: string | undefined): boolean {
-  return step.members.some(member => member.status === 'blocked' || member.status === 'unknown' || member.call.toolUseId === echoedCall)
+  return step.members.some(member => member.status === 'blocked' || member.status === 'unknown' ||
+    member.child?.autoModeReview?.scope === 'one_action' || member.call.toolUseId === echoedCall)
 }
 
 function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprovals, onToggleFiles, renderMember }: {
@@ -80,7 +81,8 @@ function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprov
   </>
   const phase = running.some(({ call }) => childApprovals?.[call.toolUseId]) ? 'Waiting for approval'
     : running.some(({ child }) => child && codeModeChildIsReviewing(child)) ? 'Reviewing' : undefined
-  const reviews = useMemo(() => summarizeAutoModeReviews(step.members.map(({ child }) => child?.autoModeReview)), [step])
+  const reviews = useMemo(() => summarizeAutoModeReviews(step.members.map(({ child }) =>
+    child?.autoModeReview?.scope === 'one_action' ? undefined : commandAutoModeReview(child?.autoModeReview))), [step])
   const digest = step.adds || step.dels ? <CodeModeCounts adds={step.adds} dels={step.dels} />
     : running.length > 0 ? `${count - running.length} of ${count}` : undefined
   return <div className="code-mode-step">
@@ -89,7 +91,7 @@ function CodeModeGroup({ expansionKey, step, defaultOpen, sessionId, childApprov
       if (first.family !== 'edit' && step.changedPaths.size) onToggleFiles()
     }}
       family={first.family} label={label} digest={digest} status={status} outcomeLabel={outcomeLabel} phase={phase}
-      pulse={running.length > 0} review={<AutoModeReviewMark summary={reviews} script />} />
+      pulse={running.length > 0} review={<AutoModeReviewMark summary={reviews} />} />
     {open ? <RetainToolCardAncestorsContext.Provider value={retainGroup}>
       <BoundedChildList className="code-mode-group-body" keys={keys} estimatedChildHeight={22}
         renderChild={index => renderMember(step.members[index]!, true, prefix)} />
@@ -113,6 +115,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
 }) {
   const cell = codeModeLiveView(row)
   const audit = codeModeForRow(row)
+  const scriptReview = codeModeScriptReview(row)
   const calls = cell?.calls ?? NO_CALLS
   const icon = useMemo(() => classifyCodeModeCommandIcon(calls), [calls])
   const { style } = useContext(ToolCardStyleContext)
@@ -144,9 +147,10 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
   const description = cell?.description ?? (typeof row.input.description === 'string' ? row.input.description : 'Script')
   const phase = focusedCallPhase({ ...row, awaitingApproval: waitingForApproval ? true : undefined }, true)
   const status = phase === 'preparing' ? 'writing' : phase === 'reviewing' ? 'reviewing' : phase === 'approval' ? 'approval' : phase === 'queued' ? 'waiting' :
-    cell?.status ?? (row.status === 'cancelled' ? 'cancelled' : row.status === 'error' ? row.autoModeReview?.outcome === 'blocked' ? 'blocked' : 'failed' : row.status === 'success' ? 'completed' : 'running')
+    scriptReview?.outcome === 'blocked' ? 'blocked' :
+    cell?.status ?? (row.status === 'cancelled' ? 'cancelled' : row.status === 'error' ? 'failed' : row.status === 'success' ? 'completed' : 'running')
   const [expandedChoice, setPicked] = useToolCardExpanded(row.toolUseId,
-    row.status === 'pending' || status === 'blocked' || status === 'unknown' || attention || !!visibleAutoModeReason(row.autoModeReview) || defaults)
+    row.status === 'pending' || status === 'blocked' || status === 'unknown' || attention || !!visibleAutoModeReason(scriptReview) || defaults)
   const expanded = headerless || expandedChoice
   const retainScript = useCallback(() => setPicked(true), [setPicked])
   const statusLabel = status === 'writing' ? 'Writing' : status === 'reviewing' ? 'Reviewing' : status === 'approval' ? 'Waiting for approval' : status === 'waiting' ? 'Waiting' : status === 'yielded' ? 'Paused' : status === 'unknown' ? 'Outcome unknown'
@@ -186,7 +190,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
     return changedFiles.filter(file => !visiblePaths.has(scopedTranscriptFilePath(file.path, cwd ?? undefined)))
   }, [expanded, changedFiles, steps, id, expansionStore, groupRevision, cwd, echoedCall])
   const changedKeys = useMemo(() => unlistedChanges.map(file => file.path), [unlistedChanges])
-  const showError = cell?.error && !reasons.has(cell.error) && visibleAutoModeReason(row.autoModeReview) !== cell.error && !isDuplicateScriptDenial(row.autoModeReview, cell.error)
+  const showError = cell?.error && !reasons.has(cell.error) && visibleAutoModeReason(scriptReview) !== cell.error && !isDuplicateScriptDenial(scriptReview, cell.error)
   const needsEmptyResult = expanded && !steps.length && !extraChildren.length && !unlistedChanges.length && !showError
   const emptyResult = useMemo(() => needsEmptyResult && audit?.status === 'completed'
     ? codeModeEmptyResult(audit) : undefined, [needsEmptyResult, audit])
@@ -195,8 +199,10 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
   const bashResult = useMemo(() => loneBash ? codeModeChildView(row, loneBash.call, loneBash.child).result : undefined, [row, loneBash])
   const renderMember = (member: CodeModeStep['members'][number], grouped: boolean, prefix?: string) => {
     const child = codeModeChildView(row, member.call, member.child)
+    const status = child.autoModeReview?.scope === 'script' && child.autoModeReview.outcome === 'blocked' ? 'held' : member.status
     return <div className="code-mode-linked-call">
-      {member.status === 'not-run' || member.status === 'skipped' ? <CodeModeNotRunMember row={child} file={member.file} cwd={member.cwd} skipped={member.status === 'skipped'} />
+      {status === 'held' || status === 'not-run' || status === 'skipped' ?
+        <CodeModeNotRunMember row={child} file={member.file} cwd={member.cwd} status={status} />
       : renderCall ? renderCall(child, {
         cwd: member.cwd, file: member.file, status: member.status, error: member.error,
         savedOutput: member.call.savedOutput,
@@ -223,7 +229,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
               <i className={color} aria-hidden>{mark}</i><span aria-label={`${word} ${count}`}>{count}</span>
             </span>
           })}</span>}
-          <AutoModeReviewMark review={row.autoModeReview} script />
+          <AutoModeReviewMark review={scriptReview} script />
           {statusLabel ? <span className={`code-mode-status code-mode-status-${status}`}>{statusLabel}</span> : null}
           {status === 'running' ? <CodeModeDot status={status} /> : null}
         </span>
@@ -233,7 +239,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
       <CodeModePartialChanges files={cell.changedFiles} cwd={cwd} id={id} />
     </div> : null}
     {expanded ? <RetainToolCardAncestorsContext.Provider value={retainScript}><div className={`code-mode-body ${headerless ? '' : TOOL_CARD_BODY_CLASS[style]}`}>
-      <AutoModeReviewReason review={row.autoModeReview} script />
+      <AutoModeReviewReason review={scriptReview} script />
       {showError ? <pre className="code-mode-error">{cell.line ? `Line ${cell.line}: ` : ''}{cell.error}</pre> : null}
       {emptyResult ? <div className="code-mode-file">{emptyResult}</div> : null}
       <ToolCardExpansionContext.Provider value={expansionStore}>
@@ -248,7 +254,12 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
             onToggleFiles={onToggleFiles} renderMember={renderMember} />
         }} />
       </ToolCardExpansionContext.Provider>
-      <BoundedChildList keys={childKeys} estimatedChildHeight={52} renderChild={index => renderChild(extraChildren[index]!)} />
+      <BoundedChildList keys={childKeys} estimatedChildHeight={52} renderChild={index => {
+        const child = extraChildren[index]!
+        return child.kind === 'tool-use' && scriptReview?.scope === 'script' && scriptReview.outcome === 'blocked' && child.autoModeReview === scriptReview
+          ? <CodeModeNotRunMember row={child} cwd={scopes?.get(child.id) ?? cwd} file={toolCardFilePath(child)} status="held" />
+          : renderChild(child)
+      }} />
       {partial && cell && unlistedChanges.length > 0 ? <CodeModePartialChanges files={cell.changedFiles} cwd={cwd} id={id} /> : null}
       {!partial && unlistedChanges.length > 0 ? <details className="code-mode-changes"><summary>{unlistedChanges.length === 1 ? '1 file changed' : `${unlistedChanges.length} files changed`}</summary>
         <BoundedChildList keys={changedKeys} estimatedChildHeight={22} renderChild={index => {

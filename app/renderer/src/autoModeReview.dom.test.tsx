@@ -27,7 +27,7 @@ test('a held review shows retry progress until the decision arrives', async () =
   expect(tree.container.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toContain('attempt 2')
   await tree.render(<AutoModeReviewMark review={review} />)
   expect(tree.container.textContent).not.toContain('Retry')
-  expect(tree.container.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Reviewed for 12s')
+  expect(tree.container.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Command reviewed for 12s')
 })
 
 for (const mode of ['full', 'focused'] as const) for (const style of ['cards', 'lines'] as const) {
@@ -41,13 +41,13 @@ for (const mode of ['full', 'focused'] as const) for (const style of ['cards', '
     expect(tree.container.textContent).toContain('Raw output stays intact')
     expect(tree.container.textContent).not.toContain(reason)
     const mark = [...tree.container.querySelectorAll('.auto-mode-review')].find(node => node.closest('button')?.textContent?.includes('echo a'))!
-    expect(mark.getAttribute('aria-label')).toBe('Reviewed for 12s')
+    expect(mark.getAttribute('aria-label')).toBe('Command reviewed for 12s')
     expect(mark.closest('button')?.querySelector('[aria-label="done"]')).toBeNull()
     expect(mark.querySelector('svg')?.getAttribute('width')).toBe('13')
     expect(mark.hasAttribute('title')).toBe(false)
     await act(async () => { mark.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
     const tooltip = document.body.querySelector('[role="tooltip"]')!
-    expect(tooltip.textContent).toBe('Reviewed for 12s')
+    expect(tooltip.textContent).toBe('Command reviewed for 12s')
     expect(tooltip.parentElement).toBe(document.body)
     expect(tooltip.textContent).not.toContain(reason)
     await act(async () => { window.dispatchEvent(new Event('scroll')) })
@@ -81,7 +81,7 @@ test('pending and inconclusive shields are empty, and keyboard focus opens an im
   let mark = tree.container.querySelector<HTMLElement>('.auto-mode-review')!
   expect(mark.querySelectorAll('path')).toHaveLength(1)
   await act(async () => { mark.focus() })
-  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Auto mode is reviewing this')
+  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('Reviewing command')
   await tree.render(<AutoModeReviewMark review={{ ...review, outcome: 'inconclusive', reason: undefined }} />)
   mark = tree.container.querySelector<HTMLElement>('.auto-mode-review')!
   expect(mark.querySelectorAll('path')).toHaveLength(1)
@@ -119,7 +119,7 @@ test('a pending review keeps the tool output visible', async () => {
   const evidence = { ...review, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined }
   const tree = await harness.mount(<ToolsExpandedContext.Provider value={{ expanded: true, setExpanded() {} }}><TranscriptRowsView rows={[tool('a', evidence)]} /></ToolsExpandedContext.Provider>)
   expect(tree.container.textContent).toContain('Raw output stays intact')
-  expect(tree.container.querySelector('[aria-label="Auto mode is reviewing this"]')).not.toBeNull()
+  expect(tree.container.querySelector('[aria-label="Reviewing command"]')).not.toBeNull()
 })
 
 for (const [outcome, label, verdict, scriptStopped] of [
@@ -191,6 +191,6 @@ test('parallel agent cards keep their review marks without a reason-only expand 
   const tree = await harness.mount(<TranscriptRowsView rows={[agent('a', 0, review), agent('b', 1)]} />)
   expect(tree.container.querySelectorAll('.auto-mode-review')).toHaveLength(2)
   const card = tree.container.querySelector('[data-agent-tool-id="a"]')!
-  expect(card.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Reviewed for 12s')
+  expect(card.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Command reviewed for 12s')
   expect(card.querySelector('button[aria-expanded]')).toBeNull()
 })

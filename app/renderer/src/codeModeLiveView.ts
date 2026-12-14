@@ -1,3 +1,4 @@
+import type { AutoModeReview } from '../../../src/app-runtime/autoModeReviewContract.js'
 import { codeModeForRow, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
 import type { NestedToolUseRow, NestedTranscriptRow } from './transcriptProjector.js'
 
@@ -7,6 +8,24 @@ const childViews = new WeakMap<readonly NestedTranscriptRow[], {
 }>()
 const childCalls = new WeakMap<NestedToolUseRow, CodeModeCall>()
 const canonicalCalls = new WeakMap<CodeModeCall, WeakMap<CodeModeCall, CodeModeCall>>()
+const scriptReviews = new WeakMap<readonly NestedTranscriptRow[], {
+  cellId: string; sessionId: string; generation?: string; review?: AutoModeReview
+}>()
+
+export function codeModeScriptReview(row: NestedToolUseRow): AutoModeReview | undefined {
+  if (row.toolName !== 'REPL') return undefined
+  if (!row.children.length) return row.autoModeReview
+  const generation = codeModeForRow(row)?.generation
+  let cached = scriptReviews.get(row.children)
+  if (!cached || cached.cellId !== row.toolUseId || cached.sessionId !== row.sessionId || cached.generation !== generation) {
+    const trigger = row.children.find((child): child is NestedToolUseRow =>
+      child.kind === 'tool-use' && child.sessionId === row.sessionId && child.codeMode?.cellId === row.toolUseId &&
+      (!generation || child.codeMode.generation === generation) && child.autoModeReview?.scope === 'script')
+    cached = { cellId: row.toolUseId, sessionId: row.sessionId, generation, review: trigger?.autoModeReview }
+    scriptReviews.set(row.children, cached)
+  }
+  return cached.review ?? row.autoModeReview
+}
 
 export function codeModeChildIsReviewing(row: NestedToolUseRow): boolean {
   return row.status === 'pending' && (row.autoModeReview

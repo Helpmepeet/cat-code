@@ -88,6 +88,7 @@ import {
 import {
   selectIsCompacting,
   selectNestedTranscriptRows,
+  selectScriptSource,
   selectTranscriptRows,
   selectSlashCommands,
   type TranscriptState,
@@ -2299,6 +2300,7 @@ export function SessionPane({
 
       <PermissionQueue
         items={permissionQueue}
+        resolveScriptSource={source => selectScriptSource(transcript, activeSessionId, source)}
         keyboardTargetRequestId={permissionKeyTargetRequestId}
         onAllow={allowPermission}
         onDeny={denyPermission}

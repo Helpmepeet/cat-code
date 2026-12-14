@@ -2400,7 +2400,7 @@ function ToolCardShell({
           )}
         </span>
         {headerBadge}
-        <AutoModeReviewMark review={review} summary={reviewSummary === undefined ? (review ? summarizeAutoModeReviews([review]) : null) : reviewSummary} />
+        <AutoModeReviewMark review={review} summary={reviewSummary} />
         {review?.outcome === 'blocked' ? <ToolFailureLabel label="Blocked" /> :
           outcomeLabel === undefined && status === 'error' ? <ToolFailureLabel /> :
           outcomeLabel ? <ToolFailureLabel label={outcomeLabel} /> : null}
@@ -2931,7 +2931,8 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
   const open = canOpen && pickedOpen
   const separateError = error && error !== reviewReason && !isDuplicateScriptDenial(row.autoModeReview, error) &&
     (error !== content || !!patchBody)
-  const phase = waiting ? 'Waiting for approval' : codeModeChildIsReviewing(row) ? 'Reviewing' : undefined
+  const phase = waiting ? 'Waiting for approval'
+    : row.autoModeReview?.scope !== 'script' && codeModeChildIsReviewing(row) ? 'Reviewing' : undefined
   const resolving = open && trouble && motion.results.active.has(row.id)
   return <div>
     {row.codeModeInputOmitted ? <div className="code-mode-input-note">Final input is too large to display</div> : null}
@@ -2940,14 +2941,14 @@ function CompactCodeModeMember({ row, status, error, savedOutput, cwd, file,
       label={editGroup ? <span className="code-mode-member-main">{location ? <>line {location.line}{location.more}</> : editSnippet(row)}</span>
         : file ? <CodeModePath path={file} cwd={cwd} sessionId={row.sessionId} prefix={pathPrefix} />
           : <span className="code-mode-member-main">{name}</span>}
-      digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} script />}
+      digest={digest} phase={phase} review={<AutoModeReviewMark review={row.autoModeReview} />}
       outcomeLabel={status === 'failed' && selectToolDiffs(row.result).length ? 'Partial changes' : undefined}
       fileOpen={openFile ? <button type="button" className="code-mode-open-file" onClick={openFile} aria-label={`Open ${file}`}>Open</button> : null} />
     {open ? (
       <div className={`code-mode-member-body${resolving ? ' animate-arrive' : ''}`}
         ref={resolving ? motion.results.refFor(row.id, 'animate-arrive') : undefined}
         onAnimationEnd={resolving ? event => motion.results.onAnimationEnd(row.id, event) : undefined}>
-        <AutoModeReviewReason review={row.autoModeReview} script />
+        <AutoModeReviewReason review={row.autoModeReview} />
         {separateError ? <pre className="code-mode-error">{error}</pre> : null}
         {!launchOnly ? patchBody ?? (content || !separateError || selectToolDiffs(row.result).length > 0 ? <ToolCardBody
           row={row} content={content} ack={toolAckForResult(row.result)} omitDuplicateDenial="script"

@@ -234,7 +234,15 @@ export type AppSessionEvent =
       startedAt: number
       completedAt?: number
       outcome: 'reviewing' | 'allowed' | 'blocked' | 'asking' | 'inconclusive'
+      scope?: 'script' | 'one_action'
       reason?: string
+      reviewer?: {
+        kind: 'contextual'
+        version: string
+        retryAttempt?: 2 | 3
+        profile?: { provider: string; model: string; effort: 'provider-default'; promptDigest: string }
+        verdict?: 'allow' | 'ask' | 'deny'
+      }
     }
   | {
       type: 'tool.activity'

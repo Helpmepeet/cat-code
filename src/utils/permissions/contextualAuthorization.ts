@@ -260,6 +260,7 @@ export async function createContextualAttempt(
   let coveringGrant: ContextualScriptGrant | undefined
   let used = false
   let lastOutcome: AutoModeReview['outcome'] | undefined
+  let reviewScope: AutoModeReview['scope']
   let reviewFailure: 'unavailable' | 'invalid_response' | 'context_limit' | 'review_expired' | 'interrupted' | undefined
   let reviewer: NonNullable<AutoModeReview['reviewer']> = { kind: 'contextual', version: CONTEXTUAL_REVIEW_VERSION }
   let boundProjection: { value: unknown } | undefined
@@ -327,6 +328,7 @@ export async function createContextualAttempt(
     if (mode !== 'experimental') return
     const event: AutoModeReview = { type: 'tool.review', toolUseId, attemptId, startedAt, outcome,
       reviewer: retryAttempt ? { ...reviewer, retryAttempt } : reviewer,
+      ...(reviewScope && { scope: reviewScope }),
       ...(outcome !== 'reviewing' && { completedAt: Math.max(startedAt, Date.now()) }),
       ...(reason && { reason }) }
     persistAutoModeReview(event)
@@ -369,6 +371,7 @@ export async function createContextualAttempt(
       attemptId = randomUUID()
       startedAt = Date.now()
       reviewer = { kind: 'contextual', version: CONTEXTUAL_REVIEW_VERSION }
+      reviewScope = undefined
       lastOutcome = undefined
     }
     reviewFailure = undefined
@@ -409,6 +412,7 @@ export async function createContextualAttempt(
       return denyReview(`${reason} Approve this action in an interactive chat to continue.`, 'inconclusive')
     }
     singleActionApproval = true
+    reviewScope = 'one_action'
     const execution = reviewedAction.execution
     const target = typeof execution?.target === 'string' ? `Target ${JSON.stringify(execution.target)}.`
       : Array.isArray(execution?.targets) ? `Targets ${execution.targets.map(({ resolved }) => JSON.stringify(resolved)).join(', ')}.`
@@ -501,6 +505,7 @@ export async function createContextualAttempt(
     }
     reviewer = { kind: 'contextual', version: CONTEXTUAL_REVIEW_VERSION, profile: { provider: profile.provider, model: profile.model,
       effort: profile.effort, promptDigest: built.promptDigest } }
+    reviewScope = scriptGrant ? 'script' : undefined
     emit('reviewing')
     const result = await sendContextualReview(
       { ...built.options, agentId: context.agentId }, context.abortController.signal, undefined,
@@ -579,6 +584,7 @@ export async function createContextualAttempt(
     },
     requireHuman(reason: string) {
       coveringGrant = undefined
+      reviewScope = undefined
       return ask(reason)
     },
     recordHuman(candidate: Input, replyContext: ToolUseContext) {
@@ -632,6 +638,7 @@ export async function createContextualAttempt(
         if (state?.consecutiveDenials) persistDenialState(releasedContext, recordSuccess(state))
       }
       used = true
+      if (lastOutcome === 'asking' && (coveringGrant || singleActionApproval)) emit('allowed')
       return true
     },
     finishWithoutRelease() {

@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { ActionCopyIcon } from './SessionActionIcons.js'
 
 /** Shared by chat fences and approval previews; copy always uses the full source. */
-export function CodeCopyButton({ code, streaming = false, inline = false }: {
+export function CodeCopyButton({ code, streaming = false, inline = false, copyLabel = 'Copy code' }: {
   code: string
   streaming?: boolean
   inline?: boolean
+  copyLabel?: string
 }) {
   const [copied, setCopied] = useState(false)
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -14,7 +15,7 @@ export function CodeCopyButton({ code, streaming = false, inline = false }: {
     mounted.current = true
     return () => { mounted.current = false; clearTimeout(reset.current) }
   }, [])
-  const label = streaming ? 'Code still writing' : copied ? 'Code copied' : 'Copy code'
+  const label = streaming ? 'Code still writing' : copied ? 'Code copied' : copyLabel
   return <>
     <button
       type="button"
