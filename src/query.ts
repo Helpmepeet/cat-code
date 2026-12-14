@@ -351,6 +351,8 @@ export type QueryParams = {
   flushTurnReceipts?: () => Promise<void>
   persistentTurn?: ReturnType<typeof createPersistentTurn>
   onPersistentStatus?: (status: PersistentTurnStatus) => void
+  /** A workspace continuation can cut a provider response, not tool or input admission. */
+  onProviderInterruptible?: (interruptible: boolean) => void
 }
 
 // -- query loop state
@@ -442,6 +444,7 @@ async function* queryLoop(
     querySource.startsWith('repl_main_thread') || querySource === 'sdk'
 
   let persistentConflictReported = false
+  let queuedInputAdmitted = false
 
   function eligibleQueuedCommands(currentAgentId: ToolUseContext['agentId'], drainLater: boolean) {
     return getCommandsByMaxPriority(drainLater || !isMainThread ? 'later' : 'next').filter(cmd => {
@@ -508,6 +511,9 @@ async function* queryLoop(
       const data = attachment.attachment as Attachment
       if (data.type === 'queued_command' && data.source_uuid &&
         !getCommandQueueSnapshot().some(cmd => cmd.uuid === data.source_uuid)) continue
+      // Once handing off queued input, let this continuation finish. A later
+      // force click must not cut the provider request carrying an earlier prompt.
+      if (data.type === 'queued_command') queuedInputAdmitted = true
       yield attachment
       results.push(attachment)
       if (data.type === 'queued_command' && data.source_uuid) {
@@ -1308,13 +1314,15 @@ async function* queryLoop(
               ? getCacheControl({ querySource }).ttl
               : undefined
           }
-          for await (const message of (requestController?.signal ?? toolUseContext.abortController.signal).aborted ? [] : deps.callModel({
+          const modelSignal = requestController?.signal ?? toolUseContext.abortController.signal
+          if (!modelSignal.aborted && !queuedInputAdmitted) params.onProviderInterruptible?.(true)
+          for await (const message of modelSignal.aborted ? [] : deps.callModel({
             messages: instructionAssembly.messages,
             systemPrompt: instructionAssembly.systemPrompt,
             openAIInstructionAssembly: instructionAssembly.openAIInstructionAssembly,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             tools: persistentStep ? [...modelTools, ...clockTools] : modelTools,
-            signal: requestController?.signal ?? toolUseContext.abortController.signal,
+            signal: modelSignal,
             options: {
               async getToolPermissionContext() {
                 const appState = toolUseContext.getAppState()
@@ -1423,6 +1431,9 @@ async function* queryLoop(
             // mutating it would break prompt caching (byte mismatch).
             let yieldMessage: typeof message = message
             if (message.type === 'assistant') {
+              if (params.onProviderInterruptible && message.message.content.some(block => block.type === 'tool_use')) {
+                params.onProviderInterruptible(false)
+              }
               let clonedContent: typeof message.message.content | undefined
               for (let i = 0; i < message.message.content.length; i++) {
                 const block = message.message.content[i]!
@@ -1563,6 +1574,7 @@ async function* queryLoop(
               }
             }
           }
+          params.onProviderInterruptible?.(false)
           finishModelRequest()
           queryCheckpoint('query_api_streaming_end')
           const completedAssistantMessage = assistantMessages.at(-1)
@@ -1619,6 +1631,7 @@ async function* queryLoop(
             }
           }
         } catch (innerError) {
+          params.onProviderInterruptible?.(false)
           if (urgentRequestCut) break
           if (!toolUseContext.agentId && toolUseContext.turnHandoff?.requested) {
             toolUseContext.turnHandoff.invalidate()
@@ -1682,6 +1695,7 @@ async function* queryLoop(
           }
           throw innerError
         } finally {
+          params.onProviderInterruptible?.(false)
           finishModelRequest()
         }
       }

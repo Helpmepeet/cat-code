@@ -1515,6 +1515,7 @@ export class QueryEngine {
       },
       persistentTurn: options.persistentTurn,
       onPersistentStatus: options.onPersistentStatus,
+      onProviderInterruptible: options.onProviderInterruptible,
     })
     let queryTerminal: { reason: string } | undefined
     async function* observeQuery() { queryTerminal = yield* queryIterator }

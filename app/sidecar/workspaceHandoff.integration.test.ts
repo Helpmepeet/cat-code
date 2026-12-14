@@ -771,9 +771,14 @@ test.each(['uncertain', 'question-reply'] as const)('a late failed reserve handl
   expect(providerCalls).toBe(1)
 })
 
-test.each(['provider', 'tool'] as const)('send now delivers during a workspace continuation without breaking its checkpoint (%s)', async phase => {
+test.each(['provider', 'tool', 'queue-commit', 'queued-provider', 'normal-end'] as const)('workspace continuation delivers queued input without breaking its checkpoint (%s)', async phase => {
+  const queueDuringFollowUp = phase === 'queued-provider' || phase === 'normal-end'
   const release = Promise.withResolvers<void>()
+  const releaseQueueCommit = Promise.withResolvers<void>()
+  const releaseQueuedResponse = Promise.withResolvers<void>()
+  let committingQueuedInput = false
   let providerSignal: AbortSignal | undefined
+  let queuedResponseSignal: AbortSignal | undefined
   let toolStarted = false
   const requests: (readonly Message[])[] = []
   const tool = buildTool({ name: 'FixtureEffect', inputSchema: z.object({}),
@@ -785,26 +790,57 @@ test.each(['provider', 'tool'] as const)('send now delivers during a workspace c
     requests.push([...messages])
     if (requests.length === 1) {
       providerSignal = signal
-      if (phase === 'tool') {
+      if (phase !== 'provider') {
         yield assistant([{ type: 'tool_use', id: 'controlled-effect', name: tool.name, input: {} }])
         return
       }
       await Promise.race([release.promise, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
+    } else if (queueDuringFollowUp && requests.length === 2) {
+      queuedResponseSignal = signal
+      await Promise.race([releaseQueuedResponse.promise, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
     }
     if (!signal.aborted) yield assistant([{ type: 'text', text: 'Response completed.' }])
   }))
   const h = await harness({ tools: [tool] })
+  let promptId: UUID | undefined
+  if (phase === 'queue-commit') {
+    const flush = storage.flushCurrentTranscriptDurably
+    spies.push(spyOn(storage, 'flushCurrentTranscriptDurably').mockImplementation(async uuid => {
+      await flush(uuid)
+      const message = h.controller.getMessages()?.find(row => row.uuid === uuid)
+      if (message?.type !== 'attachment') return
+      const attachment = message.attachment as Attachment
+      if (attachment.type !== 'queued_command' || !promptId || attachment.source_uuid !== promptId) return
+      committingQueuedInput = true
+      await releaseQueueCommit.promise
+    }))
+  }
   try {
     await h.command({ action: 'continue', continuationId: h.state.continuation.id })
     await until(() => phase === 'provider' ? providerSignal !== undefined : toolStarted, 'the continuation began the expected work')
     h.submit('new direction')
-    const promptId = getCommandQueueSnapshot()[0]!.uuid!
-    h.send({ type: 'prompt.force', requestId: randomUUID(), promptId })
-    expect(providerSignal?.aborted).toBe(phase === 'provider')
+    promptId = getCommandQueueSnapshot()[0]!.uuid!
+    if (phase === 'queue-commit') {
+      release.resolve()
+      await until(() => committingQueuedInput, 'the queued attachment is saved but its next request has not started')
+      expect(requests).toHaveLength(1)
+    }
+    let forcedId = promptId
+    if (queueDuringFollowUp) {
+      release.resolve()
+      await until(() => queuedResponseSignal !== undefined, 'the provider request carrying the earlier queued input started')
+      h.submit('later direction')
+      forcedId = getCommandQueueSnapshot()[0]!.uuid!
+    }
+    if (phase !== 'normal-end') h.send({ type: 'prompt.force', requestId: randomUUID(), promptId: forcedId })
+    expect((queuedResponseSignal ?? providerSignal)?.aborted).toBe(phase === 'provider')
     expect(h.held()).toBe(true)
-    expect(getCommandQueueSnapshot()[0]?.uuid).toBe(promptId)
+    expect(getCommandQueueSnapshot()[0]?.uuid).toBe(forcedId)
     if (phase === 'tool') release.resolve()
-    await until(() => !h.held() && requests.length === 2, 'the continuation durably released the forced prompt')
+    releaseQueueCommit.resolve()
+    releaseQueuedResponse.resolve()
+    await until(() => !h.held(), 'the continuation durably released its hold')
+    await until(() => requests.length === (queueDuringFollowUp ? 3 : 2), 'the forced prompt started its provider request')
     await h.controller.waitUntilIdle()
     const providerInput = requests[1]!
     expect(providerInput.filter(message => {
@@ -813,9 +849,12 @@ test.each(['provider', 'tool'] as const)('send now delivers during a workspace c
       const attachment = message.attachment as Attachment
       return attachment.type === 'queued_command' && attachment.source_uuid === promptId
     })).toHaveLength(1)
-    if (phase === 'tool') expect(JSON.stringify(providerInput)).toContain('Effect receipt')
+    if (phase !== 'provider') expect(JSON.stringify(providerInput)).toContain('Effect receipt')
+    if (queueDuringFollowUp) {
+      expect(requests[2]!.filter(message => message.type === 'user' && message.message.content === 'later direction')).toHaveLength(1)
+    }
     expect(getCommandQueueSnapshot()).toHaveLength(0)
-  } finally { release.resolve() }
+  } finally { release.resolve(); releaseQueueCommit.resolve(); releaseQueuedResponse.resolve() }
 })
 
 for (const ending of ['success', 'completion rejection', 'admission rejection'] as const) {

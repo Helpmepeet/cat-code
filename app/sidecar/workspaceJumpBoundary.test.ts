@@ -302,8 +302,10 @@ for (const scenario of ['success', 'force', 'force-then-stop'] as const) test(`r
     await options?.onInputPersisted?.()
     if (prompts.length === 1) {
       continuationSignal = signal
+      options?.onProviderInterruptible?.(true)
       started()
       await new Promise<void>(resolve => { release = resolve })
+      options?.onProviderInterruptible?.(false)
     }
     options?.onExecutionClosed?.(subtype === 'success' ? 'success' : 'interrupted')
     yield result
@@ -463,7 +465,7 @@ for (const scenario of ['success', 'force', 'force-then-stop'] as const) test(`r
         message: { type: 'prompt.force', requestId: 'force-kept-prompt', promptId: queuedPrompt!.id } }))
       expect(received.find(frame => frame.kind === 'prompt-force.result' && frame.requestId === 'force-kept-prompt')).toMatchObject({
         ok: true,
-        message: 'The message will send after the workspace change finishes.',
+        message: 'The message will send at the next safe point.',
       })
       expect(continuationSignal?.aborted).toBe(true)
       if (scenario === 'force-then-stop') {

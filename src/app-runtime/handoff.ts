@@ -92,6 +92,7 @@ export function readHandoffOutcomeData(value: unknown): { operationId: string; o
 export type HandoffTurnLifecycleOptions = {
   onHandoffInputCommitted?: (checkpoint: ResumeCheckpoint) => Promise<void>
   onExecutionClosed?: (outcome: WorkspaceHandoffExecutionOutcome) => void
+  onProviderInterruptible?: (interruptible: boolean) => void
   handoffReconciliationContext?: { operationId: string; noticeUuid: string; contextUuid: string }
 }
 

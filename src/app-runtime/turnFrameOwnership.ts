@@ -25,7 +25,6 @@ export function createTurnFrameOwnership() {
     }
   }
   return {
-    hasPendingTools: () => pending.size > 0,
     /** Call at each turn boundary. */
     reset(): void {
       pending.clear()

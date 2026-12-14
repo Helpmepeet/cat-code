@@ -700,6 +700,7 @@ export class SidecarServer {
   private recoveredRecallInFlight = false
   private closeCancellationWrites: Promise<void> | null = null
   private destinationHandoffOperation: string | null = null
+  private destinationHandoffProviderInterruptible = false
   private sourceHandoffOperation: string | null = null
   private handoffResult: { operationId: string; tipUuid: string; toolUseId: string } | null = null
   private handoffReadySent = false
@@ -2444,22 +2445,26 @@ export class SidecarServer {
           this.destinationHandoffOperation = message.operationId
           this.beginTurnObservation()
           try {
-            const started = await this.controller.startHandoffContinuation()
+            const started = await this.controller.startHandoffContinuation(interruptible => {
+              if (this.destinationHandoffOperation === message.operationId) this.destinationHandoffProviderInterruptible = interruptible
+            })
             this.handoffExecutionTask = started.completion
             void started.completion.catch(() => this.log('[sidecar] workspace continuation proof unconfirmed')).finally(() => {
               this.handoffExecutionTask = null
               this.destinationHandoffOperation = null
+              this.destinationHandoffProviderInterruptible = false
               this.activeTurn = false
               this.publishActivity()
               this.endTurnObservation(this.turnResultFailed ? 'failed' : 'ok')
               this.publishHandoffState()
               this.publishHandoffReady()
-              this.scheduleDiagnostics()
+              this.scheduleBoundaryDrain()
             })
           } catch (error) {
             this.activeTurn = false
             this.publishActivity()
             this.destinationHandoffOperation = null
+            this.destinationHandoffProviderInterruptible = false
             this.endTurnObservation('failed')
             reason = 'durability_unconfirmed'
             throw error
@@ -3608,16 +3613,12 @@ export class SidecarServer {
         resultOk = false
         resultMessage = 'The message is still waiting to be sent.'
       } else {
-        // Cutting a tool run can leave late results outside the continuation's
-        // checkpoint. Let the tool boundary deliver the input in that case.
         this.forcedReconciliationPromptIds.add(head.id)
-        const toolsPending = this.turnFrames.hasPendingTools() || this.controller.hasUnresolvedToolEffects()
-        if (this.destinationHandoffOperation === reservation && handoff.execution === 'running' && !toolsPending) {
+        if (this.destinationHandoffOperation === reservation && handoff.execution === 'running' &&
+            this.destinationHandoffProviderInterruptible && !this.controller.hasUnresolvedToolEffects()) {
           this.controller.abort('force-send', 'interrupt')
         }
-        resultMessage = toolsPending
-          ? 'The message will send after the current tool work finishes.'
-          : 'The message will send after the workspace change finishes.'
+        resultMessage = 'The message will send at the next safe point.'
       }
     } else if (this.controller.requiresHandoffReconciliation()) {
       this.forcedReconciliationPromptIds.add(head.id)

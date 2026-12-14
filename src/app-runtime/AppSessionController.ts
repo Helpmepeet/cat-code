@@ -307,7 +307,7 @@ export class AppSessionController {
       if (checkpoint) await this.adapter.verifyResumeCheckpoint(checkpoint)
     }
   }
-  async startHandoffContinuation(): Promise<{ completion: Promise<void> }> {
+  async startHandoffContinuation(onProviderInterruptible?: HandoffTurnLifecycleOptions['onProviderInterruptible']): Promise<{ completion: Promise<void> }> {
     const execution = this.handoffExecution
     if (!execution || !this.adapter.sealResumeCheckpoint || this.handoffReservation !== execution.configuration.identity.operationId || this.requiresUserReconciliation) throw new Error('Workspace continuation unavailable')
     return execution.claim(() => {
@@ -317,6 +317,7 @@ export class AppSessionController {
         uuid: execution.configuration.identity.continuationId,
         onHandoffInputCommitted: checkpoint => execution.inputCommitted(checkpoint),
         onExecutionClosed: outcome => execution.close(outcome),
+        onProviderInterruptible,
       })
     }, () => this.adapter.sealResumeCheckpoint!())
   }
@@ -674,7 +675,10 @@ export class AppSessionController {
               ...(continuationOperationId ? { handoffContinuation: { operationId: continuationOperationId } } : {}),
               ...(reconcileInput ? { handoffReconciliationAdmission: true as const } : {}),
               onExecutionClosed: options?.onExecutionClosed,
-              ...(continuationOperationId ? { onHandoffInputCommitted: options?.onHandoffInputCommitted } : {}),
+              ...(continuationOperationId ? {
+                onHandoffInputCommitted: options?.onHandoffInputCommitted,
+                onProviderInterruptible: options?.onProviderInterruptible,
+              } : {}),
               ...(reconcileInput && this.handoffExecution?.persisted?.notice ? (() => {
                 const notice = this.handoffExecution!.persisted!.notice!
                 const inputUuid = options!.uuid!
