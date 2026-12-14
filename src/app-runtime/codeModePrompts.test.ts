@@ -65,6 +65,17 @@ for (const provider of ['gpt', 'claude']) {
           continue
         }
         const description = declarations.find(tool => tool.name === 'REPL')?.description ?? ''
+        const poll = declarations.find(tool => tool.name === 'Poll')
+        if (role === 'main') expect(poll).toBeDefined()
+        if (poll) {
+          expect(description).toMatch(/do not need to call Poll after a Script/i)
+          expect(description).toMatch(/pending Script result before ending this turn.+call Poll directly/i)
+          expect(description).toMatch(/end the turn and let the result arrive automatically/i)
+          expect(poll.description).toMatch(/background agent.{0,10} end (?:your|the) turn|end (?:your|the) turn.{0,50}background agent/i)
+        } else {
+          expect(description).not.toContain('call Poll')
+        }
+        expect(description).not.toContain('Call Poll in the same reply to wait')
         const canEdit = role === 'main' || role === 'general-purpose'
         const canRun = role !== 'read-script'
         const example = description.match(/```js\n([\s\S]*?)\n```/)?.[1] ?? ''

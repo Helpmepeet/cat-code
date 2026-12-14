@@ -149,6 +149,7 @@ const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { FileEditTool } = await import('../tools/FileEditTool/FileEditTool.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
+const { PollTool } = await import('../tools/PollTool/PollTool.js')
 const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { GENERAL_PURPOSE_AGENT } = await import('../tools/AgentTool/built-in/generalPurposeAgent.js')
 const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
@@ -182,7 +183,7 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mod
   isBypassPermissionsModeAvailable: true, alwaysDenyRules: { session: ['Edit(denied-edit.txt)'] },
 } }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool],
+  cwd: process.cwd(), tools: [REPLTool, PollTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool],
   agents: [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, readScript, fixed], commands: [], mcpClients: [],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), recordTranscript: async () => null,

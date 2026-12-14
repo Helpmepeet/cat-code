@@ -20,9 +20,9 @@ export const PollTool = buildTool({
   isConcurrencySafe: () => true,
   isReadOnly: () => true,
   inputSchema: z.strictObject({}),
-  async description() { return 'Wait for background Script activity, a notification, or user input.' },
+  async description() { return 'Optionally wait for a pending Script result in the current turn. End the turn if only waiting for a background agent.' },
   async prompt() {
-    return 'Poll takes no arguments. It returns as soon as a Script result, notification, or user message is ready, or immediately if no work remains. When called after Script in the same response, it waits for those Script calls if they are still pending. While work continues without an event, Poll returns pending status shortly before the prompt cache would expire so you can poll again. Results and new messages arrive separately through their normal delivery.'
+    return 'Poll takes no arguments. Use it if you want to wait for a pending Script result without ending the current turn. You do not need to call it after a Script. If all you are waiting for is a background agent, end your turn; its completion notification will wake you. When called after Script in the same response, Poll waits for those Script calls if they are still pending. It can return early for a notification or user message and returns immediately if no work remains. During a quiet wait it can return pending status shortly before the prompt cache would expire. Results and new messages arrive separately through their normal delivery.'
   },
   async call(_input, context) {
     const scriptCalls = context.toolUseId ? context.codeModePoll?.getEarlierScriptCalls(context.toolUseId) : undefined
