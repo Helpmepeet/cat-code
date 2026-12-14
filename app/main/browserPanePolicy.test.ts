@@ -32,6 +32,19 @@ test('the dev listener is excluded through every loopback alias for navigation a
   expect(new BrowserPanePolicy({ folders: () => [], devOrigin: null }).loopback('http://127.0.0.1:5173/')).toBe(true)
 })
 
+test('read reports only bounded, credential-free destinations allowed for the source page', async () => {
+  const policy = new BrowserPanePolicy({ folders: () => [], devOrigin: 'http://localhost:5173' })
+  const source = 'http://localhost:3000/start'
+  expect(await policy.readLinkDestination('a', 'http://127.0.0.1:3000/path%20name?token=secret#secret', source)).toBe('http://127.0.0.1:3000/path%20name')
+  expect(await policy.readLinkDestination('a', 'http://[::1]:3000/#section', source)).toBe('http://[::1]:3000/')
+  for (const target of [
+    'http://example.com/', 'http://localhost.example.com/', 'http://127.0.0.2:5173/a', 'https://localhost:3000/',
+    'http://username:password@localhost:3000/', 'file:///tmp/secret.html', 'javascript:void(0)', 'data:text/html,x', 'mailto:test@example.com',
+    'cat-browser-local://unmapped/index.html', '/unresolved', 'http://localhost:3000/' + 'a'.repeat(1024),
+    'http://localhost:3000/?' + 'a'.repeat(8192),
+  ]) expect(await policy.readLinkDestination('a', target, source)).toBeUndefined()
+})
+
 test('local origin is per canonical directory and reads cannot escape or reach network', async () => {
   const root = await mkdtemp(join(tmpdir(), 'browser-policy-'))
   try {
@@ -54,6 +67,13 @@ test('local origin is per canonical directory and reads cannot escape or reach n
     expect(new URL(other).host).not.toBe(new URL(url).host)
     expect(policy.allowRequest('a', other, url)).toBe(false)
     expect(policy.allowRequest('b', url, url)).toBe(false)
+    expect(await policy.readLinkDestination('a', url + '?token=secret#secret', url)).toBe(url)
+    expect(await policy.readLinkDestination('a', 'http://localhost:3000/', url)).toBeUndefined()
+    expect(await policy.readLinkDestination('a', other, url)).toBeUndefined()
+    expect(await policy.readLinkDestination('b', url, url)).toBeUndefined()
+    for (const path of ['escape.txt', 'outside.html', 'does-not-exist.html', '%2e%2e%2fother%2fsecret.txt']) {
+      expect(await policy.readLinkDestination('a', new URL(path, url).href, url)).toBeUndefined()
+    }
     const missing = new BrowserPanePolicy({ folders: () => null, devOrigin: null })
     await expect(missing.navigate('a', join(root, 'doc', 'index.html'))).rejects.toThrow()
     await expect(policy.navigate('a', '/etc/hosts')).rejects.toThrow()

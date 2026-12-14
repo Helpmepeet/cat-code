@@ -198,6 +198,7 @@ export class BrowserPaneHost {
               record.cdp = new BrowserPaneCdp({ command: (method, params, sessionId) => view.debugger!.sendCommand(method, params, sessionId),
                 capture: maxPixels => view.capturePage!(maxPixels), url: () => view.getURL?.() || owned.url,
                 displayUrl: () => this.policy.displayUrl(id, view.getURL?.() || owned.url),
+                readLinkDestination: (url, source) => this.policy.readLinkDestination(id, url, source),
                 nextGeneration: () => ++this.pageGeneration,
                 onNativeDialog: nativeDialog, onDialog: report => { if (this.records.get(id) === owned) this.deps.onDialog?.(id, report) } })
             }

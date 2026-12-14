@@ -79,7 +79,7 @@ export function createBrowserTools(requestHost: PeerHostRequester = requestPeerH
   }
   return [
     create('BrowserNavigate', 'browser.navigate', navigateSchema, 'Open a localhost page or local HTML file in the session browser, or go back, forward, or reload.'),
-    create('BrowserRead', 'browser.read', z.strictObject({}), 'Read the session browser page text and accessibility tree. Use its current refs for browser actions.'),
+    create('BrowserRead', 'browser.read', z.strictObject({}), 'Read page text, accessibility roles and states, and the viewport size in CSS pixels with horizontal overflow. Link destinations omit query strings and fragments. Use current refs for browser actions.'),
     create('BrowserScreenshot', 'browser.screenshot', z.strictObject({}), 'Capture the session browser page as an image.'),
     create('BrowserAct', 'browser.act', actSchema, 'Click, type, press a key, scroll, or select in the session browser by current ref or point in the last BrowserScreenshot image. Password typing is refused. acceptConfirm arms acceptance of the next confirm dialog.'),
   ]

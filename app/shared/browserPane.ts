@@ -12,7 +12,8 @@ export type BrowserRequestArgs = {
 }
 export type BrowserRequestValues = {
   'browser.navigate': { url: string }
-  'browser.read': { url: string; text: string; snapshot: string; truncated: boolean; generation: number }
+  'browser.read': { url: string; text: string; snapshot: string; truncated: boolean; generation: number;
+    viewport?: { width: number; height: number; horizontalOverflow: boolean } }
   'browser.screenshot': { data: string; mimeType: 'image/png'; width: number; height: number }
   'browser.act': { url: string; description: string }
   'browser.describe': { description: string; url: string; paneAtCheck?: typeof BROWSER_PANE_AT_CHECK[number] }

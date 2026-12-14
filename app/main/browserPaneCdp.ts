@@ -17,6 +17,24 @@ export function hasBrowserFrame(image: BrowserCapturedPage | undefined): image i
 
 const MAX_TEXT = 32_000
 const MAX_NODES = 300
+const READ_PAGE = `(() => {
+  const width = window.innerWidth, height = window.innerHeight;
+  const root = document.documentElement;
+  const clientWidth = (document.compatMode === 'BackCompat' ? document.body : root)?.clientWidth ?? width;
+  const scrollWidth = (document.scrollingElement ?? root)?.scrollWidth ?? clientWidth;
+  return { text: document.body?.innerText?.slice(0, ${MAX_TEXT + 1}) || '',
+    viewport: { width, height, horizontalOverflow: scrollWidth > clientWidth } };
+})()`
+const READ_STATES = ['checked', 'selected', 'disabled', 'expanded'] as const
+type AxProperty = { name: string; value?: { type?: string; value?: unknown } }
+function readState(name: typeof READ_STATES[number], property: AxProperty['value']): boolean | undefined {
+  if ((property?.type === 'boolean' || property?.type === 'booleanOrUndefined') && typeof property.value === 'boolean') return property.value
+  // Chromium encodes checked as a tri-state token, including native checkboxes.
+  if (name === 'checked' && property?.type === 'tristate') {
+    if (property.value === 'true') return true
+    if (property.value === 'false') return false
+  }
+}
 export function isUserBrowserInput(input: { type: string; _modifiers?: number }): boolean {
   return ['mouseDown', 'rawKeyDown', 'keyDown', 'touchStart'].includes(input.type) && !((input._modifiers ?? 0) & (1 << 23))
 }
@@ -72,6 +90,7 @@ export class BrowserPaneCdp {
     command: BrowserCdpCommand
     url: () => string
     displayUrl?: () => Promise<string>
+    readLinkDestination?: (url: string, source: string) => Promise<string | undefined>
     capture: (maxPixels: number) => Promise<BrowserCapturedPage | undefined>
     onDialog?: (report: { type: string; message: string; accepted: boolean }) => void
     onNativeDialog?: (open: boolean) => void
@@ -130,28 +149,58 @@ export class BrowserPaneCdp {
   }
   async read(gate: BrowserDispatchGate): Promise<BrowserRequestValues['browser.read']> {
     const generation = this.generation
-    const tree = await this.send('Accessibility.getFullAXTree', {}, gate)
-    const textResult = await this.send('Runtime.evaluate', { expression: `document.body?.innerText?.slice(0, ${MAX_TEXT + 1}) || ''`, returnByValue: true }, gate)
-    if (generation !== this.generation) throw new Error('The page changed while reading; read it again')
-    if (!Array.isArray(tree.nodes) || typeof textResult.result?.value !== 'string') throw new Error('Browser read returned an invalid response')
+    const url = this.deps.url()
+    const readGate = () => {
+      gate()
+      if (generation !== this.generation) throw new Error('The page changed while reading; read it again')
+    }
+    const tree = await this.send('Accessibility.getFullAXTree', {}, readGate)
+    const { result } = await this.send('Runtime.evaluate', { expression: READ_PAGE, returnByValue: true }, readGate)
+    const page = result?.value
+    if (!Array.isArray(tree.nodes) || typeof page?.text !== 'string') throw new Error('Browser read returned an invalid response')
+    const { width, height, horizontalOverflow } = page.viewport ?? {}
+    const viewport = Number.isSafeInteger(width) && width >= 0 && Number.isSafeInteger(height) && height >= 0 && typeof horizontalOverflow === 'boolean'
+      ? { width, height, horizontalOverflow } : undefined
     const nodes: any[] = tree.nodes
     let snapshot = '', truncated = nodes.length > MAX_NODES
-    this.refs.clear()
+    const refs = new Map<string, number>()
+    const destinations = new Map<string, string | undefined>()
     for (const node of nodes.slice(0, MAX_NODES)) {
       if (node.ignored) continue
       const role = String(node.role?.value ?? 'element').slice(0, 100)
+      const properties: AxProperty[] = Array.isArray(node.properties) ? node.properties : []
+      // AX represents native input and textarea values as editable text children, too.
+      if ((role === 'StaticText' || role === 'InlineTextBox') && properties.some(p => p.name === 'editable')) continue
       const name = String(node.name?.value ?? '').slice(0, 200)
+      const states = READ_STATES.flatMap(key => {
+        const state = readState(key, properties.find(property => property.name === key)?.value)
+        return state === undefined ? [] : [` ${key}=${state}`]
+      }).join('')
       const ref = typeof node.backendDOMNodeId === 'number' ? `g${generation}r${++this.nextRef}` : ''
-      const line = `${ref} ${role} ${JSON.stringify(name)}\n`
+      let destination: string | undefined
+      if (role === 'link' && this.deps.readLinkDestination) {
+        const target = properties.find(property => property.name === 'url')?.value
+        if (target?.type === 'string' && typeof target.value === 'string') {
+          if (!destinations.has(target.value)) {
+            const safe = await this.deps.readLinkDestination(target.value, url)
+            readGate()
+            destinations.set(target.value, safe)
+          }
+          destination = destinations.get(target.value)
+        }
+      }
+      const line = `${ref} ${role} ${JSON.stringify(name)}${states}${destination ? ` href=${JSON.stringify(destination)}` : ''}\n`
       if (snapshot.length + line.length > MAX_TEXT) { truncated = true; break }
-      if (ref) this.refs.set(ref, node.backendDOMNodeId)
+      if (ref) refs.set(ref, node.backendDOMNodeId)
       snapshot += line
     }
-    const raw = String(textResult.result?.value ?? '')
+    readGate()
+    this.refs = refs
+    const raw: string = page.text
     truncated ||= raw.length > MAX_TEXT
     if (this.dialogs.length) snapshot += this.dialogs.splice(0).map(report => `[dialog] ${report}\n`).join('')
     if (truncated) snapshot += '[truncated]\n'
-    return { url: this.deps.url(), text: raw.slice(0, MAX_TEXT), snapshot, truncated, generation }
+    return { url, text: raw.slice(0, MAX_TEXT), snapshot, truncated, generation, ...(viewport && { viewport }) }
   }
   async screenshot(gate: BrowserDispatchGate): Promise<BrowserRequestValues['browser.screenshot']> {
     const generation = this.generation

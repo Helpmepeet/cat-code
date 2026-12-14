@@ -7562,7 +7562,10 @@ const peerDeliverOutcomeSchema = z.union([
 const HOST_RESULT_VALUE_SCHEMAS = {
   'browser.navigate': z.object({ url: z.string().max(8192) }).strict(),
   'browser.read': z.object({ url: z.string().max(8192), text: z.string().max(512 * 1024),
-    snapshot: z.string().max(512 * 1024), truncated: z.boolean(), generation: z.number().int().nonnegative() }).strict(),
+    snapshot: z.string().max(512 * 1024), truncated: z.boolean(), generation: z.number().int().nonnegative(),
+    viewport: z.object({ width: z.number().int().nonnegative(), height: z.number().int().nonnegative(),
+      horizontalOverflow: z.boolean() }).strict().optional(),
+  }).strict(),
   'browser.screenshot': z.object({ data: z.string().max(MAX_BROWSER_RESULT_BYTES), mimeType: z.literal('image/png'),
     width: z.number().int().positive().max(4096), height: z.number().int().positive().max(4096) }).strict(),
   'browser.act': z.object({ url: z.string().max(8192), description: z.string().max(8192) }).strict(),

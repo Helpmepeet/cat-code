@@ -72,6 +72,21 @@ export class BrowserPanePolicy {
       return local || this.loopback(target)
     } catch { return false }
   }
+  /** A read-only destination hint, not an authorization to navigate. */
+  async readLinkDestination(id: string, value: string, source: string): Promise<string | undefined> {
+    if (value.length > 8192) return
+    try {
+      const url = new URL(value)
+      if (url.username || url.password) return
+      url.search = ''
+      url.hash = ''
+      const target = url.href
+      // Use the policy for page-initiated requests, without the explicit navigation exception.
+      if (target.length > 1024 || !this.allowRequest(id, target, source)) return
+      if (url.protocol === `${BROWSER_LOCAL_SCHEME}:` && !await this.resolveLocal(id, target)) return
+      return target
+    } catch { return undefined }
+  }
   async respond(id: string, url: string): Promise<Response> {
     const path = await this.resolveLocal(id, url)
     if (!path) return new Response(null, { status: 403 })

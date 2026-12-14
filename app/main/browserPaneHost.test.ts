@@ -139,15 +139,27 @@ test('host routes read, describe and screenshot through CDP/capture and wires ge
       capturePage: async maxPixels => { captures++; expect(maxPixels).toBe(2_000_000); onCapture?.(); return frame },
       debugger: { sendCommand: async (method, params: any) => {
         commands.push(method)
-        if (method === 'Accessibility.getFullAXTree') return { nodes: [{ backendDOMNodeId: 1, role: { value: 'button' }, name: { value: 'Save' } }] }
-        if (method === 'Runtime.evaluate' && params.expression.includes('innerText')) return { result: { value: 'Hello' } }
+        if (method === 'Accessibility.getFullAXTree') return { nodes: [
+          { backendDOMNodeId: 1, role: { value: 'link' }, name: { value: 'Next' },
+            properties: [{ name: 'url', value: { type: 'string', value: 'http://localhost:3000/next?q=secret#gated' } }] },
+          { backendDOMNodeId: 2, role: { value: 'link' }, name: { value: 'Outside' },
+            properties: [{ name: 'url', value: { type: 'string', value: 'https://example.com/' } }] },
+          { backendDOMNodeId: 3, role: { value: 'RootWebArea' }, name: { value: 'Page' },
+            properties: [{ name: 'url', value: { type: 'string', value: 'http://localhost:3000/' } }] },
+        ] }
+        if (method === 'Runtime.evaluate' && params.expression.includes('innerText')) return { result: {
+          value: { text: 'Hello', viewport: { width: 10, height: 10, horizontalOverflow: true } },
+        } }
         if (method === 'Runtime.evaluate' && params.expression.includes('window.innerWidth')) return { result: { value: { width: 10, height: 10 } } }
         return {}
       } },
     }),
   } })
   await host.handleRequest('a', request)
-  expect(await host.handleRequest('a', { verb: 'browser.read', args: {} })).toMatchObject({ ok: true, value: { text: 'Hello' } })
+  expect(await host.handleRequest('a', { verb: 'browser.read', args: {} })).toMatchObject({ ok: true, value: {
+    text: 'Hello', viewport: { width: 10, height: 10, horizontalOverflow: true },
+    snapshot: expect.stringMatching(/^g\d+r1 link "Next" href="http:\/\/localhost:3000\/next"\ng\d+r2 link "Outside"\ng\d+r3 RootWebArea "Page"\n$/),
+  } })
   expect(await host.handleRequest('a', { verb: 'browser.describe', args: { operation: 'screenshot' } })).toMatchObject({ ok: true, value: { description: 'screenshot on http://localhost:3000/' } })
   const sequence = host.get('a')!.agentUseSequence
   expect(await host.handleRequest('a', { verb: 'browser.screenshot', args: {} })).toMatchObject({ ok: true, value: { data: 'png' } })

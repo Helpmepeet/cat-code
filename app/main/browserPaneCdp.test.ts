@@ -15,8 +15,8 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
       calls.push({ method, params })
       if (method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: '1', backendDOMNodeId: 10, role: { value: 'textbox' }, name: { value: 'Display name' } }] }
       if (method === 'DOM.resolveNode') return { object: { objectId: 'element' } }
+      if (method === 'Runtime.evaluate' && params.expression.includes('innerText')) return { result: { value: { text: 'page text', viewport: { ...viewport, horizontalOverflow: false } } } }
       if (method === 'Runtime.evaluate' && params.expression.includes('window.innerWidth')) return { result: { value: { ...viewport } } }
-      if (method === 'Runtime.evaluate' && params.expression.includes('innerText')) return { result: { value: 'page text' } }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'element' } }
       if (method === 'Runtime.callFunctionOn' && params.returnByValue) return { result: { value: { password, crossOrigin, x: 20, y: 30, role: 'textbox', name: 'Display name', tag: 'INPUT' } } }
       if (method === 'Runtime.callFunctionOn') return { result: { objectId: 'element' } }
@@ -32,11 +32,85 @@ test('read creates short generation refs and navigation invalidates them', async
   const { cdp, calls } = fixture()
   const result = await cdp.read(() => {})
   expect(result.text).toBe('page text')
+  expect(result.viewport).toEqual({ width: 800, height: 600, horizontalOverflow: false })
   expect(result.snapshot).toContain('g1r1 textbox "Display name"')
   cdp.navigated()
   await expect(cdp.act({ action: 'click', ref: 'g1r1' }, () => {})).rejects.toThrow('stale')
   expect(calls.some(c => c.method === 'Input.dispatchMouseEvent')).toBe(false)
 })
+
+test('read only reports explicit supported AX booleans, not field values or unrelated properties', async () => {
+  function property(name: string, type: string, value: unknown) { return { name, value: { type, value } } }
+  const node = (role: string, name: string, properties: ReturnType<typeof property>[] = []) => ({ role: { value: role }, name: { value: name }, properties })
+  const nodes = [
+    node('checkbox', 'Checked', [property('checked', 'tristate', 'true')]),
+    node('radio', 'Unchecked', [property('checked', 'tristate', 'false')]),
+    node('checkbox', 'Mixed', [property('checked', 'tristate', 'mixed')]),
+    node('option', 'Selected', [property('selected', 'booleanOrUndefined', true)]),
+    node('option', 'Unselected', [property('selected', 'booleanOrUndefined', false)]),
+    node('button', 'Unavailable', [property('disabled', 'boolean', true)]),
+    node('button', 'Collapsed', [property('expanded', 'booleanOrUndefined', false)]),
+    node('button', 'Expanded', [property('expanded', 'booleanOrUndefined', true)]),
+    node('button', 'Ordinary', [property('expanded', 'booleanOrUndefined', 'operator-text'), property('selected', 'string', 'true'), property('focused', 'boolean', true)]),
+    { ...node('textbox', 'Password'), value: { value: 'synthetic-password' } },
+    node('StaticText', 'synthetic-input-value', [property('editable', 'token', 'plaintext')]),
+    node('InlineTextBox', 'synthetic-textarea-value', [property('editable', 'token', 'plaintext')]),
+    node('StaticText', 'Visible text'),
+    { ...node('checkbox', 'Ignored', [property('checked', 'tristate', 'true')]), ignored: true },
+  ]
+  const cdp = new BrowserPaneCdp({
+    command: async method => method === 'Accessibility.getFullAXTree' ? { nodes } : { result: { value: { text: '' } } },
+    url: () => 'http://localhost:3000/', capture: async () => undefined,
+  })
+  expect((await cdp.read(() => {})).snapshot.trim().split('\n').map(line => line.trim())).toEqual([
+    'checkbox "Checked" checked=true', 'radio "Unchecked" checked=false', 'checkbox "Mixed"',
+    'option "Selected" selected=true', 'option "Unselected" selected=false', 'button "Unavailable" disabled=true',
+    'button "Collapsed" expanded=false', 'button "Expanded" expanded=true', 'button "Ordinary"',
+    'textbox "Password"', 'StaticText "Visible text"',
+  ])
+})
+
+test('navigation during link validation stops the read without reviving stale refs', async () => {
+  let navigated = false
+  const cdp = new BrowserPaneCdp({
+    command: async method => method === 'Accessibility.getFullAXTree' ? {
+      nodes: [{ backendDOMNodeId: 10, role: { value: 'link' }, name: { value: 'Next' },
+        properties: [{ name: 'url', value: { type: 'string', value: 'http://localhost:3000/next' } }] }],
+    } : { result: { value: { text: '' } } },
+    readLinkDestination: async url => { if (!navigated) { navigated = true; cdp.navigated() }; return url },
+    url: () => 'http://localhost:3000/', capture: async () => undefined,
+  })
+  await expect(cdp.read(() => {})).rejects.toThrow('page changed')
+  await expect(cdp.act({ action: 'click', ref: 'g1r1' }, () => {})).rejects.toThrow('stale')
+  expect((await cdp.read(() => {})).snapshot).toContain('g2r1 link "Next" href="http://localhost:3000/next"')
+})
+
+test.skipIf(!layoutBrowser)('read measures the CSS viewport and document overflow as the pane width changes', async () => {
+  const { cdp: fixtureCdp, calls } = fixture()
+  await fixtureCdp.read(() => {})
+  expect(calls.map(call => call.method)).toEqual(['Accessibility.getFullAXTree', 'Runtime.evaluate'])
+  const expression = calls[1]!.params.expression
+  const scratch = mkdtempSync(join(tmpdir(), 'browser-read-layout-'))
+  try {
+    const page = join(scratch, 'fixture.html')
+    writeFileSync(page, `<!doctype html>
+      <style>body { margin: 0; } main { width: 900px; height: 1400px; }</style>
+      <main>Viewport fixture</main><pre id="result"></pre>
+      <script>
+        const { viewport } = ${expression};
+        document.getElementById('result').textContent = JSON.stringify(viewport);
+      </script>`)
+    for (const width of [800, 1000]) {
+      const { stdout, diagnostics } = runLayoutBrowser(page, join(scratch, `profile-${width}`), width)
+      const raw = stdout.match(/<pre id="result">(.*?)<\/pre>/)?.[1]
+      if (!raw) throw new Error(diagnostics)
+      expect(JSON.parse(raw)).toEqual({ width, height: expect.any(Number), horizontalOverflow: width < 900 })
+      expect(JSON.parse(raw).height).toBeGreaterThan(0)
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}, 30_000)
 
 test('password typing is refused for ref, point and focused targets', async () => {
   for (const target of [{ ref: 'g1r1' }, { x: 3, y: 4 }, {}]) {
@@ -196,10 +270,11 @@ test('read bounds text and nodes with a truncation marker; oversized captures ar
   const cdp = new BrowserPaneCdp({
     command: async method => method === 'Accessibility.getFullAXTree'
       ? { nodes: Array.from({ length: 1000 }, (_, i) => ({ backendDOMNodeId: i + 1, role: { value: 'button' }, name: { value: 'a'.repeat(500) } })) }
-      : { result: { value: 'x'.repeat(40_000) } },
+      : { result: { value: { text: 'x'.repeat(40_000), viewport: { width: 800, height: 600 } } } },
     url: () => 'http://localhost:3000/', capture: async () => ({ data: 'png', width: 4096, height: 4096 }),
   })
   const read = await cdp.read(() => {})
+  expect(read.viewport).toBeUndefined()
   expect(read.text.length).toBeLessThanOrEqual(32_000)
   expect(read.snapshot.length).toBeLessThan(33_000)
   expect(read.truncated).toBe(true)

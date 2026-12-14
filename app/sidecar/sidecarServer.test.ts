@@ -10170,6 +10170,23 @@ test.each([{ paneAtCheck: 'unknown' }, { paneAtCheck: 'closed', extra: true }])(
   },
 )
 
+test.each([
+  { fields: {}, valid: true },
+  { fields: { viewport: { width: 320, height: 480, horizontalOverflow: true } }, valid: true },
+  { fields: { viewport: { width: -1, height: 480, horizontalOverflow: true } }, valid: false },
+  { fields: { viewport: { width: 320, height: 480, horizontalOverflow: 'true' } }, valid: false },
+  { fields: { viewport: { width: 320, height: 480, horizontalOverflow: true, extra: true } }, valid: false },
+])('BrowserRead validates optional viewport measurements at the host-result boundary: %o', async ({ fields, valid }) => {
+  const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
+  const pending = server.requestHost('browser.read', {})
+  const frame = received.at(-1)
+  if (frame?.kind !== 'host.request') throw new Error('Expected a browser host request')
+  const value = { url: 'http://localhost:3000/', text: 'Settings', snapshot: 'g1r1 button "Settings" expanded=false', truncated: false, generation: 1, ...fields }
+  server.handleData(conn, hostPlaneFrame({ type: 'host.result', requestId: frame.requestId, ok: true, value }))
+  if (valid) expect(await pending).toMatchObject({ ok: true, value })
+  else expect(await pending).toMatchObject({ ok: false, error: { code: 'internal_error' } })
+})
+
 test('a pending browser screenshot larger than 128 KiB arrives intact', async () => {
   const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
   const pending = server.requestHost('browser.screenshot', {}, { timeoutMs: 100 })
