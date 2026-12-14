@@ -744,8 +744,7 @@ export class SidecarServer {
    */
   private readonly retriedQueuedPromptKeys = new Set<string>()
   /**
-   * Prompt ids whose force-send was explicitly requested during a destination
-   * continuation.
+   * Explicit send-now requests that can release a settled workspace review.
    */
   private readonly forcedReconciliationPromptIds = new Set<string>()
   /**
@@ -2183,6 +2182,7 @@ export class SidecarServer {
       if (this.closed) return
       // A user prompt outranks a worker result, the same way the engine's own
       // queue orders 'next' ahead of 'later'.
+      if (this.forcedReconciliationPromptIds.size > 0 && this.drainQueuedPrompts(true)) return
       if (this.drainQueuedPrompts()) return
       this.drainOneTaskNotification()
       this.scheduleDiagnostics()
@@ -2467,17 +2467,17 @@ export class SidecarServer {
         }
       } else if (message.action === 'cancel') {
         if (!state.cancellation || state.cancellation.cancelId !== message.cancelId) throw new Error()
+        this.forcedReconciliationPromptIds.clear()
         this.inFlightDurableWrites++
         try { await this.controller.cancelWorkspaceHandoff(message.cancelId) }
         finally { this.inFlightDurableWrites-- }
-        this.forcedReconciliationPromptIds.clear()
       } else if (message.action === 'settle') {
         if (this.handoffExecutionTask || this.activeTurn || this.controller.isTurnActive()) { disposition = 'busy'; throw new Error() }
+        if (message.outcome === 'cancelled') this.forcedReconciliationPromptIds.clear()
         this.inFlightDurableWrites++
         try { await this.controller.settleWorkspaceHandoff(message.outcome) }
         finally { this.inFlightDurableWrites-- }
-        if (message.outcome === 'cancelled') this.forcedReconciliationPromptIds.clear()
-        else this.drainQueuedPrompts(true)
+        this.scheduleBoundaryDrain()
       } else if (message.action === 'release') {
         if (state.release.authorizedRevision !== message.authorizationRevision || state.release.target === 'held') throw new Error()
         // A release already in flight must not drain the queue ahead of the
@@ -2505,13 +2505,12 @@ export class SidecarServer {
   }
 
   private drainQueuedPrompts(allowUserReconciliation = false): boolean {
-    if (this.manualCloseRequested) return false
+    if (this.manualCloseRequested || this.closed || this.parking || this.activeTurn || this.conversationMutationInFlight) return false
     const canStart = allowUserReconciliation
       ? this.controller.requiresHandoffReconciliation() &&
-        !this.controller.getHandoffReservation()
+        !this.controller.getHandoffReservation() && !this.controller.hasUnresolvedToolEffects()
       : this.controller.hasQuestionRuntime?.() ? this.controller.canStartQueuedTurn() : this.controller.canStartAutomaticTurn()
     if (!canStart) return false
-    if (this.closed || this.parking || this.activeTurn) return false
     if (
       this.workspaceTrust &&
       this.workspaceTrust.getSnapshot()?.trusted !== true
@@ -3600,13 +3599,26 @@ export class SidecarServer {
 
     let resultMessage = 'Sending the queued message now.'
     let resultOk = true
-    if (this.activeTurn && this.destinationHandoffOperation) {
-      // A destination continuation is an admitted, separately owned operation.
-      // Preserve the explicit user intent, but let the continuation owner reach
-      // its durable outcome before delivering the queued prompt.
-      this.forcedReconciliationPromptIds.add(head.id)
-      resultMessage =
-        'The message will send after the workspace change finishes.'
+    const reservation = this.controller.getHandoffReservation()
+    if (reservation) {
+      const handoff = this.controller.getWorkspaceHandoffSnapshot()
+      if (handoff?.operationId !== reservation || handoff.admissionGeneration !== this.generation ||
+          handoff.record.kind !== 'valid' || !handoff.record.record.inputCommitted ||
+          handoff.record.record.cancellation || handoff.failure) {
+        resultOk = false
+        resultMessage = 'The message is still waiting to be sent.'
+      } else {
+        // Cutting a tool run can leave late results outside the continuation's
+        // checkpoint. Let the tool boundary deliver the input in that case.
+        this.forcedReconciliationPromptIds.add(head.id)
+        const toolsPending = this.turnFrames.hasPendingTools() || this.controller.hasUnresolvedToolEffects()
+        if (this.destinationHandoffOperation === reservation && handoff.execution === 'running' && !toolsPending) {
+          this.controller.abort('force-send', 'interrupt')
+        }
+        resultMessage = toolsPending
+          ? 'The message will send after the current tool work finishes.'
+          : 'The message will send after the workspace change finishes.'
+      }
     } else if (this.controller.requiresHandoffReconciliation()) {
       this.forcedReconciliationPromptIds.add(head.id)
       resultOk = this.drainQueuedPrompts(true)

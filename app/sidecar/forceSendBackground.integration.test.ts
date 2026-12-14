@@ -394,6 +394,45 @@ test('TaskStop keeps the parent turn alive while the stopped worker saves a runn
 })
 
 const testWithScript = feature('CODE_MODE') ? test : test.skip
+testWithScript.each([false, true])('a queued desktop message after a real Script reaches the next turn once (send now=%s)', async force => {
+  const finishResponse = deferred()
+  const h = harness([REPLTool])
+  h.setAppState(state => ({ ...state, codeModePreference: { sessionId: bootstrap.getSessionId(), enabled: true } }))
+  const requests: (readonly Message[])[] = []
+  let responseSignal: AbortSignal | undefined
+  providerSpy = spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* ({ messages, signal }) {
+    requests.push([...messages])
+    if (requests.length === 1) {
+      yield assistant([{ type: 'tool_use', id: 'queue-after-script', name: 'REPL', input: {
+        description: 'Finish a Script before replying', code: 'output("script-before-queue-marker")',
+      } }])
+      return
+    }
+    if (requests.length === 2) {
+      responseSignal = signal
+      await Promise.race([finishResponse.promise, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
+    }
+    if (!signal.aborted) yield assistant([{ type: 'text', text: 'Response' }])
+  })
+  try {
+    h.send({ type: 'app.submit', requestId: 'first', prompt: 'first turn' })
+    await waitFor(() => responseSignal !== undefined, 'The request following the Script did not start')
+    expect(JSON.stringify(requests[1])).toContain('script-before-queue-marker')
+    if (force) await h.force()
+    else {
+      h.send({ type: 'app.submit', requestId: 'next', prompt: 'new direction' })
+      expect(getCommandQueueSnapshot()).toMatchObject([{ value: 'new direction' }])
+      finishResponse.resolve()
+    }
+    await waitFor(() => requests.length >= 3, 'The queued prompt did not start the next turn')
+    await h.controller.waitUntilIdle()
+    expect(responseSignal?.aborted).toBe(force)
+    expect(requests).toHaveLength(3)
+    expect(requests[2]!.filter(row => row.type === 'user' && row.message.content === 'new direction')).toHaveLength(1)
+    expect(getCommandQueueSnapshot()).toHaveLength(0)
+  } finally { finishResponse.resolve() }
+})
+
 testWithScript('a Script that finishes while idle wakes the model once, without a notification row', async () => {
   const releaseFile = join(root, 'workspace', randomUUID())
   const command = 'while [ ! -f ' + JSON.stringify(releaseFile) + ' ]; do /bin/sleep 0.02; done'

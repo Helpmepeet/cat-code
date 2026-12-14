@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import z from 'zod/v4'
 import type { AssistantMessage, Message } from '../../src/types/message.js'
 import type { AppState } from '../../src/state/AppStateStore.js'
+import type { Attachment } from '../../src/utils/attachments.js'
 import type { QueryEngineConfig } from '../../src/QueryEngine.js'
 import type { WorkspaceJumpStateV2 } from '../../src/utils/workspaceJumpState.js'
 import type { WorkspaceControlAction } from '../main/workspaceHandoffControl.js'
@@ -768,6 +769,53 @@ test.each(['uncertain', 'question-reply'] as const)('a late failed reserve handl
   expect(loaded.queueOperations.some(operation => operation.uuid === uncertain.uuid && operation.operation === 'remove')).toBe(kind === 'question-reply')
   expect(submit.mock.calls).toHaveLength(1)
   expect(providerCalls).toBe(1)
+})
+
+test.each(['provider', 'tool'] as const)('send now delivers during a workspace continuation without breaking its checkpoint (%s)', async phase => {
+  const release = Promise.withResolvers<void>()
+  let providerSignal: AbortSignal | undefined
+  let toolStarted = false
+  const requests: (readonly Message[])[] = []
+  const tool = buildTool({ name: 'FixtureEffect', inputSchema: z.object({}),
+    description: async () => 'Run a controlled effect', prompt: async () => 'Run a controlled effect',
+    maxResultSizeChars: 1000, renderToolUseMessage: () => null,
+    async call() { toolStarted = true; await release.promise; return { data: 'Effect receipt' } },
+    mapToolResultToToolResultBlockParam: (data, id) => ({ type: 'tool_result', tool_use_id: id, content: data }) })
+  spies.push(spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* ({ messages, signal }) {
+    requests.push([...messages])
+    if (requests.length === 1) {
+      providerSignal = signal
+      if (phase === 'tool') {
+        yield assistant([{ type: 'tool_use', id: 'controlled-effect', name: tool.name, input: {} }])
+        return
+      }
+      await Promise.race([release.promise, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
+    }
+    if (!signal.aborted) yield assistant([{ type: 'text', text: 'Response completed.' }])
+  }))
+  const h = await harness({ tools: [tool] })
+  try {
+    await h.command({ action: 'continue', continuationId: h.state.continuation.id })
+    await until(() => phase === 'provider' ? providerSignal !== undefined : toolStarted, 'the continuation began the expected work')
+    h.submit('new direction')
+    const promptId = getCommandQueueSnapshot()[0]!.uuid!
+    h.send({ type: 'prompt.force', requestId: randomUUID(), promptId })
+    expect(providerSignal?.aborted).toBe(phase === 'provider')
+    expect(h.held()).toBe(true)
+    expect(getCommandQueueSnapshot()[0]?.uuid).toBe(promptId)
+    if (phase === 'tool') release.resolve()
+    await until(() => !h.held() && requests.length === 2, 'the continuation durably released the forced prompt')
+    await h.controller.waitUntilIdle()
+    const providerInput = requests[1]!
+    expect(providerInput.filter(message => {
+      if (phase === 'provider') return message.type === 'user' && message.message.content === 'new direction'
+      if (message.type !== 'attachment') return false
+      const attachment = message.attachment as Attachment
+      return attachment.type === 'queued_command' && attachment.source_uuid === promptId
+    })).toHaveLength(1)
+    if (phase === 'tool') expect(JSON.stringify(providerInput)).toContain('Effect receipt')
+    expect(getCommandQueueSnapshot()).toHaveLength(0)
+  } finally { release.resolve() }
 })
 
 for (const ending of ['success', 'completion rejection', 'admission rejection'] as const) {

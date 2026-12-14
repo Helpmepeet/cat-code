@@ -275,7 +275,8 @@ test('a never-accepted jump settles only after source idle and cannot be parked 
   } finally { server.close() }
 })
 
-for (const subtype of ['success', 'interrupted'] as const) test(`restored destination attachment and continuation preserve the jump until host settlement (${subtype})`, async () => {
+for (const scenario of ['success', 'force', 'force-then-stop'] as const) test(`restored destination attachment and continuation preserve the jump until host settlement (${scenario})`, async () => {
+  const subtype = scenario === 'success' ? 'success' : 'interrupted'
   const root = mkdtempSync(join(tmpdir(), 'catcode-continuation-result-'))
   const oldConfig = process.env.CLAUDE_CONFIG_DIR
   const trust = spyOn(engineConfig, 'isPathTrusted').mockReturnValue(true)
@@ -293,17 +294,21 @@ for (const subtype of ['success', 'interrupted'] as const) test(`restored destin
   const active = new Promise<void>(resolve => { started = resolve })
   const prompts: unknown[] = []
   let workspaceTrusted = true
-  const controller = new AppSessionController({ async *runTurn({ prompt, options }) {
+  let receiptPending = false
+  let continuationSignal: AbortSignal | undefined
+  const controller = new AppSessionController({ async *runTurn({ prompt, options, signal }) {
     prompts.push(prompt)
     await options?.onHandoffInputCommitted?.(scriptedCheckpoint())
     await options?.onInputPersisted?.()
     if (prompts.length === 1) {
+      continuationSignal = signal
       started()
       await new Promise<void>(resolve => { release = resolve })
     }
     options?.onExecutionClosed?.(subtype === 'success' ? 'success' : 'interrupted')
     yield result
   }, sealResumeCheckpoint: async () => scriptedCheckpoint(), verifyResumeCheckpoint: async () => {},
+    hasUnresolvedToolEffects: () => receiptPending,
     async persistHandoffOutcome() { return [{ type: 'system', uuid: randomUUID() }, { type: 'system', uuid: randomUUID() }] as never } })
   const received: ServerFrame[] = [], decoder = new FrameDecoder(MAX_FRAME_BYTES)
   const server = new SidecarServer({
@@ -409,14 +414,7 @@ for (const subtype of ['success', 'interrupted'] as const) test(`restored destin
         )
         .at(-1)?.prompts[0]
       expect(queuedPrompt?.id).toBeString()
-      server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
-        message: { type: 'prompt.force', requestId: 'force-during-continuation', promptId: queuedPrompt!.id } }))
-      expect(received.find(frame => frame.kind === 'prompt-force.result')).toMatchObject({
-        requestId: 'force-during-continuation',
-        ok: true,
-        message: 'The message will send after the workspace change finishes.',
-      })
-      expect(controller.getAbortState().status).toBe('idle')
+      expect(continuationSignal?.aborted).toBe(false)
       server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
         message: { type: 'app.submit', requestId: 'meta', prompt: 'automatic work', options: { submitId: 'meta', isMeta: true } } }))
       expect(received.find(frame => frame.kind === 'submit.result' && frame.submitId === 'meta')).toMatchObject({ accepted: false })
@@ -437,18 +435,17 @@ for (const subtype of ['success', 'interrupted'] as const) test(`restored destin
         )
         .at(-1)?.prompts[0]
       server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
-        message: { type: 'prompt.force', requestId: 'force-recalled-prompt', promptId: recalledPrompt!.id } }))
-      expect(received.find(frame => frame.kind === 'prompt-force.result')).toMatchObject({
-        requestId: 'force-recalled-prompt',
-        ok: true,
-        message: 'The message will send after the workspace change finishes.',
-      })
-      server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
-        message: { type: 'prompt.recall', requestId: 'recall-forced-prompt' } }))
-      expect(received.find(frame => frame.kind === 'prompt-recall.result' && frame.requestId === 'recall-forced-prompt')).toMatchObject({
+        message: { type: 'prompt.recall', requestId: 'recall-waiting-prompt' } }))
+      expect(received.find(frame => frame.kind === 'prompt-recall.result' && frame.requestId === 'recall-waiting-prompt')).toMatchObject({
         ok: true,
         recalled: [{ id: recalledPrompt!.id }],
       })
+      server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
+        message: { type: 'prompt.force', requestId: 'force-recalled-prompt', promptId: recalledPrompt!.id } }))
+      expect(received.find(frame => frame.kind === 'prompt-force.result')).toMatchObject({
+        requestId: 'force-recalled-prompt', ok: false,
+      })
+      expect(continuationSignal?.aborted).toBe(false)
       server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
         message: { type: 'app.submit', requestId: 'during-failed', prompt: 'keep this request', options: { submitId: 'during-failed' } } }))
       await waitForSubmitResults(received, 'during-failed', 2)
@@ -468,6 +465,16 @@ for (const subtype of ['success', 'interrupted'] as const) test(`restored destin
         ok: true,
         message: 'The message will send after the workspace change finishes.',
       })
+      expect(continuationSignal?.aborted).toBe(true)
+      if (scenario === 'force-then-stop') {
+        const cancelId = randomUUID()
+        const state = readWorkspaceJump(sessionId)! as WorkspaceJumpStateV2
+        writeWorkspaceJump({ ...state, cancellation: { cancelId, requestedBy: 'stop', application: 'unknown' } })
+        server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
+          message: { type: 'workspace.handoff', requestId: 'stop', operationId, forGeneration: generation, action: 'cancel', cancelId } }))
+        for (let i = 0; i < 50 && !received.some(frame => frame.kind === 'workspace.handoff.result' && frame.requestId === 'stop'); i++) await Bun.sleep(5)
+        expect(received.find(frame => frame.kind === 'workspace.handoff.result' && frame.requestId === 'stop')).toMatchObject({ disposition: 'accepted' })
+      }
     }
     release()
     for (let attempt = 0; attempt < 100 && controller.getWorkspaceHandoffSnapshot()?.execution !== 'terminal'; attempt++) await Bun.sleep(5)
@@ -494,9 +501,11 @@ for (const subtype of ['success', 'interrupted'] as const) test(`restored destin
         review: { ...state.review, required: true },
         continuation: { ...state.continuation, outcome: 'interrupted' },
       })
-      workspaceTrusted = false
+      // A normal Stop with no pending receipt must still leave the prompt held.
+      receiptPending = scenario === 'force'
+      const outcome = scenario === 'force-then-stop' ? 'cancelled' : 'uncertain'
       server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
-        message: { type: 'workspace.handoff', requestId: 'reconcile', operationId, forGeneration: generation, action: 'settle', outcome: 'uncertain' } }))
+        message: { type: 'workspace.handoff', requestId: 'reconcile', operationId, forGeneration: generation, action: 'settle', outcome } }))
       for (let i = 0; i < 50 && !received.some(frame => frame.kind === 'workspace.handoff.result' && frame.requestId === 'reconcile'); i += 1) {
         await Bun.sleep(5)
       }
@@ -508,20 +517,23 @@ for (const subtype of ['success', 'interrupted'] as const) test(`restored destin
       expect(getCommandQueueSnapshot()).toMatchObject([
         { value: 'keep this request', priority: 'next' },
       ])
-      const queuedPromptId = getCommandQueueSnapshot()[0]!.uuid!
-      server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
-        message: { type: 'prompt.force', requestId: 'force-while-untrusted', promptId: queuedPromptId } }))
-      expect(received.find(frame => frame.kind === 'prompt-force.result' && frame.requestId === 'force-while-untrusted')).toMatchObject({
-        ok: false,
-        message: 'The message is still waiting to be sent.',
-      })
-      workspaceTrusted = true
-      server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
-        message: { type: 'prompt.force', requestId: 'force-after-trust', promptId: queuedPromptId } }))
-      expect(received.find(frame => frame.kind === 'prompt-force.result' && frame.requestId === 'force-after-trust')).toMatchObject({
-        ok: true,
-        message: 'Sending the queued message now.',
-      })
+      if (scenario === 'force') {
+        receiptPending = false
+        controller.notifyToolReceiptSettlement()
+      } else {
+        const queuedPromptId = getCommandQueueSnapshot()[0]!.uuid!
+        workspaceTrusted = false
+        server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
+          message: { type: 'prompt.force', requestId: 'force-while-untrusted', promptId: queuedPromptId } }))
+        expect(received.find(frame => frame.kind === 'prompt-force.result' && frame.requestId === 'force-while-untrusted')).toMatchObject({
+          ok: false,
+          message: 'The message is still waiting to be sent.',
+        })
+        workspaceTrusted = true
+        server.handleData(connection, encodeFrame({ protocolVersion: PROTOCOL_VERSION, sessionId,
+          message: { type: 'prompt.force', requestId: 'force-after-stop', promptId: queuedPromptId } }))
+        expect(received.find(frame => frame.kind === 'prompt-force.result' && frame.requestId === 'force-after-stop')).toMatchObject({ ok: true })
+      }
       for (let i = 0; i < 100 && (prompts.length < 2 || controller.requiresHandoffReconciliation()); i += 1) await Bun.sleep(5)
       expect(prompts).toHaveLength(2)
       expect(prompts[1]).toBe('keep this request')
