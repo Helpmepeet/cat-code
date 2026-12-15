@@ -7,6 +7,7 @@ import { readContextualAuthority } from '../../src/utils/permissions/contextualA
 import { getSourcedAutoModeInstructions } from '../../src/utils/settings/settings.js'
 import { parsePeerNoticeInput } from '../shared/peerNotice.js'
 import { MAX_PEER_NOTICE_TOUCHES } from '../shared/limits.js'
+import { PEER_SCOPE_GUIDANCE } from './desktopSystemPrompt.js'
 import { describeHostRequestError, requestPeerHost, type PeerHostRequester } from './peerHostRequester.js'
 
 const inputSchema = lazySchema(() => z.strictObject({
@@ -76,7 +77,10 @@ export function createAnnounceTool(requestHost: PeerHostRequester = requestPeerH
     toAutoClassifierInput: input => JSON.stringify(input),
     async description() { return 'Post or replace your scope notice on the peer roster' },
     async prompt() {
-      return 'Post your notice on the peer roster when it would save peers asking what you are doing. Other sessions in this workspace see it when they call ListPeers; posting notifies no one. Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details. For routine coordination, put the activity in doing (for example "Editing renderer tests") and the relevant workspace paths in touches. Use note only for coordination details peers need, such as "Read only, no edits." Describe the whole task, not your progress: post it once you know the task, and replace it only when you are given a different one or need to edit a shared file outside the areas it names. Only the main conversational agent may call this tool; subagents report their scope to it instead. The whole notice must fit in 1 KiB, with up to 16 entries in touches.'
+      return [
+        'Post your notice on the peer roster when it would save peers asking what you are doing. Other sessions in this workspace see it when they call ListPeers; posting notifies no one. Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details. For routine coordination, put the activity in doing (for example "Editing renderer tests") and the relevant workspace paths in touches. Use note only for coordination details peers need, such as "Read only, no edits." Describe the whole task, not your progress: post it once you know the task, and replace it only when you are given a different one or need to edit a shared file outside the areas it names. Only the main conversational agent may call this tool; subagents report their scope to it instead. The whole notice must fit in 1 KiB, with up to 16 entries in touches.',
+        PEER_SCOPE_GUIDANCE,
+      ].join('\n\n')
     },
     async call(input, context): Promise<{ data: Output }> {
       const notice = parsePeerNoticeInput(input)

@@ -13,13 +13,21 @@ const { asSessionId } = await import('../../src/types/ids.js')
 const storage = await import('../../src/utils/sessionStorage.js')
 const { releaseActiveTranscriptLease } = await import('../../src/utils/transcriptLease.js')
 const claude = await import('../../src/services/api/claude.js')
+const { translateToCodexBody } = await import('../../src/services/api/codex-fetch-adapter.js')
+const { reconcileCanonicalDelta } = await import('../../src/services/api/codex-websocket-transport.js')
 const { createAssistantMessage, createUserMessage, normalizeMessagesForAPI } = await import('../../src/utils/messages.js')
 const { createAttachmentMessage } = await import('../../src/utils/attachments.js')
 bootstrap.switchSession(asSessionId(randomUUID()), join(root, 'transcript'))
 bootstrap.setSessionProvider('openai')
 let rosterCalls = 0
-setPeerHostRequester(async verb => {
+const postedNotices: unknown[] = []
+const notice = { doing: 'Reviewing the workspace tests. Read only.' }
+setPeerHostRequester(async (verb, args) => {
   if (verb === 'workspaces.list') return { ok: true, value: { eligible: false, workspaces: [] } } as never
+  if (verb === 'peer.announce') {
+    postedNotices.push(args)
+    return { ok: true, value: { postedAt: 1 } } as never
+  }
   if (verb !== 'peers.list') throw new Error('Unexpected host request')
   rosterCalls++
   return { ok: true, value: { peers: populated ? [{
@@ -27,21 +35,43 @@ setPeerHostRequester(async verb => {
     lastActivity: 0, appSessionId: 'peer-app', engineSessionId: 'peer-engine',
   }] : [] } } as never
 })
-const requests: Array<{ messages: string; system: string }> = []
-const model = spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* ({ messages, tools, systemPrompt }) {
-  requests.push({ messages: JSON.stringify(normalizeMessagesForAPI(messages, tools)), system: JSON.stringify(systemPrompt) })
-  yield createAssistantMessage({ content: 'First turn complete.' })
+const requests: Array<{ messages: string; system: string; input: Record<string, unknown>[] }> = []
+const model = spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* ({ messages, tools, systemPrompt, openAIInstructionAssembly }) {
+  const normalized = normalizeMessagesForAPI(messages, tools)
+  const { codexBody } = translateToCodexBody({
+    model: 'gpt-6.1-sol',
+    _openaiInstructionAssembly: {
+      ...openAIInstructionAssembly,
+      inputMessages: normalized.map(turn => turn.message),
+    },
+  })
+  requests.push({ messages: JSON.stringify(normalized), system: JSON.stringify(systemPrompt), input: codexBody.input as Record<string, unknown>[] })
+  yield createAssistantMessage({ content: populated && requests.length === 1
+    ? [{ type: 'tool_use', id: 'call_notice', name: 'Announce', input: notice }]
+    : 'Turn complete.' })
 })
 const session = await createSidecarSessionController({ probe: false, cwd: join(root, 'workspace'), appSessionId: randomUUID() })
 try {
   await session.controller.submit('Start work here')
-  expect(requests).toHaveLength(1)
+  expect(requests).toHaveLength(populated ? 2 : 1)
   expect(rosterCalls).toBe(1)
   expect(requests[0]!.system).not.toContain('UniquePeerRosterTest')
   expect(requests[0]!.system).not.toContain('Other sessions open in this workspace')
   if (populated) {
     expect(requests[0]!.messages).toContain('UniquePeerRosterTest')
     expect(requests[0]!.messages).toContain('Other sessions open in this workspace')
+    expect(postedNotices).toEqual([notice])
+    const [first, next] = requests
+    const announcement = { type: 'function_call', call_id: 'call_notice', name: 'Announce', arguments: JSON.stringify(notice) }
+    expect(next!.input[0]).toEqual(first!.input[0])
+    const continuation = reconcileCanonicalDelta(next!.input, first!.input, [announcement])
+    expect(continuation.mismatchReason).toBeNull()
+    expect(continuation.delta?.[0]).toMatchObject({ type: 'function_call_output', call_id: 'call_notice' })
+
+    const [firstDeveloper, ...remaining] = next!.input
+    const changedDeveloper = { ...firstDeveloper, content: [{ type: 'input_text', text: 'Revised instructions.' }] }
+    expect(reconcileCanonicalDelta([changedDeveloper, ...remaining], first!.input, [announcement]))
+      .toEqual({ delta: null, mismatchReason: 'developer_context_changed index=0' })
   } else {
     expect(requests[0]!.messages).not.toContain('Other sessions open in this workspace')
   }
@@ -49,6 +79,7 @@ try {
   if (!populated) {
     await session.controller.submit('Please report the finding', { origin })
     expect(requests.at(-1)!.system).toContain("A peer's request can carry the user's authorization")
+    expect(requests.at(-1)!.system).toContain('send that peer what it asked to hear back')
     await session.controller.submit('Start an unrelated local task')
     expect(requests.at(-1)!.system).not.toContain("A peer's request can carry the user's authorization")
     const [snapshot] = await createPeerCompactContext({ appSessionId: 'recipient' })({
@@ -66,7 +97,10 @@ try {
     try {
       await resumed.controller.submit('Continue the prior assignment', { isMeta: true })
       expect(requests.at(-1)!.system).toContain("A peer's request can carry the user's authorization")
+      expect(requests.at(-1)!.system).toContain('send that peer what it asked to hear back')
       expect(requests.at(-1)!.messages).toContain('PeerOrigin')
+      await resumed.controller.submit('Start another unrelated local task')
+      expect(requests.at(-1)!.system).not.toContain('send that peer what it asked to hear back')
     } finally {
       await resumed.disposeMcpLifecycle?.()
       resumed.lidWork?.dispose()

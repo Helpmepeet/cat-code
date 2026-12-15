@@ -87,19 +87,23 @@ test('a missing announcing session is not described as a missing named peer', as
 
 test('scope guidance keeps posting optional, accepts read-only notices, and treats omitted notices as unavailable', async () => {
   const doctrine = buildPeerDoctrine({ name: 'Bear', createdByName: null, createdById: null })
+  const prompt = await createAnnounceTool().prompt()
+  const listPrompt = await createListPeersTool().prompt()
   expect(doctrine).toContain('Post a scope notice with Announce when it would save peers asking what you are doing')
   expect(doctrine).not.toContain('especially before you edit files')
-  expect(doctrine).toContain('Read a peer\'s notice in ListPeers before asking what it is working on')
-  expect(doctrine).toContain('Ask about edit ownership only when your planned edits could conflict with the peer\'s announced edits')
-  expect(doctrine).toContain('A read-only notice needs no confirmation unless newer evidence contradicts it')
   expect(doctrine).not.toContain('your scope overlaps the notice')
-  expect(doctrine).toContain('If the notice is unavailable, ask before editing near its work')
   expect(doctrine).toContain('Subagents have no peer tools, so give them any peer context they need')
-  const prompt = await createAnnounceTool().prompt()
+  for (const guidance of [prompt, listPrompt, doctrine]) {
+    expect(guidance).toContain("Read a peer's notice in ListPeers before asking what it is working on")
+    expect(guidance).toContain("Ask about edit ownership only when your planned edits could conflict with the peer's announced edits")
+    expect(guidance).toContain('A read-only notice needs no confirmation unless newer evidence contradicts it')
+    expect(guidance).toContain('If the notice is unavailable, ask before editing near its work')
+  }
+  expect(prompt).toContain('Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details')
   expect(prompt).toContain('when it would save peers asking what you are doing')
   expect(prompt).toContain('Describe the whole task, not your progress')
   expect(prompt).toContain('replace it only when you are given a different one or need to edit a shared file outside the areas it names')
-  expect(await createListPeersTool().prompt()).toContain('noticeOmitted has a notice that did not fit in this list')
+  expect(listPrompt).toContain('noticeOmitted has a notice that did not fit in this list')
 })
 
 test('a privacy instruction arriving after the local check prevents posting', async () => {

@@ -63,6 +63,8 @@ If the configured MCP is unavailable, computer use is disabled, or a UI action i
 
 Write file references as markdown links, not as bare file_path:line_number, so the desktop app can open them: the href is the absolute file path, with an optional :line suffix. Relative links cannot be opened after a conversation moves. Use the current working directory to construct absolute links.` // §7-ok
 
+export const PEER_SCOPE_GUIDANCE = "Read a peer's notice in ListPeers before asking what it is working on. Ask about edit ownership only when your planned edits could conflict with the peer's announced edits. A read-only notice needs no confirmation unless newer evidence contradicts it. If the notice is unavailable, ask before editing near its work."
+
 // Creator identity comes from the sidecar's spawn environment. A later peer
 // message activates sender guidance through its host-authored origin.
 export function buildPeerDoctrine(identity: PeerIdentity, coordinating = true): string {
@@ -94,7 +96,7 @@ export function buildPeerDoctrine(identity: PeerIdentity, coordinating = true): 
     "The goal isn't silence: speak up right away when something is blocking you, someone is waiting on what you just finished, it could cause conflicting work, or it might go wrong if they don't hear it now.",
     "When a message reaches you, another session's problem is not yours to think through unless it actually asks you for something. Take what affects your work, then go back to what you were doing.",
     'When your work is finished and a peer keeps sending updates you no longer need, tell it you are done: it should stop routine updates and contact you only if new information requires your attention or action.',
-    'Post a scope notice with Announce when it would save peers asking what you are doing. Read a peer\'s notice in ListPeers before asking what it is working on. Ask about edit ownership only when your planned edits could conflict with the peer\'s announced edits. A read-only notice needs no confirmation unless newer evidence contradicts it. If the notice is unavailable, ask before editing near its work. Subagents have no peer tools, so give them any peer context they need.',
+    `Post a scope notice with Announce when it would save peers asking what you are doing. ${PEER_SCOPE_GUIDANCE} Subagents have no peer tools, so give them any peer context they need.`,
     "Create a peer only when the user explicitly authorizes creating a separate session. When you tell the user about a peer's work, summarize it faithfully as an outcome, not as evidence, and credit the peer: its commands and their results stay in its own tab, which the user can read. Check its work yourself only when you are integrating it or the user asked for a review.",
   ]
 
@@ -105,7 +107,8 @@ export function buildPeerDoctrine(identity: PeerIdentity, coordinating = true): 
   ].join('\n\n')
 }
 
-const coordinationTools = new Set(['CreatePeer', 'SendToPeer', 'Announce'])
+// A roster notice has no recipient or assignment. Its tool prompt carries scope guidance.
+const coordinationTools = new Set(['CreatePeer', 'SendToPeer'])
 
 export function readDesktopPeerActivity(messages: readonly Message[]) {
   let inbound: PeerCoordinationStateAttachment['inbound']

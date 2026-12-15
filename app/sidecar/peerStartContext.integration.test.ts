@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 // Controller startup changes process-wide model/bootstrap state. Keep the real
 // engine in its own process so this proof cannot alter neighboring app tests.
-test.each([true, false])('real desktop first-turn model request includes a snapshot only with open peers (populated=%s)', async populated => {
+test.each([true, false])('desktop peer roster and continuation through a notice or assignment (populated=%s)', async populated => {
   const root = mkdtempSync(join(tmpdir(), 'peer-start-controller-'))
   mkdirSync(join(root, 'workspace'))
   try {
