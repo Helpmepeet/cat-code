@@ -2446,7 +2446,7 @@ export function normalizeMessagesForAPI(
             return
           }
           const rawAttachmentMessage = normalizeAttachmentForRequest(
-            attachment,
+            message.attachment,
             planModeCapabilities,
             availableToolNames,
           )
