@@ -1653,15 +1653,23 @@ export function hasScriptOutputHooks(context: ToolUseContext, child: string, par
 }
 
 /** Match the tool across every hook source before admitting parallel reads. */
-export function hasScriptReadHooks(context: Pick<ToolUseContext, 'agentId' | 'getAppState'>, toolName: string): boolean {
+export function hasToolReadHooks(
+  context: Pick<ToolUseContext, 'agentId' | 'getAppState'>,
+  toolName: string,
+  deferInternalPostToolUse = false,
+): boolean {
   const state = context.getAppState()
   const sessionId = context.agentId ?? getSessionId()
   return (['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest',
     'PermissionDenied', 'InstructionsLoaded'] as const)
     .some(event => getHooksConfig(state, sessionId, event).some(matcher =>
-      event === 'InstructionsLoaded' || !matcher.matcher || matchesPattern(toolName, matcher.matcher),
+      (event === 'InstructionsLoaded' || !matcher.matcher || matchesPattern(toolName, matcher.matcher)) &&
+      (!deferInternalPostToolUse || event !== 'PostToolUse' ||
+        matcher.hooks.some(hook => hook.type !== 'callback' || !hook.internal)),
     ))
 }
+
+export { hasToolReadHooks as hasScriptReadHooks }
 
 /**
  * Get hook commands that match the given query
@@ -2094,6 +2102,7 @@ async function* executeHooks({
     return
   }
 
+  if (toolUseContext?.waitForToolStream) await toolUseContext.waitForToolStream()
   if (signal?.aborted) {
     return
   }

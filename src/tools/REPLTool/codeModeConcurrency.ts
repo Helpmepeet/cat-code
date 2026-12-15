@@ -1,5 +1,5 @@
 import { extname } from 'node:path'
-import { findToolByName, type ToolUseContext } from '../../Tool.js'
+import { findToolByName, type Tool, type ToolUseContext } from '../../Tool.js'
 import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
 import { hasScriptReadHooks } from '../../utils/hooks.js'
 import { isPDFExtension } from '../../utils/pdfUtils.js'
@@ -37,6 +37,26 @@ function canOverlapBash(input: unknown): boolean {
   return BashTool.isConcurrencySafe(laneCommand === command ? parsed.data : { ...parsed.data, command: laneCommand })
 }
 
+export function isIndependentNativeFileRead(tool: Tool, input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  if (tool === FileReadTool) {
+    const { file_path, pages } = input as { file_path?: unknown; pages?: unknown }
+    // Text Read uses an invocation-local cache in Script. Notebook and media
+    // results have separate state and delivery paths.
+    if (typeof file_path === 'string' && file_path.length > 0 && pages === undefined) {
+      const extension = extname(file_path).toLowerCase()
+      return !nonTextFileExtensions.has(extension) && !isPDFExtension(extension)
+    }
+  } else if (tool === GlobTool || tool === GrepTool) {
+    const { pattern, path } = input as { pattern?: unknown; path?: unknown }
+    // A Glob pattern can choose its own root. A scoped Grep can walk the
+    // workspace to suggest an alternate location for a missing target.
+    return typeof pattern === 'string' &&
+      (tool === GlobTool ? !/[/\\:]/.test(pattern) : path === undefined || path === '' || path === '.')
+  }
+  return false
+}
+
 /** This is only a lane decision. The normal tool pipeline still validates and
  * authorizes the input, discovers instructions, and checks live authority. */
 export function canOverlapCodeModeRead(
@@ -47,25 +67,7 @@ export function canOverlapCodeModeRead(
   input: unknown,
 ): boolean {
   const tool = findToolByName(context.options.tools, name)
-  if (!tool || !input || typeof input !== 'object' || Array.isArray(input)) return false
-
-  let eligible = false
-  if (tool === BashTool) {
-    eligible = canOverlapBash(input)
-  } else if (tool === FileReadTool) {
-    const { file_path, pages } = input as { file_path?: unknown; pages?: unknown }
-    // Text Read uses an invocation-local cache in Script. Notebook and media
-    // results have separate state and delivery paths.
-    if (typeof file_path === 'string' && file_path.length > 0 && pages === undefined) {
-      const extension = extname(file_path).toLowerCase()
-      eligible = !nonTextFileExtensions.has(extension) && !isPDFExtension(extension)
-    }
-  } else if (tool === GlobTool || tool === GrepTool) {
-    const { pattern, path } = input as { pattern?: unknown; path?: unknown }
-    // A Glob pattern can choose its own root. A scoped Grep can walk the
-    // workspace to suggest an alternate location for a missing target.
-    eligible = typeof pattern === 'string' &&
-      (tool === GlobTool ? !/[/\\:]/.test(pattern) : path === undefined || path === '' || path === '.')
-  }
-  return eligible && !context.nestedMemoryAttachmentTriggers?.size && !hasScriptReadHooks(context, tool.name)
+  if (!tool || context.nestedMemoryAttachmentTriggers?.size) return false
+  return (tool === BashTool ? canOverlapBash(input) : isIndependentNativeFileRead(tool, input)) &&
+    !hasScriptReadHooks(context, tool.name)
 }

@@ -7,7 +7,7 @@ import { createPtcloveToolStatusTracker } from './ptcloveToolStatus.js'
 import { CompletedToolContext } from './completedToolContext.js'
 import { createHookStoppedToolResult, isHookStopResult, type MessageUpdateLazy, runToolUse } from './toolExecution.js'
 
-function getMaxToolUseConcurrency(): number {
+export function getMaxToolUseConcurrency(): number {
   return (
     parseInt(process.env.CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY || '', 10) || 10
   )
@@ -23,9 +23,9 @@ export async function* runTools(
   assistantMessages: AssistantMessage[],
   canUseTool: CanUseToolFn,
   toolUseContext: ToolUseContext,
+  completed = new CompletedToolContext(canUseTool),
 ): AsyncGenerator<MessageUpdate, void> {
   let currentContext = toolUseContext
-  const completed = new CompletedToolContext(canUseTool)
   let hookStopped = false
   for (const { isConcurrencySafe, blocks } of partitionToolCalls(
     toolUseMessages,

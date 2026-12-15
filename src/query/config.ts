@@ -19,6 +19,8 @@ export type QueryConfig = {
   gates: {
     // Statsig — CACHED_MAY_BE_STALE already admits staleness, so snapshotting
     // once per query() call stays within the existing contract.
+    // The existing opt-in can start effects during streaming. The default
+    // query path separately overlaps only independently safe reads.
     streamingToolExecution: boolean
     emitToolUseSummaries: boolean
     isAnt: boolean

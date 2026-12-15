@@ -1393,6 +1393,10 @@ async function checkPermissionsAndCallTool(
 
   // Check whether we have permission to use the tool,
   // and ask the user for permission if we don't
+  if (toolUseContext.waitForToolStream &&
+      getEffectiveAutoMode(toolUseContext.getAppState().toolPermissionContext) !== null) {
+    await toolUseContext.waitForToolStream()
+  }
   const permissionMode = toolUseContext.getAppState().toolPermissionContext.mode
   const scriptPolicyIsCurrent = !tool.isMcp && tool.name === REPL_TOOL_NAME
     ? captureCodeModePermissionPolicy(toolUseContext) : undefined
@@ -2244,6 +2248,9 @@ async function checkPermissionsAndCallTool(
       toolUseResult: unknown,
       preMappedBlock?: ToolResultBlockParam,
     ) {
+      // Result storage is keyed by the provider tool ID. Only a completed
+      // response owns a persisted result for a call that began early.
+      if (toolUseContext.waitForToolStream) await toolUseContext.waitForToolStream()
       recordAutoModeOutcome(toolUseID, 'ok')
       // Use the pre-mapped block when available (non-MCP tools where hooks
       // don't modify the output), otherwise map from scratch.

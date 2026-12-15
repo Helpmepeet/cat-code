@@ -312,6 +312,11 @@ export function registerFileReadListener(
   }
 }
 
+function publishReadBookkeeping(context: ToolUseContext, publish: () => void): void {
+  if (context.deferReadBookkeeping) context.deferReadBookkeeping(publish)
+  else publish()
+}
+
 export class MaxFileReadTokenExceededError extends Error {
   constructor(
     public tokenCount: number,
@@ -910,17 +915,16 @@ export const FileReadTool = buildTool({
         [prepared.canonicalPath],
         cwd,
       )
-      if (newSkillDirs.length > 0) {
-        // Store discovered dirs for attachment display
-        for (const dir of newSkillDirs) {
-          context.dynamicSkillDirTriggers?.add(dir)
+      publishReadBookkeeping(context, () => {
+        if (newSkillDirs.length > 0) {
+          // Store discovered dirs for attachment display.
+          for (const dir of newSkillDirs) {
+            context.dynamicSkillDirTriggers?.add(dir)
+          }
+          addSkillDirectories(newSkillDirs).catch(() => {})
         }
-        // Don't await - let skill loading happen in the background
-        addSkillDirectories(newSkillDirs).catch(() => {})
-      }
-
-      // Activate conditional skills whose path patterns match this file
-      activateConditionalSkillsForPaths([prepared.canonicalPath], cwd)
+        activateConditionalSkillsForPaths([prepared.canonicalPath], cwd)
+      })
     }
 
     const codeModeRead = getCodeModeFileRead(context.toolUseId)
@@ -1382,14 +1386,17 @@ async function resolveMissingFunctionRead(
         Math.min(hardTokens, maxSizeBytes) ||
       !fileIdentitiesEqual(winner.identity, await preparedFileIdentity(winner.prepared))
     ) return undefined
-    context.readFileState.set(winner.prepared.actualPath, {
-      content: winner.data.file.content,
-      timestamp: Math.floor(winner.identity.modifiedAtMs),
-      offset: winner.data.file.startLine,
-      limit: winner.data.file.numLines,
-      isPartialView: true,
-      ...(messageId !== undefined ? { isWriteAuthorizedRead: true } : {}),
-      fileIdentity: winner.identity,
+    const { data, identity, prepared: { actualPath } } = winner
+    publishReadBookkeeping(context, () => {
+      context.readFileState.set(actualPath, {
+        content: data.file.content,
+        timestamp: Math.floor(identity.modifiedAtMs),
+        offset: data.file.startLine,
+        limit: data.file.numLines,
+        isPartialView: true,
+        ...(messageId !== undefined ? { isWriteAuthorizedRead: true } : {}),
+        fileIdentity: identity,
+      })
     })
     logFileOperation({
       operation: 'read',
@@ -1964,23 +1971,22 @@ async function callInner(
     throw new Error('File changed while it was being read. Read it again.')
   }
   const fileIdentity = identityAfterRead
-  readFileState.set(fullFilePath, {
-    content,
-    timestamp: Math.floor(mtimeMs),
-    offset,
-    limit,
-    ...(messageId !== undefined ? { isWriteAuthorizedRead: true } : {}),
-    ...(fileIdentity !== undefined ? { fileIdentity } : {}),
-    // A line-capped default or token-capped range is not a complete-file view.
-    ...(truncated ? { isTruncatedView: true } : {}),
+  publishReadBookkeeping(context, () => {
+    readFileState.set(fullFilePath, {
+      content,
+      timestamp: Math.floor(mtimeMs),
+      offset,
+      limit,
+      ...(messageId !== undefined ? { isWriteAuthorizedRead: true } : {}),
+      ...(fileIdentity !== undefined ? { fileIdentity } : {}),
+      // A line-capped default or token-capped range is not a complete-file view.
+      ...(truncated ? { isTruncatedView: true } : {}),
+    })
+    context.nestedMemoryAttachmentTriggers?.add(fullFilePath)
+    for (const listener of fileReadListeners.slice()) {
+      listener(context.deferReadBookkeeping ? boundRead.actualPath : resolvedFilePath, content)
+    }
   })
-  context.nestedMemoryAttachmentTriggers?.add(fullFilePath)
-
-  // Snapshot before iterating — a listener that unsubscribes mid-callback
-  // would splice the live array and skip the next listener.
-  for (const listener of fileReadListeners.slice()) {
-    listener(resolvedFilePath, content)
-  }
 
   const data = {
     type: 'text' as const,

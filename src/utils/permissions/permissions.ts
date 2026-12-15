@@ -642,7 +642,12 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
   _forceDecision,
   observation,
 ): Promise<PermissionDecision> => {
-  const result = await hasPermissionsToUseToolInner(tool, input, context)
+  let result = await hasPermissionsToUseToolInner(tool, input, context)
+  if (result.behavior === 'ask' && context.waitForToolStream) {
+    await context.waitForToolStream()
+    // Settings and workspace permissions can change during the wait.
+    result = await hasPermissionsToUseToolInner(tool, input, context)
+  }
   const attempt = context.contextualAutoAttempt?.id === toolUseID ? context.contextualAutoAttempt : undefined
   const isScriptWrapper = tool.name === REPL_TOOL_NAME && !tool.isMcp && !tool.mcpInfo
   const reviewContextually = async () => {

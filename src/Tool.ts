@@ -332,6 +332,10 @@ export type ToolUseContext = {
 
   /** Internal executor hook fired immediately before a permitted tool effect starts. */
   onToolExecutionStart?: () => void
+  /** Early reads may wait for a complete response before asking for input or running hooks. */
+  waitForToolStream?: () => Promise<void>
+  /** Publish bookkeeping for an early Read only when its result can be delivered. */
+  deferReadBookkeeping?: (publish: () => void) => void
   /** Engine-only audit of the final authorized executable input, before effect. */
   onToolFinalInput?: (
     toolUseId: string,

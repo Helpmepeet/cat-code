@@ -1085,8 +1085,10 @@ async function* queryLoop(
     let providerCompletedResponse = false
 
     queryCheckpoint('query_setup_start')
-    const useStreamingToolExecution = config.gates.streamingToolExecution
+    const streamingAdmission = config.gates.streamingToolExecution ? 'legacy' : 'independent_reads'
     let streamingToolExecutor: StreamingToolExecutor | null = null
+    let interruptedProviderToolStream = false
+    let withheldProviderToolStreamError: AssistantMessage | undefined
     const baseToolUseContext = toolUseContext
 
     queryCheckpoint('query_setup_end')
@@ -1195,6 +1197,7 @@ async function* queryLoop(
     try {
       while (attemptWithFallback) {
         attemptWithFallback = false
+        let providerStreamReturned = false
         try {
           const turn = params.persistentTurn
           const profile = turn?.sessionId === getSessionId() && isMainThread && !baseToolUseContext.agentId
@@ -1223,7 +1226,7 @@ async function* queryLoop(
             },
             options: { ...baseToolUseContext.options, tools: [...baseToolUseContext.options.tools, ...clockTools] },
           } : baseToolUseContext
-          if (useStreamingToolExecution) {
+          if (streamingAdmission === 'legacy') {
             streamingToolExecutor = new StreamingToolExecutor(toolUseContext.options.tools, canUseTool, toolUseContext)
           }
           if (toolUseContext.agentId) {
@@ -1298,7 +1301,8 @@ async function* queryLoop(
             )
           }
 
-          let streamingFallbackOccured = false
+          let pendingStreamingFallback = false
+          let didStreamingFallback = false
           let backgroundOutputsSeen = false
           if (interruptedTools.blocked) {
             const error = new Error(UNRESOLVED_TOOL_MESSAGE)
@@ -1338,6 +1342,7 @@ async function* queryLoop(
                 toolUseContext.options.isNonInteractiveSession,
               fallbackModel,
               onStreamInterrupted: () => {
+                interruptedProviderToolStream = true
                 streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
               },
               onStreamingFallback: () => {
@@ -1345,8 +1350,11 @@ async function* queryLoop(
                   toolUseContext.turnHandoff.invalidate()
                   throw new Error('Response stream failed during workspace handoff')
                 }
-                if (attemptOutputEscaped) throw new Error('The response stopped after work began. Check the results before continuing.')
-                streamingFallbackOccured = true
+                if (attemptOutputEscaped) {
+                  streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
+                  throw new Error('The response stopped after work began. Check the results before continuing.')
+                }
+                pendingStreamingFallback = didStreamingFallback = true
               },
               querySource,
               agents: toolUseContext.options.agentDefinitions.activeAgents,
@@ -1390,7 +1398,8 @@ async function* queryLoop(
             // We won't use the tool_calls from the first attempt
             // We could.. but then we'd have to merge assistant messages
             // with different ids and double up on full the tool_results
-            if (streamingFallbackOccured) {
+            if (pendingStreamingFallback) {
+              pendingStreamingFallback = false
               // Yield tombstones for orphaned messages so they're removed from UI and transcript.
               // These partial messages (especially thinking blocks) have invalid signatures
               // that would cause "thinking blocks cannot be modified" API errors.
@@ -1411,18 +1420,16 @@ async function* queryLoop(
               needsFollowUp = false
               providerStopReason = undefined
               providerCompletedResponse = false
+              interruptedProviderToolStream = false
+              withheldProviderToolStreamError = undefined
 
               // Discard pending results from the failed streaming attempt and create
               // a fresh executor. This prevents orphan tool_results (with old tool_use_ids)
               // from being yielded after the fallback response arrives.
-              if (streamingToolExecutor) {
-                streamingToolExecutor.discard()
-                streamingToolExecutor = new StreamingToolExecutor(
-                  toolUseContext.options.tools,
-                  canUseTool,
-                  toolUseContext,
-                )
-              }
+              streamingToolExecutor?.discard()
+              streamingToolExecutor = streamingAdmission === 'legacy'
+                ? new StreamingToolExecutor(toolUseContext.options.tools, canUseTool, toolUseContext)
+                : null
             }
             // Backfill tool_use inputs on a cloned message before yield so
             // SDK stream output and transcript serialization see legacy/derived
@@ -1545,24 +1552,39 @@ async function* queryLoop(
               codeModeHost?.markModelContextDelivered(messagesForQuery)
             }
             if (message.type === 'assistant') {
-              assistantMessages.push(message)
-              if (message.isApiErrorMessage) {
+              const assistant = message as AssistantMessage
+              assistantMessages.push(assistant)
+              if (assistant.isApiErrorMessage) {
+                interruptedProviderToolStream = true
+                if (withheld) withheldProviderToolStreamError = assistant
                 streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
               }
 
-              const msgToolUseBlocks = message.message.content.filter(
+              const msgToolUseBlocks = assistant.message.content.filter(
                 content => content.type === 'tool_use',
               ) as ToolUseBlock[]
               for (const toolBlock of msgToolUseBlocks) {
+                const startEarly = !toolUseBlocks.length && !streamingToolExecutor &&
+                  !interruptedProviderToolStream && !modelSignal.aborted &&
+                  StreamingToolExecutor.isEarlyRead(toolUseContext, toolBlock)
+                if (startEarly) {
+                  streamingToolExecutor = new StreamingToolExecutor(
+                    toolUseContext.options.tools, canUseTool, toolUseContext, streamingAdmission,
+                  )
+                }
                 needsFollowUp = true
                 toolUseBlocks.push(toolBlock)
-                if (!toolUseContext.abortController.signal.aborted) {
-                  streamingToolExecutor?.addTool(toolBlock, message)
+                if (streamingAdmission === 'independent_reads' || !toolUseContext.abortController.signal.aborted) {
+                  if (toolUseContext.abortController.signal.aborted) {
+                    streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
+                  }
+                  streamingToolExecutor?.addTool(toolBlock, assistant, startEarly)
                 }
               }
             }
 
             if (
+              streamingAdmission === 'legacy' &&
               streamingToolExecutor &&
               !toolUseContext.abortController.signal.aborted
             ) {
@@ -1573,6 +1595,13 @@ async function* queryLoop(
                 }
               }
             }
+          }
+          providerStreamReturned = true
+          if (streamingAdmission === 'independent_reads') {
+            if (modelSignal.aborted) {
+              streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
+            }
+            streamingToolExecutor?.finishStream()
           }
           params.onProviderInterruptible?.(false)
           finishModelRequest()
@@ -1585,7 +1614,7 @@ async function* queryLoop(
             completedAssistantMessage &&
             !completedAssistantMessage.isApiErrorMessage &&
             !urgentRequestCut &&
-            !streamingFallbackOccured &&
+            !didStreamingFallback &&
             !toolUseContext.abortController.signal.aborted
           ) {
             settleAgentMessageDeliveries(
@@ -1659,8 +1688,11 @@ async function* queryLoop(
             needsFollowUp = false
             providerStopReason = undefined
             providerCompletedResponse = false
+            interruptedProviderToolStream = false
+            withheldProviderToolStreamError = undefined
 
             streamingToolExecutor?.discard()
+            streamingToolExecutor = null
 
             // Update tool use context with new model
             baseToolUseContext.options.mainLoopModel = fallbackModel
@@ -1695,6 +1727,9 @@ async function* queryLoop(
           }
           throw innerError
         } finally {
+          if (streamingAdmission === 'independent_reads' && !providerStreamReturned) {
+            streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
+          }
           params.onProviderInterruptible?.(false)
           finishModelRequest()
         }
@@ -1898,6 +1933,21 @@ async function* queryLoop(
         )
       }
       return { reason: 'aborted_streaming' }
+    }
+
+    if (streamingAdmission === 'independent_reads' && interruptedProviderToolStream && needsFollowUp) {
+      if (withheldProviderToolStreamError) yield withheldProviderToolStreamError
+      if (streamingToolExecutor) {
+        const settled = yield* settleInterruptedTools(
+          streamingToolExecutor.getRemainingResults(), interruptedTools,
+          toolUseContext.abortController.signal,
+          () => toolUseContext.abortController.abort('Interrupted tools cancelled'),
+        )
+        if (!settled) yield createAssistantAPIErrorMessage({ content: UNRESOLVED_TOOL_MESSAGE })
+      } else {
+        yield* yieldMissingToolResultBlocks(assistantMessages, 'Not run: the response stream was interrupted.')
+      }
+      return { reason: 'completed' }
     }
 
     // Yield tool use summary from previous turn — haiku (~1s) resolved during model streaming (5-30s)

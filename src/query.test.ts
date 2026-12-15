@@ -20,7 +20,7 @@ import { _forTest as postTurnStallForTest } from './query/postTurnStall.js'
 import * as toolUseSummaryGenerator from './services/toolUseSummary/toolUseSummaryGenerator.js'
 import * as sessionStorage from './utils/sessionStorage.js'
 import type { CompactionResult } from './services/compact/compact.js'
-import type { AssistantMessage, Message, SystemMessage } from './types/message.js'
+import type { AssistantMessage, Message, SystemMessage, UserMessage } from './types/message.js'
 import { createUserMessage, normalizeMessagesForAPI } from './utils/messages.js'
 import {
   enqueue,
@@ -46,12 +46,19 @@ import { getDefaultAppState } from './state/AppStateStore.js'
 import { createAttachmentMessage, type Attachment } from './utils/attachments.js'
 import { asAgentId } from './types/ids.js'
 import {
+  clearRegisteredHooks,
+  getRegisteredHooks,
+  registerHookCallbacks,
   resetStateForTests,
   setMainLoopModelOverride,
   setSessionProvider,
 } from './bootstrap/state.js'
 import { getMainLoopModel } from './utils/model/model.js'
 import { drainSdkEvents } from './utils/sdkEventQueue.js'
+import { createAppRuntimeCanUseTool } from './app-runtime/appRuntimeCanUseTool.js'
+import { FileReadTool } from './tools/FileReadTool/FileReadTool.js'
+import { createFileStateCacheWithSizeLimit } from './utils/fileStateCache.js'
+import { registerSessionFileAccessHooks } from './utils/sessionFileAccessHooks.js'
 
 function createAssistantMessage(text: string, uuid: string): AssistantMessage {
   return {
@@ -125,6 +132,138 @@ function createToolUseContext(messages: Message[]): ToolUseContext {
     messages,
   } as unknown as ToolUseContext
 }
+
+describe('independent reads during a tool response', () => {
+  function toolCall(name: string, id: string, input: Record<string, unknown>): AssistantMessage {
+    const message = createAssistantMessage('', id)
+    message.message.content = [{ type: 'tool_use', name, id, input }] as AssistantMessage['message']['content']
+    return message
+  }
+
+  function start(context: ToolUseContext, callModel: QueryDeps['callModel'], canUseTool = createAppRuntimeCanUseTool({ getPermissionRequestHandler: () => undefined })) {
+    return query({
+      messages: context.messages, toolUseContext: context, querySource: 'repl_main_thread',
+      systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {}, canUseTool,
+      deps: {
+        uuid: () => 'early-read-test-query', microcompact: async messages => ({ messages }),
+        autocompact: async () => ({ wasCompacted: false }), callModel,
+      },
+    })
+  }
+
+  for (const outcome of ['complete', 'interrupted', 'fallback'] as const) {
+    test(`holds writes, later reads and Read evidence while streaming (${outcome})`, async () => {
+      const interrupted = outcome !== 'complete'
+      const legacy = spyOn(growthbook, 'checkStatsigFeatureGate_CACHED_MAY_BE_STALE').mockReturnValue(false)
+      const hookSnapshot = getRegisteredHooks()
+      clearRegisteredHooks()
+      registerSessionFileAccessHooks()
+      const directory = mkdtempSync(join(tmpdir(), 'cat-code-streaming-read-'))
+      const file = join(directory, 'file.txt')
+      writeFileSync(file, 'original contents')
+      const context = createToolUseContext([createUserMessage({ content: 'Read the files.' })])
+      context.readFileState = createFileStateCacheWithSizeLimit(10)
+      context.nestedMemoryAttachmentTriggers = new Set()
+      context.getAppState().toolPermissionContext.mode = 'bypassPermissions'
+      const earlyRead = Promise.withResolvers<void>()
+      const calls: string[] = []
+      const readCall = FileReadTool.call
+      const read = spyOn(FileReadTool, 'call').mockImplementation(async (...args) => {
+        calls.push(args[1].toolUseId!)
+        try { return await readCall(...args) }
+        finally { earlyRead.resolve() }
+      })
+      context.options.tools = [FileReadTool, buildTool({
+        name: 'FixtureWrite', inputSchema: z.object({}),
+        description: async () => 'Write fixture', prompt: async () => 'Write fixture',
+        maxResultSizeChars: 100, renderToolUseMessage: () => null,
+        async call() { calls.push('write'); writeFileSync(file, 'changed contents'); return { data: 'written' } },
+        mapToolResultToToolResultBlockParam: (data, id) => ({ type: 'tool_result', tool_use_id: id, content: data }),
+      })]
+      try {
+        let requests = 0
+        const results = []
+        for await (const update of start(context, async function* ({ options }) {
+          if (requests++ > 0) {
+            yield createAssistantMessage('Done.', 'early-read-done')
+            return
+          }
+          yield toolCall('Read', 'early-read', { file_path: file })
+          yield toolCall('FixtureWrite', 'write', {})
+          yield toolCall('Read', 'after-write', { file_path: file })
+          await earlyRead.promise
+          expect(calls).toEqual(['early-read'])
+          expect(context.readFileState.has(file)).toBe(false)
+          expect(context.nestedMemoryAttachmentTriggers?.size).toBe(0)
+          expect(results).toHaveLength(0)
+          if (outcome === 'interrupted') options.onStreamInterrupted?.()
+          if (outcome === 'fallback') options.onStreamingFallback?.()
+        })) {
+          if (update.type === 'user') {
+            const { content } = (update as UserMessage).message
+            if (Array.isArray(content)) results.push(...content.filter(block => block.type === 'tool_result'))
+          }
+        }
+        expect(calls).toEqual(interrupted ? ['early-read'] : ['early-read', 'write', 'after-write'])
+        expect(requests).toBe(interrupted ? 1 : 2)
+        expect(results.map(result => result.tool_use_id)).toEqual(['early-read', 'write', 'after-write'])
+        expect(results.every(result => !!result.is_error === interrupted)).toBe(true)
+        expect(context.readFileState.get(file)?.content).toBe(interrupted ? undefined : 'changed contents')
+      } finally {
+        read.mockRestore()
+        legacy.mockRestore()
+        clearRegisteredHooks()
+        if (hookSnapshot) registerHookCallbacks(hookSnapshot)
+        rmSync(directory, { recursive: true, force: true })
+      }
+    })
+  }
+
+  test('waits for response completion before asking for an unapproved read', async () => {
+    const legacy = spyOn(growthbook, 'checkStatsigFeatureGate_CACHED_MAY_BE_STALE').mockReturnValue(false)
+    const directory = mkdtempSync(join(tmpdir(), 'cat-code-streaming-permission-'))
+    const file = join(directory, 'file.txt')
+    writeFileSync(file, 'private contents')
+    const context = createToolUseContext([createUserMessage({ content: 'Read a file.' })])
+    context.readFileState = createFileStateCacheWithSizeLimit(10)
+    context.options.tools = [FileReadTool]
+    context.getAppState().toolPermissionContext.alwaysAskRules = { localSettings: ['Read'] }
+    const permissionCheck = Promise.withResolvers<void>()
+    const check = FileReadTool.checkPermissions
+    const permission = spyOn(FileReadTool, 'checkPermissions').mockImplementation(async (...args) => {
+      try { return await check(...args) }
+      finally { permissionCheck.resolve() }
+    })
+    let prompts = 0
+    let complete = false
+    let requests = 0
+    const canUseTool = createAppRuntimeCanUseTool({
+      getPermissionRequestHandler: () => async () => {
+        expect(complete).toBe(true)
+        prompts++
+        return { behavior: 'deny', message: 'Fixture denies access' }
+      },
+    })
+    try {
+      for await (const _update of start(context, async function* () {
+        if (requests++ > 0) {
+          yield createAssistantMessage('Done.', 'early-read-denied')
+          return
+        }
+        yield toolCall('Read', 'held-read', { file_path: file })
+        await permissionCheck.promise
+        expect(prompts).toBe(0)
+        complete = true
+      }, canUseTool)) { /* Drain the tool response and follow-up. */ }
+      expect(prompts).toBe(1)
+      expect(context.readFileState.has(file)).toBe(false)
+    } finally {
+      legacy.mockRestore()
+      permission.mockRestore()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('peer roster snapshot inheritance', () => {
   for (const child of [false, true]) {
