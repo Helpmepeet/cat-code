@@ -609,7 +609,7 @@ test.each(['fallback', 'delta', 'inline'] as const)(
           ])
 
           history = [...history, finished(), createUserMessage({ content: 'Check the updated connector.' })]
-          history = [...history, ...add('changed', history)]
+          history = [...history, whitespaceOnly(), ...add('changed', history)]
           const updated = await capture(history, connectedTools)
           expect(updated.previous_response_id).toBe('connector-3')
           expect(textFrom(updated, 'developer')).toContain('supersedes')
@@ -617,7 +617,7 @@ test.each(['fallback', 'delta', 'inline'] as const)(
           expect(add('changed', history)).toEqual([])
 
           history = [...history, finished(), createUserMessage({ content: 'Check whether Outlook still has guidance.' })]
-          history = [...history, ...add('clear', history)]
+          history = [...history, whitespaceOnly(), ...add('clear', history)]
           const cleared = await capture(history, connectedTools)
           expect(cleared.previous_response_id).toBe('connector-4')
           expect(textFrom(cleared, 'developer')).toContain('no longer apply')

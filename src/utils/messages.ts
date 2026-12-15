@@ -5420,16 +5420,15 @@ export function filterWhitespaceOnlyAssistantMessages(
     return hasChanges ? filtered : messages
   }
 
-  // Removing assistant messages may leave adjacent user messages that need
-  // merging (the API requires alternating user/assistant roles).
+  // Apply the same boundaries as normal request assembly. Otherwise one
+  // blank reply can rewrite earlier context and invalidate a continuation.
   const merged: Message[] = []
   for (const message of filtered) {
     const prev = merged.at(-1)
     if (
       message.type === 'user' &&
       prev?.type === 'user' &&
-      !codexMcpControl.has(prev) &&
-      !codexMcpControl.has(message)
+      shouldMergeAdjacentUserMessages(prev, message)
     ) {
       merged[merged.length - 1] = mergeUserMessages(prev, message) // lvalue
     } else {
