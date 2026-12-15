@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { getDefaultAppState, type AppState } from './state/AppStateStore.js'
 import { createFileStateCacheWithSizeLimit } from './utils/fileStateCache.js'
@@ -25,6 +25,7 @@ const calls: string[] = []
 // coverage in the sibling deferred-continuation suites.
 let stubsActive = false
 let queryMessages: Message[] = []
+let failAfterHandoff = false
 
 const actualProcessUserInput = await import(
   './utils/processUserInput/processUserInput.js'
@@ -77,16 +78,29 @@ mock.module('./query.js', () => ({
     }
     calls.push('provider')
     yield* queryMessages
+    if (failAfterHandoff) {
+      const context = args[0].toolUseContext
+      const request = { operationId: 'move', toolUseId: 'move-call' }
+      context.turnHandoff!.reserve(context, request)
+      context.turnHandoff!.accept(context, request)
+      throw new Error('Interrupted handoff')
+    }
   },
 }))
 
 const { QueryEngine } = await import('./QueryEngine.js')
+const commands = await import('./commands.js')
 
 let originalApiKey: string | undefined
+let restoreSkills: () => void
 const macroState = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
 let originalMacro: { VERSION: string } | undefined
 beforeEach(() => {
   stubsActive = true
+  // This isolated SDK fixture has no commands. Avoid scanning the host's
+  // skill directories before the deferred transcript and replay assertions.
+  const skills = spyOn(commands, 'getSlashCommandToolSkills').mockResolvedValue([])
+  restoreSkills = () => skills.mockRestore()
   originalApiKey = process.env.ANTHROPIC_API_KEY
   // Init reports a credential source before the stubbed provider loop runs.
   process.env.ANTHROPIC_API_KEY = 'test-only-query-engine-no-network'
@@ -95,9 +109,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  restoreSkills()
   stubsActive = false
   calls.length = 0
   queryMessages = []
+  failAfterHandoff = false
   if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY
   else process.env.ANTHROPIC_API_KEY = originalApiKey
   if (originalMacro === undefined) delete macroState.MACRO
@@ -237,7 +253,8 @@ test('a task notification origin is persisted before the sidecar acknowledgement
   expect(acknowledgementSawPersistedOrigin).toBe(true)
 })
 
-test('preserved compaction messages are not emitted as new SDK activity', async () => {
+test.each([false, true])('preserved compaction messages remain live without new SDK activity (failed handoff %s)', async failedHandoff => {
+  failAfterHandoff = failedHandoff
   let state: AppState = getDefaultAppState()
   const persistedSnapshots: Message[][] = []
   const preservedUser = createUserMessage({
@@ -353,6 +370,13 @@ test('preserved compaction messages are not emitted as new SDK activity', async 
   expect(sdkMessages.map(message => message.uuid)).toContain(compactBoundary.uuid)
   expect(sdkMessages.map(message => message.uuid)).toContain(compactSummary.uuid)
   expect(sdkMessages.map(message => message.uuid)).toContain(freshAssistant.uuid)
+  expect(engine.getMessages().map(message => message.uuid)).toEqual([
+    compactBoundary.uuid,
+    compactSummary.uuid,
+    preservedUser.uuid,
+    preservedAssistant.uuid,
+    freshAssistant.uuid,
+  ])
   const boundarySnapshotIndex = persistedSnapshots.findIndex(messages =>
     messages.some(message => message.uuid === compactBoundary.uuid),
   )
@@ -371,7 +395,7 @@ test('preserved compaction messages are not emitted as new SDK activity', async 
   ).toBe(true)
   expect(sdkMessages.at(-1)).toMatchObject({
     type: 'result',
-    subtype: 'success',
+    subtype: failedHandoff ? 'error_during_execution' : 'success',
     num_turns: 2,
   })
 })

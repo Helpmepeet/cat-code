@@ -1557,10 +1557,9 @@ export class QueryEngine {
           preservedReplayUuids.add(uuid)
         }
       } else if (preservedReplayUuids.delete(message.uuid)) {
-        // The boundary released the originals. Rebuild both live histories
-        // in query order without publishing, counting or recording them twice.
+        // The boundary released the originals. Restore the next prompt's
+        // history, keeping replayed rows out of this turn's write snapshots.
         this.mutableMessages.push(message as Message)
-        messages.push(message as Message)
         continue
       }
 
@@ -1998,7 +1997,10 @@ export class QueryEngine {
           }
         }
       }
-      this.mutableMessages = [...messages]
+      // The live history also contains the preserved compact segment. Add
+      // only the exchange rows that failed before reaching the live history.
+      const liveUuids = new Set(this.mutableMessages.map(m => m.uuid))
+      this.mutableMessages.push(...messages.filter(m => !liveUuids.has(m.uuid)))
     } finally {
       const pendingSave = pausePump()
       if (pendingSave) await pendingSave
