@@ -68,8 +68,8 @@ async function reminderFor(model: string) {
   return getCompactionReminderAttachment(MESSAGES, model)
 }
 
-// Sol: 1,000,000 native, 980,000 effective, so the 25% floor is 245,000.
-// Terra and Luna: 372,000 native, below the gate at any usage.
+// The legacy Sol window gives us an exact 245,000-token quarter. Current
+// Terra has 1.05M, while the current Sol and Astra both have 500k.
 test('only a model with a 1M window gets the reminder', async () => {
   marbleFox = true
   autoCompactOn = true
@@ -78,14 +78,14 @@ test('only a model with a 1M window gets the reminder', async () => {
   expect(await reminderFor('gpt-5.6-sol')).toEqual([
     { type: 'compaction_reminder' },
   ])
-  expect(await reminderFor('gpt-6-astra')).toEqual([
+  expect(await reminderFor('gpt-6.1-terra')).toEqual([
     { type: 'compaction_reminder' },
   ])
   expect(await reminderFor('claude-opus-5')).toEqual([
     { type: 'compaction_reminder' },
   ])
 
-  for (const model of ['gpt-5.6-terra', 'gpt-5.6-luna']) {
+  for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
     expect(await reminderFor(model)).toEqual([])
   }
 })

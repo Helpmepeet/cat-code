@@ -226,8 +226,12 @@ class FakeWebSocket {
 
 function installFakeWs(): FakeWebSocket {
   const fakeWs = new FakeWebSocket()
-  _setWebSocketFactoryForTest(() => fakeWs as never)
-  setTimeout(() => fakeWs.triggerOpen(), 0)
+  _setWebSocketFactoryForTest(() => {
+    // Credential admission can yield before socket creation. Opening at
+    // fixture setup can fire before the transport has registered a listener.
+    queueMicrotask(() => fakeWs.triggerOpen())
+    return fakeWs as never
+  })
   return fakeWs
 }
 

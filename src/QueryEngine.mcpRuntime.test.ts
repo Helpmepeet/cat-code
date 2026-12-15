@@ -16,8 +16,14 @@ import { FilePatchTool } from './tools/FilePatchTool/FilePatchTool.js'
 // dynamic path regenerated built-ins instead of layering onto what the caller
 // passed, this tool would disappear from the model's view.
 const injectedTool = { name: 'InjectedOnlyTool' } as Tool
-const mcpTool = { name: 'mcp__cua-driver__click' } as Tool
-const deniedMcpTool = { name: 'mcp__cua-driver__type' } as Tool
+const mcpTool = {
+  name: 'mcp__cua-driver__click',
+  mcpInfo: { serverName: 'cua-driver', toolName: 'click' },
+} as Tool
+const deniedMcpTool = {
+  name: 'mcp__cua-driver__type',
+  mcpInfo: { serverName: 'cua-driver', toolName: 'type' },
+} as Tool
 const baseCommand = { name: 'base-command' } as Command
 const mcpCommand = { name: 'mcp-command' } as Command
 const staticClient = { name: 'stale', type: 'pending' } as MCPServerConnection

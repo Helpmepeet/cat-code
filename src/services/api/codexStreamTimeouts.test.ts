@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
+import Anthropic, { type ClientOptions } from '@anthropic-ai/sdk'
 import { APIUserAbortError } from '@anthropic-ai/sdk/error'
 
 import { getEmptyToolPermissionContext } from '../../Tool.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { queryModelWithStreaming } from './claude.js'
+import * as clients from './client.js'
+import { StreamIdleError } from './streamIdle.js'
 import {
   CodexPartialStreamReplaySkippedError,
   parseCodexPartialStreamFailure,
@@ -22,6 +25,8 @@ import {
  * timer here is pinned to tens of milliseconds through the real env var, so
  * nothing waits on a 90-second default.
  */
+
+type FetchOverride = NonNullable<ClientOptions['fetch']>
 
 const encoder = new TextEncoder()
 
@@ -37,14 +42,14 @@ function sseEvent(event: Record<string, unknown>): Uint8Array {
 }
 
 /** message_start plus an opened, fed, never-closed text block. */
-const VISIBLE_EVENTS: Record<string, unknown>[] = [
+const visibleEvents = (model: string): Record<string, unknown>[] => [
   {
     type: 'message_start',
     message: {
       id: 'msg_test',
       type: 'message',
       role: 'assistant',
-      model: 'claude-sonnet-4-6',
+      model,
       content: [],
       stop_reason: null,
       stop_sequence: null,
@@ -96,10 +101,10 @@ function makeFetchOverride(opts: {
    * real fetch would deliver first.
    */
   ignoreSignal?: boolean
-}): typeof fetch {
+}): FetchOverride {
   return async (_input, init) => {
-    const streaming =
-      (JSON.parse(String(init?.body)) as { stream?: boolean }).stream === true
+    const body = JSON.parse(String(init?.body)) as { stream?: boolean; model: string }
+    const streaming = body.stream === true
     opts.onDispatch(streaming)
     if (!streaming) {
       return new Response(
@@ -107,7 +112,7 @@ function makeFetchOverride(opts: {
           id: 'msg_replay',
           type: 'message',
           role: 'assistant',
-          model: 'claude-sonnet-4-6',
+          model: body.model,
           content: [{ type: 'text', text: 'NON_STREAMING_REPLAY' }],
           stop_reason: 'end_turn',
           stop_sequence: null,
@@ -128,6 +133,7 @@ function makeFetchOverride(opts: {
       )
     }
 
+    const events = visibleEvents(body.model)
     let index = 0
     const signal = init?.signal ?? undefined
     return new Response(
@@ -151,9 +157,9 @@ function makeFetchOverride(opts: {
           )
         },
         async pull(controller) {
-          if (index < VISIBLE_EVENTS.length) {
-            controller.enqueue(sseEvent(VISIBLE_EVENTS[index++]!))
-            if (index === VISIBLE_EVENTS.length) {
+          if (index < events.length) {
+            controller.enqueue(sseEvent(events[index++]!))
+            if (index === events.length) {
               opts.onStreamOpened?.()
             }
             return
@@ -180,8 +186,9 @@ type YieldedEvent = {
 }
 
 async function collect(
-  fetchOverride: typeof fetch,
+  fetchOverride: FetchOverride,
   signal: AbortSignal,
+  provider: 'firstParty' | 'openai' = 'firstParty',
 ): Promise<YieldedEvent[]> {
   const events: YieldedEvent[] = []
   for await (const event of queryModelWithStreaming({
@@ -192,8 +199,8 @@ async function collect(
     signal,
     options: {
       getToolPermissionContext: async () => getEmptyToolPermissionContext(),
-      model: 'claude-sonnet-4-6',
-      provider: 'firstParty',
+      model: provider === 'openai' ? 'gpt-6.2-sol' : 'claude-sonnet-4-6',
+      provider,
       isNonInteractiveSession: true,
       querySource: 'compact',
       agents: [],
@@ -205,6 +212,22 @@ async function collect(
     events.push(event as YieldedEvent)
   }
   return events
+}
+
+// The outer watchdog only runs on the Codex route. Supply the SDK's
+// post-adapter stream here to exercise it without credentials or a network.
+async function collectCodex(fetchOverride: FetchOverride, signal: AbortSignal) {
+  const client = new Anthropic({
+    apiKey: 'isolated-test-key',
+    maxRetries: 0,
+    fetch: fetchOverride,
+  })
+  const factory = spyOn(clients, 'getAnthropicClient').mockResolvedValue(client)
+  try {
+    return await collect(fetchOverride, signal, 'openai')
+  } finally {
+    factory.mockRestore()
+  }
 }
 
 function apiErrorMessages(events: YieldedEvent[]): YieldedEvent[] {
@@ -268,7 +291,7 @@ describe('stream idle timeouts', () => {
 
     const dispatches: boolean[] = []
     const userController = new AbortController()
-    const events = await collect(
+    const events = await collectCodex(
       makeFetchOverride({ onDispatch: streaming => dispatches.push(streaming) }),
       userController.signal,
     )
@@ -289,6 +312,23 @@ describe('stream idle timeouts', () => {
     // included. `dispatches` above is the proof no second request went out.
     expect(textOf(errors[0]!)).toContain('Connection interrupted after partial output')
     expect(events.some(event => event.type === 'stream_event')).toBe(true)
+  }, 10_000)
+
+  test('first-party compaction reports its own idle deadline even with the Codex watchdog enabled', async () => {
+    setup()
+    process.env.CLAUDE_ENABLE_STREAM_WATCHDOG = '1'
+    process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = WATCHDOG_TIMEOUT_MS
+    process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '1'
+    const dispatches: boolean[] = []
+    const userController = new AbortController()
+    await expect(
+      collect(
+        makeFetchOverride({ onDispatch: streaming => dispatches.push(streaming) }),
+        userController.signal,
+      ),
+    ).rejects.toBeInstanceOf(StreamIdleError)
+    expect(userController.signal.aborted).toBe(false)
+    expect(dispatches).toEqual([true])
   }, 10_000)
 
   test('an SDK abort with the signal untouched is read as a timeout', async () => {
@@ -375,7 +415,7 @@ describe('stream idle timeouts', () => {
     // watchdog raises, so the two timers come due at one instant by
     // construction rather than by a sleep that has to be guessed right.
     const dispatches: boolean[] = []
-    const events = await collect(
+    const events = await collectCodex(
       makeFetchOverride({
         onDispatch: streaming => dispatches.push(streaming),
         abortError: () =>
