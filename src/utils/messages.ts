@@ -92,6 +92,7 @@ import {
   type HookPermissionDecisionAttachment,
   memoryHeader,
 } from './attachments.js'
+import { formatMcpInstructionsDelta } from './mcpInstructionsDelta.js'
 import { getWorkspaceResumeAttachmentView } from './workspaceResumeAttachments.js'
 import { quote } from './bash/shellQuote.js'
 import { formatNumber, formatTokens } from './format.js'
@@ -1619,6 +1620,7 @@ export function getToolUseIDs(
  * Reorders messages so that attachments bubble up until they hit either:
  * - A tool call result (user message with tool_result content)
  * - Any assistant message
+ * - An ordered MCP lifecycle update
  */
 export function reorderAttachmentsForAPI(messages: Message[]): Message[] {
   // We build `result` backwards (push) and reverse once at the end — O(N).
@@ -1632,12 +1634,17 @@ export function reorderAttachmentsForAPI(messages: Message[]): Message[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!
 
-    if (message.type === 'attachment') {
+    // Connector guidance is an ordered lifecycle update. Keep it after the
+    // conversation (including any summary) that it may supersede.
+    const attachment = message.type === 'attachment' ? message.attachment as Attachment : undefined
+    if (message.type === 'attachment' &&
+        !(attachment?.type === 'mcp_instructions_delta' && attachment.updates)) {
       // Collect attachment to bubble up
       pendingAttachments.push(message)
     } else {
       // Check if this is a stopping point
       const isStoppingPoint =
+        message.type === 'attachment' ||
         message.type === 'assistant' ||
         (message.type === 'user' &&
           Array.isArray(message.message.content) &&
@@ -2128,6 +2135,14 @@ function relocateToolReferenceSiblings(
   return result
 }
 
+// Only a normalized engine attachment can supply control text. Neither user
+// content nor text returned by a tool can mark itself as a developer message.
+const codexMcpControl = new WeakMap<UserMessage, string>()
+
+export function getCodexMcpControl(message: UserMessage): string | undefined {
+  return codexMcpControl.get(message)
+}
+
 export function normalizeMessagesForAPI(
   messages: Message[],
   tools: Tools = [],
@@ -2422,8 +2437,16 @@ export function normalizeMessagesForAPI(
           return
         }
         case 'attachment': {
+          const attachment = message.attachment as Attachment | undefined
+          if (provider === 'openai' && attachment?.type === 'mcp_instructions_delta' && attachment.updates) {
+            const { control, serverGuidance } = formatMcpInstructionsDelta(attachment)
+            const projected = createUserMessage({ content: serverGuidance || [], isMeta: true })
+            codexMcpControl.set(projected, control)
+            result.push(projected)
+            return
+          }
           const rawAttachmentMessage = normalizeAttachmentForRequest(
-            message.attachment,
+            attachment,
             planModeCapabilities,
             availableToolNames,
           )
@@ -2435,7 +2458,7 @@ export function normalizeMessagesForAPI(
 
           // If the last message is also a user message, merge them
           const lastMessage = last(result)
-          if (lastMessage?.type === 'user') {
+          if (lastMessage?.type === 'user' && !codexMcpControl.has(lastMessage)) {
             result[result.length - 1] = attachmentMessage.reduce(
               (p, c) => mergeUserMessagesAndToolResults(p, c),
               lastMessage,
@@ -2620,7 +2643,8 @@ function shouldMergeAdjacentUserMessages(
   a: UserMessage,
   b: UserMessage,
 ): boolean {
-  return Boolean(a.isMeta) === Boolean(b.isMeta)
+  return Boolean(a.isMeta) === Boolean(b.isMeta) &&
+    !codexMcpControl.has(a) && !codexMcpControl.has(b)
 }
 
 function mergeAdjacentUserMessages(
@@ -4623,12 +4647,16 @@ You have exited auto mode. The user may now want to interact more directly. You 
     case 'mcp_instructions_delta': {
       const parts: string[] = []
       if (attachment.codeModeServerStatus) parts.push(attachment.codeModeServerStatus)
-      if (attachment.addedBlocks.length > 0) {
+      if (attachment.updates) {
+        const { control, serverGuidance } = formatMcpInstructionsDelta(attachment)
+        if (control) parts.push(control)
+        if (serverGuidance) parts.push(serverGuidance)
+      } else if (attachment.addedBlocks?.length) {
         parts.push(
           `# MCP Server Instructions\n\nThe following MCP servers have provided instructions for how to use their tools and resources:\n\n${attachment.addedBlocks.join('\n\n')}`,
         )
       }
-      if (attachment.removedNames.length > 0) {
+      if (!attachment.updates && attachment.removedNames.length > 0) {
         parts.push(
           `The following MCP servers have disconnected. Their instructions above no longer apply:\n${attachment.removedNames.join('\n')}`,
         )
@@ -5870,7 +5898,7 @@ export function ensureToolResultPairing(
       is_error: true,
     }))
 
-    if (nextMsg?.type === 'user') {
+    if (nextMsg?.type === 'user' && !codexMcpControl.has(nextMsg)) {
       // Next message is already a user message - patch it
       let content: (ContentBlockParam | ContentBlock)[] = Array.isArray(
         nextMsg.message.content,
@@ -5932,7 +5960,7 @@ export function ensureToolResultPairing(
         )
       }
     } else {
-      // No user message follows - insert a synthetic user message (only if missing IDs)
+      // Keep synthetic tool results before any standalone Codex control update.
       if (syntheticBlocks.length > 0) {
         result.push(
           createUserMessage({

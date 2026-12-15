@@ -103,6 +103,8 @@ import {
   filterDuplicateMemoryAttachments,
   getAttachmentMessages,
   getDateChangeAttachments,
+  getDeferredToolsDeltaAttachment,
+  getMcpInstructionsDeltaAttachment,
   startRelevantMemoryPrefetch,
   type Attachment,
 } from './utils/attachments.js'
@@ -1285,6 +1287,28 @@ async function* queryLoop(
               yield attachment
             }
           }
+          // Use the same MCP generation as this request's tool pool, after
+          // any compaction and turn-to-turn runtime refresh.
+          const connectorUpdates = [
+            ...getDeferredToolsDeltaAttachment(
+              modelTools,
+              currentModel,
+              messagesForQuery,
+              { callSite: toolUseContext.agentId ? 'attachments_subagent' : 'attachments_main', querySource },
+              currentProvider,
+            ),
+            ...getMcpInstructionsDeltaAttachment(
+              toolUseContext.options.mcpClients,
+              toolUseContext.options.tools,
+              currentModel,
+              messagesForQuery,
+            ),
+          ]
+          for (const update of connectorUpdates) {
+            const attachment = createAttachmentMessage(update)
+            messagesForQuery.push(attachment)
+            yield attachment
+          }
           instructionAssembly = buildProviderInstructionAssembly({
             provider: currentProvider,
             messages: messagesForQuery,
@@ -1365,7 +1389,7 @@ async function* queryLoop(
               maxOutputTokensOverride,
               fetchOverride: dumpPromptsFetch,
               mcpTools: appState.mcp.tools,
-              hasPendingMcpServers: appState.mcp.clients.some(
+              hasPendingMcpServers: toolUseContext.options.mcpClients?.some(
                 c => c.type === 'pending',
               ),
               queryTracking,

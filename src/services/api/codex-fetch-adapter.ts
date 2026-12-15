@@ -776,6 +776,7 @@ interface AnthropicTool {
 interface OpenAIInstructionAssemblyPayload {
   instructions: string
   inputMessages: AnthropicMessage[]
+  mcpControlByMessageIndex?: Record<number, string>
   developerContext?: string
   userContextFingerprint?: string
   effortUpdates?: boolean
@@ -1245,6 +1246,7 @@ function translateMessages(
   anthropicMessages: AnthropicMessage[],
   deferredTools: ReadonlyMap<string, Record<string, unknown>>,
   declaredDeferredTools: Set<string>,
+  mcpControlByMessageIndex?: Record<number, string>,
 ): Array<Record<string, unknown>> {
   const codexInput: Array<Record<string, unknown>> = []
   // Track pending function_call call_ids so tool_result blocks reuse the
@@ -1334,7 +1336,15 @@ function translateMessages(
     return outputItems.length > 0 ? outputItems : ''
   }
 
-  for (const rawMsg of anthropicMessages) {
+  for (const [index, rawMsg] of anthropicMessages.entries()) {
+    const mcpControl = mcpControlByMessageIndex?.[index]
+    if (mcpControl) {
+      codexInput.push({
+        type: 'message',
+        role: 'developer',
+        content: [{ type: 'input_text', text: mcpControl }],
+      })
+    }
     // Unwrap Cat Code internal message wrapper { type, message: { role, content }, ... }
     const msg: AnthropicMessage =
       'message' in rawMsg && rawMsg.message != null
@@ -1674,7 +1684,12 @@ export function translateToCodexBody(
   const declaredInHistory = new Set<string>()
   const input: Array<Record<string, unknown>> = [
     ...developerInput,
-    ...translateMessages(openAIAssembly.inputMessages, deferredTools, declaredInHistory),
+    ...translateMessages(
+      openAIAssembly.inputMessages,
+      deferredTools,
+      declaredInHistory,
+      openAIAssembly.mcpControlByMessageIndex,
+    ),
   ]
 
   // prompt_cache_key is overwritten at the call site with the conversation_id

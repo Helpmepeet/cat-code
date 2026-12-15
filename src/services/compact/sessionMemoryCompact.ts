@@ -2,8 +2,13 @@
  * EXPERIMENT: Session memory compaction
  */
 
-import type { AgentId } from '../../types/ids.js'
+import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
+import {
+  createAttachmentMessage,
+  getDeferredToolsDeltaAttachment,
+  getMcpInstructionsDeltaAttachment,
+} from '../../utils/attachments.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { errorMessage } from '../../utils/errors.js'
@@ -523,13 +528,13 @@ function createCompactionResultFromSessionMemory(
  */
 export async function trySessionMemoryCompaction(
   messages: Message[],
-  agentId?: AgentId,
+  context: ToolUseContext,
   autoCompactThreshold?: number,
   _unused?: null,
   runtimeAttachmentTokenBudget: number = 0,
 ): Promise<CompactionResult | null> {
   // Only the main conversation writes session memory. Workers compact their own history.
-  if (agentId || !shouldUseSessionMemoryCompaction()) {
+  if (context.agentId || !shouldUseSessionMemoryCompaction()) {
     return null
   }
 
@@ -604,6 +609,13 @@ export async function trySessionMemoryCompaction(
       messagesToKeep,
       hookResults,
     )
+    const { mainLoopModel, mainLoopProvider, mcpClients, tools } = context.options
+    compactionResult.attachments.push(...[
+      ...getDeferredToolsDeltaAttachment(tools, mainLoopModel, messagesToKeep,
+        { callSite: 'compact_session_memory' }, mainLoopProvider),
+      ...getMcpInstructionsDeltaAttachment(mcpClients, tools, mainLoopModel,
+        messagesToKeep, messages.slice(0, startIndex)),
+    ].map(createAttachmentMessage))
 
     const postCompactMessages = buildPostCompactMessages(compactionResult)
 

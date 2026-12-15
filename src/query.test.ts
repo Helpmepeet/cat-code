@@ -1332,13 +1332,17 @@ describe('between-iteration MCP runtime refresh', () => {
     })
   }
 
-  function probeTwiceThenAnswer(probeName: string): QueryDeps {
+  function probeTwiceThenAnswer(
+    probeName: string,
+    onRequest?: (messages: Message[]) => void,
+  ): QueryDeps {
     let call = 0
     return {
       uuid: () => 'test-query-chain-id',
       microcompact: async messages => ({ messages }),
       autocompact: async () => ({ wasCompacted: false, consecutiveFailures: 0 }),
-      callModel: async function* () {
+      callModel: async function* ({ messages }) {
+        onRequest?.(messages)
         call++
         if (call <= 2) {
           const withProbe = createAssistantMessage(
@@ -1364,6 +1368,7 @@ describe('between-iteration MCP runtime refresh', () => {
   async function drainProbeQuery(
     toolUseContext: ToolUseContext,
     messages: Message[],
+    onRequest?: (messages: Message[]) => void,
   ): Promise<void> {
     for await (const _message of query({
       messages,
@@ -1376,14 +1381,16 @@ describe('between-iteration MCP runtime refresh', () => {
       }),
       toolUseContext,
       querySource: 'repl_main_thread',
-      deps: probeTwiceThenAnswer('RuntimeProbe'),
+      deps: probeTwiceThenAnswer('RuntimeProbe', onRequest),
     })) {
       // Drain the generator so both tool iterations run.
     }
   }
 
   test('refreshes tools, commands, clients and resources from one generation', async () => {
+    const { ToolSearchTool } = await import('./tools/ToolSearchTool/ToolSearchTool.js')
     const observed: ObservedRuntime[] = []
+    const requests: Message[][] = []
     const probeTool = createProbeTool(observed)
     const messages: Message[] = [createUserMessage({ content: 'go' })]
     const toolUseContext = createToolUseContext(messages)
@@ -1394,7 +1401,9 @@ describe('between-iteration MCP runtime refresh', () => {
     // which is the incoherence the atomic seam exists to prevent.
     let staleToolsRefreshes = 0
     Object.assign(toolUseContext.options, {
-      tools: [probeTool],
+      tools: [probeTool, ToolSearchTool],
+      mainLoopProvider: 'openai',
+      mainLoopModel: 'gpt-6.2-sol',
       commands: [{ name: 'base-command' }],
       mcpClients: [{ name: 'stale-server', type: 'pending' }],
       mcpResources: {},
@@ -1403,18 +1412,18 @@ describe('between-iteration MCP runtime refresh', () => {
         return [probeTool]
       },
       refreshMcpRuntime: () => ({
-        tools: [probeTool, { name: 'mcp__live__act' }],
+        tools: [probeTool, ToolSearchTool, { name: 'mcp__live-server__act', isMcp: true }],
         commands: [{ name: 'base-command' }, { name: 'mcp-command' }],
-        mcpClients: [{ name: 'live-server', type: 'connected' }],
+        mcpClients: [{ name: 'live-server', type: 'connected', instructions: 'Use this connector for live fixtures.' }],
         mcpResources: { 'live-server': [{ uri: 'file://r', name: 'r' }] },
       }),
     })
 
-    await drainProbeQuery(toolUseContext, messages)
+    await drainProbeQuery(toolUseContext, messages, request => requests.push([...request]))
 
     expect(observed).toHaveLength(2)
     expect(observed[0]).toEqual({
-      tools: ['RuntimeProbe'],
+      tools: ['RuntimeProbe', 'ToolSearch'],
       commands: ['base-command'],
       clients: ['stale-server'],
       resources: [],
@@ -1422,12 +1431,26 @@ describe('between-iteration MCP runtime refresh', () => {
     // Every field advanced together. A partial refresh would leave at least
     // one of these on the first generation's value.
     expect(observed[1]).toEqual({
-      tools: ['RuntimeProbe', 'mcp__live__act'],
+      tools: ['RuntimeProbe', 'ToolSearch', 'mcp__live-server__act'],
       commands: ['base-command', 'mcp-command'],
       clients: ['live-server'],
       resources: ['live-server'],
     })
     expect(staleToolsRefreshes).toBe(0)
+    const announcements = (request: Message[]) => request.flatMap(message => {
+      const attachment = message.type === 'attachment' ? message.attachment as Attachment : undefined
+      return attachment?.type === 'mcp_instructions_delta' || attachment?.type === 'deferred_tools_delta'
+        ? [attachment] : []
+    })
+    expect(announcements(requests[0]!)).toEqual([])
+    expect(announcements(requests[1]!)).toEqual([
+      expect.objectContaining({ type: 'deferred_tools_delta', addedNames: ['mcp__live-server__act'] }),
+      expect.objectContaining({
+        type: 'mcp_instructions_delta',
+        updates: [expect.objectContaining({ serverName: 'live-server', serverInstructions: 'Use this connector for live fixtures.' })],
+      }),
+    ])
+    expect(announcements(requests[2]!)).toEqual(announcements(requests[1]!))
   })
 
   test('a caller with only refreshTools keeps the tools-only refresh', async () => {

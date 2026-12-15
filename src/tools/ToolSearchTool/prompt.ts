@@ -2,6 +2,9 @@ import { feature } from 'bun:bundle'
 import { isReplBridgeActive } from '../../bootstrap/state.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import type { Tool } from '../../Tool.js'
+import { isEnvTruthy } from '../../utils/envUtils.js'
+import { isMcpInstructionsDeltaEnabled } from '../../utils/mcpInstructionsDelta.js'
+import type { APIProvider } from '../../utils/model/providers.js'
 import { AGENT_TOOL_NAME } from '../AgentTool/constants.js'
 
 // Dead code elimination: Brief tool name only needed when KAIROS or KAIROS_BRIEF is on
@@ -28,15 +31,17 @@ const PROMPT_HEAD = `Fetches full schema definitions for deferred tools so they 
 
 `
 
-// Matches isDeferredToolsDeltaEnabled in toolSearch.ts (not imported —
-// toolSearch.ts imports from this file). When enabled: tools announced
-// via system-reminder attachments. When disabled: prepended
-// <available-deferred-tools> block (pre-gate behavior).
-function getToolLocationHint(): string {
-  const deltaEnabled =
+export function isDeferredToolsDeltaEnabled(provider?: APIProvider): boolean {
+  if (isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS)) return false
+  return (
+    (provider === 'openai' && isMcpInstructionsDeltaEnabled()) ||
     process.env.USER_TYPE === 'ant' ||
     getFeatureValue_CACHED_MAY_BE_STALE('tengu_glacier_2xr', false)
-  return deltaEnabled
+  )
+}
+
+function getToolLocationHint(provider?: APIProvider): string {
+  return isDeferredToolsDeltaEnabled(provider)
     ? 'Deferred tools appear by name in <system-reminder> messages.'
     : 'Deferred tools appear by name in <available-deferred-tools> messages.'
 }
@@ -114,6 +119,6 @@ export function formatDeferredToolLine(tool: Tool): string {
   return tool.name
 }
 
-export function getPrompt(): string {
-  return PROMPT_HEAD + getToolLocationHint() + PROMPT_TAIL
+export function getPrompt(provider?: APIProvider): string {
+  return PROMPT_HEAD + getToolLocationHint(provider) + PROMPT_TAIL
 }

@@ -662,11 +662,8 @@ function buildDynamicPromptSections({
       outputStyleKeyInput(outputStyleConfig),
       () => getOutputStyleSection(outputStyleConfig),
     ),
-    // When delta enabled, instructions are announced via persisted
-    // mcp_instructions_delta attachments (attachments.ts) instead of this
-    // per-turn recompute, which busts the prompt cache on late MCP connect.
-    // Gate check inside compute (not selecting between section variants)
-    // so a mid-session gate flip doesn't read a stale cached value.
+    // The query loop normally delivers connector guidance with the current
+    // tool pool. Keep the system section for the explicit legacy override.
     DANGEROUS_uncachedSystemPromptSection(
       'mcp_instructions',
       () =>
@@ -792,8 +789,7 @@ export async function getSystemPrompt(
       await loadMemoryPrompt(),
       envInfo,
       getLanguageSection(settings.language),
-      // When delta enabled, instructions are announced via persisted
-      // mcp_instructions_delta attachments (attachments.ts) instead.
+      // The main query loop sends connector updates unless explicitly disabled.
       isMcpInstructionsDeltaEnabled()
         ? null
         : getMcpInstructionsSection(mcpClients),

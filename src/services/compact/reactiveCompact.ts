@@ -485,6 +485,7 @@ export async function reactiveCompactOnPromptTooLong(
     context.options.mainLoopModel,
     messagesToKeep,
     { callSite: 'reactive_compact', querySource: options.querySource },
+    context.options.mainLoopProvider,
   )) {
     attachments.push(createAttachmentMessage(attachment))
   }
@@ -499,6 +500,7 @@ export async function reactiveCompactOnPromptTooLong(
     context.options.tools,
     context.options.mainLoopModel,
     messagesToKeep,
+    summarized,
   )) {
     attachments.push(createAttachmentMessage(attachment))
   }

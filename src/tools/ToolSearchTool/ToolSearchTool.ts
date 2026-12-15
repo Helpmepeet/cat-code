@@ -300,8 +300,8 @@ export const ToolSearchTool = buildTool({
   async description() {
     return getPrompt()
   },
-  async prompt() {
-    return getPrompt()
+  async prompt({ provider }) {
+    return getPrompt(provider)
   },
   get inputSchema(): InputSchema {
     return inputSchema()

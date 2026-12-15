@@ -174,10 +174,13 @@ import {
 import {
   getMcpInstructionsDelta,
   isMcpInstructionsDeltaEnabled,
-  type ClientSideInstruction,
+  type McpInstructionsDelta,
 } from './mcpInstructionsDelta.js'
+import { getMcpPrefix } from '../services/mcp/mcpStringUtils.js'
+import { resolveRequestProvider, type APIProvider } from './model/providers.js'
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME } from './claudeInChrome/common.js'
-import { CHROME_TOOL_SEARCH_INSTRUCTIONS } from './claudeInChrome/prompt.js'
+import { LIST_MCP_RESOURCES_TOOL_NAME } from '../tools/ListMcpResourcesTool/prompt.js'
+import { READ_MCP_RESOURCE_TOOL_NAME } from '../tools/ReadMcpResourceTool/prompt.js'
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import type {
   HookEvent,
@@ -727,14 +730,11 @@ export type Attachment =
       /** Whether to include the "launch multiple agents concurrently" note (non-pro subscriptions) */
       showConcurrencyNote: boolean
     }
-  | {
+  | ({
       type: 'mcp_instructions_delta'
       /** Client-side Script availability, separate from server instructions. */
       codeModeServerStatus?: string
-      addedNames: string[]
-      addedBlocks: string[]
-      removedNames: string[]
-    }
+    } & McpInstructionsDelta)
   | {
       type: 'companion_intro'
       name: string
@@ -885,33 +885,8 @@ export async function getAttachments(
     maybe('ultrathink_effort', () =>
       Promise.resolve(getUltrathinkEffortAttachment(input)),
     ),
-    maybe('deferred_tools_delta', () =>
-      Promise.resolve(
-        getDeferredToolsDeltaAttachment(
-          toolUseContext.options.tools,
-          toolUseContext.options.mainLoopModel,
-          messages,
-          {
-            callSite: isMainThread
-              ? 'attachments_main'
-              : 'attachments_subagent',
-            querySource,
-          },
-        ),
-      ),
-    ),
     maybe('agent_listing_delta', () =>
       Promise.resolve(getAgentListingDeltaAttachment(toolUseContext, messages)),
-    ),
-    maybe('mcp_instructions_delta', () =>
-      Promise.resolve(
-        getMcpInstructionsDeltaAttachment(
-          toolUseContext.options.mcpClients,
-          toolUseContext.options.tools,
-          toolUseContext.options.mainLoopModel,
-          messages,
-        ),
-      ),
     ),
     ...(feature('BUDDY')
       ? [
@@ -1594,8 +1569,9 @@ export function getDeferredToolsDeltaAttachment(
   model: string,
   messages: Message[] | undefined,
   scanContext?: DeferredToolsDeltaScanContext,
+  provider: APIProvider = resolveRequestProvider(model),
 ): Attachment[] {
-  if (!isDeferredToolsDeltaEnabled()) return []
+  if (!isDeferredToolsDeltaEnabled(provider)) return []
   // These three checks mirror the sync parts of isToolSearchEnabled —
   // the attachment text says "available via ToolSearch", so ToolSearch
   // has to actually be in the request. The async auto-threshold check
@@ -1696,25 +1672,27 @@ export function getMcpInstructionsDeltaAttachment(
   tools: Tools,
   model: string,
   messages: Message[] | undefined,
+  summarizedMessages?: readonly Message[],
 ): Attachment[] {
   if (!isMcpInstructionsDeltaEnabled()) return []
 
-  // The chrome ToolSearch hint is client-authored and ToolSearch-conditional;
-  // actual server `instructions` are unconditional. Decide the chrome part
-  // here, pass it into the pure diff as a synthesized entry.
-  const clientSide: ClientSideInstruction[] = []
-  if (
+  // A worker can inherit a connected server but have none of its tools.
+  const canUseResources = tools.some(tool => !tool.isMcp && !tool.mcpInfo &&
+    (tool.name === LIST_MCP_RESOURCES_TOOL_NAME || tool.name === READ_MCP_RESOURCE_TOOL_NAME))
+  const hasServerTool = (serverName: string) => {
+    const prefix = getMcpPrefix(serverName)
+    return tools.some(tool => tool.mcpInfo
+      ? tool.mcpInfo.serverName === serverName
+      : tool.name.startsWith(prefix))
+  }
+  const available = (mcpClients ?? []).filter(client => client.type === 'connected' &&
+    ((canUseResources && client.capabilities?.resources) || hasServerTool(client.name)))
+  const chromeToolSearch =
+    available.some(client => client.name === CLAUDE_IN_CHROME_MCP_SERVER_NAME) &&
     isToolSearchEnabledOptimistic() &&
     modelSupportsToolReference(model) &&
     isToolSearchToolAvailable(tools)
-  ) {
-    clientSide.push({
-      serverName: CLAUDE_IN_CHROME_MCP_SERVER_NAME,
-      block: CHROME_TOOL_SEARCH_INSTRUCTIONS,
-    })
-  }
-
-  const delta = getMcpInstructionsDelta(mcpClients, messages ?? [], clientSide)
+  const delta = getMcpInstructionsDelta(available, messages ?? [], chromeToolSearch, summarizedMessages)
   if (!delta) return []
   return [{ type: 'mcp_instructions_delta', ...delta }]
 }

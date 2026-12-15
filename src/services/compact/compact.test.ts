@@ -25,6 +25,7 @@ import { FileReadTool } from '../../tools/FileReadTool/FileReadTool.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { TodoWriteTool } from '../../tools/TodoWriteTool/TodoWriteTool.js'
+import { createAttachmentMessage } from '../../utils/attachments.js'
 const candidateTest = feature('COMPACT_TASK_RESTORE') ? test : test.skip
 
 function createAssistantMessage(text: string): AssistantMessage {
@@ -225,18 +226,24 @@ describe('compactConversation', () => {
 
   for (const strategy of ['full', 'manual', 'auto', 'session-memory', 'partial-from', 'partial-up-to', ...(feature('REACTIVE_COMPACT') ? ['reactive' as const] : [])] as const) {
     candidateTest(`${strategy}: selected compaction restores lost task state`, async () => {
-      const keys = ['CAT_CODE_EVAL_COMPACT_TASK_RESTORE', 'ENABLE_CLAUDE_CODE_SM_COMPACT', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'ANTHROPIC_API_KEY']
+      const keys = ['CAT_CODE_EVAL_COMPACT_TASK_RESTORE', 'ENABLE_CLAUDE_CODE_SM_COMPACT', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR']
       const saved = keys.map(k => process.env[k])
       const { setSessionMemoryCompactConfig, getSessionMemoryCompactConfig } = await import('./sessionMemoryCompact.js')
       const smConfig = getSessionMemoryCompactConfig()
       try {
         process.env.CAT_CODE_EVAL_COMPACT_TASK_RESTORE = '1'
         process.env.ANTHROPIC_API_KEY = 'sk-ant-offline-harness'
+        process.env.CLAUDE_CONFIG_DIR = tempDir
         process.env.ENABLE_CLAUDE_CODE_SM_COMPACT = strategy === 'session-memory' ? '1' : '0'
         process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = '1'
         const todos = [{ content: 'Verify restored work', status: 'in_progress', activeForm: 'Running the required checks' }]
         const messages: Message[] = [
           createUserMessage({ content: 'Implement and verify the work.' }),
+          ...(strategy === 'session-memory' ? [createAttachmentMessage({
+            type: 'mcp_instructions_delta',
+            updates: [{ serverName: 'outlook', serverInstructions: 'Use the mail read tools.' }],
+            removedNames: [],
+          })] : []),
           makeAssistant({ content: [{ type: 'tool_use', id: 'todo-write', name: 'TodoWrite', input: { todos } }] }),
           createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'todo-write', content: 'success' }] }),
           ...Array.from({ length: 8 }, () => makeAssistant({ content: 'Investigating unrelated details.' })),
@@ -276,7 +283,12 @@ describe('compactConversation', () => {
         const snapshots = result!.attachments.filter(m => (m.attachment as { compactState?: unknown }).compactState)
         expect(snapshots).toHaveLength(1)
         expect(JSON.stringify(normalizeAttachmentForAPI(snapshots[0]!.attachment as never))).toContain('Verify restored work')
-        if (strategy === 'session-memory') expect(streamingRequests).toHaveLength(0)
+        if (strategy === 'session-memory') {
+          expect(streamingRequests).toHaveLength(0)
+          expect(result!.attachments.map(message => message.attachment)).toContainEqual({
+            type: 'mcp_instructions_delta', updates: [], removedNames: ['outlook'],
+          })
+        }
       } finally {
         keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i] })
         setSessionMemoryCompactConfig(smConfig)

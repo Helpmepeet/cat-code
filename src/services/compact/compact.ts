@@ -718,6 +718,7 @@ export async function compactConversation(
       context.options.mainLoopModel,
       [],
       { callSite: 'compact_full' },
+      context.options.mainLoopProvider,
     )) {
       postCompactFileAttachments.push(createAttachmentMessage(att))
     }
@@ -729,6 +730,7 @@ export async function compactConversation(
       context.options.tools,
       context.options.mainLoopModel,
       [],
+      messages,
     )) {
       postCompactFileAttachments.push(createAttachmentMessage(att))
     }
@@ -1129,6 +1131,7 @@ export async function partialCompactConversation(
       context.options.mainLoopModel,
       messagesToKeep,
       { callSite: 'compact_partial' },
+      context.options.mainLoopProvider,
     )) {
       postCompactFileAttachments.push(createAttachmentMessage(att))
     }
@@ -1140,6 +1143,7 @@ export async function partialCompactConversation(
       context.options.tools,
       context.options.mainLoopModel,
       messagesToKeep,
+      messagesToSummarize,
     )) {
       postCompactFileAttachments.push(createAttachmentMessage(att))
     }

@@ -91,6 +91,7 @@ import {
   createSystemTransportRecoveryMessage,
   createUserMessage,
   ensureToolResultPairing,
+  getCodexMcpControl,
   normalizeContentFromAPI,
   normalizeMessagesForAPI,
   type PlanModeCapabilities,
@@ -793,8 +794,13 @@ function providerFacingUserContent(
  */
 export function projectProviderFacingMessages(
   messages: (UserMessage | AssistantMessage)[],
+  mcpControlByMessageIndex?: Record<number, string>,
 ): (UserMessage | AssistantMessage)[] {
-  return messages.map(message => {
+  return messages.map((message, index) => {
+    if (mcpControlByMessageIndex && message.type === 'user') {
+      const control = getCodexMcpControl(message)
+      if (control) mcpControlByMessageIndex[index] = control
+    }
     if (
       message.type !== 'user' ||
       message.origin?.kind !== 'peer' ||
@@ -1667,7 +1673,7 @@ async function* queryModel(
   // When the delta attachment is enabled, deferred tools are announced
   // via persisted deferred_tools_delta attachments instead of this
   // ephemeral prepend (which busts cache whenever the pool changes).
-  if (useToolSearch && !isDeferredToolsDeltaEnabled()) {
+  if (useToolSearch && !isDeferredToolsDeltaEnabled(requestProvider)) {
     const deferredToolList = tools
       .filter(t => deferredToolNames.has(t.name))
       .map(formatDeferredToolLine)
@@ -1705,6 +1711,11 @@ async function* queryModel(
       ]
     }
   }
+
+  const mcpControlByMessageIndex: Record<number, string> = {}
+  const openAIInputMessages = requestProvider === 'openai' && openAIInstructionAssembly
+    ? projectProviderFacingMessages(messagesForAPI, mcpControlByMessageIndex)
+    : undefined
 
   // Chrome tool-search instructions: when the delta attachment is enabled,
   // these are carried as a client-side block in mcp_instructions_delta
@@ -2002,11 +2013,12 @@ async function* queryModel(
 
   const paramsFromContext = (retryContext: RetryContext) => {
     const openAIInstructionAssemblyPayload =
-      requestProvider === 'openai' && openAIInstructionAssembly
+      openAIInputMessages && openAIInstructionAssembly
         ? {
             _openaiInstructionAssembly: {
               instructions: openAIInstructionAssembly.instructions,
-              inputMessages: projectProviderFacingMessages(messagesForAPI),
+              inputMessages: openAIInputMessages,
+              ...(Object.keys(mcpControlByMessageIndex).length > 0 && { mcpControlByMessageIndex }),
               userContextFingerprint: openAIInstructionAssembly.userContextFingerprint,
               ...(options.codexEffortUpdates && { effortUpdates: true }),
               // Late connection guidance belongs with volatile control context,
