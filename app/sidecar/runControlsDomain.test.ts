@@ -604,7 +604,7 @@ test('LIVE: a non-interactive Codex sidecar upgrades an Astra selection', () => 
     expect(getMainLoopModelOverride()).toBe(astra.id)
     const snapshot = domain.getSnapshot()
     expect(snapshot.model.current).toBe(astra.id)
-    expect(snapshot.effort.options).toEqual(astra.efforts)
+    expect(snapshot.effort.options).toEqual([...astra.efforts])
     expect(snapshot.fast.supportedByModel).toBe(astra.fastMode ?? false)
     const efforts: readonly string[] = astra.efforts
     expect(store.getState().effortValue).toBe(efforts.includes('ultra') ? 'ultra' : undefined)

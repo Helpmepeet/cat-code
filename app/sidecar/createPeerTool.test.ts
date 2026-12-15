@@ -82,7 +82,11 @@ function requester(answer: unknown): {
 /** The engine provides a message list even when there is no assignment history. */
 function contextWithEffort(effortValue: AppState['effortValue']): ToolUseContext {
   const state: AppState = { ...getDefaultAppState(), effortValue }
-  return { getAppState: () => state, messages: [] } as ToolUseContext
+  const context: Pick<ToolUseContext, 'getAppState' | 'messages'> = {
+    getAppState: () => state,
+    messages: [],
+  }
+  return context as ToolUseContext
 }
 
 const previousOverride = getMainLoopModelOverride()
