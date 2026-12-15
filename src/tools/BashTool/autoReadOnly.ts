@@ -262,11 +262,12 @@ function isLiteralPath(path: string): boolean {
 }
 
 function checkOperand(file: string, policy: ToolPermissionContext): PermissionResult | undefined {
-  const decision = checkReadPermissionForTool(FileReadTool, { file_path: file }, policy)
+  const pathsToCheck = getPathsForPermissionCheck(file)
+  const decision = checkReadPermissionForTool(FileReadTool, { file_path: file }, policy, pathsToCheck)
   if (decision.behavior === 'deny' || (decision.behavior === 'ask' && decision.decisionReason?.type === 'rule')) return decision
-  if (decision.behavior === 'allow' && pathInAllowedWorkingPath(file, policy) &&
-    !touchesCredentialPath(file, getCwd(), false) &&
-    !getPathsForPermissionCheck(file).some(path => /(?:^|\/)\.env(?:[./]|$)/i.test(path))) return decision
+  if (decision.behavior === 'allow' && pathInAllowedWorkingPath(file, policy, pathsToCheck) &&
+    !touchesCredentialPath(file, getCwd(), false, undefined, pathsToCheck) &&
+    !pathsToCheck.some(path => /(?:^|\/)\.env(?:[./]|$)/i.test(path))) return decision
 }
 
 const SYSTEM_READ_BIN = /^\/(?:usr\/)?bin\/(cat|head|tail|wc|ls|nl|echo|cut|sed|grep|printf|git|file)$/

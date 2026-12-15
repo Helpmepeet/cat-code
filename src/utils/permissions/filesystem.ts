@@ -1075,12 +1075,14 @@ export function matchingRuleForInput(
 }
 
 /**
- * Permission result for read permission for the specified tool & tool input
+ * Permission result for read permission for the specified tool & tool input.
+ * A caller may supply path forms resolved for this input in the same synchronous check.
  */
 export function checkReadPermissionForTool(
   tool: Tool,
   input: { [key: string]: unknown },
   toolPermissionContext: ToolPermissionContext,
+  precomputedPathsToCheck?: readonly string[],
 ): PermissionDecision {
   if (typeof tool.getPath !== 'function') {
     return {
@@ -1095,7 +1097,9 @@ export function checkReadPermissionForTool(
   // checkPathSafetyForAutoEdit → pathInAllowedWorkingPath to avoid redundant
   // existsSync/lstatSync/realpathSync syscalls on the same path (previously
   // 6× = 30 syscalls per Read permission check).
-  const pathsToCheck = getPathsForPermissionCheck(path)
+  const pathsToCheck = precomputedPathsToCheck?.[0] === path
+    ? precomputedPathsToCheck
+    : getPathsForPermissionCheck(path)
 
   // 1. Defense-in-depth: Block UNC paths early (before other checks)
   // This catches paths starting with \\ or // that could access network resources

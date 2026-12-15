@@ -769,6 +769,7 @@ export function touchesCredentialPath(
   cwd: string,
   recursive: boolean,
   scan = { remaining: 4_096 },
+  precomputedPathsToCheck?: readonly string[],
 ): boolean {
   const protectedPaths = CONTEXTUAL_BASH_CREDENTIAL_PATHS.home.map(path =>
     normalizedCredentialPath(resolve(homedir(), path)),
@@ -780,7 +781,12 @@ export function touchesCredentialPath(
       (recursive && root.startsWith(normalized.endsWith('/') ? normalized : `${normalized}/`)),
     )
   }
-  const candidates = getPathsForPermissionCheck(resolve(cwd, expandTilde(path.replace(/^["']|["']$/g, ''))))
+  const absolutePath = resolve(cwd, expandTilde(path.replace(/^["']|["']$/g, '')))
+  // Directory enumeration can return a filename ending in a literal quote.
+  // Resolve again if the credential check normalizes it to a different path.
+  const candidates = precomputedPathsToCheck?.[0] === absolutePath
+    ? precomputedPathsToCheck
+    : getPathsForPermissionCheck(absolutePath)
   if (candidates.some(isProtected)) return true
   if (!recursive) return false
 

@@ -82,7 +82,12 @@ async function decide(command: string, allowRules: string[] = []) {
 }
 
 if (feature('TRANSCRIPT_CLASSIFIER')) {
-  test.each(['deny', 'ask'] as const)('a new %s rule blocks a previously verified read at dispatch', async behavior => {
+  test.each([
+    ['deny', 'Bash(cat src/Tool.ts src/context.ts)'],
+    ['ask', 'Bash(cat src/Tool.ts src/context.ts)'],
+    ['deny', 'Read(./src/context.ts)'],
+    ['ask', 'Read(./src/context.ts)'],
+  ] as const)('a new %s rule %s blocks a previously verified read at dispatch', async (behavior, rule) => {
     const input = { command: 'cat src/{Tool.ts,context.ts}' }
     const attempt = {
       mode: 'experimental', id: 'contextual-read', recordAllowedOutsideRead() {},
@@ -98,10 +103,46 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
     const decision = await bashToolHasPermission(input, context)
     if (decision.behavior !== 'allow') throw new Error('Expected the initial Bash read proof to succeed')
 
-    // The rule matches the expanded argv, so checking just the original input misses it.
-    const rule = ['Bash(cat src/Tool.ts src/context.ts)']
-    state = toolUseContext([], behavior === 'deny' ? rule : [], behavior === 'ask' ? rule : [], 'auto').getAppState()
+    state = toolUseContext([], behavior === 'deny' ? [rule] : [], behavior === 'ask' ? [rule] : [], 'auto').getAppState()
     expect(() => bindAutoReadExecution(decision, input, context, attempt)).toThrow('verified read no longer matches')
+  })
+
+  test('verified reads re-resolve a directory symlink at dispatch', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cat-auto-link-')))
+    const previousCwd = getCwdState()
+    const previousOriginalCwd = getOriginalCwd()
+    try {
+      setCwdState(root)
+      setOriginalCwd(root)
+      for (const directory of ['public', 'private']) {
+        mkdirSync(join(root, directory))
+        writeFileSync(join(root, directory, 'sample.txt'), 'fixture')
+      }
+      const link = join(root, 'switchable')
+      symlinkSync('public', link)
+      const input = { command: "printf 'label'; rg -n fixture switchable/sample.txt" }
+      const attempt = {
+        mode: 'experimental', id: 'contextual-read', recordAllowedOutsideRead() {},
+      } as NonNullable<ToolUseContext['contextualAutoAttempt']>
+      const context = {
+        ...toolUseContext([], ['Read(./private/sample.txt)'], [], 'auto'),
+        toolUseId: attempt.id,
+        contextualAutoAttempt: attempt,
+      }
+      const decision = await bashToolHasPermission(input, context)
+      expect(decision).toMatchObject({
+        behavior: 'allow',
+        decisionReason: { type: 'other', reason: 'Auto Mode verified a read-only Bash command' },
+      })
+
+      rmSync(link)
+      symlinkSync('private', link)
+      expect(() => bindAutoReadExecution(decision, input, context, attempt)).toThrow('verified read no longer matches')
+    } finally {
+      setCwdState(previousCwd)
+      setOriginalCwd(previousOriginalCwd)
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   const auto = (command: string, deny: string[] = [], ask: string[] = []) =>
@@ -232,6 +273,11 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
           writeFileSync(join(root, 'credentials.txt'), 'synthetic')
           symlinkSync('../credentials.txt', join(src, 'linked.txt'))
           expect((await auto("printf 'label'; rg -n fixture src/linked.txt | head -10")).behavior).not.toBe('allow')
+          writeFileSync(join(src, "quoted.txt'"), 'fixture')
+          expect((await auto(command)).behavior).toBe('allow')
+          symlinkSync('../credentials.txt', join(src, 'quoted.txt'))
+          expect((await auto(command)).behavior).not.toBe('allow')
+          rmSync(join(src, 'quoted.txt'))
           writeFileSync(join(src, 'visible-credentials.txt'), 'synthetic')
           expect((await auto(command)).behavior).not.toBe('allow')
         } finally {
