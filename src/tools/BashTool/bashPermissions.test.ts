@@ -130,9 +130,9 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
         contextualAutoAttempt: attempt,
       }
       const decision = await bashToolHasPermission(input, context)
-      expect(decision).toMatchObject({
-        behavior: 'allow',
-        decisionReason: { type: 'other', reason: 'Auto Mode verified a read-only Bash command' },
+      if (decision.behavior !== 'allow') throw new Error('Expected the initial symlink read to be allowed')
+      expect(decision.decisionReason).toMatchObject({
+        type: 'other', reason: 'Auto Mode verified a read-only Bash command',
       })
 
       rmSync(link)
