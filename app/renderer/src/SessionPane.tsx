@@ -89,7 +89,6 @@ import {
   selectIsCompacting,
   selectNestedTranscriptRows,
   selectScriptSource,
-  selectTranscriptRows,
   selectSlashCommands,
   type TranscriptState,
 } from './transcriptProjector.js'
@@ -928,7 +927,9 @@ export function SessionPane({
   const nestedRows = useMemo(() => projectQuestionLifecycles(questionSourceRows, pendingQuestions), [questionSourceRows, pendingQuestions])
   const paneFileRows = selectNestedTranscriptRows(transcript, activeSessionId, true)
   const paneFileSession = activeSessionId ? transcript.sessions[activeSessionId] : undefined
-  const paneFileOrder = useMemo(() => selectTranscriptRows(transcript, activeSessionId, true).map(row => row.id), [paneFileSession, activeSessionId])
+  // Projection can hide rows or join tool results, while the stored list keeps
+  // the same relative arrival order for all edit and write cards.
+  const paneFileOrder = useMemo(() => paneFileSession?.rows.map(row => row.id), [paneFileSession?.rows])
   const selectFileScopes = useMemo(createTranscriptFileScopesSelector, [])
   const fileScopes = useMemo(
     () => selectFileScopes(paneFileRows, activeDescriptor?.contextTransitions),

@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { PROTOCOL_VERSION } from '../../shared/protocol.js'
 import type { NestedTranscriptRow, NestedToolUseRow } from './transcriptProjector.js'
+import { createTranscriptState, projectServerFrame, selectNestedTranscriptRows, selectTranscriptRows } from './transcriptProjector.js'
 import { latestPaneFileCards, newestPaneFilePath, paneFileIndex, sameFileCards } from './transcriptPaneFiles.js'
 import { transcriptFileScopes } from './transcriptFileScope.js'
 import { mergeMountedMarkdownLeaves, planMarkdownLeaves, renderMarkdownTree } from './markdownRenderPlan.js'
@@ -46,6 +48,50 @@ test('newest cards and reopen candidates use original arrival order across neste
   expect(newestPaneFilePath(rows, arrival)).toBe('worker-last.svg')
   const aliases = latestPaneFileCards([edit('old-alias', '/repo/./report.md:12'), edit('new-alias', '/repo/nested/../report.md')], '/repo')
   expect([...aliases]).toEqual([['/repo/report.md', 'new-alias']])
+})
+
+test('card ranking keeps hidden and inserted tool rows, with unranked cards in tree order', () => {
+  const unranked = edit('unranked', 'common.md')
+  const first = edit('first', 'first.md')
+  const hidden = { ...edit('hidden', 'common.md'), isHidden: true as const }
+  const parent = { ...edit('script', 'ignored.ts'), toolFamily: 'other' as const, children: [hidden] }
+  const last = { ...edit('last', 'common.md'), result: {
+    content: '', isError: false, diff: null, fileDiffs: [{ filePath: 'second.md', hunks: [] }],
+  } }
+  const rows = [unranked, parent, first, last]
+  expect([...latestPaneFileCards(rows, '/repo', ['script', 'first', 'last', 'hidden'])]).toEqual([
+    ['/repo/common.md', 'hidden'], ['/repo/first.md', 'first'], ['/repo/second.md', 'last'],
+  ])
+  const inserted = edit('inserted', 'history.md')
+  expect([...latestPaneFileCards([inserted, ...rows], '/repo', ['inserted', 'script', 'first', 'last', 'hidden'])]).toEqual([
+    ['/repo/common.md', 'hidden'], ['/repo/history.md', 'inserted'], ['/repo/first.md', 'first'], ['/repo/second.md', 'last'],
+  ])
+})
+
+test('stored arrival order agrees with projected order for Script and truncated worker history', () => {
+  const state = projectServerFrame(createTranscriptState(), { kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId: 's',
+    engineSessionId: 'engine', payload: { type: 'app.ready', protocolVersion: 1, inputEnabled: true, activeTurn: false,
+      abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [] } })
+  const script = { ...edit('script', 'ignored.ts'), toolName: 'REPL', toolFamily: 'other' as const }
+  const orphan = { ...edit('orphan', 'worker.md'), parentToolUseId: 'missing-agent', agentCwd: '/worker' }
+  const parent = edit('parent', 'main.md')
+  const child = { ...edit('script-child', 'main.md'), codeMode: { cellId: script.id, generation: '1' } }
+  const hidden = { ...orphan, id: 'hidden', frameId: 'hidden', toolUseId: 'hidden' }
+  const session = state.sessions.s!
+  session.rows = [script, orphan, parent, child, hidden]
+  session.historyTruncated = true
+  session.hiddenFrameIds = { hidden: true }
+
+  const rows = selectNestedTranscriptRows(state, 's', true)
+  expect(rows.map(row => row.kind)).toEqual(['history-boundary', 'tool-use', 'orphaned-agent', 'tool-use'])
+  expect(rows[1]?.children[0]?.id).toBe(child.id)
+  expect(rows[2]?.children[1]?.isHidden).toBe(true)
+  const scopes = transcriptFileScopes(rows)
+  const rawOrder = session.rows.map(row => row.id)
+  const projectedOrder = selectTranscriptRows(state, 's', true).map(row => row.id)
+  const latest = [...latestPaneFileCards(rows, '/repo', rawOrder, scopes)]
+  expect(latest).toEqual([...latestPaneFileCards(rows, '/repo', projectedOrder, scopes)])
+  expect(latest).toEqual([['/worker/worker.md', 'hidden'], ['/repo/main.md', 'script-child']])
 })
 
 test('reopen candidates resolve relative paths using persisted move boundaries', () => {

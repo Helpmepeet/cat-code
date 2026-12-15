@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { TranscriptRowsView } from './TranscriptView.js'
 import { FilePaneContext } from './filePaneContext.js'
-import { disposeWorkspaceFileAvailability } from './workspaceFileAvailabilityQueue.js'
+import { disposeWorkspaceFileAvailability, peekWorkspaceFileAvailability, requestWorkspaceFileAvailability } from './workspaceFileAvailabilityQueue.js'
 import { LatestPaneFileCardContext, latestPaneFileCards } from './transcriptPaneFiles.js'
 import { ToolCardStyleContext, type ToolCardStyle } from './toolCardStyle.js'
 import { TranscriptModeContext } from './transcriptMode.js'
@@ -433,6 +433,31 @@ test('weak names in moved history use a proven origin and leave unknown origins 
     contextTransitions={[{ id: 'move', afterFrameId: 'before', cwd: '/original', binding: { kind: 'project' } }]} />)
   expect(checked).toEqual(['/original/Node.js'])
   expect(openButtons(tree.container).filter(button => button.title === 'Node.js')).toHaveLength(1)
+})
+
+test('text updates still allow completed edits and new images to invalidate missing paths', async () => {
+  installBridge([])
+  window.catcode.checkWorkspaceFileAvailability = async () => 'missing'
+  const write = fileCard('changing', 'edit', 'main.ts')
+  const diffPath = '/repo/extra.ts'
+  const imagePath = '/repo/latest.png'
+  for (const path of [diffPath, imagePath]) {
+    expect(await requestWorkspaceFileAvailability(base.sessionId, path)).toBe(false)
+  }
+  const tree = await harness.mount(<TranscriptRowsView rows={[write, prose('Starting')]} cwd="/repo" />)
+  await tree.render(<TranscriptRowsView rows={[write, prose('Streaming')]} cwd="/repo" />)
+  expect(peekWorkspaceFileAvailability(base.sessionId, diffPath)).toBe(false)
+  const completed: NestedToolUseRow = { ...write, status: 'success', result: {
+    content: '', isError: false, diff: null, fileDiffs: [{ filePath: diffPath, hunks: [] }],
+  } }
+  const image: NestedToolUseRow = { ...fileCard('generated', 'write', imagePath), toolFamily: 'imagegen',
+    toolName: 'GenerateImage', status: 'success', result: {
+      content: '', isError: false, diff: null, generatedImage: { filePath: imagePath, model: 'image', size: '1x1', outputFormat: 'png', bytes: 1 },
+    },
+  }
+  await tree.render(<TranscriptRowsView rows={[completed, prose('Done'), image]} cwd="/repo" />)
+  expect(peekWorkspaceFileAvailability(base.sessionId, diffPath)).toBeUndefined()
+  expect(peekWorkspaceFileAvailability(base.sessionId, imagePath)).toBeUndefined()
 })
 
 test('newest edit Open lands on the first changed line after hunk context', async () => {

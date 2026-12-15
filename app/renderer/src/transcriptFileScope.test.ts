@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test'
 import type { SessionDescriptor } from '../../shared/hostApi.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
-import { scopedTranscriptFilePath, transcriptFileScopes } from './transcriptFileScope.js'
+import { createTranscriptFileScopesSelector, scopedTranscriptFilePath, transcriptFileScopes } from './transcriptFileScope.js'
 
 type Transition = NonNullable<SessionDescriptor['contextTransitions']>[number]
 function move(afterFrameId: string | null, cwd: string): Transition {
   return { id: cwd, afterFrameId, cwd, binding: { kind: 'project' } }
 }
-function row(id: string, frameId = id): NestedTranscriptRow {
+function row(id: string, frameId = id): Extract<NestedTranscriptRow, { kind: 'assistant-text' }> {
   return { id, frameId, sessionId: 'session', messageId: frameId, blockIndex: 0, parentToolUseId: null,
     kind: 'assistant-text', role: 'assistant', content: 'See report.html', children: [] }
 }
@@ -58,6 +58,20 @@ test('worker origins survive parent moves and missing launch cards without inher
   expect(scopes.has('legacy-worker')).toBe(false)
   expect(transcriptFileScopes([oldWorker, legacyWorker], [move(null, '/two')]).get('old-worker')).toBe('/one')
   expect(transcriptFileScopes([oldWorker, legacyWorker], [move(null, '/two')]).has('legacy-worker')).toBe(false)
+})
+
+test('scope reuse across text updates still invalidates inserted anchors and worker folder changes', () => {
+  const select = createTranscriptFileScopesSelector()
+  const reply = row('reply')
+  const worker = { ...row('worker'), parentToolUseId: 'launch', agentCwd: '/worker' }
+  const transitions = [move('boundary', '/repo')]
+  const previous = select([reply, worker], transitions)
+  expect(select([{ ...reply, content: 'New text' }, worker], transitions)).toBe(previous)
+  const anchor = row('inserted', 'boundary')
+  expect([...select([anchor, reply, worker], transitions)]).toEqual([['reply', '/repo'], ['worker', '/worker']])
+  expect([...select([anchor, reply, { ...worker, agentCwd: '/new-worker' }], transitions)]).toEqual([
+    ['reply', '/repo'], ['worker', '/new-worker'],
+  ])
 })
 
 test('file URLs become absolute paths without decoding literal percent escapes twice', () => {

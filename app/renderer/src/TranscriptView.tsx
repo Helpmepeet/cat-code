@@ -73,7 +73,7 @@ import { isPaneFilePath } from './filePaneState.js'
 import { LatestPaneFileCardContext, latestPaneFileCards, paneFileKey, selectedTextInside } from './transcriptPaneFiles.js'
 import { firstLocalhostUrlInOutput, isInlineFilePath, linkifyFilePathTree, localhostMarkdownHref, pendingFileHref, recoverAbsoluteFileLinkPath, workspaceFileHref } from './transcriptFileLinks.js'
 import { recordWorkspaceFileWrite, requestWorkspaceFileAvailability, useWorkspaceFileAvailability } from './workspaceFileAvailabilityQueue.js'
-import { TranscriptFileScopeContext, scopedTranscriptFilePath, createTranscriptFileScopesSelector } from './transcriptFileScope.js'
+import { TranscriptFileScopeContext, scopedTranscriptFilePath, createTranscriptFileScopesSelector, sameFileMetadataRows } from './transcriptFileScope.js'
 import {
   PEER_BUBBLE_CLASS,
   PEER_TONE_CLASS,
@@ -777,7 +777,16 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     () => inheritedFileScopes ?? selectFileScopes(boundaryRows, contextTransitions),
     [selectFileScopes, boundaryRows, contextTransitions, inheritedFileScopes],
   )
+  const writeCwd = fileAvailabilityFallback ? cwd : null
+  const lastFileWriteObservation = useRef<{
+    rows: typeof rows
+    fileScopes: typeof fileScopes
+    cwd: typeof writeCwd
+  } | null>(null)
   useEffect(() => {
+    const previous = lastFileWriteObservation.current
+    lastFileWriteObservation.current = { rows, fileScopes, cwd: writeCwd }
+    if (previous?.fileScopes === fileScopes && previous.cwd === writeCwd && sameFileMetadataRows(previous.rows, rows)) return
     const visit = (items: readonly NestedTranscriptRow[]) => {
       for (const row of items) {
         if (row.kind === 'tool-use') {
@@ -785,14 +794,14 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
             ? [toolCardFilePath(row), ...(row.result?.fileDiffs?.map(diff => diff.filePath) ?? [])] : []
           if (row.result?.generatedImage) paths.push(row.result.generatedImage.filePath)
           for (const path of paths) if (path) {
-            recordWorkspaceFileWrite(row.sessionId, paneFileKey(path, fileScopes.get(row.id) ?? (fileAvailabilityFallback ? cwd : null)), `${row.id}:${row.status}`)
+            recordWorkspaceFileWrite(row.sessionId, paneFileKey(path, fileScopes.get(row.id) ?? writeCwd), `${row.id}:${row.status}`)
           }
         }
         visit(row.children)
       }
     }
     visit(rows)
-  }, [rows, cwd, fileScopes, fileAvailabilityFallback])
+  }, [rows, writeCwd, fileScopes])
   const latestFileCards = useMemo(
     () => inheritedFileCards ?? latestPaneFileCards(rows, cwd ?? null, undefined, fileScopes),
     [inheritedFileCards, rows, cwd, fileScopes],

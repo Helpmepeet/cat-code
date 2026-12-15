@@ -43,9 +43,27 @@ export function latestPaneFileCards(
   order?: readonly string[],
   scopes?: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, string> {
+  const cards: NestedToolUseRow[] = []
+  const visit = (items: readonly NestedTranscriptRow[]) => {
+    for (const row of items) {
+      if (row.kind === 'tool-use' && (row.toolFamily === 'write' || row.toolFamily === 'edit')) cards.push(row)
+      if (row.children.length) visit(row.children)
+    }
+  }
+  visit(rows)
+  if (order && cards.length > 1) {
+    // Worker cards nest under their launch, but newest is decided by arrival.
+    // Only rank cards that can claim a path. Unranked cards keep tree order.
+    const ranks = new Map(cards.map(row => [row.id, -1]))
+    for (let index = 0; index < order.length; index++) {
+      const id = order[index]!
+      if (ranks.has(id)) ranks.set(id, index)
+    }
+    cards.sort((left, right) => ranks.get(left.id)! - ranks.get(right.id)!)
+  }
   const latest = new Map<string, string>()
-  for (const row of orderedPaneRows(rows, order)) {
-    if (row.kind === 'tool-use') for (const path of paneCardPaths(row)) latest.set(paneFileKey(path, scopes?.get(row.id) ?? cwd), row.id)
+  for (const row of cards) {
+    for (const path of paneCardPaths(row)) latest.set(paneFileKey(path, scopes?.get(row.id) ?? cwd), row.id)
   }
   return latest
 }
