@@ -1492,7 +1492,7 @@ export class Host implements HostApi {
     }
     // …then live sessions overwrite (a live session's status wins over its row).
     for (const live of this.supervisor.listSessions()) {
-      const descriptor = this.descriptorFor(live.sessionId)
+      const descriptor = this.descriptorFor(live.sessionId, live.status)
       if (descriptor) byId.set(live.sessionId, descriptor)
     }
     return [...byId.values()]
@@ -2358,6 +2358,14 @@ export class Host implements HostApi {
     return typeof id === 'string' && isUuid(id) ? this.descriptorFor(id) : undefined
   }
 
+  /** Look up a member of the live ∪ restorable list without visiting other chats. */
+  getListedSession(id: unknown): SessionDescriptor | undefined {
+    if (!isUuid(id)) return undefined
+    const status = this.supervisor.getSessionStatus(id) ?? null
+    const session = this.descriptorFor(id, status)
+    if (session?.appSessionId === id && (session.restorable || status !== null)) return session
+  }
+
   beginBranchReplacement(appSessionId: SessionId): HostResult<void> {
     if (this.branchSwitching || this.hasWorkspaceTransitions() || this.pendingSpawns > 0 || this.moving.size > 0 || this.workspaceJumpReservations.size > 0) {
       return hostError('branch_unavailable', 'Wait for the other chat to finish opening, then try again.')
@@ -2497,12 +2505,11 @@ export class Host implements HostApi {
   }
 
   /** Descriptor for a currently-live session (status from the supervisor). */
-  private descriptorFor(appSessionId: SessionId): SessionDescriptor | undefined {
-    const live = this.supervisor
-      .listSessions()
-      .find(s => s.sessionId === appSessionId)
+  private descriptorFor(
+    appSessionId: SessionId,
+    status: SidecarStatus | null = this.supervisor.getSessionStatus(appSessionId) ?? null,
+  ): SessionDescriptor | undefined {
     const row = this.registry.findSession(appSessionId)
-    if (!live && !row) return undefined
     // A terminal supervisor record ('exited'/'failed') is a TOMBSTONE kept for
     // the tab's restart-in-place affordance — the process is dead. When the row
     // survives, project it exactly like any dead session so crash-marking and
@@ -2513,10 +2520,10 @@ export class Host implements HostApi {
     // A terminal record with NO row (its terminal row was bound-reaped while
     // the tombstone lingered) is neither live nor restorable — return
     // undefined rather than minting an empty-id ghost descriptor (SF7).
-    if (!live || isTerminalStatus(live.status)) {
+    if (status === null || isTerminalStatus(status)) {
       return row ? this.descriptorFromRow(row, null) : undefined
     }
-    return this.descriptorFromRow(row, live.status)
+    return this.descriptorFromRow(row, status)
   }
 
   /**

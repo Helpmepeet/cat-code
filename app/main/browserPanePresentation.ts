@@ -12,7 +12,7 @@ export interface BrowserPanePresentationNative {
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,'
 export type BrowserPanePresentationDependencies = {
   host: BrowserPaneHost
-  sessions: () => readonly { appSessionId: string }[]
+  hasSession: (id: string) => boolean
   window: () => unknown | null
   native: BrowserPanePresentationNative
   publish: (event: BrowserPaneEvent) => void
@@ -48,7 +48,7 @@ export class BrowserPanePresentation {
     if (this.deps.onError) this.deps.onError(error)
     else console.error('[browser-pane-presentation]', error)
   }
-  private known(id: string): boolean { return /^[A-Za-z0-9_-]{1,128}$/.test(id) && this.deps.sessions().some(session => session.appSessionId === id) }
+  private known(id: string): boolean { return /^[A-Za-z0-9_-]{1,128}$/.test(id) && this.deps.hasSession(id) }
   private now(): number { return this.deps.now?.() ?? Date.now() }
   private emit(id: string): void {
     const state = this.states.get(id)
@@ -128,19 +128,18 @@ export class BrowserPanePresentation {
     this.selected = { ...input, rect: input.rect ? { ...input.rect } : null, accent: { ...input.accent } }
     this.reportedAt = this.now()
     this.armTimer()
-    try { await this.reconcile() } catch (error) { this.rendererLost(); this.report(error) }
+    try { await this.reconcile(input.appSessionId) } catch (error) { this.rendererLost(); this.report(error) }
   }
-  private async reconcile(): Promise<void> {
+  private async reconcile(checkedId?: string): Promise<void> {
     const input = this.selected
     const window = this.deps.window()
-    const record = input ? this.records.get(input.appSessionId) : undefined
+    const record = input?.rect && window && this.now() - this.reportedAt < 1500 &&
+      (input.appSessionId === checkedId || this.known(input.appSessionId))
+      ? this.records.get(input.appSessionId) : undefined
     for (const [id, candidate] of this.records) {
-      if (candidate !== record || !input?.rect || !window || !this.known(id)) { this.hide(candidate); this.clearStill(id) }
+      if (candidate !== record) { this.hide(candidate); this.clearStill(id) }
     }
-    if (!input?.rect || !record || !window || !this.known(input.appSessionId) || this.now() - this.reportedAt >= 1500) {
-      if (record) this.hide(record)
-      return
-    }
+    if (!input?.rect || !record || !window) return
     const { rect } = input
     const x = Math.ceil(rect.x + 2), y = Math.ceil(rect.y + 2)
     const width = Math.floor(rect.x + rect.width - 2) - x, height = Math.floor(rect.y + rect.height - 2) - y
@@ -167,8 +166,8 @@ export class BrowserPanePresentation {
     const promise = (async () => {
       try {
         const still = await this.deps.native.capture(record.view)
-        if (this.epoch === epoch && (this.now() - this.reportedAt >= 1500 || this.deps.window() !== window)) { this.rendererLost(); return }
-        if (this.epoch !== epoch || this.records.get(record.id) !== record || this.selected?.appSessionId !== record.id || !this.selected.overlay || this.now() - this.reportedAt >= 1500 || this.deps.window() !== window) return
+        if (this.epoch !== epoch || this.records.get(record.id) !== record || this.selected?.appSessionId !== record.id || !this.selected.overlay) return
+        if (this.now() - this.reportedAt >= 1500 || this.deps.window() !== window || !this.known(record.id)) { this.rendererLost(); return }
         if (still === undefined) return
         if (!still.startsWith(PNG_DATA_URL_PREFIX) || still.length <= PNG_DATA_URL_PREFIX.length || still.length > 4_000_000) throw new Error('Invalid browser still capture')
         const state = this.states.get(record.id)

@@ -185,7 +185,7 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
     ? Promise.resolve({ applications: [{ target: 'chrome' as const, label: 'Google Chrome' }, { target: 'safari' as const, label: 'Safari' }], selected: 'chrome' as const })
     : applications.list({ appSessionId, path })
   const applications = createPreviewApplications({
-    sessions: () => sessions, userData: root, installed: async () => true,
+    session: id => sessions.find(row => row.appSessionId === id), userData: root, installed: async () => true,
     open: async (path, target) => { external.push({ path, target }); return true },
   })
   const previous = Object.getOwnPropertyDescriptor(window, 'catcode')

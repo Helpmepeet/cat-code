@@ -209,6 +209,10 @@ class FakeSupervisor {
     }))
   }
 
+  getSessionStatus(sessionId: SessionId): SidecarStatus | undefined {
+    return this.records.get(sessionId)?.status
+  }
+
   getSessionProcessId(sessionId: SessionId): number | undefined {
     return this.records.get(sessionId)?.pid
   }
@@ -540,6 +544,7 @@ test('workspace reservation rejects stale process authority and serializes manua
   expect(h.events.at(-1)?.type).toBe('session-status')
   h.host.publishWorkspaceJumpDisplay({ ...accepted, engineSessionId: randomUUID(), phase: 'settled', outcome: 'failed' })
   expect(h.host.listSessions().find(row => row.appSessionId === id)?.workspaceMove?.phase).toBe('moving')
+  expect(h.host.getListedSession(id)).toEqual(h.host.listSessions().find(row => row.appSessionId === id))
   expect((await h.host.moveSession(id, h.cwd)).ok).toBe(false)
   expect((await h.host.restartSession(id)).ok).toBe(false)
   expect((await h.host.closeSession(id)).ok).toBe(false)
@@ -3274,6 +3279,49 @@ test('listSessions returns live ∪ restorable with live status winning', async 
   const restDescriptor = list.find(s => s.appSessionId === restorableId)
   expect(restDescriptor?.status).toBe('exited')
   expect(restDescriptor?.restorable).toBe(true)
+})
+
+test('single session lookup matches list membership without visiting other chats', async () => {
+  const h = makeHost()
+  const created = await h.host.createSession({ cwd: h.cwd })
+  if (!created.ok) throw new Error('create failed')
+  const stopped = await h.host.createSession({ cwd: h.cwd })
+  if (!stopped.ok) throw new Error('create failed')
+  const liveId = created.value.appSessionId
+  const stoppedId = stopped.value.appSessionId
+  h.supervisor.records.get(stoppedId)!.status = 'exited'
+
+  const savedId = randomUUID()
+  const missingId = randomUUID()
+  const removedId = randomUUID()
+  const unregisteredId = randomUUID()
+  for (const [id, engineId] of [[savedId, 'saved'], [missingId, 'missing']] as const) {
+    await h.registry.upsertOnSpawn({ appSessionId: id, cwd: h.cwd })
+    await h.registry.fillEngineSessionId(id, engineId)
+    await h.registry.markClean(id)
+  }
+  writeTranscript(h.storageDir, 'saved')
+  h.supervisor.records.set(removedId, { ...h.supervisor.records.get(stoppedId)!, sessionId: removedId })
+  h.supervisor.records.set(unregisteredId, { ...h.supervisor.records.get(liveId)!, sessionId: unregisteredId })
+
+  const listed = new Map(h.host.listSessions().map(session => [session.appSessionId, session]))
+  expect(listed.get(liveId)?.status).toBe('spawning')
+  expect(listed.get(stoppedId)).toMatchObject({ status: 'exited', restorable: false })
+  expect(listed.get(savedId)?.restorable).toBe(true)
+  expect(listed.has(missingId)).toBe(false)
+  expect(listed.has(removedId)).toBe(false)
+  expect(listed.has(unregisteredId)).toBe(false)
+
+  h.registry.restorable = () => { throw new Error('registry list built') }
+  h.supervisor.listSessions = () => { throw new Error('supervisor list built') }
+  const original = h.registry.hasTranscript.bind(h.registry)
+  const probes: string[] = []
+  h.registry.hasTranscript = id => { probes.push(id); return original(id) }
+  for (const id of [liveId, stoppedId, savedId, missingId, removedId, unregisteredId, 'invalid']) {
+    probes.length = 0
+    expect(h.host.getListedSession(id)).toEqual(listed.get(id))
+    expect(probes.every(probed => probed === id)).toBe(true)
+  }
 })
 
 test('a terminal tombstone whose registry row was reaped is not listed (no empty-id ghost)', () => {

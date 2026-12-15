@@ -753,6 +753,13 @@ export class SidecarSupervisor {
     return [...sessions].map(([sessionId, status]) => ({ sessionId, status }))
   }
 
+  /** Status of one listed session, including tombstones and unconfirmed stops. */
+  getSessionStatus(sessionId: SessionId): SidecarRecord['status'] | undefined {
+    const record = this.registry.get(sessionId)
+    if (record) return record.status
+    if (this.stopping.get(sessionId)?.size) return 'disconnected'
+  }
+
   /** Advisory process id for crash/liveness probes; not a routing identity. */
   getSessionProcessId(sessionId: SessionId): number | undefined {
     return this.registry.get(sessionId)?.child.pid

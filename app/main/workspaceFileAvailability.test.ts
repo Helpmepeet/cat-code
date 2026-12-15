@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sessionDescriptorFixture } from '../shared/sessionDescriptor.fixture.js'
 import { createWorkspaceFileAvailabilityChecker, workspaceFileAvailability } from './workspaceFileAvailability.js'
+import { openWorkspaceFile } from './openWorkspaceFile.js'
 
 test('availability returns only a boolean for canonical regular files inside and outside the workspace', async () => {
   const root = mkdtempSync(join(tmpdir(), 'catcode-file-availability-'))
@@ -65,14 +66,66 @@ test('bounded availability distinguishes capacity from missing files and accepts
   try {
     writeFileSync(join(root, 'present.ts'), 'source')
     const appSessionId = 'availability-capacity-session'
-    const sessions = [sessionDescriptorFixture({ appSessionId, cwd: root })]
-    const check = createWorkspaceFileAvailabilityChecker(() => sessions)
+    const session = sessionDescriptorFixture({ appSessionId, cwd: root })
+    const lookups: string[] = []
+    const check = createWorkspaceFileAvailabilityChecker(id => {
+      lookups.push(id)
+      return id === appSessionId ? session : undefined
+    })
     const input = { appSessionId, path: 'present.ts' }
     const pending = Array.from({ length: 8 }, () => check(input))
     expect(await check(input)).toBe('busy')
+    expect(lookups).toEqual(Array(8).fill(appSessionId))
     expect(await Promise.all(pending)).toEqual(Array(8).fill('available'))
+    expect(lookups).toEqual(Array(16).fill(appSessionId))
     expect(await check(input)).toBe('available')
     expect(await check({ appSessionId, path: 'absent.ts' })).toBe('missing')
     expect(await check({ ...input, target: 'finder' })).toBe('missing')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('file checks distinguish a closed session from one that moved during resolution', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'catcode-file-availability-move-'))
+  try {
+    const source = join(root, 'present.ts')
+    writeFileSync(source, 'source')
+    const appSessionId = 'availability-moving-session'
+    const before = sessionDescriptorFixture({ appSessionId, cwd: root })
+    let current: typeof before | undefined = before
+    const lookup = (id: string) => id === appSessionId ? current : undefined
+    const check = createWorkspaceFileAvailabilityChecker(lookup)
+    const input = { appSessionId, path: source }
+
+    const newCwd = join(root, 'new')
+    mkdirSync(newCwd)
+    writeFileSync(join(newCwd, 'new.ts'), 'source')
+    const moved = { ...before, cwd: newCwd }
+    for (const [replacement, outcome] of [
+      [undefined, 'missing'],
+      [{ ...before, moving: true }, 'busy'],
+      [moved, 'busy'],
+    ] as const) {
+      current = before
+      const pending = check(input)
+      current = replacement
+      expect(await pending).toBe(outcome)
+    }
+    current = { ...before, moving: true }
+    expect(await check(input)).toBe('busy')
+
+    const newInput = { appSessionId, path: 'new.ts' }
+    current = before
+    const missingInOldWorkspace = check(newInput)
+    current = moved
+    expect(await missingInOldWorkspace).toBe('busy')
+    expect(await check(newInput)).toBe('available')
+
+    current = before
+    expect(await check(input)).toBe('available')
+    unlinkSync(source)
+    let opened = false
+    const open = async () => { opened = true; return true }
+    expect(await openWorkspaceFile(input, lookup, open)).toBe(false)
+    expect(opened).toBe(false)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

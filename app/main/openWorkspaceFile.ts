@@ -20,15 +20,24 @@ export interface SourceLocation {
 
 export interface ResolvedWorkspaceFile {
   path: string
+  session: WorkspaceFileSession
   target?: OpenWorkspaceFileTarget
   location?: SourceLocation
 }
 
-/** The opening and read-only availability boundaries share the same file policy. */
-export async function resolveWorkspaceFile(
+type WorkspaceFileSession = Pick<SessionDescriptor, 'appSessionId' | 'cwd' | 'engineSessionId' | 'moving'>
+export type WorkspaceFileSessionLookup = (id: string) => WorkspaceFileSession | undefined
+
+export function sameWorkspaceFileSession(expected: WorkspaceFileSession, current?: WorkspaceFileSession): boolean {
+  return !!current && !current.moving && current.appSessionId === expected.appSessionId &&
+    current.cwd === expected.cwd && current.engineSessionId === expected.engineSessionId
+}
+
+/** Resolve one file and distinguish a changing workspace from a missing target. */
+export async function checkWorkspaceFile(
   input: unknown,
-  sessions: readonly SessionDescriptor[],
-): Promise<ResolvedWorkspaceFile | null> {
+  sessions: readonly SessionDescriptor[] | WorkspaceFileSessionLookup,
+): Promise<ResolvedWorkspaceFile | 'busy' | null> {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return null
   const record = input as Record<string, unknown>
   if (Object.keys(record).some(key => key !== 'appSessionId' && key !== 'path' && key !== 'target')) {
@@ -59,9 +68,25 @@ export async function resolveWorkspaceFile(
   if (rawPath.startsWith('~/')) rawPath = resolve(homedir(), rawPath.slice(2))
 
   const validTarget = target as OpenWorkspaceFileTarget | undefined
-  const session = sessions.find(item => item.appSessionId === appSessionId)
-  if (!session) return null
+  const hasCurrentLookup = typeof sessions === 'function'
+  const session = hasCurrentLookup ? sessions(appSessionId) : sessions.find(item => item.appSessionId === appSessionId)
+  if (!session || session.appSessionId !== appSessionId) return null
+  if (session.moving) return 'busy'
 
+  const resolved = await resolveFileInSession(rawPath, validTarget, session)
+  if (hasCurrentLookup) {
+    const current = sessions(appSessionId)
+    if (!current) return null
+    if (!sameWorkspaceFileSession(session, current)) return 'busy'
+  }
+  return resolved
+}
+
+async function resolveFileInSession(
+  rawPath: string,
+  validTarget: OpenWorkspaceFileTarget | undefined,
+  session: WorkspaceFileSession,
+): Promise<ResolvedWorkspaceFile | null> {
   try {
     // Without a message-origin identity, a historical relative link can name
     // an unrelated destination file. Relocated chats must use absolute links
@@ -97,6 +122,7 @@ export async function resolveWorkspaceFile(
         }
         return {
           path: requested,
+          session,
           ...(validTarget === undefined ? {} : { target: validTarget }),
           ...(candidate.location === undefined ? {} : { location: candidate.location }),
         }
@@ -110,9 +136,17 @@ export async function resolveWorkspaceFile(
   }
 }
 
+export async function resolveWorkspaceFile(
+  input: unknown,
+  sessions: readonly SessionDescriptor[] | WorkspaceFileSessionLookup,
+): Promise<ResolvedWorkspaceFile | null> {
+  const resolved = await checkWorkspaceFile(input, sessions)
+  return resolved === 'busy' ? null : resolved
+}
+
 export async function openWorkspaceFile(
   input: unknown,
-  sessions: readonly SessionDescriptor[],
+  sessions: readonly SessionDescriptor[] | WorkspaceFileSessionLookup,
   openPath: (path: string, target?: OpenWorkspaceFileTarget, location?: SourceLocation) => Promise<boolean | string>,
 ): Promise<boolean> {
   const resolved = await resolveWorkspaceFile(input, sessions)

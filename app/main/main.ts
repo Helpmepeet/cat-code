@@ -730,6 +730,7 @@ logOperational('process.started', 'info', { role: 'electron-main', pid: process.
 // registry into the typed control plane (P3-3); main is a CALLER of that host.
 let supervisor: SidecarSupervisor | null = null
 let host: Host | null = null
+const getListedSession = (id: string) => host?.getListedSession(id)
 let scheduledTasks: ScheduledTasks | null = null
 let scheduledTasksError: string | undefined
 let projectRouting: ProjectRoutingController | null = null
@@ -789,7 +790,7 @@ const browserPaneHost = new BrowserPaneHost({
 })
 const browserPanePresentation = new BrowserPanePresentation({
   host: browserPaneHost,
-  sessions: () => host?.listSessions() ?? [],
+  hasSession: id => getListedSession(id) !== undefined,
   window: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
   native: createBrowserPanePresentationNative(),
   publish: event => {
@@ -4852,7 +4853,7 @@ function registerHostControlPlane(): void {
     if (!host) return Promise.resolve(false)
     return openWorkspaceFile(
       input,
-      host.listSessions(),
+      getListedSession,
       (path, target, location) => launchTargetOpener(path, target, location),
     )
   })
@@ -4887,12 +4888,12 @@ function registerHostControlPlane(): void {
     read: (target, path) => externalAppIcons.read(target, path),
     resolveFile: async (appSessionId, path) => {
       if (!host) return null
-      const resolved = await resolveWorkspaceFile({ appSessionId, path }, host.listSessions())
+      const resolved = await resolveWorkspaceFile({ appSessionId, path }, getListedSession)
       return resolved?.path ?? null
     },
   }))
   const previewApplications = createPreviewApplications({
-    userData: app.getPath('userData'), sessions: () => host?.listSessions() ?? [],
+    userData: app.getPath('userData'), session: getListedSession,
     installed: (target, path) => externalAppIcons.installed(target, path),
     localAllowed: url => localhostPreviews.allowed(url),
     open: (path, target, location) => launchTargetOpener(path, target, location),
@@ -4901,7 +4902,7 @@ function registerHostControlPlane(): void {
   ipcMain.handle(CH_FILE_PREVIEW_APPLICATION_CHOOSE, (event, input: unknown) => trustedPreviewSender(event) ? previewApplications.choose(input) : false)
   // docs/decisions/2026-10-11-workspace-file-availability.md: metadata only,
   // with the same canonical regular-file policy and no operating-system action.
-  const checkAvailability = createWorkspaceFileAvailabilityChecker(() => host?.listSessions() ?? [])
+  const checkAvailability = createWorkspaceFileAvailabilityChecker(getListedSession)
   ipcMain.handle(CH_HOST_WORKSPACE_FILE_AVAILABILITY, async (event, input: unknown): Promise<boolean> => {
     if (!host || !trustedPreviewSender(event)) return false
     return await checkAvailability(input) === 'available'
@@ -5257,13 +5258,7 @@ function ensureHost(): Host {
   notificationPreferences ??= readNotificationPreference(app.getPath('userData'))
   desktopNotifications?.dispose()
   desktopNotifications = createDesktopNotifications({
-    getSession: id => {
-      const session = host?.getSessionDescriptor(id)
-      // Match the live ∪ restorable list without rebuilding the saved registry
-      // for every streaming frame. Supervisor tombstones are still listed.
-      return session && (session.restorable || supervisor?.listSessions().some(row => row.sessionId === id))
-        ? session : undefined
-    },
+    getSession: getListedSession,
     isAppFocused: () => mainWindow?.isFocused() === true,
     isRetryBlocked: id => notificationRetryBlocked.has(id) || host?.isMoving(id) === true ||
       switchingSessionIds.has(id) || projectRouting?.hasPending(id) === true,

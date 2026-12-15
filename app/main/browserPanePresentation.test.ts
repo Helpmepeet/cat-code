@@ -13,6 +13,8 @@ function fixture(folders: readonly string[] = []) {
   const native: string[] = []
   const opened: string[] = []
   const errors: unknown[] = []
+  const sessions = new Set(['a', 'b'])
+  const lookups: string[] = []
   let timer!: () => void
   let capture: () => Promise<string> = async () => 'data:image/png;base64,cGlj'
   const host = new BrowserPaneHost({ folders: () => folders, devOrigin: null, adapter: {
@@ -28,7 +30,7 @@ function fixture(folders: readonly string[] = []) {
       },
     }),
   } })
-  const presentation = new BrowserPanePresentation({ host, sessions: () => [{ appSessionId: 'a' }, { appSessionId: 'b' }],
+  const presentation = new BrowserPanePresentation({ host, hasSession: id => { lookups.push(id); return sessions.has(id) },
     window: () => 'window', publish: event => { events.push(event) }, openExternal: async url => { opened.push(url) },
     now: () => now, schedule: callback => { timer = callback; return () => {} }, onError: error => { errors.push(error) },
     native: { attach: (_window, view) => { native.push(`attach:${view === host.get('a')?.view ? 'a' : 'b'}`) },
@@ -39,7 +41,7 @@ function fixture(folders: readonly string[] = []) {
   })
   const open = async (id: string, target = 'http://localhost:3000/') => { await host.navigate(id, { action: 'navigate', target }); await presentation.onHostChange(host.get(id), id) }
   const layout = (id = 'a', overlay = false): BrowserPaneLayout => ({ appSessionId: id, rect: { x: 10, y: 20, width: 200, height: 100 }, overlay, accent: { r: 100, g: 120, b: 140 } })
-  return { host, presentation, open, layout, native, events, opened, errors, advance: (ms: number) => { now += ms; timer() }, expire: () => { now += 1500; timer() }, capture: (value: () => Promise<string>) => { capture = value } }
+  return { host, presentation, open, layout, native, events, opened, errors, sessions, lookups, advance: (ms: number) => { now += ms; timer() }, expire: () => { now += 1500; timer() }, capture: (value: () => Promise<string>) => { capture = value } }
 }
 
 test('navigation review follows the session pane without opening it', async () => {
@@ -92,10 +94,12 @@ test('history restoration accepts only closed commands and opaque native entries
 })
 
 test('identical layout heartbeats renew freshness but still fail closed after reports stop and can recover', async () => {
-  const f = fixture(); await f.open('a')
+  const f = fixture(); await f.open('a'); await f.open('b')
+  f.lookups.length = 0
   await f.presentation.layout(f.layout())
   f.advance(1000)
   await f.presentation.layout(f.layout())
+  expect(f.lookups).toEqual(['a', 'a'])
   f.advance(1000)
   expect(f.host.get('a')!.visible).toBe(true)
   f.advance(500)
@@ -155,6 +159,23 @@ test('overlay capture swaps to still; takeover happens before showing live view;
   const swap = f.presentation.layout(f.layout('a', true))
   f.presentation.rendererLost(); resolve('data:image/png;base64,bGF0ZQ=='); await swap
   expect(f.presentation.snapshots()[0]!.still).toBeNull()
+  expect(f.host.get('a')!.visible).toBe(false)
+  f.presentation.dispose(); await f.host.dispose()
+})
+
+test('a capture that finishes after the selected session leaves the list cannot publish a still', async () => {
+  const f = fixture(); await f.open('a')
+  let finish!: (data: string) => void
+  f.capture(() => new Promise(resolve => { finish = resolve }))
+  f.lookups.length = 0
+  const capture = f.presentation.layout(f.layout('a', true))
+  const heartbeat = f.presentation.layout(f.layout('a', true))
+  expect(f.lookups).toEqual(['a', 'a'])
+  f.sessions.delete('a')
+  finish('data:image/png;base64,cGlj')
+  await Promise.all([capture, heartbeat])
+  expect(f.lookups).toEqual(['a', 'a', 'a'])
+  expect(f.events.every(event => !event.state?.still)).toBe(true)
   expect(f.host.get('a')!.visible).toBe(false)
   f.presentation.dispose(); await f.host.dispose()
 })

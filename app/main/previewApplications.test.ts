@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, writeFile, rm, realpath } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, realpath, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createPreviewApplications } from './previewApplications.js'
@@ -12,7 +12,7 @@ test('offers installed type-specific apps and persists successful choices while 
     await writeFile(join(root, 'page.html'), '<h1>Hello</h1>')
     await writeFile(join(root, 'notes.md'), '# Hello')
     const opened: OpenWorkspaceFileTarget[] = []
-    const deps = { userData: root, sessions: () => [sessionDescriptorFixture({ appSessionId: 's1', cwd: root })],
+    const deps = { userData: root, session: (id: string) => id === 's1' ? sessionDescriptorFixture({ appSessionId: id, cwd: root }) : undefined,
       installed: async (target: OpenWorkspaceFileTarget) => ['default', 'chrome', 'vscode', 'finder'].includes(target),
       open: async (_path: string, target: OpenWorkspaceFileTarget) => { opened.push(target); return true },
     }
@@ -31,7 +31,7 @@ test('an older slow browser launch cannot replace the latest persisted choice', 
   const root = await mkdtemp(join(tmpdir(), 'cat-preview-choice-race-'))
   try {
     let finishChrome!: (result: boolean) => void
-    const deps = { userData: root, sessions: () => [sessionDescriptorFixture({ appSessionId: 's', cwd: root })],
+    const deps = { userData: root, session: (id: string) => id === 's' ? sessionDescriptorFixture({ appSessionId: id, cwd: root }) : undefined,
       installed: async () => true,
       open: async (_path: string, target: OpenWorkspaceFileTarget) => target === 'chrome' ? new Promise<boolean>(resolve => { finishChrome = resolve }) : true,
     }
@@ -54,7 +54,7 @@ test('offers and opens external local files while rejecting remote file hosts an
     const opened: string[] = []
     const service = createPreviewApplications({
       userData: root,
-      sessions: () => [sessionDescriptorFixture({ appSessionId: 's', cwd: root })],
+      session: id => id === 's' ? sessionDescriptorFixture({ appSessionId: id, cwd: root }) : undefined,
       installed: async () => true,
       open: async path => { opened.push(path); return true },
     })
@@ -81,7 +81,7 @@ test('text defaults to the first installed editor and preserves requested source
     await writeFile(join(root, 'notes.md'), '# Notes')
     const opened: unknown[][] = []
     const service = createPreviewApplications({
-      userData: root, sessions: () => [sessionDescriptorFixture({ appSessionId: 's', cwd: root })],
+      userData: root, session: id => id === 's' ? sessionDescriptorFixture({ appSessionId: id, cwd: root }) : undefined,
       installed: async target => ['default', 'cursor', 'zed', 'finder'].includes(target),
       open: async (...args) => { opened.push(args); return true },
     })
@@ -89,4 +89,51 @@ test('text defaults to the first installed editor and preserves requested source
     expect(await service.choose({ appSessionId: 's', path: 'notes.md:12:3', target: 'cursor' })).toBe(true)
     expect(opened).toEqual([[join(root, 'notes.md'), 'cursor', { line: 12, column: 3 }]])
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('opener choices look up one chat and recheck its authority and file after app discovery', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cat-preview-lookup-'))
+  const elsewhere = await mkdtemp(join(tmpdir(), 'cat-preview-moved-'))
+  try {
+    const file = join(root, 'page.html')
+    const url = 'http://localhost:4000/'
+    await writeFile(file, '<h1>Page</h1>')
+    const session = sessionDescriptorFixture({ appSessionId: 's', cwd: root })
+    let current: typeof session | undefined = session
+    const lookups: string[] = []
+    const opened: string[] = []
+    let installed = async () => true
+    const service = createPreviewApplications({
+      userData: root,
+      session: id => { lookups.push(id); return id === session.appSessionId ? current : undefined },
+      installed: () => installed(),
+      open: async path => { opened.push(path); return true },
+    })
+    const input = { appSessionId: 's' }
+    expect((await service.list({ ...input, path: file })).applications).not.toHaveLength(0)
+    expect(lookups.splice(0)).toEqual(['s', 's'])
+    expect((await service.list({ ...input, path: url })).applications).not.toHaveLength(0)
+    expect(lookups.splice(0)).toEqual(['s'])
+
+    async function changeDuringDiscovery(path: string, change: () => void | Promise<void>) {
+      let finish!: (exists: boolean) => void
+      const discovery = new Promise<void>(start => {
+        installed = () => new Promise(resolve => { finish = resolve; start() })
+      })
+      current = session
+      const chosen = service.choose({ ...input, path, target: 'chrome' })
+      await discovery
+      await change()
+      finish(true)
+      expect(await chosen).toBe(false)
+    }
+    await changeDuringDiscovery(url, () => { current = undefined })
+    await changeDuringDiscovery(file, () => { current = { ...session, moving: true } })
+    await changeDuringDiscovery(file, () => { current = { ...session, cwd: elsewhere } })
+    await changeDuringDiscovery(file, () => unlink(file))
+    expect(opened).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(elsewhere, { recursive: true, force: true })
+  }
 })
