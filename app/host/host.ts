@@ -1292,15 +1292,11 @@ export class Host implements HostApi {
   }
 
   private async repairManagedBindings(): Promise<void> {
-    if (!this.managedStorage) return
-    const repaired = await this.registry.repairManagedBindings(row => {
-      if (row.engineSessionId === null) return undefined
-      try {
-        return this.managedStorage?.findByEngineSession(row.engineSessionId)
-      } catch {
-        return undefined
-      }
-    })
+    const lookup = this.managedStorage?.createBindingRepairLookup()
+    if (!lookup) return
+    const repaired = await this.registry.repairManagedBindings(row =>
+      row.engineSessionId === null ? undefined : lookup(row.cwd, row.engineSessionId),
+    )
     if (repaired > 0) this.log(`[host] recovered ${repaired} managed binding(s) from ownership records`)
   }
 

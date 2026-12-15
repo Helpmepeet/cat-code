@@ -14,10 +14,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { SessionBinding } from '../shared/sessionBinding.js'
 
 type RootRecord = { version: 1; storageRootId: string; rootPath: string }
+type OwnedSession = { appSessionId: string; cwd: string; binding: Extract<SessionBinding, { kind: 'managed' }> }
 export type ManagedStorageResolution =
   | { ok: true; cwd: string; binding: Extract<SessionBinding, { kind: 'managed' }> }
   | { ok: false; reason: 'missing' | 'invalid' }
@@ -134,10 +135,29 @@ export class ManagedStorage {
     return this.readRecreationMarker(binding)
   }
 
-  findByEngineSession(engineSessionId: string): { appSessionId: string; cwd: string; binding: Extract<SessionBinding, { kind: 'managed' }> } | undefined {
+  /** Capture the validated root for one startup repair pass. */
+  createBindingRepairLookup(): ((cwd: string, engineSessionId: string) => OwnedSession | undefined) | undefined {
+    let root: RootRecord | null
+    try { root = this.readRoot() } catch { return undefined }
+    if (!root) return undefined
+
+    const prefix = `${root.rootPath}${sep}`
+    return (cwd, engineSessionId) => {
+      if (!cwd.startsWith(prefix) || !validUuid(cwd.slice(prefix.length)) || !validUuid(engineSessionId)) return undefined
+      // This path can only exclude a row. Another folder can own the same
+      // engine id, so keep scan order and let the registry verify the winner.
+      return this.findOwnedEngineSession(root, engineSessionId)
+    }
+  }
+
+  findByEngineSession(engineSessionId: string): OwnedSession | undefined {
     if (!validUuid(engineSessionId)) return undefined
     const root = this.readRoot()
     if (!root) return undefined
+    return this.findOwnedEngineSession(root, engineSessionId)
+  }
+
+  private findOwnedEngineSession(root: RootRecord, engineSessionId: string): OwnedSession | undefined {
     const dir = join(this.ownershipDir, root.storageRootId)
     let files: string[]
     try { files = readdirSync(dir) } catch { return undefined }

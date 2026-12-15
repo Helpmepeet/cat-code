@@ -116,6 +116,44 @@ test('an invalid profile root record is not replaced by the legacy record', () =
   renameSync(join(ownershipDir, scopedRecord), join(ownershipDir, 'managed-storage-root.json'))
   symlinkSync(join(ownershipDir, 'managed-storage-root.json'), join(ownershipDir, scopedRecord))
   expect(storage.create()).toEqual({ ok: false, reason: 'invalid' })
+  expect(storage.createBindingRepairLookup()).toBeUndefined()
+})
+
+test('binding repair keeps duplicate engine order and checks the owner record and folder', () => {
+  const { root, storage } = setup()
+  const a = storage.create()
+  const b = storage.create()
+  if (!a.ok || !b.ok) throw new Error('expected managed chats')
+  const storageRootId = a.binding.storageRootId
+  const ownerDir = join(root, 'config-home', 'chat-workspaces', 'managed-storage', storageRootId)
+  const [first, second] = readdirSync(ownerDir).map(file => file === `${a.binding.storageId}.json` ? a : b)
+  const engineId = randomUUID()
+  const firstAppId = randomUUID()
+  const secondAppId = randomUUID()
+  expect(storage.recordSessionIdentity(first.binding, firstAppId, engineId)).toBe(true)
+  expect(storage.recordSessionIdentity(second.binding, secondAppId, engineId)).toBe(true)
+  const lookup = storage.createBindingRepairLookup()
+  if (!lookup) throw new Error('expected a validated managed root')
+
+  // The second cwd is plausible but cannot select the second owner over the first.
+  expect(lookup(second.cwd, engineId)?.appSessionId).toBe(firstAppId)
+  expect(lookup(second.cwd, randomUUID())).toBeUndefined()
+  const ownerPath = join(ownerDir, `${first.binding.storageId}.json`)
+  const owner = readFileSync(ownerPath, 'utf8')
+  writeFileSync(ownerPath, JSON.stringify({ ...JSON.parse(owner), storageId: second.binding.storageId }))
+  expect(lookup(second.cwd, engineId)?.appSessionId).toBe(secondAppId)
+
+  writeFileSync(ownerPath, owner)
+  rmSync(first.cwd, { recursive: true })
+  // Missing folders can still win, but a symbolic link cannot.
+  expect(lookup(second.cwd, engineId)?.appSessionId).toBe(firstAppId)
+  symlinkSync(second.cwd, first.cwd)
+  expect(lookup(second.cwd, engineId)?.appSessionId).toBe(secondAppId)
+
+  rmSync(first.cwd)
+  renameSync(ownerPath, `${ownerPath}.backup`)
+  symlinkSync(`${ownerPath}.backup`, ownerPath)
+  expect(lookup(second.cwd, engineId)?.appSessionId).toBe(secondAppId)
 })
 
 test('only an actually missing managed folder can be explicitly recreated', () => {

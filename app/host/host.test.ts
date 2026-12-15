@@ -9,7 +9,8 @@
  * electron, no real process tree, no real sockets.
  */
 
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
 import {
   chmodSync,
   existsSync,
@@ -18,11 +19,13 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -31,7 +34,7 @@ import { createAttachmentFileTokenStore } from '../main/mainDecisions.js'
 import { WorkspaceJumpCoordinator } from '../main/workspaceJumpCoordinator.js'
 import { SessionCloseCoordinator } from '../main/sessionCloseCoordinator.js'
 
-import { NAME_REPAIR_WINDOW_MS, SessionRegistry } from './registry.js'
+import { NAME_REPAIR_WINDOW_MS, REGISTRY_VERSION, SessionRegistry } from './registry.js'
 import { PEER_NAME_POOL } from './peerNames.js'
 import { Host, type CwdValidation, type HostOptions } from './host.js'
 import { ManagedStorage } from './managedStorage.js'
@@ -1097,11 +1100,68 @@ test('another app-data profile cannot preview or resume a managed chat with shar
   expect(restore.ok ? null : restore.error.code).toBe('managed_storage_invalid')
 })
 
-test('a managed binding stripped by an older registry writer is repaired before peer naming', async () => {
+test('startup skips ownership reads for project paths that cannot be managed folders', async () => {
+  const root = tempDir()
+  const ownershipDir = join(root, 'config', 'chat-workspaces')
+  const storage = new ManagedStorage({ appDataBase: join(root, 'user-data'), ownershipDir })
+  const owned = storage.create()
+  if (!owned.ok) throw new Error('expected managed chat')
+  const engineSessionId = randomUUID()
+  const appSessionId = randomUUID()
+  expect(storage.recordSessionIdentity(owned.binding, appSessionId, engineSessionId)).toBe(true)
+  const managedRoot = join(owned.cwd, '..')
+  const alias = join(root, owned.binding.storageId)
+  symlinkSync(owned.cwd, alias)
+  const paths = [
+    alias,
+    join(`${managedRoot}-other`, owned.binding.storageId),
+    join(managedRoot, 'nested', owned.binding.storageId),
+    join(managedRoot, 'project-without-a-storage-id'),
+  ]
+  const storageDir = tempDir()
+  const registry = new SessionRegistry({
+    storageDir,
+    transcriptPathFor: (_cwd, id) => join(storageDir, 'transcripts', `${id}.jsonl`),
+  })
+  const sessions = paths.map((cwd, index) => ({
+    cwd,
+    // The first row carries the original identity, as a moved chat might.
+    appSessionId: index === 0 ? appSessionId : randomUUID(),
+    engineSessionId: index === 0 ? engineSessionId : randomUUID(),
+    shutdown: 'clean',
+  }))
+  for (const row of sessions) writeTranscript(storageDir, row.engineSessionId)
+  writeFileSync(registry.filePath, JSON.stringify({ registryVersion: REGISTRY_VERSION, sessions }))
+
+  const reads = spyOn(fs, 'readFileSync')
+  try {
+    const host = new Host({
+      supervisor: new FakeSupervisor() as never,
+      registry,
+      managedStorage: storage,
+      validateCwd: cwd => ({ ok: true, realpath: cwd }),
+      launched: registry.launch(),
+    })
+    await host.whenReady()
+    expect(registry.sessions.map(row => row.binding)).toEqual(paths.map(() => ({ kind: 'project' })))
+    const filePathsRead = reads.mock.calls.map(([path]) => path).filter(path => typeof path === 'string')
+    const ownerPrefix = join(ownershipDir, 'managed-storage', owned.binding.storageRootId) + sep
+    expect(filePathsRead.filter(path => path.startsWith(ownerPrefix))).toHaveLength(0)
+    expect(filePathsRead.filter(path => path.startsWith(join(ownershipDir, 'managed-storage-root-')))).toHaveLength(1)
+  } finally {
+    reads.mockRestore()
+  }
+})
+
+test.each([
+  { rootRecord: 'profile', folder: 'available' },
+  { rootRecord: 'legacy', folder: 'missing' },
+])('a stripped managed binding is repaired with a $rootRecord root and $folder folder before peer naming', async ({ rootRecord, folder }) => {
   const storageRoot = tempDir()
+  const ownershipDir = join(storageRoot, 'config', 'chat-workspaces')
   const managedStorage = new ManagedStorage({
     appDataBase: join(storageRoot, 'user-data'),
-    ownershipDir: join(storageRoot, 'config', 'chat-workspaces'),
+    ownershipDir,
   })
   const validateCwd = (cwd: string): CwdValidation =>
     existsSync(cwd) ? { ok: true, realpath: realpathSync(cwd) } : { ok: false }
@@ -1121,7 +1181,15 @@ test('a managed binding stripped by an older registry writer is repaired before 
   const row = document.sessions.find(item => item.appSessionId === created.value.appSessionId)!
   delete row.binding
   row.name = 'StalePeerName'
+  const otherAppSessionId = randomUUID()
+  document.sessions.push({ ...row, appSessionId: otherAppSessionId, name: 'OtherPeerName' })
   writeFileSync(h.registry.filePath, JSON.stringify(document))
+  if (rootRecord === 'legacy') {
+    const scopedRecord = readdirSync(ownershipDir).find(name => name.startsWith('managed-storage-root-'))
+    if (!scopedRecord) throw new Error('expected profile root record')
+    renameSync(join(ownershipDir, scopedRecord), join(ownershipDir, 'managed-storage-root.json'))
+  }
+  if (folder === 'missing') rmSync(created.value.cwd, { recursive: true })
 
   const freshRegistry = new SessionRegistry({
     storageDir: h.storageDir,
@@ -1134,11 +1202,12 @@ test('a managed binding stripped by an older registry writer is repaired before 
     validateCwd,
     launched: freshRegistry.launch(),
   })
-  const folder = await freshHost.getSessionFolderState(created.value.appSessionId)
-  expect(folder).toEqual({ ok: true, value: 'available' })
+  const state = await freshHost.getSessionFolderState(created.value.appSessionId)
+  expect(state).toEqual({ ok: true, value: folder })
   const restored = freshRegistry.findSession(created.value.appSessionId)
   expect(restored?.binding).toEqual(created.value.binding)
   expect(restored?.name).toBeUndefined()
+  expect(freshRegistry.findSession(otherAppSessionId)?.binding).toEqual({ kind: 'project' })
   expect(freshHost.listSessions().find(item => item.appSessionId === created.value.appSessionId)?.binding)
     .toEqual(created.value.binding)
 })
