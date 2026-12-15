@@ -1091,6 +1091,7 @@ async function* queryLoop(
     let streamingToolExecutor: StreamingToolExecutor | null = null
     let interruptedProviderToolStream = false
     let withheldProviderToolStreamError: AssistantMessage | undefined
+    let pendingProviderOutputLimit: AssistantMessage | undefined
     const baseToolUseContext = toolUseContext
 
     queryCheckpoint('query_setup_end')
@@ -1446,6 +1447,7 @@ async function* queryLoop(
               providerCompletedResponse = false
               interruptedProviderToolStream = false
               withheldProviderToolStreamError = undefined
+              pendingProviderOutputLimit = undefined
 
               // Discard pending results from the failed streaming attempt and create
               // a fresh executor. This prevents orphan tool_results (with old tool_use_ids)
@@ -1557,15 +1559,13 @@ async function* queryLoop(
             const streamEvent = message.type === 'stream_event'
               ? message.event as BetaRawMessageStreamEvent
               : undefined
-            if (currentProvider === 'openai') {
-              if (streamEvent?.type === 'message_start') {
-                providerStopReason = null
-                providerCompletedResponse = false
-              } else if (streamEvent?.type === 'message_delta' && streamEvent.delta.stop_reason) {
-                providerStopReason = streamEvent.delta.stop_reason
-              } else if (streamEvent?.type === 'message_stop') {
-                providerCompletedResponse = true
-              }
+            if (streamEvent?.type === 'message_start') {
+              providerStopReason = null
+              providerCompletedResponse = false
+            } else if (streamEvent?.type === 'message_delta' && streamEvent.delta.stop_reason) {
+              providerStopReason = streamEvent.delta.stop_reason
+            } else if (streamEvent?.type === 'message_stop') {
+              providerCompletedResponse = true
             }
             if (!backgroundOutputsSeen && (
               (message.type === 'assistant' && !message.isApiErrorMessage) ||
@@ -1578,7 +1578,14 @@ async function* queryLoop(
             if (message.type === 'assistant') {
               const assistant = message as AssistantMessage
               assistantMessages.push(assistant)
-              if (assistant.isApiErrorMessage) {
+              if (
+                streamingAdmission === 'independent_reads' &&
+                currentProvider !== 'openai' &&
+                isWithheldMaxOutputTokens(assistant)
+              ) {
+                // Anthropic emits the limit notice before the closing stream events.
+                pendingProviderOutputLimit = assistant
+              } else if (assistant.isApiErrorMessage) {
                 interruptedProviderToolStream = true
                 if (withheld) withheldProviderToolStreamError = assistant
                 streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
@@ -1589,7 +1596,7 @@ async function* queryLoop(
               ) as ToolUseBlock[]
               for (const toolBlock of msgToolUseBlocks) {
                 const startEarly = !toolUseBlocks.length && !streamingToolExecutor &&
-                  !interruptedProviderToolStream && !modelSignal.aborted &&
+                  !interruptedProviderToolStream && !pendingProviderOutputLimit && !modelSignal.aborted &&
                   StreamingToolExecutor.isEarlyRead(toolUseContext, toolBlock)
                 if (startEarly) {
                   streamingToolExecutor = new StreamingToolExecutor(
@@ -1622,7 +1629,22 @@ async function* queryLoop(
           }
           providerStreamReturned = true
           if (streamingAdmission === 'independent_reads') {
-            if (modelSignal.aborted) {
+            if (pendingProviderOutputLimit && needsFollowUp) {
+              if (
+                !interruptedProviderToolStream && !modelSignal.aborted &&
+                providerCompletedResponse &&
+                (providerStopReason === 'max_tokens' ||
+                  providerStopReason === 'model_context_window_exceeded')
+              ) {
+                // Continue from the completed calls and their results. The synthetic
+                // notice is for recovery when there is no tool round to continue from.
+                assistantMessages.splice(assistantMessages.indexOf(pendingProviderOutputLimit), 1)
+              } else {
+                interruptedProviderToolStream = true
+                withheldProviderToolStreamError ??= pendingProviderOutputLimit
+              }
+            }
+            if (interruptedProviderToolStream || modelSignal.aborted) {
               streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
             }
             streamingToolExecutor?.finishStream()
@@ -1714,6 +1736,7 @@ async function* queryLoop(
             providerCompletedResponse = false
             interruptedProviderToolStream = false
             withheldProviderToolStreamError = undefined
+            pendingProviderOutputLimit = undefined
 
             streamingToolExecutor?.discard()
             streamingToolExecutor = null

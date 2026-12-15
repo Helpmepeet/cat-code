@@ -21,7 +21,7 @@ import * as toolUseSummaryGenerator from './services/toolUseSummary/toolUseSumma
 import * as sessionStorage from './utils/sessionStorage.js'
 import type { CompactionResult } from './services/compact/compact.js'
 import type { AssistantMessage, Message, SystemMessage, UserMessage } from './types/message.js'
-import { createUserMessage, normalizeMessagesForAPI } from './utils/messages.js'
+import { createAssistantAPIErrorMessage, createUserMessage, normalizeMessagesForAPI } from './utils/messages.js'
 import {
   enqueue,
   getCommandQueueSnapshot,
@@ -151,9 +151,24 @@ describe('independent reads during a tool response', () => {
     })
   }
 
-  for (const outcome of ['complete', 'interrupted', 'fallback'] as const) {
+  for (const outcome of [
+    'complete',
+    'max_tokens',
+    'max_tokens_no_early_read',
+    'model_context_window_exceeded',
+    'missing_limit_close',
+    'interrupted_limit_close',
+    'codex_limit_close',
+    'api_error',
+    'interrupted',
+    'fallback',
+  ] as const) {
     test(`holds writes, later reads and Read evidence while streaming (${outcome})`, async () => {
-      const interrupted = outcome !== 'complete'
+      const interrupted = outcome !== 'complete' && outcome !== 'max_tokens' &&
+        outcome !== 'max_tokens_no_early_read' && outcome !== 'model_context_window_exceeded'
+      const limitStop = outcome.includes('limit_close') || outcome.startsWith('max_tokens') ||
+        outcome === 'model_context_window_exceeded'
+      const earlyCalls = outcome === 'max_tokens_no_early_read' ? [] : ['early-read']
       const legacy = spyOn(growthbook, 'checkStatsigFeatureGate_CACHED_MAY_BE_STALE').mockReturnValue(false)
       const hookSnapshot = getRegisteredHooks()
       clearRegisteredHooks()
@@ -162,6 +177,10 @@ describe('independent reads during a tool response', () => {
       const file = join(directory, 'file.txt')
       writeFileSync(file, 'original contents')
       const context = createToolUseContext([createUserMessage({ content: 'Read the files.' })])
+      if (limitStop && outcome !== 'codex_limit_close') {
+        context.options.mainLoopModel = 'claude-sonnet-4-6'
+        context.options.mainLoopProvider = 'firstParty'
+      }
       context.readFileState = createFileStateCacheWithSizeLimit(10)
       context.nestedMemoryAttachmentTriggers = new Set()
       context.getAppState().toolPermissionContext.mode = 'bypassPermissions'
@@ -183,19 +202,41 @@ describe('independent reads during a tool response', () => {
       try {
         let requests = 0
         const results = []
-        for await (const update of start(context, async function* ({ options }) {
+        for await (const update of start(context, async function* ({ messages, options }) {
           if (requests++ > 0) {
+            expect(messages.some(message => message.type === 'assistant' && message.isApiErrorMessage)).toBe(false)
             yield createAssistantMessage('Done.', 'early-read-done')
             return
           }
-          yield toolCall('Read', 'early-read', { file_path: file })
+          if (earlyCalls.length) yield toolCall('Read', 'early-read', { file_path: file })
           yield toolCall('FixtureWrite', 'write', {})
           yield toolCall('Read', 'after-write', { file_path: file })
-          await earlyRead.promise
-          expect(calls).toEqual(['early-read'])
+          if (earlyCalls.length) await earlyRead.promise
+          expect(calls).toEqual(earlyCalls)
           expect(context.readFileState.has(file)).toBe(false)
           expect(context.nestedMemoryAttachmentTriggers?.size).toBe(0)
           expect(results).toHaveLength(0)
+          if (outcome === 'api_error') {
+            yield createAssistantAPIErrorMessage({ content: 'API Error: stream failed' })
+          }
+          if (limitStop) {
+            yield createAssistantAPIErrorMessage({
+              content: 'API Error: response limit',
+              apiError: 'max_output_tokens',
+              error: 'max_output_tokens',
+            })
+            yield {
+              type: 'stream_event',
+              event: {
+                type: 'message_delta',
+                delta: { stop_reason: outcome === 'model_context_window_exceeded' ? outcome : 'max_tokens', stop_sequence: null },
+                usage: { output_tokens: 100 },
+              },
+            }
+            if (outcome !== 'missing_limit_close') yield { type: 'stream_event', event: { type: 'message_stop' } }
+            if (outcome === 'interrupted_limit_close') options.onStreamInterrupted?.()
+            expect(calls).toEqual(earlyCalls)
+          }
           if (outcome === 'interrupted') options.onStreamInterrupted?.()
           if (outcome === 'fallback') options.onStreamingFallback?.()
         })) {
@@ -204,9 +245,10 @@ describe('independent reads during a tool response', () => {
             if (Array.isArray(content)) results.push(...content.filter(block => block.type === 'tool_result'))
           }
         }
-        expect(calls).toEqual(interrupted ? ['early-read'] : ['early-read', 'write', 'after-write'])
+        const toolIds = [...earlyCalls, 'write', 'after-write']
+        expect(calls).toEqual(interrupted ? earlyCalls : toolIds)
         expect(requests).toBe(interrupted ? 1 : 2)
-        expect(results.map(result => result.tool_use_id)).toEqual(['early-read', 'write', 'after-write'])
+        expect(results.map(result => result.tool_use_id)).toEqual(toolIds)
         expect(results.every(result => !!result.is_error === interrupted)).toBe(true)
         expect(context.readFileState.get(file)?.content).toBe(interrupted ? undefined : 'changed contents')
       } finally {
