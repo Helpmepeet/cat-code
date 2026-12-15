@@ -27,6 +27,7 @@ import {
   type ServerFrameBatchHandlers,
 } from './serverFrameBatch.js'
 import { reduceLiveTranscriptState } from './previewTranscriptState.js'
+import { createRawMessageLogState, reduceRawMessageLog, reduceServerFrame } from './rawMessageLog.js'
 import { TranscriptView } from './TranscriptView.js'
 import { MAX_MOUNTED_COMPOSITE_CHILDREN } from './compositeChildWindow.js'
 
@@ -85,6 +86,7 @@ test('applyServerFrameBatch dispatches ONCE per store for the whole batch', () =
   const calls: Record<string, number> = {}
   let transcriptBatchLen = -1
   let outputBatch: unknown
+  let raw = createRawMessageLogState()
   const count =
     (name: string) =>
     (...args: unknown[]) => {
@@ -94,7 +96,10 @@ test('applyServerFrameBatch dispatches ONCE per store for the whole batch', () =
   const handlers: ServerFrameBatchHandlers = {
     getRosterById: () => ({}),
     setActiveSessionId: count('setActive') as never,
-    dispatchRawLog: count('rawLog') as never,
+    dispatchRawLog: action => {
+      count('rawLog')()
+      raw = reduceRawMessageLog(raw, action)
+    },
     dispatchOutputTokens: action => {
       count('outputTokens')()
       outputBatch = action
@@ -157,6 +162,7 @@ test('applyServerFrameBatch dispatches ONCE per store for the whole batch', () =
   // That single transcript dispatch carried the entire delivery.
   expect(transcriptBatchLen).toBe(delivery.length)
   expect(outputBatch).toEqual({ type: 'frames', frames: delivery, baseline: true })
+  expect(raw).toEqual(delivery.reduce(reduceServerFrame, createRawMessageLogState()))
 })
 
 test('an empty delivery dispatches nothing', () => {

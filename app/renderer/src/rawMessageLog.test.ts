@@ -8,10 +8,15 @@ import {
 } from '../../shared/protocol.js'
 import {
   createRawMessageLogState,
+  DEFAULT_MAX_RAW_MESSAGE_BYTES,
+  reduceRawMessageLog,
   reduceServerFrame,
   reduceServerFrameWithLimits,
+  reduceServerFramesWithLimits,
   selectRawMessageLog,
 } from './rawMessageLog.js'
+import { batch } from './serverFrameBatch.js'
+import { MAX_HISTORY_REPLAY_FRAMES } from '../../shared/limits.js'
 
 test('captures the ready session and appends every raw SDKMessage in arrival order', () => {
   let state = createRawMessageLogState()
@@ -718,4 +723,133 @@ test('a replayed slash breadcrumb sharing the submit uuid is not logged twice', 
       (message as { uuid?: string }).uuid === uuid,
   )
   expect(held).toHaveLength(1)
+})
+
+function readyFrame(sessionId: string): ServerFrame {
+  return {
+    kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId,
+    engineSessionId: `engine-${sessionId}`,
+    payload: {
+      type: 'app.ready', protocolVersion: 1, inputEnabled: true, activeTurn: false,
+      abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [],
+    },
+  }
+}
+
+function resultFrame(sessionId: string, uuid: string | undefined, result: string, replay = false) {
+  return {
+    kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId,
+    ...(replay && { replay: true }),
+    event: { type: 'message', message: { type: 'result', subtype: 'success', uuid, result } },
+  } as const satisfies ServerFrame
+}
+
+function resetFrame(sessionId: string): ServerFrame {
+  return { kind: 'transcript.reset', protocolVersion: PROTOCOL_VERSION, sessionId }
+}
+
+function errorFrame(sessionId: string, message: string, requestId?: string): ServerFrame {
+  return { kind: 'error', protocolVersion: PROTOCOL_VERSION, sessionId, code: 'internal_error', message, retryable: false, requestId }
+}
+
+test('a mixed delivery matches sequential reduction and preserves untouched snapshots', () => {
+  let previous = [readyFrame('kept'), readyFrame('main'), errorFrame('main', 'failed'),
+    resultFrame('kept', 'same', 'untouched'), resultFrame('main', 'same', 'before reset'),
+  ].reduce(reduceServerFrame, createRawMessageLogState())
+  previous = reduceRawMessageLog(previous, { type: 'notice-dismissed', sessionId: 'main', notice: 'failed' })
+  for (const session of Object.values(previous.sessions)) {
+    Object.freeze(session.messages)
+    Object.freeze(session.messageBytes)
+    Object.freeze(session)
+  }
+  Object.freeze(previous.sessions)
+  Object.freeze(previous)
+
+  const held = resultFrame('main', 'same', 'after reset', true)
+  const other = resultFrame('other', 'same', 'session-scoped ID', true)
+  const frames: ServerFrame[] = [
+    resultFrame('unknown', 'same', 'ignored before ready', true),
+    resetFrame('unknown'),
+    { kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: 'main', event: { type: 'turn.status', activeTurn: true } } as ServerFrame,
+    resultFrame('main', 'same', 'suppressed before reset', true),
+    resultFrame('main', undefined, 'discarded before reset', true),
+    errorFrame('other', 'display preview warning', PREVIEW_REPLAY_TRUNCATION_REQUEST_ID),
+    other,
+    resetFrame('main'),
+    held,
+    resultFrame('main', 'same', 'suppressed after reset', true),
+    resultFrame('main', '', 'retained empty ID', true),
+    resultFrame('main', undefined, 'retained missing ID', true),
+    resultFrame('main', '', 'another empty ID', true),
+    resultFrame('main', undefined, 'another missing ID', true),
+    errorFrame('main', 'ignored boundary', REPLAY_BUFFER_TRUNCATION_REQUEST_ID),
+    errorFrame('other', 'ignored history boundary', HISTORY_REPLAY_TRUNCATION_REQUEST_ID),
+    readyFrame('main'),
+  ]
+  for (let end = 0; end <= frames.length; end++) {
+    const partial = frames.slice(0, end)
+    expect(reduceRawMessageLog(previous, batch(partial))).toEqual(partial.reduce(reduceServerFrame, previous))
+  }
+
+  const next = reduceRawMessageLog(previous, batch(frames))
+  expect(next.sessions.kept).toBe(previous.sessions.kept)
+  expect(next.sessions.main?.messages[0]).toBe(held.event.message)
+  expect(next.sessions.main).toMatchObject({ inputEnabled: true, error: null, dismissedNotice: null })
+  expect(next.sessions.other).toMatchObject({ inputEnabled: false, error: 'display preview warning', messages: [other.event.message] })
+  expect(reduceRawMessageLog(next, batch([
+    resultFrame('main', 'same', 'duplicate only', true),
+    resultFrame('other', 'same', 'duplicate only', true),
+  ]))).toBe(next)
+  expect(reduceRawMessageLog(next, { type: 'session-removed', sessionId: 'main' }).sessions.main).toBeUndefined()
+})
+
+test('eviction counts both live copies and allows replay once the last copy leaves', () => {
+  const limits = { maxMessages: 3, maxBytes: 10000 }
+  const previous = [readyFrame('s'), resultFrame('s', 'r', 'first live copy'),
+    resultFrame('s', 'r', 'second live copy'), resultFrame('s', 'c', 'earlier message'),
+  ].reduce(reduceServerFrame, createRawMessageLogState())
+  const d = resultFrame('s', 'd', 'evicts first copy')
+  const e = resultFrame('s', 'e', 'evicts second copy')
+  const r = resultFrame('s', 'r', 'readmitted after eviction', true)
+  const frames = [
+    ...Array.from({ length: 9 }, () => resultFrame('s', 'r', 'already held', true)),
+    d, resultFrame('s', 'r', 'still held once', true), e, r,
+  ]
+  for (let end = 1; end <= frames.length; end++) {
+    const partial = frames.slice(0, end)
+    expect(reduceServerFramesWithLimits(previous, partial, limits)).toEqual(
+      partial.reduce((state, frame) => reduceServerFrameWithLimits(state, frame, limits), previous),
+    )
+  }
+  expect(reduceServerFramesWithLimits(previous, frames, limits).sessions.s).toMatchObject({
+    truncated: true, messages: [d.event.message, e.event.message, r.event.message],
+  })
+})
+
+test('a maximum-size attachment and its repeated replay preserve the full raw history', () => {
+  const frames = Array.from({ length: MAX_HISTORY_REPLAY_FRAMES }, (_, i) => resultFrame('s', `result-${i}`, `message ${i}`, true))
+  const delivery = [readyFrame('s'), ...frames]
+  const initial = createRawMessageLogState()
+  const next = reduceRawMessageLog(initial, batch(delivery))
+  expect(next).toEqual(delivery.reduce(reduceServerFrame, initial))
+  expect(next.sessions.s?.messages).toHaveLength(MAX_HISTORY_REPLAY_FRAMES)
+  expect(reduceRawMessageLog(next, batch(frames))).toBe(next)
+})
+
+test('UTF-8 retention trims before the next replay, including oversized messages', () => {
+  const older = resultFrame('s', 'older', '界'.repeat(DEFAULT_MAX_RAW_MESSAGE_BYTES / 4))
+  const oversized = resultFrame('s', 'oversized', '界'.repeat(DEFAULT_MAX_RAW_MESSAGE_BYTES / 2), true)
+  const replayOlder = resultFrame('s', 'older', 'evicted older ID returns', true)
+  const frames = [
+    readyFrame('s'), older,
+    ...Array.from({ length: 9 }, () => resultFrame('s', 'older', 'duplicate', true)),
+    oversized, replayOlder,
+  ]
+  const initial = createRawMessageLogState()
+  const next = reduceRawMessageLog(initial, batch(frames))
+  expect(next).toEqual(frames.reduce(reduceServerFrame, initial))
+  const bytes = Buffer.byteLength(JSON.stringify(replayOlder.event.message), 'utf8')
+  expect(next.sessions.s).toMatchObject({
+    truncated: true, messages: [replayOlder.event.message], messageBytes: [bytes], retainedBytes: bytes,
+  })
 })

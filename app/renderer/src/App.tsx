@@ -141,7 +141,7 @@ import { buildPaletteItems, type PaletteItem } from './commandPaletteModel.js'
 import { applyServerFrameBatch, batch, withBatch } from './serverFrameBatch.js'
 import {
   createRawMessageLogState,
-  reduceServerFrame,
+  reduceRawMessageLog,
   selectRawMessageLog,
 } from './rawMessageLog.js'
 import {
@@ -477,7 +477,6 @@ import { createOutputTokenState, reduceOutputTokenState, selectOutputTokens } fr
 // so their identity is stable across renders. A batched server-frame delivery is
 // folded into each store in ONE dispatch (`applyServerFrameBatch`); single
 // actions still pass straight through, so every other dispatch site is unchanged.
-const reduceServerFrameBatched = withBatch(reduceServerFrame)
 const reducePermissionStateBatched = withBatch(reducePermissionState)
 const reducePendingQuestionsStateBatched = withBatch(reducePendingQuestionsState)
 const reduceConnectionStateBatched = withBatch(reduceConnectionState)
@@ -549,7 +548,7 @@ export function App() {
   const pendingDeliveryStateAcksRef = useRef<Array<{ sessionId: SessionId; sequence: number; deliveryAttempt: number; streamEpoch: string; traceId: string }>>([])
   const pendingDeliveryCommitAcksRef = useRef<Array<{ sessionId: SessionId; sequence: number; deliveryAttempt: number; streamEpoch: string; traceId: string }>>([])
   const [state, dispatch] = useReducer(
-    reduceServerFrameBatched,
+    reduceRawMessageLog,
     undefined,
     createRawMessageLogState,
   )

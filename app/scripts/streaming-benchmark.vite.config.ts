@@ -9,7 +9,25 @@ import { executionTargets, instrumentExecutions, transcriptMode } from './stream
 const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = resolve(here, '..')
 const appSource = resolve(appRoot, 'renderer/src/App.tsx')
+const rawLogSource = resolve(appRoot, 'renderer/src/rawMessageLog.ts')
 const observerImport = `import { useLayoutEffect as benchmarkUseLayoutEffect } from 'react'\nimport { benchmarkObserveBatch, benchmarkObserveCommit, benchmarkWrapRawReducer } from '../../scripts/streaming-benchmark-observer.js'\n`
+
+function checkAnchors(source: string, name: string, anchors: readonly string[]): void {
+  for (const anchor of anchors) {
+    if (source.split(anchor).length !== 2) throw new Error(`${name} benchmark anchor drifted: ${anchor.slice(0, 48)}`)
+  }
+}
+
+function instrumentRawLog(source: string): string {
+  const status = `if (next && next !== session) updated.set(sessionId, next)`
+  const unknownSession = `if (!session) continue`
+  const append = `appendBatchMessage(session, draft, frame.event.message, frame.replay === true, indexReplay, limits)`
+  checkAnchors(source, 'rawMessageLog.ts', [status, unknownSession, append])
+  return `import { benchmarkObserveRawFrame } from '../../scripts/streaming-benchmark-observer.js'\n` + source
+    .replace(status, `${status}\n      benchmarkObserveRawFrame(frame, next !== undefined && next !== session)`)
+    .replace(unknownSession, `if (!session) { benchmarkObserveRawFrame(frame, false); continue }`)
+    .replace(append, `benchmarkObserveRawFrame(frame, ${append})`)
+}
 
 export function streamingBenchmarkTransform(): Plugin {
   return {
@@ -18,29 +36,26 @@ export function streamingBenchmarkTransform(): Plugin {
     transform(source, id) {
       const path = id.split('?')[0]!
       if (!path.startsWith(resolve(appRoot, 'renderer/src') + '/')) return null
+      if (path === rawLogSource) return { code: instrumentRawLog(source), map: null }
       if (path !== appSource) return executionTargets[basename(path)] ? { code: instrumentExecutions(source, basename(path)), map: null } : null
+      const rawReducer = `  const [state, dispatch] = useReducer(\n    reduceRawMessageLog,\n    undefined,\n    createRawMessageLogState,\n  )`
+      const subscription = `    const unsubscribe = bridge.subscribe(frames => {`
       const anchors = [
         `import {\n  useCallback,\n  useEffect,`,
         `export function App() {`,
-        `  const [state, dispatch] = useReducer(\n    reduceServerFrameBatched,\n    undefined,\n    createRawMessageLogState,\n  )`,
-        `    const unsubscribe = bridge.subscribe(frames => {`,
-        `const reduceServerFrameBatched = withBatch(reduceServerFrame)`,
+        rawReducer,
+        subscription,
       ]
-      for (const anchor of anchors) {
-        if (source.split(anchor).length !== 2) throw new Error(`App.tsx benchmark anchor drifted: ${anchor.slice(0, 48)}`)
-      }
+      checkAnchors(source, 'App.tsx', anchors)
       let transformed = observerImport + source
       transformed = transformed.replace(
-        `const reduceServerFrameBatched = withBatch(reduceServerFrame)`,
-        `const reduceServerFrameBatched = withBatch(benchmarkWrapRawReducer(reduceServerFrame))`,
+        rawReducer,
+        `${rawReducer.replace('reduceRawMessageLog', 'benchmarkRawReducer')}\n  benchmarkUseLayoutEffect(() => { benchmarkObserveCommit(performance.now(), state) }, [state])`,
       )
+      transformed = transformed.replace(`export function App() {`, `const benchmarkRawReducer = benchmarkWrapRawReducer(reduceRawMessageLog)\n\nexport function App() {`)
       transformed = transformed.replace(
-        anchors[2],
-        `${anchors[2]}\n  benchmarkUseLayoutEffect(() => { benchmarkObserveCommit(performance.now(), state) }, [state])`,
-      )
-      transformed = transformed.replace(
-        anchors[3],
-        `${anchors[3]}\n      benchmarkObserveBatch(frames)`,
+        subscription,
+        `${subscription}\n      benchmarkObserveBatch(frames)`,
       )
       const mode = transcriptMode(process.env.CATCODE_STREAMING_BENCHMARK_TRANSCRIPT_MODE)
       transformed = `localStorage.setItem('catcode.transcriptMode.v1', JSON.stringify({ version: 1, mode: '${mode}' }))\n` + instrumentExecutions(transformed, 'App.tsx')

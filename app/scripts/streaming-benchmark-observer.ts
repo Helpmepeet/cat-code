@@ -1,4 +1,6 @@
 import type { ServerFrame } from '../shared/protocol.js'
+import type { RawMessageLogAction } from '../renderer/src/rawMessageLog.js'
+import type { BatchAction } from '../renderer/src/serverFrameBatch.js'
 
 const MAX_IDENTITIES = 50_000
 const MAX_COMMITS = 50_000
@@ -23,17 +25,42 @@ export function benchmarkObserveBatch(frames: readonly ServerFrame[]): void {
   if (frames.length > MAX_IDENTITIES) overflowed = true
 }
 
-export function benchmarkWrapRawReducer<S>(reducer: (state: S, frame: ServerFrame) => S) {
-  return (state: S, frame: ServerFrame): S => {
-    const next = reducer(state, frame)
-    const identity = identityOf(frame)
+let currentRawBatch: Identity[] | undefined
+
+/** Instrumented calls from the batch reducer report actual per-frame changes. */
+export function benchmarkObserveRawFrame(frame: ServerFrame, changed: boolean): void {
+  const identity = identityOf(frame)
+  if (!identity || !currentRawBatch) return
+  if (changed) currentRawBatch.push(identity)
+  else noRawStateChangeCount++
+}
+
+export function benchmarkWrapRawReducer<S, A extends RawMessageLogAction | BatchAction<ServerFrame> = ServerFrame>(
+  reducer: (state: S, action: A) => S,
+) {
+  return (state: S, action: A): S => {
+    const isBatch = 'type' in action && action.type === '__frameBatch'
+    const frame = isBatch ? action.actions[0] : 'kind' in action ? action : undefined
+    const additions: Identity[] = []
+    let next: S
+    if (isBatch && action.actions.length > 1) {
+      currentRawBatch = additions
+      try {
+        next = reducer(state, action)
+      } finally {
+        currentRawBatch = undefined
+      }
+    } else {
+      next = reducer(state, action)
+      const identity = frame && identityOf(frame)
+      if (identity && next === state) noRawStateChangeCount++
+      else if (identity) additions.push(identity)
+    }
     if (next === state) {
-      if (identity) noRawStateChangeCount++
       return next
     }
     if (next && typeof next === 'object') {
       const prior = state && typeof state === 'object' ? lineage.get(state as object) ?? [] : []
-      const additions = identity ? [identity] : []
       const combined = [...prior.filter(item => item.generation === generation && !committed.has(item.traceId)), ...additions]
       if (combined.length > MAX_IDENTITIES) overflowed = true
       else lineage.set(next as object, combined)

@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from 'bun:test'
 import { PROTOCOL_VERSION, type ServerFrame } from '../shared/protocol.js'
-import { benchmarkCoverageComplete, benchmarkObserveBatch, benchmarkObserveCommit, benchmarkObserverSnapshot, benchmarkWrapRawReducer, resetBenchmarkObserver } from './streaming-benchmark-observer.js'
+import { benchmarkCoverageComplete, benchmarkObserveBatch, benchmarkObserveCommit, benchmarkObserveRawFrame, benchmarkObserverSnapshot, benchmarkWrapRawReducer, resetBenchmarkObserver } from './streaming-benchmark-observer.js'
+import { batch, type BatchAction } from '../renderer/src/serverFrameBatch.js'
 import { streamingBenchmarkTransform } from './streaming-benchmark.vite.config.js'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -57,9 +58,31 @@ test('the exact-checked transform instruments reducer lineage and layout endpoin
   const path = resolve(import.meta.dir, '../renderer/src/App.tsx')
   const source = readFileSync(path, 'utf8')
   const result = await (streamingBenchmarkTransform().transform as Function)(source, path)
-  expect(result.code).toContain('withBatch(benchmarkWrapRawReducer(reduceServerFrame))')
+  expect(result.code).toContain('const benchmarkRawReducer = benchmarkWrapRawReducer(reduceRawMessageLog)')
   expect(result.code).toContain('benchmarkObserveBatch(frames)')
   expect(result.code).toContain('benchmarkObserveCommit(performance.now(), state)')
   expect(result.code).toContain("useLayoutEffect as benchmarkUseLayoutEffect")
   expect(Bun.Transpiler && new Bun.Transpiler({ loader: 'tsx' }).transformSync(result.code)).toContain('benchmarkUseLayoutEffect')
+  const rawLog = resolve(import.meta.dir, '../renderer/src/rawMessageLog.ts')
+  const instrumentedLog = await (streamingBenchmarkTransform().transform as Function)(readFileSync(rawLog, 'utf8'), rawLog)
+  expect(instrumentedLog.code).toContain('benchmarkObserveRawFrame(frame, appendBatchMessage(')
+  expect(instrumentedLog.code.match(/benchmarkObserveRawFrame\(frame, /g)).toHaveLength(3)
+})
+
+test('batch lineage includes only frames that changed the raw log', () => {
+  const initial: State = { sessions: { s: { messages: [] } } }
+  const reduceBatch = benchmarkWrapRawReducer<State, BatchAction<ServerFrame>>((state, action) => {
+    const [first, ignored, last] = action.actions
+    if (!first || !ignored || !last) return { sessions: { s: { messages: [4] } } }
+    benchmarkObserveRawFrame(first, true)
+    benchmarkObserveRawFrame(ignored, false)
+    benchmarkObserveRawFrame(last, true)
+    return { sessions: { s: { messages: [...state.sessions.s.messages, 1, 3] } } }
+  })
+
+  benchmarkObserveCommit(1, reduceBatch(initial, batch([frame(1), frame(2), frame(3)])))
+  benchmarkObserveCommit(2, reduceBatch(initial, batch([frame(4)])))
+  const snapshot = benchmarkObserverSnapshot()
+  expect(snapshot.noRawStateChangeCount).toBe(1)
+  expect(snapshot.commits.map(commit => commit.frames.map(item => item.traceId))).toEqual([['t-1', 't-3'], ['t-4']])
 })

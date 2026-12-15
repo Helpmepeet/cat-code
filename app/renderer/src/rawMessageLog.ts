@@ -1,12 +1,12 @@
 import type { SDKMessage } from '@cat-code/engine/sdk'
 import {
   HISTORY_REPLAY_TRUNCATION_REQUEST_ID,
-  PREVIEW_REPLAY_TRUNCATION_REQUEST_ID,
   REPLAY_BUFFER_TRUNCATION_REQUEST_ID,
   type ServerFrame,
   type SessionId,
 } from '../../shared/protocol.js'
 import { isAppReadyFrame } from './connectionState.js'
+import type { BatchAction } from './serverFrameBatch.js'
 
 /**
  * Sized so the BYTE budget below is what binds, the same correction
@@ -44,6 +44,11 @@ export type RawMessageLogState = {
 export type RawMessageLogLimits = {
   maxMessages: number
   maxBytes: number
+}
+
+const DEFAULT_LIMITS: RawMessageLogLimits = {
+  maxMessages: DEFAULT_MAX_RAW_MESSAGES,
+  maxBytes: DEFAULT_MAX_RAW_MESSAGE_BYTES,
 }
 
 export type RawMessageLogAction =
@@ -95,10 +100,17 @@ export function reduceServerFrame(
     }
     return state
   }
-  return reduceServerFrameWithLimits(state, action, {
-    maxMessages: DEFAULT_MAX_RAW_MESSAGES,
-    maxBytes: DEFAULT_MAX_RAW_MESSAGE_BYTES,
-  })
+  return reduceServerFrameWithLimits(state, action, DEFAULT_LIMITS)
+}
+
+export function reduceRawMessageLog(
+  state: RawMessageLogState,
+  action: RawMessageLogAction | BatchAction<ServerFrame>,
+): RawMessageLogState {
+  if ('type' in action && action.type === '__frameBatch') {
+    return reduceServerFramesWithLimits(state, action.actions, DEFAULT_LIMITS)
+  }
+  return reduceServerFrame(state, action)
 }
 
 export function reduceServerFrameWithLimits(
@@ -106,90 +118,22 @@ export function reduceServerFrameWithLimits(
   frame: ServerFrame,
   limits: RawMessageLogLimits,
 ): RawMessageLogState {
-  if (isAppReadyFrame(frame)) {
-    const previous = state.sessions[frame.sessionId] ?? EMPTY_SESSION_LOG
-    return {
-      ...state,
-      sessions: {
-        ...state.sessions,
-        [frame.sessionId]: {
-          ...previous,
-          inputEnabled: frame.payload.inputEnabled,
-          error: null,
-          dismissedNotice: null,
-        },
-      },
-    }
-  }
-
-  if (frame.kind === 'transcript.reset') {
-    const previous = state.sessions[frame.sessionId]
-    if (!previous) return state
-    return updateSession(state, frame.sessionId, {
-      ...EMPTY_SESSION_LOG,
-      inputEnabled: previous.inputEnabled,
-    })
-  }
-
-  if (frame.kind === 'error') {
-    // Transcript truncation has a boundary row in the pane. The separate image
-    // preview budget does not, so show its unavailable notice in the existing
-    // dismissible message line instead of silently losing earlier images.
-    if (frame.requestId === PREVIEW_REPLAY_TRUNCATION_REQUEST_ID) {
-      const session = state.sessions[frame.sessionId] ?? EMPTY_SESSION_LOG
-      return updateSession(state, frame.sessionId, {
-        ...session,
-        error: frame.message,
-        dismissedNotice: null,
-      })
-    }
-    if (
-      frame.requestId === REPLAY_BUFFER_TRUNCATION_REQUEST_ID ||
-      frame.requestId === HISTORY_REPLAY_TRUNCATION_REQUEST_ID
-    ) {
-      return state
-    }
-    const session = state.sessions[frame.sessionId] ?? EMPTY_SESSION_LOG
-    return updateSession(state, frame.sessionId, {
-      ...session,
-      error: frame.message,
-      dismissedNotice: null,
-    })
-  }
-
   const session = state.sessions[frame.sessionId]
+  if (frame.kind !== 'event' || frame.event.type !== 'message') {
+    const updated = reduceLogStatus(session, frame)
+    return updated && updated !== session
+      ? updateSession(state, frame.sessionId, updated)
+      : state
+  }
   if (!session) return state
 
-  // Turn boundary — the same live signal `connectionState` reads, kept in step
-  // here because the composer gate reads BOTH copies of `inputEnabled` and a
-  // disagreement between them would leave the composer half-enabled mid-turn.
-  if (frame.kind === 'event' && frame.event.type === 'turn.status') {
-    const inputEnabled = !frame.event.activeTurn
-    if (session.inputEnabled === inputEnabled) return state
-    return updateSession(state, frame.sessionId, { ...session, inputEnabled })
-  }
-
-  if (frame.kind !== 'event' || frame.event.type !== 'message') return state
-
-  // An in-run restore reuses the appSessionId and this store is never torn
-  // down, so the resumed sidecar's replayed history (`replay:true`, same uuids
-  // — F1/F2 same-source) would append the whole history again behind the
-  // retained pre-crash rows (SF-1, P3-5 review). Skip a replayed message whose
-  // uuid is already retained — the transcript projector dedupes the same way
-  // (its seenFrameIds). Live (non-replay) frames are never deduped: this is
-  // the raw debug view and must show what actually arrived.
+  // Crash recovery replays the same UUIDs against the retained log. Old UUIDs
+  // can re-enter after eviction, and live frames always record what arrived.
   if (frame.replay === true) {
     const uuid = messageUuid(frame.event.message)
     if (uuid !== null && session.messages.some(m => messageUuid(m) === uuid)) {
       return state
     }
-    // An evicted uuid is NOT held, so it passes the check above and re-appends
-    // behind newer rows. That inversion is real but strictly transient: the
-    // replay arrives oldest-first, so the last messages processed are the true
-    // newest ones, and the window converges on the correct chronological tail by
-    // the end of the burst. Deliberately NOT guarded — see the convergence test,
-    // which pins the property that a mid-burst reader is the only thing that
-    // could observe the inversion.
   }
 
   const messageBytes = serializedUtf8Bytes(frame.event.message)
@@ -216,6 +160,169 @@ export function reduceServerFrameWithLimits(
     retainedBytes,
     truncated,
   })
+}
+
+function reduceLogStatus(
+  session: RawMessageSessionLog | undefined,
+  frame: ServerFrame,
+): RawMessageSessionLog | undefined {
+  if (isAppReadyFrame(frame)) {
+    return {
+      ...(session ?? EMPTY_SESSION_LOG),
+      inputEnabled: frame.payload.inputEnabled,
+      error: null,
+      dismissedNotice: null,
+    }
+  }
+
+  if (frame.kind === 'transcript.reset') {
+    if (!session) return session
+    return {
+      ...EMPTY_SESSION_LOG,
+      inputEnabled: session.inputEnabled,
+    }
+  }
+
+  if (frame.kind === 'error') {
+    // Transcript truncation has a boundary row. Image preview truncation uses
+    // the dismissible error line along with other errors.
+    if (
+      frame.requestId === REPLAY_BUFFER_TRUNCATION_REQUEST_ID ||
+      frame.requestId === HISTORY_REPLAY_TRUNCATION_REQUEST_ID
+    ) {
+      return session
+    }
+    return {
+      ...(session ?? EMPTY_SESSION_LOG),
+      error: frame.message,
+      dismissedNotice: null,
+    }
+  }
+
+  // Match the readiness signal in connectionState: the composer checks both.
+  if (session && frame.kind === 'event' && frame.event.type === 'turn.status') {
+    const inputEnabled = !frame.event.activeTurn
+    if (session.inputEnabled !== inputEnabled) return { ...session, inputEnabled }
+  }
+  return session
+}
+
+type MessageDraft = Pick<
+  RawMessageSessionLog,
+  'messages' | 'messageBytes' | 'retainedBytes' | 'truncated'
+> & {
+  head: number
+  uuidCounts?: Map<string, number>
+}
+
+export function reduceServerFramesWithLimits(
+  state: RawMessageLogState,
+  frames: readonly ServerFrame[],
+  limits: RawMessageLogLimits,
+): RawMessageLogState {
+  if (frames.length === 0) return state
+  if (frames.length === 1) return reduceServerFrameWithLimits(state, frames[0]!, limits)
+
+  // Scanning a handful of frames avoids indexing the full retained log for a
+  // short replay, especially when its UUIDs are near the front of the log.
+  const indexReplay = frames.length > 8
+  const updated = new Map<SessionId, RawMessageSessionLog>()
+  const drafts = new Map<SessionId, MessageDraft>()
+  for (const frame of frames) {
+    const { sessionId } = frame
+    const session = updated.get(sessionId) ?? state.sessions[sessionId]
+    if (frame.kind !== 'event' || frame.event.type !== 'message') {
+      const next = reduceLogStatus(session, frame)
+      if (next && next !== session) updated.set(sessionId, next)
+      if (frame.kind === 'transcript.reset') drafts.delete(sessionId)
+      continue
+    }
+    if (!session) continue
+
+    let draft = drafts.get(sessionId)
+    if (!draft) {
+      draft = {
+        messages: session.messages,
+        messageBytes: session.messageBytes,
+        retainedBytes: session.retainedBytes,
+        truncated: session.truncated,
+        head: 0,
+      }
+      drafts.set(sessionId, draft)
+    }
+    appendBatchMessage(session, draft, frame.event.message, frame.replay === true, indexReplay, limits)
+  }
+
+  for (const [sessionId, draft] of drafts) {
+    const session = updated.get(sessionId) ?? state.sessions[sessionId]!
+    if (session.messages === draft.messages) continue
+    updated.set(sessionId, {
+      ...session,
+      messages: draft.head === 0 ? draft.messages : draft.messages.slice(draft.head),
+      messageBytes: draft.head === 0 ? draft.messageBytes : draft.messageBytes.slice(draft.head),
+      retainedBytes: draft.retainedBytes,
+      truncated: draft.truncated,
+    })
+  }
+  if (updated.size === 0) return state
+  return { ...state, sessions: { ...state.sessions, ...Object.fromEntries(updated) } }
+}
+
+function appendBatchMessage(
+  session: RawMessageSessionLog,
+  draft: MessageDraft,
+  message: SDKMessage,
+  replay: boolean,
+  indexReplay: boolean,
+  limits: RawMessageLogLimits,
+): boolean {
+  const uuid = messageUuid(message)
+  if (replay && uuid !== null) {
+    if (!indexReplay) {
+      for (let i = draft.head; i < draft.messages.length; i++) {
+        if (messageUuid(draft.messages[i]!) === uuid) return false
+      }
+    } else if (!draft.uuidCounts) {
+      const counts = new Map<string, number>()
+      for (let i = draft.head; i < draft.messages.length; i++) {
+        const heldUuid = messageUuid(draft.messages[i]!)
+        if (heldUuid !== null) counts.set(heldUuid, (counts.get(heldUuid) ?? 0) + 1)
+      }
+      draft.uuidCounts = counts
+    }
+    if (draft.uuidCounts?.has(uuid)) return false
+  }
+
+  if (draft.messages === session.messages) {
+    draft.messages = session.messages.slice()
+    draft.messageBytes = session.messageBytes.slice()
+  }
+  const bytes = serializedUtf8Bytes(message)
+  draft.messages.push(message)
+  draft.messageBytes.push(bytes)
+  draft.retainedBytes += bytes
+  const counts = draft.uuidCounts
+  if (uuid !== null && counts) counts.set(uuid, (counts.get(uuid) ?? 0) + 1)
+
+  // Evict logically after each append so the next replay sees the same UUIDs
+  // as a single-frame dispatch. Slice the physical arrays only at publication.
+  while (
+    draft.messages.length - draft.head > limits.maxMessages ||
+    draft.retainedBytes > limits.maxBytes
+  ) {
+    if (counts) {
+      const evictedUuid = messageUuid(draft.messages[draft.head]!)
+      if (evictedUuid !== null) {
+        const count = counts.get(evictedUuid)!
+        if (count === 1) counts.delete(evictedUuid)
+        else counts.set(evictedUuid, count - 1)
+      }
+    }
+    draft.retainedBytes -= draft.messageBytes[draft.head] ?? 0
+    draft.head++
+    draft.truncated = true
+  }
+  return true
 }
 
 function updateSession(
