@@ -6,6 +6,7 @@ const root = process.env.CODE_MODE_TEST_ROOT!
 const mode = process.env.CODE_MODE_TEST_SCENARIO
 const detached = mode === 'detached'
 const activeFailure = mode === 'active-failure'
+const protectedPath = mode === 'protected-path'
 const separate = mode === 'separate-cells' || mode === 'next-response'
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
   throw new Error('Isolated fixture required')
@@ -18,28 +19,40 @@ await mkdir('src')
 await mkdir('test')
 await writeFile('src/one.txt', 'first-marker\n')
 await writeFile('test/two.txt', 'second-marker\n')
+await writeFile('src/retry\npolicy.ts', 'function retryPolicy() {}\n')
+await writeFile('test/retry policy.test.ts', 'retryPolicy()\n')
 const instruction = 'SHELL-SEARCH-NESTED-INSTRUCTION: Keep the wording exact.'
 const unrelatedInstruction = 'THE-SEARCH-PATTERN-IS-NOT-A-PATH'
 if (mode === 'instructions') {
   await writeFile('src/CLAUDE.md', instruction)
-  await mkdir('first-marker')
-  await writeFile('first-marker/CLAUDE.md', unrelatedInstruction)
+  await mkdir('function retryPolicy(')
+  await writeFile('function retryPolicy(/CLAUDE.md', unrelatedInstruction)
 }
 
 const trace: string[] = []
 const searchTrace = join(root, 'shell-trace')
+const definitionSearch = 'rg -l -0 -F "function retryPolicy(" src'
+const usageSearch = 'rg -l -0 -F "retryPolicy(" src test'
+const [firstSearch, secondSearch] = activeFailure ? ['first-marker', 'second-marker'] : ['definition', 'usage']
 const rg = Bun.which('rg')
 if (!rg) throw new Error('The installed rg binary is required')
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+const bothStarted = `test -f ${quote(join(root, firstSearch))} && test -f ${quote(join(root, secondSearch))}`
 await mkdir(join(root, 'bin'))
 const wrapper = join(root, 'bin', 'rg')
 await writeFile(wrapper, `#!/bin/sh
 set -eu
 marker="$2"
+if test "$marker" = '-0'; then
+  case "$4" in
+    'function retryPolicy(') marker=definition ;;
+    'retryPolicy(') marker=usage ;;
+  esac
+fi
 printf 'start:%s\\n' "$marker" >> ${quote(searchTrace)}
 ${mode === 'bash' || detached || activeFailure ? `
 case "$marker" in
-  first-marker|second-marker)
+  ${firstSearch}|${secondSearch})
     ${detached ? `
     for attempt in $(seq 1 200); do
       if test -f ${quote(join(root, 'launch-released'))}; then break; fi
@@ -47,12 +60,12 @@ case "$marker" in
     done
     test -f ${quote(join(root, 'launch-released'))} || exit 72
     ` : ''}
-    touch "${root}/$marker"
+    touch ${quote(root)}/"$marker"
     for attempt in $(seq 1 200); do
-      if test -f ${quote(join(root, 'first-marker'))} && test -f ${quote(join(root, 'second-marker'))}; then break; fi
+      if ${bothStarted}; then break; fi
       sleep 0.01
     done
-    test -f ${quote(join(root, 'first-marker'))} && test -f ${quote(join(root, 'second-marker'))} || exit 70
+    ${bothStarted} || exit 70
     test ! -f created.txt || exit 71
     ${activeFailure ? 'if test "$marker" = first-marker; then sleep 1; fi' : ''}
     ;;
@@ -89,15 +102,24 @@ output({ names: tools.list(), found, described: described.inputSchema.required, 
 const both = await Promise.all([file("src/one.txt").text(), file("test/two.txt").text()]);
 output(${workerMode ? '{ reads: both, shell: typeof sh }' : 'both'});
 ` : mode === 'instructions' ? `
-output((await sh\`rg -l --color never first-marker src\`).data.stdout);
+const result = await $\`${definitionSearch}\`;
+output(result.text().split("\\0").filter(Boolean));
+` : protectedPath ? `
+const result = await $\`rg -l -0 -F "retryPolicy(" test\`.nothrow();
+output(result.error);
 ` : `
-const [a, b, , c] = await Promise.all([
-  sh\`rg -l first-marker src\`,
-  sh\`rg -lF second-marker src test\`,
+const [defs, uses, , later] = await Promise.all([
+  $\`${definitionSearch}\`,
+  $\`${usageSearch}\`,
   tools.call({name:'Write', input:{file_path:'created.txt',content:'after-write-marker'}}),
   sh\`rg -l after-write-marker created.txt\`,
 ]);
-output([a.data.stdout, b.data.stdout, c.data.stdout]);
+if (!defs.whole || !uses.whole) throw Error("Incomplete search");
+const paths = r => r.text().split("\\0").filter(Boolean);
+const matches = paths(defs);
+if (matches.length !== 1) throw Error("Expected one definition");
+const target = matches[0], callers = paths(uses).filter(p => p !== target);
+output({ target, callers, later: later.data.stdout.trim() });
 `
 
 const requests: unknown[] = []
@@ -187,6 +209,7 @@ state = {
   toolPermissionContext: {
     ...state.toolPermissionContext, mode: separate ? 'bypassPermissions' : 'acceptEdits', alwaysAllowRules: { session: ['Agent'] },
     ...(mode === 'named' ? { alwaysDenyRules: { session: ['Write'] } } : {}),
+    ...(protectedPath ? { alwaysDenyRules: { session: ['Read(./test)'] } } : {}),
   },
 }
 const setAppState: Parameters<typeof addSessionHook>[0] = update => { state = update(state) }
@@ -208,6 +231,16 @@ const session = createQueryEngineAppSession({
 })
 const controller = createQueryEngineSessionController(session)
 setSessionTrustAccepted(true)
+const permissionCommands: unknown[] = []
+controller.subscribe(event => {
+  if (event.type !== 'permission.requested') return
+  const { tool_name: tool, input } = event.request.request
+  permissionCommands.push(input.command)
+  const approved = tool === 'Bash' && (input.command === definitionSearch || input.command === usageSearch)
+  controller.respondToPermissionRequest(event.request.requestId, approved
+    ? { behavior: 'allow', updatedInput: input }
+    : { behavior: 'deny', message: 'Unexpected fixture permission request' })
+})
 if (mode === 'bash' || mode === 'hook' || detached) {
   const tool = mode === 'hook' ? 'Bash' : 'Write'
   addSessionHook(setAppState, getSessionId(), 'PreToolUse', `^${tool}$`, {
@@ -228,8 +261,8 @@ if (detached || separate) {
   try { completed = await backgroundResult.promise }
   finally { clearTimeout(failed) }
 }
-if (mode === 'bash' || mode === 'hook' || mode === 'instructions' || detached || activeFailure) {
-  trace.push(...(await readFile(searchTrace, 'utf8').catch(() => '')).trim().split('\n'))
+if (mode === 'bash' || mode === 'hook' || mode === 'instructions' || detached || activeFailure || protectedPath) {
+  trace.push(...(await readFile(searchTrace, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean))
 }
-await writeFile(join(root, 'evidence.json'), JSON.stringify({ trace, transcript, requests, workerRequests, instruction, unrelatedInstruction, completed }))
+await writeFile(join(root, 'evidence.json'), JSON.stringify({ trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed }))
 process.exit(0)

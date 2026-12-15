@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response') {
+async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response' | 'protected-path') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
   const workspace = join(root, 'workspace')
   const rg = Bun.which('rg')
@@ -27,7 +27,7 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
       child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
     ]).finally(() => clearTimeout(timer))
     if (exit !== 0) throw new Error(`Concurrency fixture failed (${exit}): ${stderr}\n${stdout}`)
-    const { trace, transcript, requests, workerRequests, instruction, unrelatedInstruction, completed } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
+    const { trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
     const result = completed ?? transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
     if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe(scenario === 'active-failure' ? 'failed' : 'completed')
     if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
@@ -35,7 +35,7 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
     if (scenario === 'separate-cells' || scenario === 'next-response') {
       expect(await readFile(join(workspace, 'created.txt'), 'utf8')).toBe('second-marker\n')
     }
-    return { result, trace, requests, workerRequests, instruction, unrelatedInstruction, other }
+    return { result, trace, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, other }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -43,15 +43,19 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
 
 for (const scenario of ['bash', 'detached'] as const) {
   test(`native ${scenario === 'detached' ? 'detached ' : ''}Script Bash searches overlap and a queued write drains them before a later search`, async () => {
-    const { result, trace } = await runScenario(scenario)
-    expect(trace.slice(0, 2).sort()).toEqual(['start:first-marker', 'start:second-marker'])
-    expect(trace.slice(2, 4).sort()).toEqual(['end:first-marker', 'end:second-marker'])
+    const { result, trace, permissionCommands } = await runScenario(scenario)
+    expect(trace.slice(0, 2).sort()).toEqual(['start:definition', 'start:usage'])
+    expect(trace.slice(2, 4).sort()).toEqual(['end:definition', 'end:usage'])
     expect(trace.slice(4)).toEqual(['hook:Write', 'start:after-write-marker', 'end:after-write-marker'])
     expect(result.calls.map(({ name, status }: { name: string; status: string }) => [name, status])).toEqual([
       ['Bash', 'completed'], ['Bash', 'completed'], ['Write', 'completed'], ['Bash', 'completed'],
     ])
-    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]).map((entry: string) => entry.trim())).toEqual([
-      'src/one.txt', 'test/two.txt', 'created.txt',
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual({
+      target: 'src/retry\npolicy.ts', callers: ['test/retry policy.test.ts'], later: 'created.txt',
+    })
+    expect(permissionCommands).toEqual([
+      'rg -l -0 -F "function retryPolicy(" src',
+      'rg -l -0 -F "retryPolicy(" src test',
     ])
   }, 30_000)
 }
@@ -70,10 +74,17 @@ test('an uncaught failure identifies the unfinished search and still reports its
 test('a matching Bash hook keeps Script searches serial', async () => {
   const { trace } = await runScenario('hook')
   expect(trace).toEqual([
-    'hook:Bash', 'start:first-marker', 'end:first-marker',
-    'hook:Bash', 'start:second-marker', 'end:second-marker',
+    'hook:Bash', 'start:definition', 'end:definition',
+    'hook:Bash', 'start:usage', 'end:usage',
     'hook:Bash', 'start:after-write-marker', 'end:after-write-marker',
   ])
+}, 30_000)
+
+test('a protected ripgrep operand remains denied before execution', async () => {
+  const { trace, result, permissionCommands } = await runScenario('protected-path')
+  expect(trace).toEqual([])
+  expect(permissionCommands).toEqual([])
+  expect(result.calls).toMatchObject([{ name: 'Bash', started: false, error: expect.stringContaining('Blocked by permissions') }])
 }, 30_000)
 
 test('Script file helpers deliver independent native reads concurrently', async () => {
@@ -112,8 +123,8 @@ test('a read-only worker overlaps its Reads without inheriting the main session 
 
 test('native Bash preflight discovers instructions for a bare ripgrep directory operand', async () => {
   const { result, trace, requests, instruction, unrelatedInstruction } = await runScenario('instructions')
-  expect(trace).toEqual(['start:--color', 'end:--color'])
-  expect(result.output).toContain('src/one.txt')
+  expect(trace).toEqual(['start:definition', 'end:definition'])
+  expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual(['src/retry\npolicy.ts'])
   expect(JSON.stringify(requests[0])).not.toContain(instruction)
   expect(JSON.stringify(requests[1]).split(instruction)).toHaveLength(2)
   expect(JSON.stringify(requests[1])).not.toContain(unrelatedInstruction)

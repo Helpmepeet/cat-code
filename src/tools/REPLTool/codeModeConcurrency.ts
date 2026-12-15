@@ -27,7 +27,14 @@ function canOverlapBash(input: unknown): boolean {
   if (!words.success || !words.tokens.every(word => typeof word === 'string')) return false
   if (executable === 'rg' && (process.env.RIPGREP_CONFIG_PATH || getSessionEnvVars().get('RIPGREP_CONFIG_PATH') ||
       words.tokens.some(word => typeof word === 'string' && (/^-[A-Za-z]*z/.test(word) || word === '--search-zip')))) return false
-  return BashTool.isConcurrencySafe(parsed.data)
+
+  // The documented fixed-string search uses -0 to delimit filenames. Ignore
+  // this output-only flag in the lane check. Authorization and execution
+  // both receive the original command.
+  const laneCommand = executable === 'rg'
+    ? command.replace(/^([ \t]*rg[ \t]+-l)[ \t]+-0(?=[ \t]+-F[ \t])/, '$1')
+    : command
+  return BashTool.isConcurrencySafe(laneCommand === command ? parsed.data : { ...parsed.data, command: laneCommand })
 }
 
 /** This is only a lane decision. The normal tool pipeline still validates and

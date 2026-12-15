@@ -240,6 +240,8 @@ function getLiteralRipgrepTargets(args: string[]): string[] {
       positional.push(...args.slice(index + 1))
       break
     }
+    // The NUL filename delimiter consumes no argument.
+    if (arg === '-0') continue
     if (!arg.startsWith('-') || arg === '-') {
       positional.push(arg)
       continue

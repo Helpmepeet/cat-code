@@ -16,6 +16,12 @@ test('a Script read lane excludes commands that can mutate or outlive the call b
 
   expect(eligible("rg -l 'needle' src")).toBe(true)
   expect(eligible("rg -lF 'needle' src test")).toBe(true)
+  const documentedSearch = 'rg -l -0 -F "function retryPolicy(" src'
+  expect(eligible(documentedSearch)).toBe(true)
+  expect(BashTool.isConcurrencySafe({ command: documentedSearch })).toBe(false)
+  expect(eligible(`${documentedSearch} > files.txt`)).toBe(false)
+  expect(eligible(`${documentedSearch} --pre=/usr/bin/file`)).toBe(false)
+  expect(eligible(`${documentedSearch} --search-zip`)).toBe(false)
   expect(eligible('cat src/readme.txt')).toBe(true)
   expect(eligible('rg -l needle src; pwd')).toBe(false)
   expect(eligible('rg -l needle src > files.txt')).toBe(false)
@@ -39,7 +45,7 @@ test('Script uses native read identity and preserves pending instruction barrier
   expect(canOverlapCodeModeRead(context, 'Glob', { pattern: '*.ts', path: 'src' })).toBe(true)
   expect(canOverlapCodeModeRead(context, 'Grep', { pattern: 'needle', path: 'src' })).toBe(false)
   context.nestedMemoryAttachmentTriggers!.add('src/source.ts')
-  expect(canOverlapCodeModeRead(context, 'Bash', { command: 'rg -l needle src' })).toBe(false)
+  expect(canOverlapCodeModeRead(context, 'Bash', { command: 'rg -l -0 -F needle src' })).toBe(false)
   expect(canOverlapCodeModeRead(context, 'Read', { file_path: 'source.ts' })).toBe(false)
   const overridden = { ...context, nestedMemoryAttachmentTriggers: undefined, options: { ...context.options, tools: [{ ...BashTool }] } }
   expect(canOverlapCodeModeRead(overridden, 'Bash', { command: 'rg -l needle src' })).toBe(false)
