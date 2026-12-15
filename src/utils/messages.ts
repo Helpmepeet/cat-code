@@ -5418,7 +5418,12 @@ export function filterWhitespaceOnlyAssistantMessages(
   const merged: Message[] = []
   for (const message of filtered) {
     const prev = merged.at(-1)
-    if (message.type === 'user' && prev?.type === 'user') {
+    if (
+      message.type === 'user' &&
+      prev?.type === 'user' &&
+      !codexMcpControl.has(prev) &&
+      !codexMcpControl.has(message)
+    ) {
       merged[merged.length - 1] = mergeUserMessages(prev, message) // lvalue
     } else {
       merged.push(message)

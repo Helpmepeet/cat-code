@@ -503,8 +503,6 @@ test.each(['fallback', 'delta', 'inline'] as const)(
 
         const { _setWebSocketFactoryForTest } = await import('./codex-websocket-transport.js')
         const socketConversation = `${conversationId}-ws`
-        _setWebSocketFactoryForTest(connectorTestSocket(requestBodies))
-        codexFetch = createCodexFetch(credential, socketConversation, { credentialUse: { lifecycle } })
         const outlookTool = { ...deferredTool, name: 'mcp__outlook__find_mail' }
         const startupTools = [ToolSearchTool]
         const connectedTools = [...startupTools, outlookTool]
@@ -526,9 +524,42 @@ test.each(['fallback', 'delta', 'inline'] as const)(
           clients(state), state === 'pending' ? startupTools : connectedTools, 'gpt-6.2-sol', history, summarized,
         ).map(createAttachmentMessage)
         const finished = () => createAssistantMessage({ content: 'Connector response' })
+        const whitespaceOnly = () => createAssistantMessage({ content: ' \n ' })
         const textFrom = (body: Awaited<ReturnType<typeof capture>>, role: string) =>
           JSON.stringify(body.input.filter(item => item.role === role))
 
+        // Blank assistant replies can expose adjacent user and connector rows
+        // during normalization of a full Responses replay.
+        const firstGuidance: Messages = [createUserMessage({ content: 'Check Outlook.' })]
+        firstGuidance.push(...add('first', firstGuidance))
+        const beforeDelta = [
+          ...firstGuidance, finished(), createUserMessage({ content: 'USER_TEXT_BEFORE_CONTROL' }),
+        ]
+        const afterDelta = [
+          whitespaceOnly(), createUserMessage({ content: 'USER_TEXT_AFTER_CONTROL' }),
+        ]
+        const updatedReplay = await capture([
+          ...beforeDelta, whitespaceOnly(), ...add('changed', beforeDelta), ...afterDelta,
+        ], connectedTools)
+        const clearedReplay = await capture([
+          ...beforeDelta, whitespaceOnly(), ...add('clear', beforeDelta), ...afterDelta,
+        ], connectedTools)
+        expect([
+          textFrom(updatedReplay, 'developer').includes('supersedes'),
+          textFrom(clearedReplay, 'developer').includes('no longer apply'),
+        ]).toEqual([true, true])
+        expect(textFrom(updatedReplay, 'user')).toContain('Search Outlook by conversation ID.')
+        expect(textFrom(updatedReplay, 'developer')).not.toContain('Search Outlook by conversation ID.')
+        for (const replay of [updatedReplay, clearedReplay]) {
+          for (const text of ['USER_TEXT_BEFORE_CONTROL', 'USER_TEXT_AFTER_CONTROL']) {
+            expect(textFrom(replay, 'user')).toContain(text)
+            expect(textFrom(replay, 'developer')).not.toContain(text)
+          }
+        }
+        expect(textFrom(clearedReplay, 'user')).not.toContain('no longer apply')
+
+        _setWebSocketFactoryForTest(connectorTestSocket(requestBodies))
+        codexFetch = createCodexFetch(credential, socketConversation, { credentialUse: { lifecycle } })
         try {
           let history: Messages = [{
             ...createUserMessage({ content: 'Read mail when Outlook is ready.' }),
