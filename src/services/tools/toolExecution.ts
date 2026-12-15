@@ -113,6 +113,7 @@ import { logError } from '../../utils/log.js'
 import { checkRuleBasedPermissions, getEffectiveAutoMode, hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
 import {
   CANCEL_MESSAGE,
+  MALFORMED_TOOL_INPUT,
   createProgressMessage,
   createStopHookSummaryMessage,
   createToolResultStopMessage,
@@ -555,6 +556,16 @@ export async function* runToolUse(
   canUseTool: CanUseToolFn,
   toolUseContext: ToolUseContext,
 ): AsyncGenerator<MessageUpdateLazy, void> {
+  if (toolUse.input === MALFORMED_TOOL_INPUT) {
+    yield { message: createUserMessage({
+      content: [{
+        type: 'tool_result', tool_use_id: toolUse.id, is_error: true,
+        content: 'The tool arguments were incomplete or invalid JSON. Retry with complete arguments.',
+      }],
+      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
+    }) }
+    return
+  }
   const resolvedTool = findToolByName(toolUseContext.options.tools, toolUse.name)
   const canonicalName = resolvedTool?.name
   const builtin = !resolvedTool?.isMcp && !resolvedTool?.mcpInfo

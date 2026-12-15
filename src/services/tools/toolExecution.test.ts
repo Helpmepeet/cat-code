@@ -227,6 +227,34 @@ function makeTool(
   })
 }
 
+test('truncated Claude tool arguments cannot become an authorized no-argument call', async () => {
+  const { normalizeContentFromAPI } = await import('../../utils/messages.js')
+  let calls = 0
+  const tool = {
+    ...makeTool('OptionalInput', async () => { calls++; return { data: 'ok' } }),
+    inputSchema: z.object({ value: z.string().optional() }),
+  }
+  const execute = async (raw: string) => {
+    const [block] = normalizeContentFromAPI([{
+      type: 'tool_use', id: 'optional', name: tool.name, input: raw, caller: { type: 'direct' },
+    }], [tool], undefined, 'firstParty')
+    if (block?.type !== 'tool_use') throw new Error('Expected tool call')
+    const assistant = createAssistantMessage()
+    assistant.message.content = [block]
+    const updates = await Array.fromAsync(runToolUse({ ...block, caller: { type: 'direct' } }, assistant, async (_, input) => ({
+      behavior: 'allow', updatedInput: input,
+    }), createToolUseContext([tool])))
+    return updates.find(update => update.message?.type === 'user')?.message
+  }
+  expect(await execute('{"value":')).toMatchObject({
+    message: { content: [{ type: 'tool_result', tool_use_id: 'optional', is_error: true }] },
+  })
+  expect(calls).toBe(0)
+  await execute('{}')
+  await execute('')
+  expect(calls).toBe(2)
+})
+
 async function drain(
   tool: ReturnType<typeof makeTool>,
   abortController?: AbortController,

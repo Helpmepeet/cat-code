@@ -2849,6 +2849,10 @@ export function mergeUserContentBlocks(
   return [...a.slice(0, -1), smooshed, ...toolResults]
 }
 
+// Keep replay input object-shaped without allowing a truncated argument stream
+// to dispatch as an intentional empty call when Claude reaches its output limit.
+export const MALFORMED_TOOL_INPUT = Object.freeze({})
+
 // Sometimes the API returns empty messages (eg. "\n\n"). We need to filter these out,
 // otherwise they will give an API error when we send them to the API next time we call query().
 export function normalizeContentFromAPI(
@@ -2893,6 +2897,9 @@ export function normalizeContentFromAPI(
                   `tool input JSON parse fail: ${contentBlock.input.slice(0, 200)}`,
                   { level: 'warn' },
                 )
+              }
+              if (provider && provider !== 'openai') {
+                return { ...contentBlock, input: MALFORMED_TOOL_INPUT }
               }
               normalizedInput = {}
             }
