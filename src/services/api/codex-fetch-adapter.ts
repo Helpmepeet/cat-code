@@ -479,6 +479,12 @@ export class CodexResponseIncompleteError extends CodexResponseFailedError {
   }
 }
 
+function isOutputTokenLimit(error: Error): error is CodexResponseIncompleteError {
+  return error instanceof CodexResponseIncompleteError &&
+    error.reason === 'max_output_tokens' &&
+    !error.mayHaveToolOutput
+}
+
 /**
  * Text of a Codex message content part, or undefined when the part carries none.
  * Narrows on the part type: a `refusal` part is not assistant prose and must not
@@ -1871,6 +1877,7 @@ interface CodexRequestCacheMetadata {
   cacheContextKey: string
   conversationId: string
   commitReasoningEffort?: () => void
+  compactOutputRecovery?: boolean
 }
 
 // Keep request credentials out of diagnostic metadata and serialized errors.
@@ -2009,12 +2016,10 @@ async function* httpSseToEvents(
             try { event = JSON.parse(dataStr) } catch {
               if (reviewDiagnostics) reviewDiagnostics.droppedSseFrames++
             }
-            if (event?.type === 'response.incomplete') {
-              throw createCodexResponseIncompleteError(event)
-            }
             if (event) {
               yield event
-              if (event.type === 'response.completed' || event.type === 'response.failed') return
+              if (event.type === 'response.completed' || event.type === 'response.failed' ||
+                  event.type === 'response.incomplete') return
             }
           }
         }
@@ -2058,13 +2063,11 @@ async function* httpSseToEvents(
           if (reviewDiagnostics) reviewDiagnostics.droppedSseFrames++
           continue
         }
-        if (event.type === 'response.incomplete') {
-          throw createCodexResponseIncompleteError(event)
-        }
         yield event
         // The protocol terminal event decides completion. Waiting for socket
         // EOF can time out a response that has already completed successfully.
-        if (event.type === 'response.completed' || event.type === 'response.failed') return
+        if (event.type === 'response.completed' || event.type === 'response.failed' ||
+            event.type === 'response.incomplete') return
       }
     }
   } finally {
@@ -2930,17 +2933,15 @@ async function processCodexEvents(
       const normalizedError = normalizeCodexStreamError(err, requestCacheMetadata)
       if (
         canReportOutputLimit &&
-        normalizedError instanceof CodexResponseIncompleteError &&
-        normalizedError.reason === 'max_output_tokens' &&
-        textPartsEmitted.size > 0 &&
+        isOutputTokenLimit(normalizedError) &&
+        (textPartsEmitted.size > 0 || requestCacheMetadata?.compactOutputRecovery) &&
         !hadToolCalls &&
         openToolCallBlocks.size === 0 &&
         !hadUnpairedToolEvents &&
-        !hadHostedWebSearch &&
-        !normalizedError.mayHaveToolOutput
+        !hadHostedWebSearch
       ) {
-        // Closing the stream normally delivers the text block stops before
-        // max_tokens. The provider response itself still ended incomplete.
+        // Finish any open blocks before emitting max_tokens. The provider
+        // response itself still ended incomplete.
         outputLimitError = normalizedError
         updateUsage(normalizedError.usage)
         closeAllOpenReasoningBlocks()
@@ -3105,6 +3106,7 @@ async function processCodexEvents(
       : providerRequestedContinuation ? 'pause_turn'
       : 'end_turn',
     requestCacheMetadata,
+    outputLimitError && requestCacheMetadata?.compactOutputRecovery ? transport : undefined,
   )
   recordStreamSurface({ completed: !outputLimitError, errorName: outputLimitError?.name })
 }
@@ -3621,6 +3623,7 @@ function finishStream(
   cachedInputTokens: number,
   stopReason: 'max_tokens' | 'tool_use' | 'pause_turn' | 'end_turn',
   requestCacheMetadata?: CodexRequestCacheMetadata,
+  compactOutputLimitTransport?: CodexStreamTransport,
 ) {
   if (inputTokens > 0) {
     const cacheRatio = cachedInputTokens / inputTokens
@@ -3673,6 +3676,7 @@ function finishStream(
         JSON.stringify({
           type: 'message_delta',
           delta: { stop_reason: stopReason, stop_sequence: null },
+          ...(compactOutputLimitTransport && { codex_output_limit_transport: compactOutputLimitTransport }),
           usage: {
             output_tokens: outputTokens,
             input_tokens: uncachedInputTokens,
@@ -3986,6 +3990,12 @@ async function primeCodexEvents(
         requestCacheMetadata,
       )
       if (responseTerminalError) {
+        if (requestCacheMetadata?.compactOutputRecovery && isOutputTokenLimit(responseTerminalError)) {
+          // A reasoning-only cutoff still spends a compact attempt. Keep all
+          // buffered events so the translator can rule out tool output.
+          bufferedEvents.push(next.value)
+          break
+        }
         try {
           await iterator.return?.()
         } catch {
@@ -4136,6 +4146,14 @@ export function runWithCodexRequestAccount<T>(
 export type CodexFetchOptions = {
   resolveTokensForRequest?: () => Promise<CodexFetchResolvedTokens | null>
   credentialUse?: CodexCredentialUseOptions
+  singleAttempt?: boolean
+  /** Background summaries never queue behind, or reuse, a live socket. */
+  backgroundPreparation?: boolean
+  compactFromMain?: boolean
+  /** Compact forks count a provider cutoff even when it produced no text. */
+  compactOutputRecovery?: boolean
+  /** A single shorter retry uses the transport that delivered the cutoff. */
+  compactRetryTransport?: CodexStreamTransport
 }
 
 /**
@@ -4197,29 +4215,30 @@ export function createCodexFetch(
     const isStreamingAnthropicRequest = anthropicBody.stream === true
     const reviewDiagnostics = isStreamingAnthropicRequest ? undefined : codexReviewDiagnostics.getStore()
 
-    // Upstream openai/codex (codex-rs/core/src/client.rs) uses a single plain
-    // UUID as the conversation identity — it becomes prompt_cache_key, session_id,
-    // and x-client-request-id unchanged. A UUID is 36 chars, well under the
-    // server's 64-char limit. We match that exactly: use the session UUID directly.
-    // Explicit overrides (used by subagents) keep their caller-provided identity.
+    // A summary may share the account/model's cache routing hints. Its socket,
+    // previous_response_id, sticky fallback state and request ID stay separate.
     const conversationId = getConversationIdForRequest(
       currentAccountId,
       codexModel,
       conversationIdOverride,
     )
     const cacheContextKey = `${currentAccountId}:${codexModel}`
+    const cacheSessionId = options.compactFromMain && conversationIdOverride
+      ? getConversationIdForRequest(currentAccountId, codexModel)
+      : conversationId
     const assembly = anthropicBody._openaiInstructionAssembly as OpenAIInstructionAssemblyPayload
     const persistentReasoning = getCodexRelease(codexModel)?.persistentReasoning
-    const commitReasoningEffort = (assembly.effortUpdates === true || persistentStep) && persistentReasoning
+    const commitReasoningEffort = (assembly.effortUpdates === true || persistentStep || options.compactFromMain) && persistentReasoning
       ? prepareCodexReasoningEffort(
-          JSON.stringify([conversationId, currentAccountId, codexModel]),
+          JSON.stringify([cacheSessionId, currentAccountId, codexModel]),
           codexBody,
           persistentReasoning.defaultEffort,
           persistentStep ? { step: persistentStep, profile: persistentReasoning } : undefined,
+          options.compactFromMain ? 'compact' : 'conversation',
         )
       : undefined
 
-    codexBody.prompt_cache_key = conversationId
+    codexBody.prompt_cache_key = cacheSessionId
 
     // Pre-request cache diagnostic log
     const instructionsHash = createHash('sha1').update(stableInstructions).digest('hex').slice(0, 8)
@@ -4241,6 +4260,7 @@ export function createCodexFetch(
       cacheContextKey,
       conversationId,
       commitReasoningEffort,
+      compactOutputRecovery: options.compactOutputRecovery,
     }
     const recordCredentialUse = (authorizedCredential: CodexAuthCredential): void => {
       codexRequestCredentials.set(requestCacheMetadata, Object.freeze({
@@ -4255,7 +4275,10 @@ export function createCodexFetch(
     // actually takes; nothing between the two advances the sticky clock.
     const attemptsWebSocket =
       isStreamingAnthropicRequest &&
-      !hasStickyHttpFallback(conversationId, currentAccountId)
+      !options.backgroundPreparation &&
+      (options.compactRetryTransport
+        ? options.compactRetryTransport === 'websocket'
+        : !hasStickyHttpFallback(conversationId, currentAccountId))
 
     // Request-start marker. Everything else on this path
     // (`codex_send_path`/`codex_stream_surface`) is written when the stream
@@ -4275,6 +4298,7 @@ export function createCodexFetch(
       'chatgpt-account-id': currentAccountId,
       originator: 'codex_cli_rs',
       'conversation-id': conversationId,
+      session_id: cacheSessionId,
     }
 
     const httpAbortController = new AbortController()
@@ -4305,7 +4329,6 @@ export function createCodexFetch(
                 Authorization: `Bearer ${authorizedCredential.accessToken}`,
                 'chatgpt-account-id': authorizedCredential.accountId,
                 'conversation-id': conversationId,
-                session_id: conversationId,
                 'x-client-request-id': conversationId,
                 'OpenAI-Beta': 'responses=experimental',
               },
@@ -4458,6 +4481,7 @@ export function createCodexFetch(
               onCredentialUse: recordCredentialUse,
               instructionsHash,
               userContextFingerprint: assembly?.userContextFingerprint,
+              singleAttempt: options.singleAttempt,
             } satisfies CodexWebSocketCredentialContext,
           )
           const wsSourceWithAbortCleanup: AsyncIterable<Record<string, unknown>> = {
@@ -4483,7 +4507,7 @@ export function createCodexFetch(
             wsEvents,
             codexModel,
             requestCacheMetadata,
-            httpFallbackEvents,
+            options.singleAttempt ? undefined : httpFallbackEvents,
             {
               transport: 'websocket',
               requestStartedAtMs: wsRequestStartedAtMs,
@@ -4534,7 +4558,8 @@ export function createCodexFetch(
           if (
             normalized instanceof CodexAccountCapError ||
             normalized instanceof CodexAccountAuthError ||
-            normalized instanceof CodexResponseFailedError
+            normalized instanceof CodexResponseFailedError ||
+            options.singleAttempt
           ) {
             throw normalized
           }
@@ -4543,7 +4568,7 @@ export function createCodexFetch(
             { level: 'warn' },
           )
         }
-      } else {
+      } else if (!options.backgroundPreparation && !options.compactRetryTransport) {
         logForDebugging(
           `[codex-fetch] sticky HTTP fallback active conv=${conversationId.slice(0, 8)} account=${currentAccountId.slice(0, 12)}`,
           { level: 'warn' },
@@ -4580,6 +4605,7 @@ export function createCodexFetch(
       // See docs/codex/2026-07-12-bug-luna-sticky-http-fallback-404.md.
       if (
         isStreamingAnthropicRequest &&
+        !options.singleAttempt &&
         codexResponse.status === 404
       ) {
         clearStickyHttpFallback(conversationId, currentAccountId)

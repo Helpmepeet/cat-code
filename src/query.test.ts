@@ -59,6 +59,7 @@ import { createAppRuntimeCanUseTool } from './app-runtime/appRuntimeCanUseTool.j
 import { FileReadTool } from './tools/FileReadTool/FileReadTool.js'
 import { createFileStateCacheWithSizeLimit } from './utils/fileStateCache.js'
 import { registerSessionFileAccessHooks } from './utils/sessionFileAccessHooks.js'
+import { createCompactCanUseTool } from './services/compact/compact.js'
 
 function createAssistantMessage(text: string, uuid: string): AssistantMessage {
   return {
@@ -132,6 +133,89 @@ function createToolUseContext(messages: Message[]): ToolUseContext {
     messages,
   } as unknown as ToolUseContext
 }
+
+describe('query compaction output cutoff recovery', () => {
+  test('declared tools are never dispatched from a summary even if a permission check would allow them', async () => {
+    const messages = [createUserMessage({ content: 'Summarize only.' })]
+    const context = createToolUseContext(messages)
+    context.options.tools = [FileReadTool]
+    context.getAppState().toolPermissionContext.mode = 'bypassPermissions'
+    const call = createAssistantMessage('', 'unexpected-read')
+    call.message.content = [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/unreachable' } }]
+    call.message.stop_reason = 'tool_use'
+    let checks = 0
+    let sends = 0
+    const frames = await Array.fromAsync(query({
+      messages, systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
+      toolUseContext: context, querySource: 'compact', maxTurns: 1,
+      canUseTool: async (_tool, input) => {
+        checks++
+        return { behavior: 'allow', updatedInput: input }
+      },
+      deps: {
+        uuid: () => 'compact-tool', microcompact: async input => ({ messages: input }),
+        autocompact: async () => ({ wasCompacted: false }),
+        callModel: async function* () { sends++; yield call },
+      },
+    }))
+    expect(sends).toBe(1)
+    expect(checks).toBe(0)
+    expect(frames.some(frame => frame.type === 'assistant' && frame.uuid === call.uuid)).toBe(true)
+    expect(frames.some(frame => frame.type === 'user')).toBe(false)
+  })
+
+  test.each(['max_tokens', 'model_context_window_exceeded'] as const)(
+    'uses the matching recovery budget for %s',
+    async stopReason => {
+      const messages = [createUserMessage({ content: 'Summarize the conversation.' })]
+      const requests: Message[][] = []
+      let yieldedLimitCount = 0
+      const toolUseContext = createToolUseContext(messages)
+      const deps: QueryDeps = {
+        uuid: () => 'compact-output-cutoff',
+        microcompact: async messages => ({ messages }),
+        autocompact: async () => ({ wasCompacted: false }),
+        callModel: async function* ({ messages }) {
+          requests.push(messages)
+          const fragment = createAssistantMessage('sealed summary fragment', `partial-${requests.length}`)
+          fragment.message.stop_reason = stopReason
+          yield fragment
+          const limit = createAssistantAPIErrorMessage({
+            content: 'API Error: provider limit',
+            apiError: 'max_output_tokens',
+            error: 'max_output_tokens',
+          })
+          limit.message.stop_reason = stopReason
+          yield limit
+        },
+      }
+
+      for await (const message of query({
+        messages,
+        systemPrompt: asSystemPrompt(['Summarize only.']),
+        userContext: {},
+        systemContext: {},
+        canUseTool: createCompactCanUseTool(),
+        toolUseContext,
+        querySource: 'compact',
+        maxTurns: 1,
+        deps,
+      })) {
+        if (message.type === 'assistant' && message.isApiErrorMessage === true) yieldedLimitCount++
+      }
+
+      const expected = stopReason === 'max_tokens' ? 3 : 1
+      expect(requests).toHaveLength(expected)
+      expect(yieldedLimitCount).toBe(expected)
+      for (const request of requests.slice(1)) {
+        const content = JSON.stringify(request)
+        expect(content).toContain('sealed summary fragment')
+        expect(content).toContain('Continue the summary from the exact point')
+        expect(content).not.toContain('API Error: provider limit')
+      }
+    },
+  )
+})
 
 describe('independent reads during a tool response', () => {
   function toolCall(name: string, id: string, input: Record<string, unknown>): AssistantMessage {

@@ -1,7 +1,7 @@
 import { shouldRestoreSkill } from '../../utils/skillRestoration.js'
 import type { ThreadGoal } from '../../utils/threadGoal.js'
 import { feature } from 'bun:bundle'
-import type { UUID } from 'crypto'
+import { randomUUID, type UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { getPostCompactTaskAttachments } from './taskRestoration.js'
 import { compactCodeModeReceipts } from './codeModeReceipts.js'
@@ -13,11 +13,12 @@ const sessionTranscriptModule = feature('KAIROS')
   : null
 
 import { APIUserAbortError } from '@anthropic-ai/sdk'
+import type { BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { markPostCompaction } from 'src/bootstrap/state.js'
 import { getInvokedSkillsForAgent } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
-import type { Tool, ToolUseContext } from '../../Tool.js'
+import type { PostCompactRuntimeSnapshot, Tool, ToolUseContext } from '../../Tool.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { isLocalShellTask, type LocalShellTaskState } from '../../tasks/LocalShellTask/guards.js'
 import { FileReadTool } from '../../tools/FileReadTool/FileReadTool.js'
@@ -38,6 +39,8 @@ import {
   getAgentListingDeltaAttachment,
   getDeferredToolsDeltaAttachment,
   getMcpInstructionsDeltaAttachment,
+  getPostCompactSkillListingAttachment,
+  reconcilePostCompactSkillListingState,
   type Attachment,
 } from '../../utils/attachments.js'
 import { getMemoryPath } from '../../utils/config.js'
@@ -48,6 +51,7 @@ import {
 } from '../../utils/contextAnalysis.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
+import { stripLineNumberPrefix } from '../../utils/file.js'
 import { cacheToObject, type FileState } from '../../utils/fileStateCache.js'
 import {
   type CacheSafeParams,
@@ -59,6 +63,7 @@ import {
 } from '../../utils/hooks.js'
 import { logError } from '../../utils/log.js'
 import { MEMORY_TYPE_VALUES } from '../../utils/memory/types.js'
+import { isVirtualConversationMessage } from '../../utils/messagePredicates.js'
 import {
   createCompactBoundaryMessage,
   createUserMessage,
@@ -66,6 +71,7 @@ import {
   getLastAssistantMessage,
   getMessagesAfterCompactBoundary,
   isCompactBoundaryMessage,
+  isSystemLocalCommandMessage,
   normalizeMessagesForAPI,
 } from '../../utils/messages.js'
 import { deliveredRead, successfulFileToolResults } from '../../utils/fileToolTranscript.js'
@@ -106,6 +112,7 @@ import {
   queryModelWithStreaming,
 } from '../api/claude.js'
 import { buildProviderInstructionAssembly } from '../api/instructionAssembly.js'
+import { clearWebSocketSession } from '../api/codex-websocket-transport.js'
 import { resolveRequestProvider } from '../../utils/model/providers.js'
 import {
   getPromptTooLongTokenGap,
@@ -120,6 +127,12 @@ import {
   roughTokenCountEstimationForMessages,
 } from '../tokenEstimation.js'
 import { groupMessagesByApiRound } from './grouping.js'
+import {
+  COMPACT_OUTPUT_CONTINUATION_PROMPT,
+  COMPACT_OUTPUT_CUTOFF_ATTEMPT_LIMIT,
+  getCompactLimitStopReason,
+  hasCompactToolUse,
+} from './outputCutoff.js'
 import { summarizedRelayedInput } from './relayProvenance.js'
 import {
   getCompactPrompt,
@@ -216,10 +229,9 @@ export function stripImagesFromMessages(messages: Message[]): Message[] {
 }
 
 /**
- * Strip attachment types that are re-injected post-compaction anyway.
- * skill_discovery/skill_listing are re-surfaced by resetSentSkillNames()
- * + the next turn's discovery signal, so feeding them to the summarizer
- * wastes tokens and pollutes the summary with stale skill suggestions.
+ * Strip skill reminders when experimental search can surface relevant
+ * skills again. Catalog entries lost during compaction can be restored
+ * from the current listing without asking the summarizer to carry them.
  *
  * No-op when EXPERIMENTAL_SKILL_SEARCH is off (the attachment types
  * don't exist on external builds).
@@ -306,6 +318,23 @@ export function truncateHeadForPTLRetry(
   return sliced
 }
 
+function didCompactRetryOmitHistory(
+  original: readonly Message[],
+  summaryInput: readonly Message[],
+  retained: readonly Message[] = [],
+): boolean {
+  const available = new Set(summaryInput.map(message => message.uuid))
+  for (const message of retained) available.add(message.uuid)
+  return original.some(message =>
+    !available.has(message.uuid) &&
+    !isVirtualConversationMessage(message) &&
+    (message.type === 'user' ||
+      (message.type === 'assistant' && !message.isApiErrorMessage) ||
+      message.type === 'attachment' ||
+      isSystemLocalCommandMessage(message)),
+  )
+}
+
 export const ERROR_MESSAGE_PROMPT_TOO_LONG =
   'Conversation too long. Press esc twice to go up a few messages and try again.'
 export const ERROR_MESSAGE_USER_ABORT = 'API Error: Request was aborted.'
@@ -366,14 +395,14 @@ export function getPostCompactShellTasks(context: ToolUseContext) {
 }
 
 /**
- * Restore runtime-owned state after a compaction strategy has been selected.
- * Callers invoke this only after a strategy has been selected, so retries and
- * fallback candidates never query runtime state more than once.
+ * Stage a reusable host snapshot while validating a prepared summary. Ordinary
+ * compactions commit discovery state immediately once the strategy is selected.
  */
 export async function appendPostCompactRuntimeAttachments(
   result: CompactionResult,
   context: ToolUseContext,
   messages: Message[] = context.messages,
+  stage?: { snapshot?: PostCompactRuntimeSnapshot },
 ): Promise<CompactionResult> {
   const keptUuids = new Set((result.messagesToKeep ?? []).map(message => message.uuid))
   const permissionDecisions = [...positionPermissionDecisionContexts(messages)]
@@ -393,17 +422,32 @@ export async function appendPostCompactRuntimeAttachments(
         preservedMessages: result.messagesToKeep ?? [],
         sourceMessages: messages,
         agentId: context.agentId,
+        ...(stage && { saveSnapshot: (snapshot: PostCompactRuntimeSnapshot) => { stage.snapshot = snapshot } }),
       })
       if (Array.isArray(runtime)) attachments = [...runtime]
     } catch (error) {
       // Runtime state is advisory. A host outage must not fail compaction.
       logError(error)
     }
+    if (stage && !stage.snapshot) {
+      // A static provider needs no reprojection. Cache a failed lookup too.
+      const captured = [...attachments]
+      stage.snapshot = () => captured
+    }
   }
-  attachments.push(...compactCodeModeReceipts(messages, [...(result.messagesToKeep ?? []), ...result.attachments]))
+  const restoredMessages = [...(result.messagesToKeep ?? []), ...result.attachments]
+  attachments.push(...compactCodeModeReceipts(messages, restoredMessages))
+  try {
+    const listing = await getPostCompactSkillListingAttachment(
+      context, getMessagesAfterCompactBoundary(messages), restoredMessages,
+    )
+    if (listing) attachments.push(listing)
+  } catch (error) {
+    logError(error)
+  }
   try {
     attachments.push(...await getPostCompactTaskAttachments(
-      messages, [...(result.messagesToKeep ?? []), ...result.attachments], context,
+      messages, restoredMessages, context,
     ))
   } catch (error) {
     logError(error)
@@ -420,15 +464,15 @@ export async function appendPostCompactRuntimeAttachments(
     })
   }
 
-  if (!Array.isArray(attachments) || attachments.length === 0) {
-    return result
-  }
+  const runtimeMessages = attachments.map(createAttachmentMessage)
+  if (!stage) reconcilePostCompactSkillListingState(context, messages, [...restoredMessages, ...runtimeMessages])
+  if (attachments.length === 0) return result
 
   const nextResult: CompactionResult = {
     ...result,
     attachments: [
       ...result.attachments,
-      ...attachments.map(createAttachmentMessage),
+      ...runtimeMessages,
     ],
   }
 
@@ -597,7 +641,8 @@ export async function compactConversation(
         }),
       )
       summary = getAssistantMessageText(summaryResponse)
-      if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      if (getCompactLimitStopReason(summaryResponse) !== 'model_context_window_exceeded' &&
+          !summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
 
       // CC-1180: compact request itself hit prompt-too-long. Truncate the
       // oldest API-round groups and retry rather than leaving the user stuck.
@@ -664,12 +709,8 @@ export async function compactConversation(
     context.readFileState.clear()
     context.loadedNestedMemoryPaths?.clear()
 
-    // Intentionally NOT resetting sentSkillNames: re-injecting the full
-    // skill_listing (~4K tokens) post-compact is pure cache_creation with
-    // marginal benefit. The model still has SkillTool in its schema and
-    // invoked_skills attachment (below) preserves used-skill content. Ants
-    // with EXPERIMENTAL_SKILL_SEARCH already skip re-injection via the
-    // early-return in getSkillListingAttachments.
+    // Skill listing dedup stays intact. The selected result restores lost
+    // discoveries through appendPostCompactRuntimeAttachments.
 
     // Run async attachment generation in parallel
     const [fileAttachments, asyncAgentAttachments] = await __timeSpan(
@@ -768,16 +809,12 @@ export async function compactConversation(
       : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
-        content: getCompactUserSummaryMessage(
-          summary,
-          suppressFollowUpQuestions,
+        content: getCompactUserSummaryMessage(summary, {
+          trigger: isAutoCompact && suppressFollowUpQuestions ? 'auto' : 'manual',
           transcriptPath,
-          undefined,
-          resolveRequestProvider(
-            context.options.mainLoopModel,
-            context.options.mainLoopProvider,
-          ),
-        ),
+          historyOmitted:
+            ptlAttempts > 0 && didCompactRetryOmitHistory(messages, messagesToSummarize),
+        }),
         isCompactSummary: true,
         summarizedRelayedInput: summarizedRelayedInput(messages),
         isVisibleInTranscriptOnly: true,
@@ -1038,7 +1075,8 @@ export async function partialCompactConversation(
         cacheSafeParams: retryCacheSafeParams,
       })
       summary = getAssistantMessageText(summaryResponse)
-      if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      if (getCompactLimitStopReason(summaryResponse) !== 'model_context_window_exceeded' &&
+          !summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
 
       ptlAttempts++
       const truncated =
@@ -1091,8 +1129,7 @@ export async function partialCompactConversation(
     const preCompactReadFileState = cacheToObject(context.readFileState)
     context.readFileState.clear()
     context.loadedNestedMemoryPaths?.clear()
-    // Intentionally NOT resetting sentSkillNames — see compactConversation()
-    // for rationale (~4K tokens saved per compact event).
+    // Skill listing dedup stays intact across partial compaction as well.
 
     const [fileAttachments, asyncAgentAttachments] = await Promise.all([
       createPostCompactFileAttachments(
@@ -1201,19 +1238,20 @@ export async function partialCompactConversation(
       ].sort()
     }
 
-    const transcriptPath = getTranscriptPath()
+    const transcriptPath = context.agentId
+      ? getAgentTranscriptPath(context.agentId)
+      : getTranscriptPath()
     const summaryMessages: UserMessage[] = [
       createUserMessage({
-        content: getCompactUserSummaryMessage(
-          summary,
-          false,
+        content: getCompactUserSummaryMessage(summary, {
+          trigger: 'manual',
           transcriptPath,
-          false,
-          resolveRequestProvider(
-            context.options.mainLoopModel,
-            context.options.mainLoopProvider,
-          ),
-        ),
+          retainedMessages: messagesToKeep.length > 0
+            ? direction === 'from' ? 'before' : 'after'
+            : undefined,
+          historyOmitted: ptlAttempts > 0 &&
+            didCompactRetryOmitHistory(messagesToSummarize, apiMessages, messagesToKeep),
+        }),
         isCompactSummary: true,
         summarizedRelayedInput: summarizedRelayedInput(messagesToSummarize),
         ...(messagesToKeep.length > 0
@@ -1333,7 +1371,26 @@ function isCompleteCompactSummary(
   )
 }
 
-function assembleCompactSummaryResponse(
+function isCompactSummaryRecovery(message: Message): boolean {
+  return (message.type === 'assistant' && message.isApiErrorMessage === true &&
+    getCompactLimitStopReason(message) === 'max_tokens') ||
+    (message.type === 'system' && message.subtype === 'transport_recovery') ||
+    (message.type === 'user' && message.isMeta === true &&
+      message.message.content === COMPACT_OUTPUT_CONTINUATION_PROMPT)
+}
+
+function compactSummaryText(messages: Message[]): string {
+  return messages
+    .flatMap(message => message.type === 'assistant' && !message.isApiErrorMessage
+      ? message.message.content
+      : [],
+    )
+    .filter(block => block.type === 'text')
+    .map(block => block.text)
+    .join('')
+}
+
+export function assembleCompactSummaryResponse(
   messages: Message[],
   requireSummaryBlock = false,
 ): AssistantMessage | undefined {
@@ -1345,30 +1402,24 @@ function assembleCompactSummaryResponse(
   )
   if (!lastTextBlock) return undefined
 
-  const lastText = response.message.content
-    .filter(block => block.type === 'text')
-    .map(block => block.text)
-    .join('')
+  const lastText = compactSummaryText([response])
   if (
     startsWithApiErrorPrefix(lastText.trim()) ||
     lastText.trim().startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)
   ) {
     return response
   }
-  // Recovery normally continues a sealed fragment, but the model can instead
-  // produce a complete replacement. Do not prepend an abandoned draft to it.
-  const text =
-    lastText.includes('<summary>') && isCompleteCompactSummary(lastText)
-      ? lastText
-      : messages
-          .flatMap(message =>
-            message.type === 'assistant' && !message.isApiErrorMessage
-              ? message.message.content
-              : [],
-          )
-          .filter(block => block.type === 'text')
-          .map(block => block.text)
-          .join('')
+  // A replacement can itself hit the limit. Only a new provider attempt
+  // may restart the wrapper; quoted tags inside one response are literal.
+  let text = ''
+  let start = 0
+  for (let i = 0; i <= messages.length; i++) {
+    if (i < messages.length && !isCompactSummaryRecovery(messages[i]!)) continue
+    const fragment = compactSummaryText(messages.slice(start, i))
+    if (/^\s*<(?:summary|analysis)>/.test(fragment)) text = ''
+    text += fragment
+    start = i + 1
+  }
   if (!isCompleteCompactSummary(text, requireSummaryBlock)) return undefined
 
   // Query yields one message per content block, including sealed partial text
@@ -1405,10 +1456,13 @@ export async function streamCompactSummary({
   preCompactTokenCount: number
   cacheSafeParams: CacheSafeParams
 }): Promise<AssistantMessage> {
-  if (context.abortController.signal.aborted) {
+  const signal = context.abortController.signal
+  if (signal.aborted) {
     throw new APIUserAbortError()
   }
   const requestContent = summaryRequest.message.content
+  const model = context.options.mainLoopModel
+  const provider = resolveRequestProvider(model, context.options.mainLoopProvider)
   const requireSummaryBlock =
     typeof requestContent === 'string'
       ? requestContent.includes('<summary>')
@@ -1416,23 +1470,41 @@ export async function streamCompactSummary({
           block => block.type === 'text' && block.text.includes('<summary>'),
         )
   let correctionRequested = false
-  const requestSummaryCorrection = () => {
-    correctionRequested = true
-    logForDebugging(
-      'Compact: missing or malformed summary; requesting one corrective retry',
-    )
-    const correction = {
-      type: 'text' as const,
-      text: 'Your previous response did not contain a complete, nonempty summary. Summarize the conversation provided above inside <summary></summary> tags. Do not answer the conversation’s latest request or continue its work. Return only the summary.',
-    }
+  let shorterSummaryRequested = false
+  let compactRetryTransport: 'http' | 'websocket' | undefined
+  let outputCutoffCount = 0
+  let fallbackConversationId: string | undefined
+  const continuationMessages: Message[] = []
+  const appendSummaryInstruction = (text: string) => {
     summaryRequest = createUserMessage({
       content: [
         ...(typeof requestContent === 'string'
           ? [{ type: 'text' as const, text: requestContent }]
           : requestContent),
-        correction,
+        { type: 'text' as const, text },
       ],
     })
+  }
+  const requestSummaryCorrection = () => {
+    correctionRequested = true
+    logForDebugging(
+      'Compact: missing or malformed summary; requesting one corrective retry',
+    )
+    appendSummaryInstruction(
+      'Your previous response did not contain a complete, nonempty summary. Summarize the conversation provided above inside <summary></summary> tags. Do not answer the conversation’s latest request or continue its work. Return only the summary.',
+    )
+  }
+  const requestShorterSummary = (cutoff: AssistantMessage) => {
+    shorterSummaryRequested = true
+    compactRetryTransport = cutoff.compactRetryTransport
+    continuationMessages.length = 0
+    const lengthTarget = provider === 'openai' ? '600 tokens' : '2,000 words'
+    appendSummaryInstruction(
+      `The previous summary repeatedly reached the output limit. Write a fresh, substantially shorter summary. Aim for at most ${lengthTarget} and use short bullets. Keep the latest requests and corrections, exact constraints and their attribution, decisions, current state, and pending work. Omit repetition and details that can be recovered. Return only a complete <summary></summary> block. Do not use tools, answer the conversation’s latest request, or continue its work.`,
+    )
+    logForDebugging(
+      'Compact: output cutoff budget exhausted; requesting one shorter summary',
+    )
   }
   // When prompt cache sharing is enabled, use forked agent to reuse the
   // main conversation's cached prefix (system prompt, tools, context messages).
@@ -1463,6 +1535,8 @@ export async function streamCompactSummary({
 
   try {
     if (promptCacheSharingEnabled) {
+      let forkResult: Awaited<ReturnType<typeof runForkedAgent>> | undefined
+      let forkRecovered = false
       try {
         // DO NOT set maxOutputTokens here. The fork piggybacks on the main thread's
         // prompt cache by sending identical cache-key params (system, tools, model,
@@ -1471,7 +1545,7 @@ export async function streamCompactSummary({
         // creating a thinking config mismatch that invalidates the cache.
         // The streaming fallback path (below) can safely set maxOutputTokensOverride
         // since it doesn't share cache with the main thread.
-        const result = await runForkedAgent({
+        forkResult = await runForkedAgent({
           promptMessages: [summaryRequest],
           cacheSafeParams,
           canUseTool: createCompactCanUseTool(),
@@ -1479,63 +1553,16 @@ export async function streamCompactSummary({
           forkLabel: 'compact',
           maxTurns: 1,
           skipCacheWrite: true,
+          onMessage: message => {
+            forkRecovered ||= isCompactSummaryRecovery(message)
+          },
           // Pass the compact context's abortController so user Esc aborts the
           // fork — same signal the streaming fallback uses at
           // `signal: context.abortController.signal` below.
           overrides: { abortController: context.abortController },
         })
-        const assistantMsg = assembleCompactSummaryResponse(
-          result.messages,
-          requireSummaryBlock,
-        )
-        const assistantText = assistantMsg
-          ? getAssistantMessageText(assistantMsg)
-          : null
-        // Guard isApiErrorMessage: query() catches API errors (including
-        // APIUserAbortError on ESC) and yields them as synthetic assistant
-        // messages. Without this check, an aborted compact "succeeds" with
-        // "Request was aborted." as the summary — the text doesn't start with
-        // "API Error" so the caller's startsWithApiErrorPrefix guard misses it.
-        if (assistantMsg && assistantText && !assistantMsg.isApiErrorMessage) {
-          // Skip success logging for PTL error text — it's returned so the
-          // caller's retry loop catches it, but it's not a successful summary.
-          if (!assistantText.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) {
-            logEvent('tengu_compact_cache_sharing_success', {
-              preCompactTokenCount,
-              outputTokens: result.totalUsage.output_tokens,
-              cacheReadInputTokens: result.totalUsage.cache_read_input_tokens,
-              cacheCreationInputTokens:
-                result.totalUsage.cache_creation_input_tokens,
-              cacheHitRate:
-                result.totalUsage.cache_read_input_tokens > 0
-                  ? result.totalUsage.cache_read_input_tokens /
-                    (result.totalUsage.cache_read_input_tokens +
-                      result.totalUsage.cache_creation_input_tokens +
-                      result.totalUsage.input_tokens)
-                  : 0,
-            })
-          }
-          return assistantMsg
-        }
-        if (context.abortController.signal.aborted) {
-          throw new APIUserAbortError()
-        }
-        if (!assistantMsg && requireSummaryBlock) {
-          // The streaming fallback is the single corrective retry, not the
-          // start of another malformed-summary retry ladder.
-          requestSummaryCorrection()
-        }
-        logForDebugging(
-          `Compact cache sharing: no text in response, falling back. Response: ${jsonStringify(assistantMsg)}`,
-          { level: 'warn' },
-        )
-        logEvent('tengu_compact_cache_sharing_fallback', {
-          reason:
-            'no_text_response' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          preCompactTokenCount,
-        })
       } catch (error) {
-        if (context.abortController.signal.aborted) {
+        if (signal.aborted || error instanceof APIUserAbortError || forkRecovered) {
           throw error
         }
         logError(error)
@@ -1545,20 +1572,89 @@ export async function streamCompactSummary({
           preCompactTokenCount,
         })
       }
+
+      if (signal.aborted) throw new APIUserAbortError()
+      if (forkResult) {
+        const { messages: forkMessages, totalUsage } = forkResult
+        const last = getLastAssistantMessage(forkMessages)
+        const stopReason = getCompactLimitStopReason(last)
+        if (hasCompactToolUse(forkMessages)) {
+          throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
+        }
+        if (stopReason) {
+          if (!last?.isApiErrorMessage) {
+            throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
+          }
+          const cutoffs = forkMessages.filter(message =>
+            message.type === 'assistant' && message.isApiErrorMessage &&
+            getCompactLimitStopReason(message) === 'max_tokens',
+          ).length
+          if (
+            stopReason !== 'max_tokens' ||
+            cutoffs < COMPACT_OUTPUT_CUTOFF_ATTEMPT_LIMIT
+          ) {
+            return last
+          }
+          requestShorterSummary(last)
+        } else {
+          const assistantMsg = assembleCompactSummaryResponse(
+            forkMessages,
+            requireSummaryBlock,
+          )
+          const assistantText = assistantMsg
+            ? getAssistantMessageText(assistantMsg)
+            : null
+          if (assistantMsg && assistantText?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) {
+            return assistantMsg
+          }
+          if (assistantMsg && assistantText && !assistantMsg.isApiErrorMessage) {
+            logEvent('tengu_compact_cache_sharing_success', {
+              preCompactTokenCount,
+              outputTokens: totalUsage.output_tokens,
+              cacheReadInputTokens: totalUsage.cache_read_input_tokens,
+              cacheCreationInputTokens: totalUsage.cache_creation_input_tokens,
+              cacheHitRate:
+                totalUsage.cache_read_input_tokens > 0
+                  ? totalUsage.cache_read_input_tokens /
+                    (totalUsage.cache_read_input_tokens +
+                      totalUsage.cache_creation_input_tokens +
+                      totalUsage.input_tokens)
+                  : 0,
+            })
+            return assistantMsg
+          }
+          if (forkRecovered || forkMessages.some(isCompactSummaryRecovery)) {
+            if (assistantMsg) return assistantMsg
+            throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
+          }
+          if (!assistantMsg && requireSummaryBlock) {
+            // The streaming fallback is the single corrective retry, not the
+            // start of another malformed-summary retry ladder.
+            requestSummaryCorrection()
+          }
+          logForDebugging(
+            `Compact cache sharing: no text in response, falling back. Response: ${jsonStringify(assistantMsg)}`,
+            { level: 'warn' },
+          )
+          logEvent('tengu_compact_cache_sharing_fallback', {
+            reason:
+              'no_text_response' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+            preCompactTokenCount,
+          })
+        }
+      }
     }
 
     // Regular streaming path (fallback when cache sharing fails or is disabled)
+    // The fallback uses different instructions and tool declarations. Keep
+    // it off the user's socket even when the triggering request had no agent.
+    if (provider === 'openai') fallbackConversationId = `side/compact/${randomUUID()}`
     const retryEnabled = getFeatureValue_CACHED_MAY_BE_STALE(
       'tengu_compact_streaming_retry',
       false,
     )
-    const maxAttempts =
-      !correctionRequested && (retryEnabled || requireSummaryBlock)
-        ? MAX_COMPACT_STREAMING_RETRIES
-        : 1
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (context.abortController.signal.aborted) {
+    for (let attempt = 1; ; attempt++) {
+      if (signal.aborted) {
         throw new APIUserAbortError()
       }
       // Reset state for retry
@@ -1568,7 +1664,7 @@ export async function streamCompactSummary({
 
       // Check if tool search is enabled using the main loop's tools list.
       // context.options.tools includes MCP tools merged via useMergedTools.
-      const useToolSearch = await isToolSearchEnabled(
+      const useToolSearch = !shorterSummaryRequested && await isToolSearchEnabled(
         context.options.mainLoopModel,
         context.options.tools,
         async () => appState.toolPermissionContext,
@@ -1584,27 +1680,25 @@ export async function streamCompactSummary({
       // get the permission-filtered set from useMergedTools — same source used for
       // isToolSearchEnabled above and normalizeMessagesForAPI below.
       // Deduplicate by name to avoid API errors when MCP tools share names with built-in tools.
-      const tools: Tool[] = useToolSearch
-        ? uniqBy(
-            [
-              FileReadTool,
-              ToolSearchTool,
-              ...context.options.tools.filter(t => t.isMcp),
-            ],
-            'name',
-          )
-        : [FileReadTool]
+      const tools: Tool[] = shorterSummaryRequested
+        ? []
+        : useToolSearch
+          ? uniqBy(
+              [
+                FileReadTool,
+                ToolSearchTool,
+                ...context.options.tools.filter(t => t.isMcp),
+              ],
+              'name',
+            )
+          : [FileReadTool]
 
-      const model = context.options.mainLoopModel
-      const provider = resolveRequestProvider(
-        model,
-        context.options.mainLoopProvider,
-      )
       const compactMessages = normalizeMessagesForAPI(
         stripImagesFromMessages(
           stripReinjectedAttachments([
             ...getMessagesAfterCompactBoundary(messages),
             summaryRequest,
+            ...continuationMessages,
           ]),
         ),
         context.options.tools,
@@ -1625,13 +1719,14 @@ export async function streamCompactSummary({
         userContext: {},
         systemContext: {},
       })
+      if (signal.aborted) throw new APIUserAbortError()
       const streamingGen = queryModelWithStreaming({
         messages: assembly.messages,
         systemPrompt: assembly.systemPrompt,
         openAIInstructionAssembly: assembly.openAIInstructionAssembly,
         thinkingConfig: { type: 'disabled' as const },
         tools,
-        signal: context.abortController.signal,
+        signal,
         options: {
           async getToolPermissionContext() {
             const appState = context.getAppState()
@@ -1647,68 +1742,95 @@ export async function streamCompactSummary({
             getMaxOutputTokensForModel(context.options.mainLoopModel),
           ),
           querySource: 'compact',
+          singleAttempt: shorterSummaryRequested || undefined,
+          compactRetryTransport,
+          codexConversationIdOverride: fallbackConversationId,
           agents: context.options.agentDefinitions.activeAgents,
           mcpTools: [],
           effortValue: appState.effortValue,
           agentId: context.agentId,
         },
       })
-      const streamIter = streamingGen[Symbol.asyncIterator]()
-      let next = await streamIter.next()
-
-      while (!next.done) {
-        const event = next.value
-
+      for await (const event of streamingGen) {
+        const part = event.type === 'stream_event' ? event.event as BetaRawMessageStreamEvent : undefined
         if (
           !hasStartedStreaming &&
-          event.type === 'stream_event' &&
-          event.event.type === 'content_block_start' &&
-          event.event.content_block.type === 'text'
+          part?.type === 'content_block_start' &&
+          part.content_block.type === 'text'
         ) {
           hasStartedStreaming = true
           context.setStreamMode?.('responding')
         }
 
         if (
-          event.type === 'stream_event' &&
-          event.event.type === 'content_block_delta' &&
-          event.event.delta.type === 'text_delta'
+          part?.type === 'content_block_delta' &&
+          part.delta.type === 'text_delta'
         ) {
-          const charactersStreamed = event.event.delta.text.length
+          const charactersStreamed = part.delta.text.length
           context.setResponseLength?.(length => length + charactersStreamed)
         }
 
-        if (event && event.type === 'assistant') {
+        if (event.type === 'assistant') {
           responseMessages.push(event as AssistantMessage)
         }
+      }
 
-        next = await streamIter.next()
+      if (signal.aborted) throw new APIUserAbortError()
+      if (hasCompactToolUse(responseMessages)) {
+        throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
+      }
+      const last = responseMessages.at(-1)
+      const stopReason = getCompactLimitStopReason(last)
+      if (last && stopReason) {
+        if (
+          stopReason === 'max_tokens' &&
+          !shorterSummaryRequested &&
+          !promptCacheSharingEnabled &&
+          !correctionRequested &&
+          // A missing-text retry has already used the other recovery route.
+          outputCutoffCount === attempt - 1
+        ) {
+          outputCutoffCount++
+          if (outputCutoffCount === COMPACT_OUTPUT_CUTOFF_ATTEMPT_LIMIT) {
+            requestShorterSummary(last)
+          } else {
+            continuationMessages.push(
+              ...responseMessages.filter(message => !message.isApiErrorMessage),
+              createUserMessage({
+                content: COMPACT_OUTPUT_CONTINUATION_PROMPT,
+                isMeta: true,
+              }),
+            )
+          }
+          continue
+        }
+        if (last.isApiErrorMessage) return last
+        throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
       }
 
       const response = assembleCompactSummaryResponse(
-        responseMessages,
-        requireSummaryBlock,
+        [...continuationMessages, ...responseMessages],
+        requireSummaryBlock || shorterSummaryRequested,
       )
       if (response) {
         return response
       }
 
-      if (
-        requireSummaryBlock &&
-        !correctionRequested &&
-        attempt < maxAttempts
-      ) {
+      const canRetryMalformed = !promptCacheSharingEnabled &&
+        !shorterSummaryRequested && !correctionRequested &&
+        outputCutoffCount === 0 && attempt < MAX_COMPACT_STREAMING_RETRIES
+      if (canRetryMalformed && requireSummaryBlock) {
         requestSummaryCorrection()
         continue
       }
 
-      if (!requireSummaryBlock && attempt < maxAttempts) {
+      if (canRetryMalformed && retryEnabled) {
         logEvent('tengu_compact_streaming_retry', {
           attempt,
           preCompactTokenCount,
           hasStartedStreaming,
         })
-        await sleep(getRetryDelay(attempt), context.abortController.signal, {
+        await sleep(getRetryDelay(attempt), signal, {
           abortError: () => new APIUserAbortError(),
         })
         continue
@@ -1729,11 +1851,9 @@ export async function streamCompactSummary({
       })
       throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
     }
-
-    // This should never be reached due to the throw above, but TypeScript needs it
-    throw new Error(ERROR_MESSAGE_INCOMPLETE_RESPONSE)
   } finally {
     clearInterval(activityInterval)
+    if (fallbackConversationId) clearWebSocketSession(fallbackConversationId)
   }
 }
 
@@ -1744,8 +1864,7 @@ export async function streamCompactSummary({
  * Files are selected based on recency, but constrained by both file count and token budget limits.
  *
  * Skip files whose current model Read still has a visible result in
- * preservedMessages. A newer mutation cache entry needs fresh content even
- * if the preserved tail has an older Read.
+ * preservedMessages. A newer Read or a mutation may supersede that result.
  *
  * @param readFileState The current file state tracking recently read files
  * @param toolUseContext The tool use context for calling FileReadTool
@@ -1759,17 +1878,17 @@ export async function createPostCompactFileAttachments(
   maxFiles: number,
   preservedMessages: Message[] = [],
 ): Promise<AttachmentMessage[]> {
-  const preservedReadPaths = collectReadToolFilePaths(preservedMessages)
+  const preservedReads = collectPreservedReads(preservedMessages)
   const recentFiles = Object.entries(readFileState)
     .map(([filename, state]) => ({ filename, ...state }))
-    .filter(
-      file =>
-        !shouldExcludeFromPostCompactRestore(
-          file.filename,
-          toolUseContext.agentId,
-        ) &&
-        !(file.isWriteAuthorizedRead && preservedReadPaths.has(expandPath(file.filename))),
-    )
+    .filter(file => {
+      if (shouldExcludeFromPostCompactRestore(file.filename, toolUseContext.agentId)) return false
+      const preserved = preservedReads.get(expandPath(file.filename))
+      if (!file.isWriteAuthorizedRead || !preserved) return true
+      if (!preserved.cacheableText || typeof preserved.content !== 'string') return false
+      return preserved.content !== file.content &&
+        preserved.content.split('\n').map(stripLineNumberPrefix).join('\n') !== file.content
+    })
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, maxFiles)
 
@@ -1946,17 +2065,17 @@ export async function createAsyncAgentAttachmentsIfNeeded(
 }
 
 /**
- * Collect file paths whose successful Read content still reaches the model.
+ * Collect complete Reads whose delivered contents still reach the model.
  * A stub points to an earlier result that compaction may have removed, and
  * Script child records are filtered out of the model request.
  */
-function collectReadToolFilePaths(messages: Message[]): Set<string> {
-  const paths = new Set<string>()
+function collectPreservedReads(messages: Message[]) {
+  const reads = new Map<string, NonNullable<ReturnType<typeof deliveredRead>>>()
   for (const result of successfulFileToolResults(messages)) {
     const read = deliveredRead(result)
-    if (read?.complete) paths.add(read.path)
+    if (read?.complete) reads.set(read.path, read)
   }
-  return paths
+  return reads
 }
 
 const SKILL_TRUNCATION_MARKER =

@@ -1,7 +1,11 @@
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
-import { markPostCompaction } from '../../bootstrap/state.js'
+import {
+  getInvokedSkillsForAgent,
+  markPostCompaction,
+} from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
+import type { PostCompactRuntimeSnapshot } from '../../Tool.js'
 import type {
   AssistantMessage,
   AttachmentMessage,
@@ -9,13 +13,16 @@ import type {
   StreamEvent,
 } from '../../types/message.js'
 import {
+  type Attachment,
   createAttachmentMessage,
   getAgentListingDeltaAttachment,
   getDeferredToolsDeltaAttachment,
   getMcpInstructionsDeltaAttachment,
+  reconcilePostCompactSkillListingState,
 } from '../../utils/attachments.js'
+import { MAX_OUTPUT_TOKENS_FOR_SUMMARY } from '../../utils/contextWindowPolicy.js'
 import { logForDebugging } from '../../utils/debug.js'
-import { cacheToObject } from '../../utils/fileStateCache.js'
+import { cacheToObject, createFileStateCacheWithSizeLimit } from '../../utils/fileStateCache.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import {
   executePostCompactHooks,
@@ -39,6 +46,7 @@ import {
 } from '../../utils/sessionStorage.js'
 import {
   getTokenUsage,
+  NON_MESSAGE_REQUEST_OVERHEAD_TOKENS,
   tokenCountFromLastAPIResponse,
   tokenCountWithEstimation,
 } from '../../utils/tokens.js'
@@ -58,7 +66,11 @@ import {
 import { notifyCompaction } from '../api/promptCacheBreakDetection.js'
 import { setLastSummarizedMessageId } from '../SessionMemory/sessionMemoryUtils.js'
 import { roughTokenCountEstimationForMessages } from '../tokenEstimation.js'
-import { isAutoCompactEnabled } from './autoCompact.js'
+import {
+  getAutoCompactThreshold,
+  isAutoCompactEnabled,
+  measureNonMessageOverheadTokens,
+} from './autoCompact.js'
 import {
   annotateBoundaryWithPreservedSegment,
   appendPostCompactRuntimeAttachments,
@@ -72,6 +84,10 @@ import {
   ERROR_MESSAGE_USER_ABORT,
   mergeHookInstructions,
   POST_COMPACT_MAX_FILES_TO_RESTORE,
+  POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET,
+  POST_COMPACT_SHELL_TASK_TOKEN_BUDGET,
+  POST_COMPACT_SKILLS_TOKEN_BUDGET,
+  POST_COMPACT_TOKEN_BUDGET,
   streamCompactSummary,
   stripImagesFromMessages,
 } from './compact.js'
@@ -85,6 +101,7 @@ import {
   getCompactUserSummaryMessage,
 } from './prompt.js'
 import { adjustIndexToPreserveAPIInvariants } from './sessionMemoryCompact.js'
+import { POST_COMPACT_TASK_TOKEN_BUDGET } from './taskRestoration.js'
 
 /**
  * Reactive prefix compaction: summarize an older prefix, keep the newest
@@ -305,6 +322,80 @@ export function planReactiveSplit(
   return pivot > 0 ? pivot : null
 }
 
+type RejectedInputTokens = {
+  actualTokens?: number
+  limitTokens?: number
+}
+
+export function estimateRetainedTokens(active: Message[], pivot: number): number {
+  return roughTokenCountEstimationForMessages(
+    selectMessagesToKeep(active, pivot) as (Message & { attachment?: Attachment })[],
+  )
+}
+
+async function planOverflowPreservedGroups(
+  active: Message[],
+  groups: Message[][],
+  cacheSafeParams: CacheSafeParams,
+  rejectedInputTokens: RejectedInputTokens,
+): Promise<number> {
+  const { actualTokens, limitTokens } = rejectedInputTokens
+  if (
+    !Number.isSafeInteger(actualTokens) ||
+    !Number.isSafeInteger(limitTokens) ||
+    limitTokens <= 0 ||
+    actualTokens <= limitTokens
+  ) {
+    return 1
+  }
+
+  // The rejected request included the newest round. Credit it toward the gap
+  // before considering any additional rounds to move out of the summary input.
+  const gap = actualTokens - limitTokens
+  const preservedGroups = groupsToCloseGap(groups, 0, gap)
+  if (preservedGroups === 1) return 1
+  const defaultPivot = planReactiveSplit(active, groups, 1)
+  const pivot = planReactiveSplit(active, groups, preservedGroups)
+  const firstRound = active.findIndex(
+    message =>
+      message.type === 'assistant' && !isVirtualConversationMessage(message),
+  )
+  if (
+    defaultPivot === null || pivot === null ||
+    pivot <= firstRound || pivot >= defaultPivot
+  ) {
+    return 1
+  }
+
+  // A repaired tool pair may already move enough history into the default tail.
+  const tailTokens = estimateRetainedTokens(active, pivot)
+  if (
+    tailTokens < gap ||
+    estimateRetainedTokens(active, defaultPivot) >= gap
+  ) {
+    return 1
+  }
+
+  const context = cacheSafeParams.toolUseContext
+  const model = context.options.mainLoopModel
+  const overhead = await measureNonMessageOverheadTokens({
+    ...cacheSafeParams,
+    model,
+  })
+  const restorationBudget =
+    (context.readFileState.size > 0 ? POST_COMPACT_TOKEN_BUDGET : 0) +
+    (getInvokedSkillsForAgent(context.agentId).size > 0 ? POST_COMPACT_SKILLS_TOKEN_BUDGET : 0) +
+    (context.getPostCompactRuntimeAttachments ? POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET : 0) +
+    POST_COMPACT_SHELL_TASK_TOKEN_BUDGET + POST_COMPACT_TASK_TOKEN_BUDGET
+  const resumedInputTokens =
+    tailTokens + Math.max(NON_MESSAGE_REQUEST_OVERHEAD_TOKENS, overhead) +
+    MAX_OUTPUT_TOKENS_FOR_SUMMARY +
+    restorationBudget
+  return resumedInputTokens < Math.min(limitTokens, getAutoCompactThreshold(model))
+    ? preservedGroups
+    : 1
+}
+
 export async function reactiveCompactOnPromptTooLong(
   messages: Message[],
   cacheSafeParams: CacheSafeParams,
@@ -312,7 +403,9 @@ export async function reactiveCompactOnPromptTooLong(
     customInstructions?: string
     trigger: 'manual' | 'auto'
     querySource?: QuerySource
+    rejectedInputTokens?: RejectedInputTokens
   },
+  preparedHooks?: CompactionResult['hookResults'],
 ): Promise<ReactiveCompactOutcome> {
   const context = cacheSafeParams.toolUseContext
   // Anything before the last boundary is already summarized, and preserving
@@ -338,13 +431,32 @@ export async function reactiveCompactOnPromptTooLong(
     ),
   })
 
-  let preservedGroups = 1
+  const preparation = cacheSafeParams.compactPreparation
+  if (options.trigger !== 'auto' || options.customInstructions) {
+    preparation?.discard('custom_instructions')
+  }
+  const inputLimit = Math.min(
+    getAutoCompactThreshold(context.options.mainLoopModel),
+    options.rejectedInputTokens?.limitTokens ?? Infinity,
+  )
+  // Don't wait on a prefix that would leave half a window or more behind.
+  const prepared = await preparation?.take(cacheSafeParams, active, inputLimit / 2)
+  let preservedGroups = prepared
+    ? groupMessagesByApiRound(active.slice(prepared.pivot)).length
+    : options.rejectedInputTokens
+    ? await planOverflowPreservedGroups(
+        active,
+        groups,
+        cacheSafeParams,
+        options.rejectedInputTokens,
+      )
+    : 1
   let mediaStripped = false
-  let pivot: number | null = null
-  let summary: string | null = null
-  let summaryResponse: AssistantMessage | undefined
+  let pivot: number | null = prepared?.pivot ?? null
+  let summary: string | null = prepared ? getAssistantMessageText(prepared.response) : null
+  let summaryResponse: AssistantMessage | undefined = prepared?.response
 
-  for (let attempt = 1; attempt <= MAX_REACTIVE_SUMMARY_ATTEMPTS; attempt++) {
+  for (let attempt = 1; !prepared && attempt <= MAX_REACTIVE_SUMMARY_ATTEMPTS; attempt++) {
     if (context.abortController.signal.aborted) {
       return { ok: false, reason: 'aborted' }
     }
@@ -380,6 +492,7 @@ export async function reactiveCompactOnPromptTooLong(
     summary = getAssistantMessageText(summaryResponse)
 
     if (
+      summaryResponse.message.stop_reason === 'model_context_window_exceeded' ||
       isPromptTooLongMessage(summaryResponse) ||
       summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)
     ) {
@@ -445,16 +558,21 @@ export async function reactiveCompactOnPromptTooLong(
   const messagesToKeep = selectMessagesToKeep(active, pivot!)
   const summarized = active.slice(0, pivot!)
 
-  // Same order the other two compaction paths use: snapshot the read-file
-  // state, clear it, then rebuild attachments from the snapshot.
+  // Stage a prepared handoff until we know the live restoration fits. A
+  // discarded candidate must leave the foreground reader's evidence intact.
   const preCompactReadFileState = cacheToObject(context.readFileState)
-  context.readFileState.clear()
-  context.loadedNestedMemoryPaths?.clear()
+  const restoreContext = prepared ? {
+    ...context,
+    readFileState: createFileStateCacheWithSizeLimit(context.readFileState.max, context.readFileState.maxSize),
+    loadedNestedMemoryPaths: new Set<string>(),
+  } : context
+  restoreContext.readFileState.clear()
+  restoreContext.loadedNestedMemoryPaths?.clear()
 
   const [fileAttachments, asyncAgentAttachments] = await Promise.all([
     createPostCompactFileAttachments(
       preCompactReadFileState,
-      context,
+      restoreContext,
       POST_COMPACT_MAX_FILES_TO_RESTORE,
       messagesToKeep,
     ),
@@ -505,11 +623,11 @@ export async function reactiveCompactOnPromptTooLong(
     attachments.push(createAttachmentMessage(attachment))
   }
 
-  context.onCompactProgress?.({
+  if (!preparedHooks) context.onCompactProgress?.({
     type: 'hooks_start',
     hookType: 'session_start',
   })
-  const hookResults = await processSessionStartHooks('compact', {
+  const hookResults = preparedHooks ?? await processSessionStartHooks('compact', {
     model: context.options.mainLoopModel,
   })
 
@@ -537,15 +655,13 @@ export async function reactiveCompactOnPromptTooLong(
 
   const summaryMessages = [
     createUserMessage({
-      content: getCompactUserSummaryMessage(
-        summary,
-        options.trigger === 'auto',
-        context.agentId
+      content: getCompactUserSummaryMessage(summary, {
+        trigger: options.trigger,
+        transcriptPath: context.agentId
           ? getAgentTranscriptPath(context.agentId)
           : getTranscriptPath(),
-        messagesToKeep.length > 0,
-        provider,
-      ),
+        retainedMessages: messagesToKeep.length > 0 ? 'after' : undefined,
+      }),
       isCompactSummary: true,
       summarizedRelayedInput: summarizedRelayedInput(summarized),
       isVisibleInTranscriptOnly: true,
@@ -560,6 +676,54 @@ export async function reactiveCompactOnPromptTooLong(
     ...hookResults,
   ])
   const compactionUsage = getTokenUsage(summaryResponse)
+
+  let result: CompactionResult = {
+    // Link the complete *current* suffix, including turns after preparation.
+    boundaryMarker: annotateBoundaryWithPreservedSegment(
+      boundaryMarker,
+      summaryMessages.at(-1)!.uuid as UUID,
+      messagesToKeep,
+      active,
+    ),
+    summaryMessages, messagesToKeep, attachments, hookResults,
+    preCompactTokenCount, postCompactTokenCount, truePostCompactTokenCount, compactionUsage,
+  }
+  if (prepared) {
+    const overhead = await measureNonMessageOverheadTokens({
+      ...cacheSafeParams, model: context.options.mainLoopModel,
+    })
+    const available = inputLimit - Math.max(NON_MESSAGE_REQUEST_OVERHEAD_TOKENS, overhead)
+    const runtimeBudget = (context.getPostCompactRuntimeAttachments ? POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET : 0) +
+      POST_COMPACT_TASK_TOKEN_BUDGET + POST_COMPACT_SHELL_TASK_TOKEN_BUDGET
+    // Reject an oversized or already invalid draft before making a host
+    // request. A shorter foreground handoff can reuse the session-start hooks.
+    if (context.abortController.signal.aborted) return { ok: false, reason: 'aborted' }
+    const fits = truePostCompactTokenCount + runtimeBudget < available && prepared.valid()
+    const stage: { snapshot?: PostCompactRuntimeSnapshot } = {}
+    if (fits) {
+      result = await appendPostCompactRuntimeAttachments(result, restoreContext, messages, stage)
+    }
+    if (context.abortController.signal.aborted) return { ok: false, reason: 'aborted' }
+    if (!fits || !prepared.valid() || (result.truePostCompactTokenCount ?? truePostCompactTokenCount) >= available) {
+      preparation?.discard('rejected_after_restore')
+      const { snapshot } = stage
+      const fallback: CacheSafeParams = { ...cacheSafeParams, compactPreparation: undefined }
+      if (snapshot) fallback.toolUseContext = {
+        ...context,
+        getPostCompactRuntimeAttachments: async ({ preservedMessages }) => snapshot(preservedMessages),
+      }
+      return reactiveCompactOnPromptTooLong(
+        messages, fallback, options, hookResults,
+      )
+    }
+    preparation?.discard('adopted')
+    reconcilePostCompactSkillListingState(context, messages, [...messagesToKeep, ...result.attachments])
+    context.readFileState.load(restoreContext.readFileState.dump())
+    context.loadedNestedMemoryPaths?.clear()
+    for (const path of restoreContext.loadedNestedMemoryPaths ?? []) context.loadedNestedMemoryPaths?.add(path)
+  } else if (options.trigger === 'auto') {
+    result = await appendPostCompactRuntimeAttachments(result, context, messages)
+  }
 
   if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
     notifyCompaction(
@@ -586,28 +750,7 @@ export async function reactiveCompactOnPromptTooLong(
     isAutoTrigger: options.trigger === 'auto',
   })
 
-  return {
-    ok: true,
-    result: {
-      // Suffix-preserving: the preserved head hangs off the LAST summary
-      // message, not off the boundary.
-      boundaryMarker: annotateBoundaryWithPreservedSegment(
-        boundaryMarker,
-        summaryMessages.at(-1)!.uuid as UUID,
-        messagesToKeep,
-        active,
-      ),
-      summaryMessages,
-      messagesToKeep,
-      attachments,
-      hookResults,
-      userDisplayMessage: postCompactHookResult.userDisplayMessage,
-      preCompactTokenCount,
-      postCompactTokenCount,
-      truePostCompactTokenCount,
-      compactionUsage,
-    },
-  }
+  return { ok: true, result: { ...result, userDisplayMessage: postCompactHookResult.userDisplayMessage } }
 }
 
 /**
@@ -620,6 +763,7 @@ export async function tryReactiveCompact(params: {
   querySource: QuerySource
   aborted: boolean
   messages: Message[]
+  rejectedInputTokens?: RejectedInputTokens
   cacheSafeParams: CacheSafeParams
 }): Promise<CompactionResult | null> {
   const { hasAttempted, querySource, aborted, messages, cacheSafeParams } =
@@ -676,6 +820,7 @@ export async function tryReactiveCompact(params: {
         ),
         trigger: 'auto',
         querySource,
+        rejectedInputTokens: params.rejectedInputTokens,
       },
     )
 
@@ -703,11 +848,7 @@ export async function tryReactiveCompact(params: {
         .filter(Boolean)
         .join('\n') || undefined
 
-    return appendPostCompactRuntimeAttachments(
-      { ...outcome.result, userDisplayMessage },
-      context,
-      messages,
-    )
+    return { ...outcome.result, userDisplayMessage }
   } catch (error) {
     logError(error)
     return null

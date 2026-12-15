@@ -342,6 +342,8 @@ export interface RetryContext {
 
 interface RetryOptions {
   maxRetries?: number
+  /** Stop before credential recovery, lease rotation, or persistent retries. */
+  singleAttempt?: boolean
   model: string
   fallbackModel?: string
   thinkingConfig: ThinkingConfig
@@ -685,7 +687,9 @@ export async function* withRetry<T, Client = Anthropic>(
             "This chat's Claude account is no longer available. Open Accounts and select an account to continue.",
           ), retryContext)
         }
-        let attemptAccountId = options.isCodexRequest
+        // A single attempt has no account recovery. Avoid the active-account
+        // getter, which can rotate the pool while merely identifying a request.
+        let attemptAccountId = options.isCodexRequest && !options.singleAttempt
             ? (getCurrentCodexLease() ??
                 (options.ownerId ? getCodexLeaseForOwner(options.ownerId) : undefined))?.accountId ??
               getActiveAccount()?.accountId
@@ -704,6 +708,7 @@ export async function* withRetry<T, Client = Anthropic>(
     } catch (caughtError) {
       if (caughtError instanceof APIUserAbortError) throw caughtError
       const error = unwrapCodexAccountError(caughtError)
+      if (options.singleAttempt) throw new CannotRetryError(error, retryContext)
       lastError = error
       // Repair credential state even when retry policy forbids resending this
       // request. Never infer the failed identity from the current selection.

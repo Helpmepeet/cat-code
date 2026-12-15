@@ -38,6 +38,7 @@ export function createQueryEngineAppSession(
   const abortController = config.abortController ?? createAbortController()
   const engineConfig = {
     ...config,
+    ownsInteractiveSession: true,
     abortController,
     canUseTool: createAppRuntimeCanUseTool({
       baseCanUseTool: config.canUseTool,

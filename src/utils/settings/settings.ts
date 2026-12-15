@@ -260,7 +260,7 @@ export function parseSettingsFile(path: string): {
   return cloneParsedSettings(result)
 }
 
-function parseSettingsFileUncached(path: string): {
+export function parseSettingsFileUncached(path: string): {
   settings: SettingsJson | null
   errors: ValidationError[]
 } {

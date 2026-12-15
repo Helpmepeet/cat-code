@@ -18,7 +18,7 @@ import {
   isCompactBoundaryMessage,
 } from '../../utils/messages.js'
 import { getMainLoopModel } from '../../utils/model/model.js'
-import { getAPIProvider, resolveRequestProvider } from '../../utils/model/providers.js'
+import { getAPIProvider } from '../../utils/model/providers.js'
 import { getSessionMemoryPath } from '../../utils/permissions/filesystem.js'
 import { processSessionStartHooks } from '../../utils/sessionStart.js'
 import { getTranscriptPath } from '../../utils/sessionStorage.js'
@@ -453,11 +453,12 @@ function createCompactionResultFromSessionMemory(
   sessionMemory: string,
   messagesToKeep: Message[],
   hookResults: Awaited<ReturnType<typeof processSessionStartHooks>>,
+  trigger: 'auto' | 'manual',
 ): CompactionResult {
   const preCompactTokenCount = tokenCountFromLastAPIResponse(messages)
 
   const boundaryMarker = createCompactBoundaryMessage(
-    'auto',
+    trigger,
     preCompactTokenCount ?? 0,
     messages[messages.length - 1]?.uuid,
   )
@@ -473,13 +474,11 @@ function createCompactionResultFromSessionMemory(
   const { truncatedContent, wasTruncated } =
     truncateSessionMemoryForCompact(sessionMemory)
 
-  let summaryContent = getCompactUserSummaryMessage(
-    truncatedContent,
-    true,
-    getTranscriptPath(),
-    true,
-    resolveRequestProvider(getMainLoopModel(), getAPIProvider()),
-  )
+  let summaryContent = getCompactUserSummaryMessage(truncatedContent, {
+    trigger,
+    transcriptPath: getTranscriptPath(),
+    retainedMessages: messagesToKeep.length > 0 ? 'after' : undefined,
+  })
 
   if (wasTruncated) {
     const memoryPath = getSessionMemoryPath()
@@ -530,7 +529,7 @@ export async function trySessionMemoryCompaction(
   messages: Message[],
   context: ToolUseContext,
   autoCompactThreshold?: number,
-  _unused?: null,
+  trigger: 'auto' | 'manual' = 'auto',
   runtimeAttachmentTokenBudget: number = 0,
 ): Promise<CompactionResult | null> {
   // Only the main conversation writes session memory. Workers compact their own history.
@@ -608,6 +607,7 @@ export async function trySessionMemoryCompaction(
       sessionMemory,
       messagesToKeep,
       hookResults,
+      trigger,
     )
     const { mainLoopModel, mainLoopProvider, mcpClients, tools } = context.options
     compactionResult.attachments.push(...[

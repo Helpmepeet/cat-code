@@ -267,6 +267,10 @@ export const SettingsSchema = lazySchema(() =>
         .string()
         .optional()
         .describe('Path to a script that exports AWS credentials'),
+      precomputeCompactionEnabled: z
+        .boolean()
+        .optional()
+        .describe('Prepare a summary while an active conversation approaches automatic compaction. Uses additional model quota if the summary is discarded.'),
       awsAuthRefresh: z
         .string()
         .optional()

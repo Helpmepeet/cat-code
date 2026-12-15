@@ -7,13 +7,16 @@ if (!root || process.cwd() !== join(root, 'workspace') ||
   throw new Error('Isolated Codex auto-compaction fixture required')
 }
 
-const model = 'gpt-6.2-sol'
+const scenario = process.argv[2]
+const shellCase = scenario === 'shell'
+const scriptCase = scenario === 'script'
+const persistentCase = scenario === 'persistent'
+const model = persistentCase ? 'gpt-6.3-astra' : 'gpt-6.2-sol'
 const accountId = 'auto-compact-instructions-fixture'
 const accessToken = 'synthetic-auto-compact-token'
 const rulesPath = join(process.cwd(), 'CLAUDE.md')
 const samplePath = join(process.cwd(), 'sample.txt')
 const releaseShellPath = join(process.cwd(), '.release-shell')
-const shellCase = process.argv[2] === 'shell'
 const requests: Array<Record<string, unknown>> = []
 const unexpectedRequests: string[] = []
 let runningTaskId: string | undefined
@@ -36,19 +39,24 @@ function addToolCall(
 
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input)
+  const headers = new Headers(init?.headers)
   if (url !== 'https://chatgpt.com/backend-api/codex/responses' ||
-      init?.method !== 'POST' || new Headers(init.headers).get('Authorization') !== `Bearer ${accessToken}`) {
+      init?.method !== 'POST' || headers.get('Authorization') !== `Bearer ${accessToken}`) {
     unexpectedRequests.push(url)
     throw new Error('Unexpected HTTP request from fixture')
   }
 
   const body = JSON.parse(String(init.body))
   const index = requests.length
-  requests.push(body)
-  if (index > (shellCase ? 3 : 2)) throw new Error('Unexpected extra HTTP request')
+  requests.push({
+    ...body,
+    conversationId: headers.get('conversation-id'),
+    sessionId: headers.get('session_id'),
+  })
+  if (index > (shellCase || scriptCase || persistentCase ? 3 : 2)) throw new Error('Unexpected extra HTTP request')
 
   const id = `auto-compact-response-${index}`
-  const usage = { input_tokens: index === 0 ? 78_000 : 150, output_tokens: 5 }
+  const usage = { input_tokens: index === (scriptCase || persistentCase ? 1 : 0) ? 78_000 : 150, output_tokens: 5 }
   const events: Array<Record<string, unknown>> = []
   const wire = JSON.stringify(body.input)
   if (shellCase && index === 0) {
@@ -68,7 +76,11 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
       await writeFile(releaseShellPath, '')
       addToolCall(events, 'TaskOutput', 'bash-join', { task_id: runningTaskId, block: true, timeout: 8000 })
     }
-  } else if (index === 0) {
+  } else if (scriptCase && index < 2) {
+    addToolCall(events, 'REPL', `script-${index}`, { code: 'output("SCRIPT_COMPLETED_C42")', description: 'Return a constant' })
+  } else if (persistentCase && index === 1) {
+    addToolCall(events, 'Read', 'read-call', { file_path: samplePath })
+  } else if (!persistentCase && index === 0) {
     // Edit during the first provider round while the turn still holds the old prefix.
     await writeFile(rulesPath, 'RULE_VERSION_AFTER_COMPACT_D42\n')
     addToolCall(events, 'Read', 'read-call', { file_path: samplePath })
@@ -114,6 +126,8 @@ const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { isLocalShellTask } = await import('../tasks/LocalShellTask/guards.js')
 const { BashTool } = await import('../tools/BashTool/BashTool.js')
 const { TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
+const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
+const { DIRECT_SCRIPT_TOOL_GUIDANCE, DIRECT_GPT_BATCHING } = await import('../constants/promptStyles/scriptToolGuidance.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 
 enableConfigs()
@@ -129,20 +143,37 @@ _markStickyHttpFallbackForTest(_getConversationIdForRequestForTest(accountId, mo
 await writeFile(rulesPath, 'RULE_VERSION_BEFORE_COMPACT_C31\n')
 await writeFile(samplePath, 'Plain non-instruction sample.\n')
 const initial = getDefaultAppState()
-let state = { ...initial, toolPermissionContext: {
-  ...initial.toolPermissionContext, mode: 'bypassPermissions' as const, isBypassPermissionsModeAvailable: true,
-} } as typeof initial
+let state: typeof initial = {
+  ...initial,
+  ...(persistentCase && { effortValue: 'low' }),
+  ...(scriptCase && {
+    effortValue: 'high',
+    codeModePreference: { enabled: true, sessionId: getSessionId(), saveFailed: false },
+  }),
+  toolPermissionContext: {
+    ...initial.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true,
+  },
+}
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), commands: [], agents: [], mcpClients: [],
-  tools: shellCase ? [BashTool, TaskOutputTool] : [FileReadTool],
+  tools: shellCase ? [BashTool, TaskOutputTool] : scriptCase ? [REPLTool, FileReadTool, BashTool] : [FileReadTool],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
-  customSystemPrompt: 'Answer the isolated fixture request.', thinkingConfig: { type: 'disabled' },
+  customSystemPrompt: scriptCase
+    ? `# Using Your Tools\n - ${DIRECT_SCRIPT_TOOL_GUIDANCE}\n - ${DIRECT_GPT_BATCHING}\n`
+    : 'Answer the isolated fixture request.',
+  thinkingConfig: scriptCase || persistentCase ? { type: 'adaptive' } : { type: 'disabled' },
   recordTranscript: async () => null,
 })
 try {
+  if (persistentCase) {
+    await Array.fromAsync(session.submitMessage('Start with an ordinary request.', { composer: true }))
+    state = { ...state, persistentMode: true }
+  }
   const frames = await Array.fromAsync(session.submitMessage(
-    shellCase ? 'Run the compatibility check and collect its result.' : 'Read sample.txt and reply.',
+    shellCase ? 'Run the compatibility check and collect its result.'
+      : scriptCase ? 'Run a short script and reply.' : 'Read sample.txt and reply.',
+    { composer: true },
   ))
   if (unexpectedRequests.length) throw new Error(JSON.stringify(unexpectedRequests))
   await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, runningTaskId, result: frames.at(-1) }))

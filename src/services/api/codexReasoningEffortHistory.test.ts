@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from 'bun:test'
+import { persistentProfile } from '../../utils/persistentMode.js'
 import { mapEffortToCodex } from './codex-fetch-adapter.js'
 import { clearCodexReasoningEffortHistory, prepareCodexReasoningEffort } from './codexReasoningEffortHistory.js'
 
@@ -8,6 +9,33 @@ const update = (effort: string) => ({ type: 'configuration_update', reasoning: {
 const request = (input: Array<Record<string, unknown>>, effort: string) => ({ input, reasoning: { effort } })
 
 beforeEach(clearCodexReasoningEffortHistory)
+
+test('a summary replays only matching Persistent changes and cannot supersede the parent request', () => {
+  const key = 'main'
+  const profile = persistentProfile('openai', 'gpt-6.3-astra')!
+  const mode = { profile, step: { turnId: 'turn1', deadline: 500000, now: 10000 } }
+  const later = { role: 'user', content: 'Later request' }
+  const summarize = { role: 'user', content: 'Summarize' }
+  prepareCodexReasoningEffort(key, request([first], 'low'), 'low')?.()
+  prepareCodexReasoningEffort(key, request([first, followUp], 'disabled'), 'low', mode)?.()
+  prepareCodexReasoningEffort(key, request([first, followUp, later], 'low'), 'low')?.()
+  const completing = prepareCodexReasoningEffort(key, request([first, followUp, later], 'high'), 'low')
+  const prefix = request([first, followUp, summarize], 'low')
+  expect(prepareCodexReasoningEffort(key, prefix, 'low', undefined, 'compact')).toBeUndefined()
+  const wire = JSON.stringify(prefix.input)
+  expect(wire.match(/<current_time_reminder>/g)).toHaveLength(1)
+  expect(wire.match(/no longer apply/g)).toHaveLength(1)
+  expect(wire).not.toContain('Later request')
+  expect(prefix.input.at(-1)).toEqual(update('low'))
+  const beforeMode = request([first, summarize], 'low')
+  prepareCodexReasoningEffort(key, beforeMode, 'low', undefined, 'compact')
+  expect(beforeMode).toEqual(request([first, summarize], 'low'))
+  completing?.()
+  const next = request([first, followUp, later, { role: 'user', content: 'Continue' }], 'high')
+  prepareCodexReasoningEffort(key, next, 'low')
+  expect(next.input.at(-2)).toEqual(update('high'))
+  expect(next.input.at(-1)?.content).toBe('Continue')
+})
 
 test('persistent and disabled select the same Astra backend effort', () => {
   for (const effort of ['persistent', 'disabled']) {

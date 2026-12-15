@@ -42,6 +42,7 @@ import {
   POST_COMPACT_SHELL_TASK_TOKEN_BUDGET,
 } from './compact.js'
 import { runPostCompactCleanup } from './postCompactCleanup.js'
+import { getRapidRefillDecision, recordRapidRefillCompaction } from './rapidRefill.js'
 import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
 import { POST_COMPACT_TASK_TOKEN_BUDGET, isCompactTaskRestoreEnabled } from './taskRestoration.js'
 
@@ -346,7 +347,7 @@ const toolSchemaTokensMemo = new Map<string, number>()
 const toolSchemaDefinitionIds = new WeakMap<Tool, number>()
 let nextToolSchemaDefinitionId = 1
 
-function getToolSchemaDefinitionId(tool: Tool): number {
+export function getToolSchemaDefinitionId(tool: Tool): number {
   let id = toolSchemaDefinitionIds.get(tool)
   if (id === undefined) {
     id = nextToolSchemaDefinitionId++
@@ -638,10 +639,12 @@ export async function autoCompactIfNeeded(
   querySource?: QuerySource,
   tracking?: AutoCompactTrackingState,
   preRequestTokensFreed?: number,
+  messagesForRefillTracking: readonly Message[] = messages,
 ): Promise<{
   wasCompacted: boolean
   compactionResult?: CompactionResult
   consecutiveFailures?: number
+  rapidRefillBlocked?: true
 }> {
   if (isEnvTruthy(process.env.DISABLE_COMPACT)) {
     return { wasCompacted: false }
@@ -680,6 +683,12 @@ export async function autoCompactIfNeeded(
     return { wasCompacted: false }
   }
 
+  const rapidRefillScopeId = toolUseContext.rapidRefillScopeId ?? toolUseContext.agentId
+  const rapidRefill = getRapidRefillDecision(messagesForRefillTracking, rapidRefillScopeId)
+  if (rapidRefill.blocked) {
+    return { wasCompacted: false, rapidRefillBlocked: true }
+  }
+
   const recompactionInfo: RecompactionInfo = {
     isRecompactionInChain: tracking?.compacted === true,
     turnsSincePreviousCompact: tracking?.turnCounter ?? -1,
@@ -696,7 +705,7 @@ export async function autoCompactIfNeeded(
     messages,
     toolUseContext,
     recompactionInfo.autoCompactThreshold,
-    null,
+    'auto',
     (toolUseContext.agentId === undefined &&
       toolUseContext.getPostCompactRuntimeAttachments
       ? POST_COMPACT_RUNTIME_ATTACHMENT_TOKEN_BUDGET
@@ -715,12 +724,17 @@ export async function autoCompactIfNeeded(
       notifyCompaction(querySource ?? 'compact', toolUseContext.agentId)
     }
     markPostCompaction()
+    const compactionResult = await appendPostCompactRuntimeAttachments(
+      sessionMemoryResult,
+      toolUseContext,
+      messages,
+    )
     return {
       wasCompacted: true,
-      compactionResult: await appendPostCompactRuntimeAttachments(
-        sessionMemoryResult,
-        toolUseContext,
-        messages,
+      compactionResult: recordRapidRefillCompaction(
+        compactionResult,
+        rapidRefill.consecutiveRefills,
+        rapidRefillScopeId,
       ),
     }
   }
@@ -735,9 +749,8 @@ export async function autoCompactIfNeeded(
       querySource,
     )
 
-    const compactionResult = await appendPostCompactRuntimeAttachments(
-      reactiveResult ??
-        (await compactConversation(
+    const compactionResult = reactiveResult ?? await appendPostCompactRuntimeAttachments(
+        await compactConversation(
           messages,
           toolUseContext,
           cacheSafeParams,
@@ -745,7 +758,7 @@ export async function autoCompactIfNeeded(
           undefined, // No custom instructions for autocompact
           true, // isAutoCompact
           recompactionInfo,
-        )),
+        ),
       toolUseContext,
       messages,
     )
@@ -757,7 +770,11 @@ export async function autoCompactIfNeeded(
 
     return {
       wasCompacted: true,
-      compactionResult,
+      compactionResult: recordRapidRefillCompaction(
+        compactionResult,
+        rapidRefill.consecutiveRefills,
+        rapidRefillScopeId,
+      ),
       // Reset failure count on success
       consecutiveFailures: 0,
     }

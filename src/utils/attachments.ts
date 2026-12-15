@@ -90,7 +90,13 @@ import type { Command } from '../types/command.js'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { getProjectRoot } from '../bootstrap/state.js'
 import { eagerProjectRulePathsKey, getUserContext } from '../context.js'
-import { formatCommandsWithinBudget } from '../tools/SkillTool/prompt.js'
+import {
+  DEFAULT_CHAR_BUDGET,
+  formatCommandsWithinBudget,
+  formatCommandsWithinCharLimit,
+  getCharBudget,
+} from '../tools/SkillTool/prompt.js'
+import { shouldRestoreSkill } from './skillRestoration.js'
 import { getContextWindowForModel } from './context.js'
 import type { DiscoverySignal } from '../services/skillSearch/signals.js'
 // Conditional require for DCE. All skill-search string literals that would
@@ -197,6 +203,7 @@ import {
 import { logForDebugging } from './debug.js'
 import {
   extractTextContent,
+  getMessagesAfterCompactBoundary,
   getUserMessageText,
   isThinkingMessage,
 } from './messages.js'
@@ -2755,15 +2762,18 @@ async function getDynamicSkillAttachments(
 // every subagent's filterToBundledAndMcp result to dedup to empty.
 const sentSkillNames = new Map<string, Set<string>>()
 
-// Called when the skill set genuinely changes (plugin reload, skill file
-// change on disk) so new skills get announced. NOT called on compact —
-// post-compact re-injection costs ~4K tokens/event for marginal benefit.
+// Called when the skill set changes. Compaction restores dropped entries
+// from the current catalog separately without clearing this turn dedup.
 export function resetSentSkillNames(): void {
   sentSkillNames.clear()
 }
 
 /** Restore only names actually announced in the resumed main-thread context. */
 export function restoreSkillListingState(listings: readonly string[]): void {
+  sentSkillNames.set('', readSkillListingNames(listings))
+}
+
+function readSkillListingNames(listings: readonly string[]): Set<string> {
   const names = new Set<string>()
   for (const listing of listings) {
     for (const line of listing.split('\n')) {
@@ -2775,7 +2785,7 @@ export function restoreSkillListingState(listings: readonly string[]): void {
       if (name) names.add(name)
     }
   }
-  sentSkillNames.set('', names)
+  return names
 }
 
 // When skill-search is enabled and the filtered (bundled + MCP) listing exceeds
@@ -2801,9 +2811,9 @@ export function filterToBundledAndMcp(commands: Command[]): Command[] {
   return filtered
 }
 
-export async function getSkillListingAttachments(
+async function getListableSkillCommands(
   toolUseContext: ToolUseContext,
-): Promise<Attachment[]> {
+): Promise<Command[]> {
   // Skip skill listing for agents that don't have the Skill tool — they can't use skills directly.
   if (
     !toolUseContext.options.tools.some(t => toolMatchesName(t, SKILL_TOOL_NAME))
@@ -2834,6 +2844,88 @@ export async function getSkillListingAttachments(
   ) {
     allCommands = filterToBundledAndMcp(allCommands)
   }
+  return allCommands
+}
+
+function skillListingNamesIn(messages: readonly Message[]): Set<string> {
+  const listings = messages.flatMap(message => {
+    if (message.type !== 'attachment') return []
+    const attachment = message.attachment as Attachment
+    if (attachment?.type !== 'skill_listing') return []
+    const { content } = attachment
+    return typeof content === 'string' ? [content] : []
+  })
+  return readSkillListingNames(listings)
+}
+
+function getLostSkillListingNames(
+  sourceMessages: readonly Message[],
+  restoredMessages: readonly Message[],
+): Set<string> {
+  const droppedNames = skillListingNamesIn(sourceMessages)
+  if (droppedNames.size === 0) return droppedNames
+
+  for (const name of skillListingNamesIn(restoredMessages)) droppedNames.delete(name)
+  for (const message of restoredMessages) {
+    if (message.type !== 'attachment') continue
+    const attachment = message.attachment as Attachment
+    if (attachment?.type !== 'invoked_skills') continue
+    for (const skill of attachment.skills) {
+      if (droppedNames.has(skill.name) && shouldRestoreSkill(skill, { attachment })) {
+        droppedNames.delete(skill.name)
+      }
+    }
+  }
+  return droppedNames
+}
+
+/** Maintain discovery for skills whose listing disappeared in the compacted span. */
+export async function getPostCompactSkillListingAttachment(
+  context: ToolUseContext,
+  sourceMessages: readonly Message[],
+  restoredMessages: readonly Message[],
+): Promise<Extract<Attachment, { type: 'skill_listing' }> | null> {
+  if (
+    isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS) ||
+    isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE)
+  ) return null
+  const droppedNames = getLostSkillListingNames(sourceMessages, restoredMessages)
+  if (droppedNames.size === 0) return null
+  const commands = (await getListableSkillCommands(context)).filter(command =>
+    droppedNames.has(command.name),
+  )
+  if (commands.length === 0) return null
+
+  const contextWindowTokens = getContextWindowForModel(
+    context.options.mainLoopModel,
+    getSdkBetas(),
+  )
+  const charBudget = Math.min(DEFAULT_CHAR_BUDGET, getCharBudget(contextWindowTokens))
+  const content = formatCommandsWithinCharLimit(commands, charBudget)
+  const skillCount = readSkillListingNames([content]).size
+  return skillCount > 0
+    ? { type: 'skill_listing', content, skillCount, isInitial: false }
+    : null
+}
+
+/** Allow the next discovery pass to announce names missing from the selected handoff. */
+export function reconcilePostCompactSkillListingState(
+  context: Pick<ToolUseContext, 'agentId'>,
+  sourceMessages: Message[],
+  restoredMessages: readonly Message[],
+): void {
+  const sent = sentSkillNames.get(context.agentId ?? '')
+  if (!sent?.size) return
+  for (const name of getLostSkillListingNames(
+    getMessagesAfterCompactBoundary(sourceMessages), restoredMessages,
+  )) sent.delete(name)
+}
+
+export async function getSkillListingAttachments(
+  toolUseContext: ToolUseContext,
+): Promise<Attachment[]> {
+  const allCommands = await getListableSkillCommands(toolUseContext)
+  if (allCommands.length === 0) return []
 
   const agentKey = toolUseContext.agentId ?? ''
   let sent = sentSkillNames.get(agentKey)
@@ -3271,7 +3363,9 @@ export async function generateFileAttachment(
         toolUseContext,
         undefined,
         undefined,
-        { userMentioned: mode === 'at-mention', requireContents: mode === 'compact' },
+        mode === 'compact'
+          ? { requireContents: true, restoreExistingFile: true }
+          : { userMentioned: true },
       )
       logEvent(successEventName, {})
       return {

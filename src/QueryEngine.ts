@@ -177,6 +177,9 @@ const snipProjection = feature('HISTORY_SNIP')
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 export type QueryEngineConfig = {
+  /** The desktop keeps this engine alive across ordinary prompts. */
+  ownsInteractiveSession?: boolean
+  subscribeAppState?: (onChange: () => void) => () => void
   getPeerSystemPrompt?: (messages: readonly Message[]) => string | undefined
   getAdmittedGoalTurn?: () => { goalId: string; automatic: boolean } | undefined
   onGoalTurnMessage?: (message: Message) => void
@@ -350,6 +353,8 @@ export class QueryEngine {
   private abortController: AbortController
   private permissionDenials: SDKResultHandoff['permission_denials']
   private totalUsage: NonNullableUsage
+  private readonly compactPreparation?: import('./services/compact/precompute.js').CompactPreparation
+  private readonly cancelPreparation = () => this.compactPreparation?.discard('interrupted')
   private hasHandledOrphanedPermission = false
   private readFileState: FileStateCache
   // Turn-scoped skill discovery tracking (feeds was_discovered on
@@ -407,6 +412,15 @@ export class QueryEngine {
     this.permissionDenials = []
     this.readFileState = config.readFileCache
     this.totalUsage = EMPTY_USAGE
+    if (feature('REACTIVE_COMPACT') && config.ownsInteractiveSession &&
+        config.maxBudgetUsd === undefined && config.taskBudget === undefined) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { CompactPreparation } = require('./services/compact/precompute.js') as typeof import('./services/compact/precompute.js')
+      this.compactPreparation = new CompactPreparation(usage => {
+        this.totalUsage = accumulateUsage(this.totalUsage, usage)
+      }, config.subscribeAppState)
+      config.abortController?.signal.addEventListener('abort', this.cancelPreparation, { once: true })
+    }
     this.tailRecoveryPath = getTranscriptPathForSession(getSessionId())
     this.tailRecoveryHold = !!config.initialRecoveryReviewRequired ||
       (readTailRecoveryState(this.tailRecoveryPath, getSessionId(), config.initialMessages)?.reviewRequired ?? false)
@@ -461,6 +475,8 @@ export class QueryEngine {
       !this.interruptedToolLease.isCurrent() || this.interruptedTools.blocked
   }
   dispose(): void {
+    this.config.abortController?.signal.removeEventListener('abort', this.cancelPreparation)
+    this.compactPreparation?.discard('disposed')
     this.codeModeHost.dispose()
     if (this.interruptedToolLease.isCurrent()) this.interruptedTools.cancelPending()
     const release = () => {
@@ -599,6 +615,10 @@ export class QueryEngine {
     // This wrapper runs at acceptance, not at the generator's first next().
     // Queue delivery must supply its original binding, including explicit null.
     const uuid = options?.uuid ?? randomUUID()
+    const commandText = typeof prompt === 'string' ? prompt : prompt.findLast(block => block.type === 'text')?.text
+    if (commandText && /^\s*\/(?:compact|clear|reset)(?:\s|$)/.test(commandText)) {
+      this.compactPreparation?.discard('manual')
+    }
     let persistentTurn: ReturnType<typeof createPersistentTurn> | undefined
     if (options?.composer && !options.isMeta && !options.origin &&
         persistentSelection(this.config.getAppState().persistentMode)) {
@@ -1506,6 +1526,7 @@ export class QueryEngine {
       },
       fallbackModel,
       querySource: 'sdk',
+      compactPreparation: this.compactPreparation,
       maxTurns,
       taskBudget,
       flushTurnReceipts: async () => {
@@ -1536,6 +1557,10 @@ export class QueryEngine {
           preservedReplayUuids.add(uuid)
         }
       } else if (preservedReplayUuids.delete(message.uuid)) {
+        // The boundary released the originals. Rebuild both live histories
+        // in query order without publishing, counting or recording them twice.
+        this.mutableMessages.push(message as Message)
+        messages.push(message as Message)
         continue
       }
 
@@ -2209,6 +2234,7 @@ export class QueryEngine {
   }
 
   interrupt(reason?: string): void {
+    this.cancelPreparation()
     if (this.interruptedToolLease.isCurrent()) this.interruptedTools.cancelPending()
     this.abortController.abort(reason)
   }
@@ -2359,6 +2385,7 @@ export class QueryEngine {
         retainedTip as UUID | null,
       )
       this.codeModeHost.prepareWorkspaceChange()
+      this.compactPreparation?.discard('rewound')
       this.mutableMessages = retainedMessages
       await this.questionRuntime?.restore()
       this.config.setAppState(prev => ({
@@ -2392,6 +2419,7 @@ export class QueryEngine {
   }
 
   setModel(model: string): void {
+    if (model !== this.config.userSpecifiedModel) this.compactPreparation?.discard('model_changed')
     this.config.userSpecifiedModel = model
   }
 }

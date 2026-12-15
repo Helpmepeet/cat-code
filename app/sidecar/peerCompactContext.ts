@@ -95,35 +95,35 @@ export function createPeerCompactContext({
   appSessionId,
   requestHost = requestPeerHost,
 }: PeerCompactContextOptions): PeerCompactContextProvider {
-  return async ({ agentId, preservedMessages, sourceMessages }) => {
+  return async ({ agentId, preservedMessages, sourceMessages, saveSnapshot }) => {
     // A subagent can inherit the parent runtime options. It must not inherit
     // the parent's peer relationships or spend a host request to discover them.
     if (agentId !== undefined) return []
 
-    const retained = readDesktopPeerActivity(preservedMessages).inbound
     const active = sourceMessages ? readDesktopPeerActivity(sourceMessages).inbound : undefined
-    const inbound = active && (active.name !== retained?.name || active.creationPrompt !== retained?.creationPrompt)
-      ? { ...active, name: active.name.slice(0, 256) }
-      : undefined
     const asOf = new Date().toISOString()
-    let snapshot: PeerCoordinationStateAttachment | null = null
+    let peers: PeerDescriptor[] = []
     try {
       const outcome = await requestPeerRoster(
         requestHost,
         { timeoutMs: PEER_COMPACT_CONTEXT_TIMEOUT_MS },
       )
       if (outcome.ok) {
-        snapshot = buildSnapshot(
-          outcome.value.peers.filter(peer => peer.createdBy?.appSessionId === appSessionId),
-          asOf,
-          inbound,
-        )
+        peers = outcome.value.peers.filter(peer => peer.createdBy?.appSessionId === appSessionId)
       }
     } catch {
       // Keep inbound attribution even if the workspace roster is unavailable.
     }
 
-    if (snapshot) return [snapshot]
-    return inbound ? [{ type: 'peer_coordination_state', asOf, peers: [], inbound }] : []
+    const project = (preserved: typeof preservedMessages): Attachment[] => {
+      const retained = readDesktopPeerActivity(preserved).inbound
+      const inbound = active && (active.name !== retained?.name || active.creationPrompt !== retained?.creationPrompt)
+        ? { ...active, name: active.name.slice(0, 256) }
+        : undefined
+      const snapshot = buildSnapshot(peers, asOf, inbound)
+      return snapshot ? [snapshot] : []
+    }
+    saveSnapshot?.(project)
+    return project(preservedMessages)
   }
 }

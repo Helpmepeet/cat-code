@@ -251,6 +251,7 @@ export function logAPIError({
   llmSpan,
   fastMode,
   previousRequestId,
+  backgroundPreparation,
 }: {
   error: unknown
   model: string
@@ -271,6 +272,7 @@ export function logAPIError({
   llmSpan?: Span
   fastMode?: boolean
   previousRequestId?: string | null
+  backgroundPreparation?: boolean
 }): void {
   const gateway = detectGateway({
     headers:
@@ -292,7 +294,7 @@ export function logAPIError({
     )
   }
 
-  const invocation = consumeInvokingRequestId()
+  const invocation = backgroundPreparation ? undefined : consumeInvokingRequestId()
 
   if (clientRequestId) {
     logForDebugging(
@@ -384,7 +386,7 @@ export function logAPIError({
   })
 
   // Log first error for teleported sessions (reliability tracking)
-  const teleportInfo = getTeleportedSessionInfo()
+  const teleportInfo = backgroundPreparation ? undefined : getTeleportedSessionInfo()
   if (teleportInfo?.isTeleported && !teleportInfo.hasLoggedFirstMessage) {
     logEvent('tengu_teleport_first_message_error', {
       session_id:
@@ -422,6 +424,7 @@ function logAPISuccess({
   fastMode,
   previousRequestId,
   betas,
+  backgroundPreparation,
 }: {
   model: string
   preNormalizedModel: string
@@ -448,18 +451,19 @@ function logAPISuccess({
   fastMode?: boolean
   previousRequestId?: string | null
   betas?: string[]
+  backgroundPreparation?: boolean
 }): void {
   const isNonInteractiveSession = getIsNonInteractiveSession()
-  const isPostCompaction = consumePostCompaction()
+  const isPostCompaction = !backgroundPreparation && consumePostCompaction()
   const hasPrintFlag =
     process.argv.includes('-p') || process.argv.includes('--print')
 
   const now = Date.now()
-  const lastCompletion = getLastApiCompletionTimestamp()
+  const lastCompletion = backgroundPreparation ? null : getLastApiCompletionTimestamp()
   const timeSinceLastApiCallMs =
     lastCompletion !== null ? now - lastCompletion : undefined
 
-  const invocation = consumeInvokingRequestId()
+  const invocation = backgroundPreparation ? undefined : consumeInvokingRequestId()
 
   logEvent('tengu_api_success', {
     model: model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -580,7 +584,7 @@ function logAPISuccess({
     timeSinceLastApiCallMs,
   })
 
-  setLastApiCompletionTimestamp(now)
+  if (!backgroundPreparation) setLastApiCompletionTimestamp(now)
 }
 
 export function logAPISuccessAndDuration({
@@ -609,6 +613,7 @@ export function logAPISuccessAndDuration({
   fastMode,
   previousRequestId,
   betas,
+  backgroundPreparation,
 }: {
   model: string
   preNormalizedModel: string
@@ -642,6 +647,7 @@ export function logAPISuccessAndDuration({
   /** Request ID from the previous API call in this session */
   previousRequestId?: string | null
   betas?: string[]
+  backgroundPreparation?: boolean
 }): void {
   const gateway = detectGateway({
     headers,
@@ -690,7 +696,7 @@ export function logAPISuccessAndDuration({
 
   const durationMs = Date.now() - start
   const durationMsIncludingRetries = Date.now() - startIncludingRetries
-  addToTotalDurationState(durationMsIncludingRetries, durationMs)
+  if (!backgroundPreparation) addToTotalDurationState(durationMsIncludingRetries, durationMs)
 
   logAPISuccess({
     model,
@@ -718,6 +724,7 @@ export function logAPISuccessAndDuration({
     fastMode,
     previousRequestId,
     betas,
+    backgroundPreparation,
   })
   // Log API request event for OTLP
   void logOTelEvent('api_request', {
@@ -782,7 +789,7 @@ export function logAPISuccessAndDuration({
   })
 
   // Log first successful message for teleported sessions (reliability tracking)
-  const teleportInfo = getTeleportedSessionInfo()
+  const teleportInfo = backgroundPreparation ? undefined : getTeleportedSessionInfo()
   if (teleportInfo?.isTeleported && !teleportInfo.hasLoggedFirstMessage) {
     logEvent('tengu_teleport_first_message_success', {
       session_id:

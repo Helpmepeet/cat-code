@@ -5,7 +5,7 @@ import * as debug from '../../utils/debug.js'
 import * as http from '../../utils/http.js'
 import * as credentialUse from './claudeCredentialUse.js'
 import * as pool from './claudeAccountPool.js'
-import { getAnthropicClient } from './client.js'
+import { getAnthropicClient, getCompactAccount } from './client.js'
 
 const envKeys = ['ANTHROPIC_CUSTOM_HEADERS', 'ANTHROPIC_BASE_URL'] as const
 const savedEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
@@ -49,8 +49,19 @@ describe('request-local Claude OAuth preparation', () => {
     expect(auth.getClaudeAIOAuthTokens).not.toHaveBeenCalled()
   })
 
+  test('preparation observes only the selected stored route and rechecks it before sending', async () => {
+    const pinnedCompactAccount = getCompactAccount('firstParty')
+    expect(pinnedCompactAccount).toEqual({ accountId: 'test-account', generation: 2 })
+    spyOn(auth, 'getAuthTokenSource').mockReturnValue({ source: 'CLAUDE_CODE_OAUTH_TOKEN', hasToken: true })
+    expect(getCompactAccount('firstParty')).toBeUndefined()
+    await expect(getAnthropicClient({ maxRetries: 0, provider: 'firstParty', pinnedCompactAccount }))
+      .rejects.toThrow('Compaction account changed')
+    expect(auth.prepareClaudeOAuthRequest).not.toHaveBeenCalled()
+  })
+
   test('custom Authorization does not refresh Claude OAuth', async () => {
     process.env.ANTHROPIC_CUSTOM_HEADERS = 'Authorization: Bearer external-token'
+    expect(getCompactAccount('firstParty')).toBeUndefined()
     const client = await getAnthropicClient({ maxRetries: 0, provider: 'firstParty' })
     expect(client.authToken).toBeNull()
     expect(auth.prepareClaudeOAuthRequest).not.toHaveBeenCalled()
@@ -58,6 +69,7 @@ describe('request-local Claude OAuth preparation', () => {
 
   test('a third-party endpoint never prepares Claude OAuth', async () => {
     process.env.ANTHROPIC_BASE_URL = 'https://example.invalid'
+    expect(getCompactAccount('firstParty')).toBeUndefined()
     const client = await getAnthropicClient({ maxRetries: 0, provider: 'firstParty' })
     expect(client.authToken).toBeNull()
     expect(auth.prepareClaudeOAuthRequest).not.toHaveBeenCalled()
@@ -93,12 +105,14 @@ describe('request-local Claude OAuth preparation', () => {
     'ANTHROPIC_AUTH_TOKEN', 'apiKeyHelper',
   ] as const)('%s does not prepare the selected stored login', async source => {
     spyOn(auth, 'getAuthTokenSource').mockReturnValue({ source, hasToken: true })
+    expect(getCompactAccount('firstParty')).toBeUndefined()
     await getAnthropicClient({ maxRetries: 0, provider: 'firstParty' })
     expect(auth.prepareClaudeOAuthRequest).not.toHaveBeenCalled()
   })
 
   test('an API-key helper source without a cached key never prepares stored OAuth', async () => {
     spyOn(auth, 'getAnthropicApiKeyWithSource').mockReturnValue({ key: null, source: 'apiKeyHelper' })
+    expect(getCompactAccount('firstParty')).toBeUndefined()
     await getAnthropicClient({ maxRetries: 0, provider: 'firstParty' })
     expect(auth.prepareClaudeOAuthRequest).not.toHaveBeenCalled()
   })

@@ -726,8 +726,9 @@ async function getMessagesForSlashCommand(commandName: string, args: string, set
 
             // Use discriminated union to handle different result types
             if (result.type === 'compact') {
-              // Append slash command messages to messagesToKeep so that
-              // attachments and hookResults come after user messages
+              // Keep the command receipt for desktop replay. If sent to the
+              // model, the local-command caveat can swallow the next genuine
+              // user correction when adjacent user blocks are merged.
               const slashCommandMessages = [syntheticCaveatMessage, userMessage, ...(result.displayText ? [createUserMessage({
                 content: `<local-command-stdout>${result.displayText}</local-command-stdout>`,
                 // --resume looks at latest timestamp message to determine which message to resume from
@@ -736,7 +737,7 @@ async function getMessagesForSlashCommand(commandName: string, args: string, set
                 // the timestamp of the last message to be slightly after the current time
                 // This is mostly important for sdk / -p mode
                 timestamp: new Date(Date.now() + 100).toISOString()
-              })] : [])];
+              })] : [])].map(message => ({ ...message, isCompactCommand: true as const }));
               const compactionResultWithSlashMessages = {
                 ...result.compactionResult,
                 messagesToKeep: [...(result.compactionResult.messagesToKeep ?? []), ...slashCommandMessages]

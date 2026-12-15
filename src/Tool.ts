@@ -165,10 +165,14 @@ export type CompactProgressEvent =
   | { type: 'compact_start' }
   | { type: 'compact_end' }
 
+export type PostCompactRuntimeSnapshot = (preserved: readonly Message[]) => Attachment[]
+
 export type PostCompactRuntimeAttachmentsInput = {
   preservedMessages: readonly Message[]
   sourceMessages?: readonly Message[]
   agentId?: AgentId
+  /** Recompute suffix-dependent fields from this snapshot if preparation falls back. */
+  saveSnapshot?: (snapshot: PostCompactRuntimeSnapshot) => void
 }
 
 /**
@@ -269,6 +273,7 @@ export type ToolUseContext = {
     debug: boolean
     mainLoopModel: string
     mainLoopProvider?: APIProvider
+    compactModelIsResolved?: true
     tools: Tools
     verbose: boolean
     thinkingConfig: ThinkingConfig
@@ -423,6 +428,8 @@ export type ToolUseContext = {
   agentId?: AgentId // Only set for subagents; use getSessionId() for session ID. Hooks use this to distinguish subagent calls.
   agentRunId?: string
   agentType?: string // Subagent type name. For the main thread's --agent type, hooks fall back to getMainThreadAgentType().
+  /** Stable compaction owner when a teammate starts a fresh agent run for each prompt. */
+  rapidRefillScopeId?: string
   /** When true, canUseTool must always be called even when hooks auto-approve.
    *  Used by speculation for overlay file path rewriting. */
   requireCanUseTool?: boolean

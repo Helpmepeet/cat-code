@@ -4,6 +4,7 @@ import * as auth from '../../utils/auth.js'
 import * as sleep from '../../utils/sleep.js'
 import * as debug from '../../utils/debug.js'
 import * as analytics from '../analytics/index.js'
+import * as codexPool from './codexAccountPool.js'
 import {
   getActiveClaudeAccount,
   getClaudeCredentialGeneration,
@@ -81,6 +82,21 @@ describe('withRetry', () => {
     expect(thrown).toBeInstanceOf(CannotRetryError)
     expect((thrown as CannotRetryError).originalError).toBeInstanceOf(APIError)
   })
+
+  test('a single Codex attempt does not inspect the rotating active account', async () => {
+    const getActiveAccount = spyOn(codexPool, 'getActiveAccount').mockReturnValue(null)
+    try {
+      const request = withRetry(
+        async () => ({}),
+        async () => 'sent',
+        { ...retryContext, model: 'gpt-6.2-sol', singleAttempt: true, isCodexRequest: true },
+      )
+      expect(await request.next()).toEqual({ done: true, value: 'sent' })
+      expect(getActiveAccount).not.toHaveBeenCalled()
+    } finally {
+      getActiveAccount.mockRestore()
+    }
+  })
 })
 
 describe('Claude OAuth retry identity', () => {
@@ -118,6 +134,17 @@ describe('Claude OAuth retry identity', () => {
   }
 
   const options = { ...retryContext, maxRetries: 1, isClaudeOAuthRequest: true }
+  test.each([401, 429, 529, 500])('a single background attempt stops on %s without recovering credentials or switching accounts', async status => {
+    const recovery = spyOn(auth, 'recoverOAuth401Error').mockResolvedValue({ status: 'unavailable', accountUuid: 'a' })
+    const operation = mock(async () => {
+      throw new APIError(status, {}, 'Simulated preparation failure', new Headers())
+    })
+    const request = withRetry(clientForSelectedAccount, operation, { ...options, singleAttempt: true })
+    await expect(request.next()).rejects.toBeInstanceOf(CannotRetryError)
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(recovery).not.toHaveBeenCalled()
+    expect(getActiveClaudeAccount()?.accountUuid).toBe('a')
+  })
   const unauthorized = () => new APIError(
     401, { error: { type: 'authentication_error', message: 'Unauthorized' } },
     'Unauthorized', new Headers(),

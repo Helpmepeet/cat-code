@@ -32,10 +32,12 @@ import {
   createAttachmentMessage,
   getAttachments,
   getAutoModeAttachments,
+  getPostCompactSkillListingAttachment,
   getQueuedCommandAttachments,
   getSkillListingAttachments,
   getTaskReminderAttachments,
   getTodoReminderAttachments,
+  reconcilePostCompactSkillListingState,
   resetSentSkillNames,
   TODO_REMINDER_CONFIG,
   type Attachment,
@@ -201,8 +203,11 @@ describe('turn-start runtime attachments', () => {
   })
 })
 
-describe('resumed skill listings', () => {
-  const keys = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_POLICY_SKILLS'] as const
+describe('skill listing recovery', () => {
+  const keys = [
+    'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_POLICY_SKILLS',
+    'SLASH_COMMAND_TOOL_CHAR_BUDGET',
+  ] as const
   let previous: Array<string | undefined>
   let directory: string
   let originalProjectRoot: string
@@ -215,6 +220,7 @@ describe('resumed skill listings', () => {
     process.env.ANTHROPIC_API_KEY = 'test-skill-listing-key'
     process.env.CLAUDE_CONFIG_DIR = directory
     process.env.CLAUDE_CODE_DISABLE_POLICY_SKILLS = '1'
+    delete process.env.SLASH_COMMAND_TOOL_CHAR_BUDGET
     resetSentSkillNames()
     clearCommandsCache()
   })
@@ -344,6 +350,54 @@ describe('resumed skill listings', () => {
     ])
 
     expect(listingContent(await getSkillListingAttachments(context()))).toContain('- resume-original-skill:')
+  })
+
+  test('compact restoration shortens descriptions before removing skill names', async () => {
+    const names = Array.from({ length: 50 }, (_, index) => `compact-fixture-${index}`)
+    const description = 'Project workflow and discovery details. '.repeat(6).trim()
+    for (const name of names) addSkill(name, description)
+    const owner = context()
+    owner.options.mainLoopModel = 'gpt-6.2-sol'
+    const original = await getSkillListingAttachments(owner)
+    expect(listingContent(original).length).toBeGreaterThan(8_000)
+
+    const restored = await getPostCompactSkillListingAttachment(owner, original.map(createAttachmentMessage), [])
+    expect(restored?.content.length).toBeLessThanOrEqual(8_000)
+    expect(restored?.skillCount).toBeGreaterThanOrEqual(names.length)
+    for (const name of names) expect(restored?.content).toContain(`- ${name}:`)
+    expect(restored?.content).not.toContain(description)
+  })
+
+  test('only a selected compaction lets the next owner listing announce omitted names', async () => {
+    const names = Array.from({ length: 5 }, (_, index) => `omitted-fixture-${index}`)
+    for (const name of names) addSkill(name, 'Project workflow')
+    const owner = context()
+    const child = context('compact-child')
+    const original = (await getSkillListingAttachments(owner)).map(createAttachmentMessage)
+    await getSkillListingAttachments(child)
+    const retained = createAttachmentMessage({
+      type: 'skill_listing', content: `- ${names[0]}`, skillCount: 1, isInitial: false,
+    })
+    const invoked = createAttachmentMessage({ type: 'invoked_skills', skills: [
+      { name: names[1]!, path: 'projectSettings:invoked', content: 'Previously invoked workflow.' },
+    ] })
+    process.env.SLASH_COMMAND_TOOL_CHAR_BUDGET = '25'
+    const staged = await getPostCompactSkillListingAttachment(owner, original, [retained, invoked])
+    delete process.env.SLASH_COMMAND_TOOL_CHAR_BUDGET
+    expect(staged?.skillCount).toBe(1)
+    expect(staged?.content.length).toBeLessThanOrEqual(25)
+    expect(await getSkillListingAttachments(owner)).toEqual([])
+
+    reconcilePostCompactSkillListingState(owner, original, [retained, invoked, createAttachmentMessage(staged!)])
+    const delta = listingContent(await getSkillListingAttachments(owner))
+    expect(delta).not.toContain(`${staged?.content}:`)
+    for (const name of names) {
+      if (name === names[0] || name === names[1] || staged?.content === `- ${name}`) {
+        expect(delta).not.toContain(`- ${name}:`)
+      } else expect(delta).toContain(`- ${name}:`)
+    }
+    expect(await getSkillListingAttachments(owner)).toEqual([])
+    expect(await getSkillListingAttachments(child)).toEqual([])
   })
 
   test('restoring main-thread listings leaves an existing child announcement intact', async () => {

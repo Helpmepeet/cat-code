@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { Attachment } from '../../src/utils/attachments.js'
+import type { PostCompactRuntimeSnapshot } from '../../src/Tool.js'
+import type { Message } from '../../src/types/message.js'
 import type {
   HostRequestArgs,
   HostRequestVerb,
@@ -86,6 +88,28 @@ test('restores only peers directly created by this app session', async () => {
   expect(snapshot).not.toHaveProperty('appSessionId')
   expect(JSON.stringify(snapshot)).not.toContain('engine-')
   expect(JSON.stringify(snapshot)).not.toContain('createdBy')
+})
+
+test('a fallback reuses the roster and restores inbound attribution when the suffix shrinks', async () => {
+  const calls: Array<{ options?: { timeoutMs?: number } }> = []
+  const getAttachments = createPeerCompactContext({
+    appSessionId: 'app-alex', requestHost: requester([peer('Bear', 'app-alex')], calls),
+  })
+  const source = [{
+    type: 'user', origin: { kind: 'peer', name: 'Coral', creationPrompt: true },
+  }] as Message[]
+  let snapshot: PostCompactRuntimeSnapshot | undefined
+  const initial = await getAttachments({
+    sourceMessages: source, preservedMessages: source,
+    saveSnapshot: project => { snapshot = project },
+  })
+  const before = initial[0]
+  if (before?.type !== 'peer_coordination_state') throw new Error('Expected the captured peer roster')
+  expect(before).not.toHaveProperty('inbound')
+  expect(snapshot!([])).toEqual([{
+    ...before, inbound: { name: 'Coral', creationPrompt: true },
+  }])
+  expect(calls).toHaveLength(1)
 })
 
 test('does not request peer state for a subagent', async () => {

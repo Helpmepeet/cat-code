@@ -902,6 +902,13 @@ export type Options = {
   // The conversation loop sets this, unlike compaction and tool-internal requests.
   workerConversation?: boolean
   codexConversationIdOverride?: string
+  /** Limit a preparation or terminal summary to one provider send. */
+  singleAttempt?: boolean
+  compactRetryTransport?: 'http' | 'websocket'
+  /** Route a main-session summary to its parent's cache, never its socket. */
+  compactFromMain?: boolean
+  /** An optional background request must never select another account. */
+  pinnedCompactAccount?: import('./client.js').CompactAccount
   outputFormat?: BetaJSONOutputFormat
   fastMode?: boolean
   advisorModel?: string
@@ -1284,6 +1291,27 @@ export function stripExcessMediaItems(
   }) as (UserMessage | AssistantMessage)[]
 }
 
+function createProviderLimitMessage(
+  stopReason: 'max_tokens' | 'model_context_window_exceeded',
+  requestProvider: APIProvider,
+  maxOutputTokens: number,
+  compactRetryTransport?: 'http' | 'websocket',
+): AssistantMessage {
+  const content = stopReason === 'model_context_window_exceeded'
+    ? 'The model has reached its context window limit.'
+    : requestProvider === 'openai'
+      ? 'The model reached its output token limit.'
+      : `Claude's response exceeded the ${maxOutputTokens} output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.`
+  const message = createAssistantAPIErrorMessage({
+    content: `${API_ERROR_MESSAGE_PREFIX}: ${content}`,
+    apiError: 'max_output_tokens',
+    error: 'max_output_tokens',
+  })
+  message.message.stop_reason = stopReason
+  if (compactRetryTransport) message.compactRetryTransport = compactRetryTransport
+  return message
+}
+
 async function* queryModel(
   messages: Message[],
   systemPrompt: SystemPrompt,
@@ -1296,6 +1324,10 @@ async function* queryModel(
   StreamEvent | AssistantMessage | SystemAPIErrorMessage | SystemTransportRecoveryMessage,
   void
 > {
+  const backgroundPreparation = !!options.pinnedCompactAccount
+  const singleAttempt = backgroundPreparation || !!options.singleAttempt
+  const checkpoint = backgroundPreparation ? () => {} : queryCheckpoint
+
   // Check cheap conditions first — the off-switch await blocks on GrowthBook
   // init (~10ms). For non-Opus models (haiku, sonnet) this skips the await
   // entirely. Subscribers don't hit this path at all.
@@ -1330,6 +1362,7 @@ async function* queryModel(
   const registeredQueryLease =
     requestProvider === 'openai' &&
     options.agentId &&
+    !backgroundPreparation &&
     poolManagesCredentials() &&
     !getCurrentCodexLease()
 
@@ -1357,7 +1390,7 @@ async function* queryModel(
         options.model)
       : options.model
 
-  queryCheckpoint('query_tool_schema_build_start')
+  checkpoint('query_tool_schema_build_start')
   const isAgenticQuery =
     options.querySource.startsWith('repl_main_thread') ||
     options.querySource.startsWith('agent:') ||
@@ -1493,7 +1526,7 @@ async function* queryModel(
     cacheEditingBetaHeader = betas.CACHE_EDITING_BETA_HEADER
     const featureEnabled = isCachedMicrocompactEnabled()
     const modelSupported = isModelSupportedForCacheEditing(options.model)
-    cachedMCEnabled = featureEnabled && modelSupported
+    cachedMCEnabled = featureEnabled && modelSupported && !backgroundPreparation
     const config = getCachedMCConfig()
     logForDebugging(
       `Cached MC gate: enabled=${featureEnabled} modelSupported=${modelSupported} model=${options.model} supportedModels=${jsonStringify(config.supportedModels)}`,
@@ -1557,7 +1590,7 @@ async function* queryModel(
     )
   }
 
-  queryCheckpoint('query_tool_schema_build_end')
+  checkpoint('query_tool_schema_build_end')
 
   // Normalize messages before building system prompt (needed for fingerprinting)
   // Instrumentation: Track message count before normalization
@@ -1565,7 +1598,7 @@ async function* queryModel(
     preNormalizedMessageCount: messages.length,
   })
 
-  queryCheckpoint('query_message_normalization_start')
+  checkpoint('query_message_normalization_start')
   // The native assembly owns OpenAI history. Run the same repair/discovery
   // pipeline once, then deliver its result to both request representations.
   const providerMessages =
@@ -1610,7 +1643,7 @@ async function* queryModel(
     requestProvider,
     planModeCapabilities,
   )
-  queryCheckpoint('query_message_normalization_end')
+  checkpoint('query_message_normalization_end')
 
   // Model-specific post-processing: strip tool-search-specific fields if the
   // selected model doesn't support tool search.
@@ -1798,7 +1831,7 @@ async function* queryModel(
   let fastModeHeaderLatched = getFastModeHeaderLatched() === true
   if (!fastModeHeaderLatched && isFastMode) {
     fastModeHeaderLatched = true
-    setFastModeHeaderLatched(true)
+    if (!backgroundPreparation) setFastModeHeaderLatched(true)
   }
 
   let cacheEditingHeaderLatched = getCacheEditingHeaderLatched() === true
@@ -2301,6 +2334,7 @@ async function* queryModel(
   let partialMessage: BetaMessage | undefined = undefined
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = []
   let usage: NonNullableUsage = EMPTY_USAGE
+  let hasReportedUsage = false
   let reportedWorkerUsage: NonNullableUsage | undefined
   let finalWorkerOutputTokens: number | undefined
   let costUSD = 0
@@ -2314,7 +2348,7 @@ async function* queryModel(
   let isAdvisorInProgress = false
 
   try {
-    queryCheckpoint('query_client_creation_start')
+    checkpoint('query_client_creation_start')
     const createStreamingRequest = () => withRetry(
       () =>
         getAnthropicClient({
@@ -2326,6 +2360,10 @@ async function* queryModel(
           codexLeaseOwnerId: options.agentId ?? getSessionId(),
           codexLeaseOwnerType: options.agentId ? 'subagent' : 'main',
           codexConversationIdOverride: getCodexConversationIdOverride(options),
+          singleAttempt,
+          compactRetryTransport: options.compactRetryTransport,
+          compactFromMain: options.compactFromMain,
+          pinnedCompactAccount: options.pinnedCompactAccount,
         }),
       async (anthropic, attempt, context) => {
         attemptNumber = attempt
@@ -2336,7 +2374,7 @@ async function* queryModel(
         // once per attempt; on retries the client is usually cached (withRetry
         // only calls getClient() again after auth errors), so the delta from
         // client_creation_start is meaningful on attempt 1.
-        queryCheckpoint('query_client_creation_end')
+        checkpoint('query_client_creation_end')
 
         const params = paramsFromContext(context)
         captureAPIRequest(params, options.querySource) // Capture for bug reports
@@ -2346,8 +2384,8 @@ async function* queryModel(
         // Fire immediately before the fetch is dispatched. .withResponse() below
         // awaits until response headers arrive, so this MUST be before the await
         // or the "Network TTFB" phase measurement is wrong.
-        queryCheckpoint('query_api_request_sent')
-        if (!options.agentId) {
+        checkpoint('query_api_request_sent')
+        if (!options.agentId && !backgroundPreparation) {
           headlessProfilerCheckpoint('api_request_sent')
         }
 
@@ -2395,7 +2433,7 @@ async function* queryModel(
           )
           throw error
         }
-        queryCheckpoint('query_response_headers_received')
+        checkpoint('query_response_headers_received')
         if (observeMainProvider) queryTimingBoundary({ stage: 'provider_response', engineSessionId: getSessionId(), durationMs: performance.now() - providerRequestStarted })
         streamRequestId = result.request_id
         streamResponse = result.response
@@ -2409,6 +2447,7 @@ async function* queryModel(
         ...(isFastModeEnabled() ? { fastMode: isFastMode } : false),
         signal,
         querySource: options.querySource,
+        singleAttempt,
         ownerId: getRetryOwnerId(options),
         onCodexAccountSwitch: options.onCodexAccountSwitch,
         isCodexRequest: requestProvider === 'openai',
@@ -2425,6 +2464,7 @@ async function* queryModel(
       partialMessage = undefined
       contentBlocks.length = 0
       usage = EMPTY_USAGE
+      hasReportedUsage = false
       reportedWorkerUsage = undefined
       finalWorkerOutputTokens = undefined
       stopReason = null
@@ -2526,7 +2566,7 @@ async function* queryModel(
           }
           return
         } catch (error) {
-          if (requestProvider !== 'firstParty' || !thinkingOnlyReplaySafe ||
+          if (singleAttempt || requestProvider !== 'firstParty' || !thinkingOnlyReplaySafe ||
               signal.aborted || !isThinkingStreamConnectionError(error)) throw error
 
           activeStreamingAttempt?.end('failed')
@@ -2560,7 +2600,7 @@ async function* queryModel(
       }
     }
 
-    startSessionActivity('api_call')
+    if (!backgroundPreparation) startSessionActivity('api_call')
     try {
       // stream in and accumulate state
       let isFirstChunk = true
@@ -2583,7 +2623,7 @@ async function* queryModel(
           `Stream first visible output after ${elapsedMs}ms trigger=${trigger}` +
             (blockType ? ` block_type=${blockType}` : ''),
         )
-        if (!options.agentId) {
+        if (!options.agentId && !backgroundPreparation) {
           headlessProfilerCheckpoint('first_visible_output')
         }
       }
@@ -2633,11 +2673,11 @@ async function* queryModel(
 
         if (isFirstChunk) {
           logForDebugging('Stream started - received first chunk')
-          queryCheckpoint('query_first_chunk_received')
-          if (!options.agentId) {
+          checkpoint('query_first_chunk_received')
+          if (!options.agentId && !backgroundPreparation) {
             headlessProfilerCheckpoint('first_chunk')
           }
-          endQueryProfile()
+          if (!backgroundPreparation) endQueryProfile()
           isFirstChunk = false
         }
 
@@ -2645,9 +2685,12 @@ async function* queryModel(
           case 'message_start': {
             partialMessage = part.message
             ttftMs = Date.now() - start
+            hasReportedUsage ||= !!part.message?.usage
             usage = updateUsage(usage, part.message?.usage)
-            recordWorkerUsage(usage, resolvedModel)
-            reportedWorkerUsage = usage
+            if (!backgroundPreparation) {
+              recordWorkerUsage(usage, resolvedModel)
+              reportedWorkerUsage = usage
+            }
             // Capture research from message_start if available (internal only).
             // Always overwrite with the latest value.
             if (
@@ -2904,14 +2947,17 @@ async function* queryModel(
             break
           }
           case 'message_delta': {
+            hasReportedUsage ||= !!part.usage
             usage = updateUsage(usage, part.usage)
             if (options.workerConversation && part.delta.stop_reason != null) {
               finalWorkerOutputTokens = part.usage?.output_tokens ?? undefined
             }
             // Usage events replace the totals for this attempt. Recording
             // each snapshot also preserves the usage reported before an abort.
-            recordWorkerUsage(usage, resolvedModel, reportedWorkerUsage)
-            reportedWorkerUsage = usage
+            if (!backgroundPreparation) {
+              recordWorkerUsage(usage, resolvedModel, reportedWorkerUsage)
+              reportedWorkerUsage = usage
+            }
             // Capture research from message_delta if available (internal only).
             // Always overwrite with the latest value. Also write back to
             // already-yielded messages since message_delta arrives after
@@ -2957,13 +3003,10 @@ async function* queryModel(
               lastMsg.message.stop_reason = stopReason
             }
 
-            // Update cost
-            const costUSDForPart = calculateUSDCost(resolvedModel, usage)
-            costUSD += addToTotalSessionCost(
-              costUSDForPart,
-              usage,
-              options.model,
-            )
+            if (!backgroundPreparation) {
+              const costUSDForPart = calculateUSDCost(resolvedModel, usage)
+              costUSD += addToTotalSessionCost(costUSDForPart, usage, options.model)
+            }
 
             const refusalMessage = getErrorMessageIfRefusal(
               part.delta.stop_reason,
@@ -2977,15 +3020,13 @@ async function* queryModel(
               logEvent('tengu_max_tokens_reached', {
                 max_tokens: requestProvider === 'openai' ? undefined : maxOutputTokens,
               })
-              yield createAssistantAPIErrorMessage({
-                content: requestProvider === 'openai'
-                  ? `${API_ERROR_MESSAGE_PREFIX}: The model reached its output token limit.`
-                  : `${API_ERROR_MESSAGE_PREFIX}: Claude's response exceeded the ${
-                    maxOutputTokens
-                  } output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.`,
-                apiError: 'max_output_tokens',
-                error: 'max_output_tokens',
-              })
+              const transport = (
+                part as typeof part & { codex_output_limit_transport?: unknown }
+              ).codex_output_limit_transport
+              const compactRetryTransport =
+                options.querySource === 'compact' && requestProvider === 'openai' &&
+                (transport === 'http' || transport === 'websocket') ? transport : undefined
+              yield createProviderLimitMessage(stopReason, requestProvider, maxOutputTokens, compactRetryTransport)
             }
 
             if (stopReason === 'model_context_window_exceeded') {
@@ -2993,14 +3034,7 @@ async function* queryModel(
                 max_tokens: maxOutputTokens,
                 output_tokens: usage.output_tokens,
               })
-              // Reuse the max_output_tokens recovery path — from the model's
-              // perspective, both mean "response was cut off, continue from
-              // where you left off."
-              yield createAssistantAPIErrorMessage({
-                content: `${API_ERROR_MESSAGE_PREFIX}: The model has reached its context window limit.`,
-                apiError: 'max_output_tokens',
-                error: 'max_output_tokens',
-              })
+              yield createProviderLimitMessage(stopReason, requestProvider, maxOutputTokens)
             }
             break
           }
@@ -3142,7 +3176,7 @@ async function* queryModel(
       // TypeScript's control flow analysis can't track that streamResponse is set in the callback
       // eslint-disable-next-line eslint-plugin-n/no-unsupported-features/node-builtins
       if (streamResponseHeaders) {
-        extractQuotaStatusFromHeaders(streamResponseHeaders)
+        if (!backgroundPreparation) extractQuotaStatusFromHeaders(streamResponseHeaders)
         // Store headers for gateway detection
         responseHeaders = streamResponseHeaders
       }
@@ -3219,7 +3253,7 @@ async function* queryModel(
       // already escaped and replaying the turn could duplicate text or execute
       // a surfaced tool call twice. This safety decision must survive the outer
       // provider-agnostic streaming fallback.
-      if (streamingError instanceof StreamIdleError ||
+      if (singleAttempt || streamingError instanceof StreamIdleError ||
           thinkingStreamRetriesExhausted || attemptOutputEscaped || isCodexPartialStreamReplaySkippedError(streamingError)) {
         throw streamingError
       }
@@ -3380,6 +3414,12 @@ async function* queryModel(
       newMessages.push(m)
       fallbackMessage = m
       yield m
+      if (options.querySource === 'compact' && (
+        m.message.stop_reason === 'max_tokens' ||
+        m.message.stop_reason === 'model_context_window_exceeded'
+      )) {
+        yield createProviderLimitMessage(m.message.stop_reason, requestProvider, maxOutputTokens)
+      }
     } finally {
       clearStreamIdleTimers()
     }
@@ -3401,6 +3441,7 @@ async function* queryModel(
     // threw 404s during iteration (caught by inner catch with fallback), but now
     // with raw streams, 404s are thrown during creation (caught here).
     const is404StreamCreationError =
+      !singleAttempt &&
       !didFallBackToNonStreaming &&
       errorFromRetry instanceof CannotRetryError &&
       errorFromRetry.originalError instanceof APIError &&
@@ -3494,6 +3535,12 @@ async function* queryModel(
         newMessages.push(m)
         fallbackMessage = m
         yield m
+        if (options.querySource === 'compact' && (
+          m.message.stop_reason === 'max_tokens' ||
+          m.message.stop_reason === 'model_context_window_exceeded'
+        )) {
+          yield createProviderLimitMessage(m.message.stop_reason, requestProvider, maxOutputTokens)
+        }
 
         // Continue to success logging below
       } catch (fallbackError) {
@@ -3576,7 +3623,7 @@ async function* queryModel(
       }
 
       // Extract quota status from error headers if it's a rate limit error
-      if (error instanceof APIError) {
+      if (error instanceof APIError && !backgroundPreparation) {
         extractQuotaStatusFromError(error)
       }
 
@@ -3604,6 +3651,7 @@ async function* queryModel(
         llmSpan,
         fastMode: isFastModeRequest,
         previousRequestId,
+        backgroundPreparation,
       })
 
       // Don't yield an assistant error message for user aborts
@@ -3633,7 +3681,7 @@ async function* queryModel(
     if (activeStreamingAttempt && !activeStreamingAttempt.isEnded()) {
       activeStreamingAttempt.end('cancelled')
     }
-    stopSessionActivity('api_call')
+    if (!backgroundPreparation) stopSessionActivity('api_call')
     // Must be in the finally block: if the generator is terminated early
     // via .return() (e.g. consumer breaks out of for-await-of, or query.ts
     // encounters an abort), code after the try/finally never executes.
@@ -3641,7 +3689,13 @@ async function* queryModel(
     // until the generator itself is GC'd (see GH #32920).
     releaseStreamResources()
 
-    // Non-streaming fallback cost: the streaming path tracks cost in the
+    // A preparation has one attempt. Count its final reported snapshot even
+    // when the stream disconnects before message_delta or the caller aborts.
+    if (backgroundPreparation && hasReportedUsage && !fallbackMessage) {
+      costUSD += addToTotalSessionCost(calculateUSDCost(resolvedModel, usage), usage, options.model)
+    }
+
+    // Non-streaming fallback cost: the foreground streaming path tracks cost in the
     // message_delta handler before any yield. Fallback pushes to newMessages
     // then yields, so tracking must be here to survive .return() at the yield.
     if (fallbackMessage) {
@@ -3678,7 +3732,7 @@ async function* queryModel(
     markToolsSentToAPIState()
   }
 
-  if (requestProvider === 'openai') {
+  if (requestProvider === 'openai' && !backgroundPreparation) {
     schedulePoolUsageRefresh()
   }
 
@@ -3690,6 +3744,7 @@ async function* queryModel(
   // foreground session clears.
   if (
     streamRequestId &&
+    !backgroundPreparation &&
     !getAgentContext() &&
     (options.querySource.startsWith('repl_main_thread') ||
       options.querySource === 'sdk')
@@ -3732,6 +3787,7 @@ async function* queryModel(
       fastMode: isFastModeRequest,
       previousRequestId,
       betas: lastRequestBetas,
+      backgroundPreparation,
     })
   })
 

@@ -69,6 +69,36 @@ function formatCommandDescription(cmd: Command): string {
 
 const MIN_DESC_LENGTH = 20
 
+/** Compact restoration has a hard limit, including bundled skill descriptions. */
+export function formatCommandsWithinCharLimit(
+  commands: Command[],
+  charLimit: number,
+): string {
+  const entries: Array<{ label: string; description: string }> = []
+  let remaining = charLimit + 1 // The first entry needs no separator.
+  for (const command of commands) {
+    const label = `- ${command.name}`
+    if (label.length + 1 > remaining) continue
+    remaining -= label.length + 1
+    entries.push({ label, description: getCommandDescription(command).replace(/\s*\n\s*/g, ' ') })
+  }
+  if (entries.length === 0) return ''
+
+  const full = entries.map(({ label, description }) => `${label}: ${description}`).join('\n')
+  if (full.length <= charLimit) return full
+
+  const maxDescriptionLength = Math.floor(remaining / entries.length) - ': '.length
+  if (maxDescriptionLength < MIN_DESC_LENGTH) {
+    return entries.map(({ label }) => label).join('\n')
+  }
+  return entries.map(({ label, description }) => {
+    const bounded = description.length > maxDescriptionLength
+      ? `${description.slice(0, maxDescriptionLength - 1)}…`
+      : description
+    return `${label}: ${bounded}`
+  }).join('\n')
+}
+
 export function formatCommandsWithinBudget(
   commands: Command[],
   contextWindowTokens?: number,

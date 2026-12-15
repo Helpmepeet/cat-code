@@ -74,6 +74,9 @@ export type CacheSafeParams = {
   toolUseContext: ToolUseContext
   /** Parent context messages for prompt cache sharing */
   forkContextMessages: Message[]
+  /** Only the owning session can consume a speculative summary. */
+  compactPreparation?: import('../services/compact/precompute.js').CompactPreparation
+  persistentTools?: boolean
 }
 
 // Slot written by handleStopHooks after each turn so post-turn forks
@@ -581,6 +584,12 @@ export async function runForkedAgent({
       canUseTool,
       toolUseContext: isolatedToolUseContext,
       querySource,
+      ...(querySource === 'compact' && !toolUseContext.agentId && {
+        compactFromMain: {
+          scriptHost: !!toolUseContext.codeModeHost,
+          persistentTools: cacheSafeParams.persistentTools,
+        },
+      }),
       maxOutputTokensOverride: maxOutputTokens,
       maxTurns,
       skipCacheWrite,

@@ -106,6 +106,8 @@ export type UserMessage = {
   isVirtual?: true
   codeMode?: CodeModeMetadata
   isCompactSummary?: true
+  /** Local /compact input and output stay in the transcript for replay only. */
+  isCompactCommand?: true
   /**
    * Set on a compact summary when at least one message it summarizes was
    * relayed on someone else's behalf (a peer session, a teammate, a task
@@ -180,6 +182,8 @@ export type AssistantMessage<TContentBlock = BetaContentBlock | ContentBlock | C
     stop_sequence?: string | null
   }
   isApiErrorMessage?: boolean
+  /** Working transport on a synthetic Codex output-limit notice from a compaction fork. */
+  compactRetryTransport?: 'http' | 'websocket'
   /** Unfinished provider preview that was abandoned before the terminal error. */
   discardedStreamMessageId?: string
   apiError?: unknown
@@ -378,11 +382,13 @@ export type CollapsibleMessage =
   | CollapsedReadSearchGroup
 
 export type CompactMetadata = {
+  preCompactDiscoveredTools?: string[]
   messagesSummarized?: number
   userContext?: string
   direction?: PartialCompactDirection
   trigger?: 'manual' | 'auto'
   preTokens?: number
+  rapidRefill?: { scopeId: string; consecutiveRefills: number }
   preservedSegment?: {
     headUuid: string
     anchorUuid: string

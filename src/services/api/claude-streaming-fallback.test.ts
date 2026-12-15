@@ -1,12 +1,23 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import type { BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
 import { getEmptyToolPermissionContext } from '../../Tool.js'
+import {
+  consumePostCompaction,
+  getLastApiCompletionTimestamp,
+  getTotalAPIDuration,
+  markPostCompaction,
+} from '../../bootstrap/state.js'
+import { getModelUsage } from '../../cost-tracker.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
+import * as limits from '../claudeAiLimits.js'
+import * as vcr from '../vcr.js'
 import { queryModelWithStreaming } from './claude.js'
+import * as client from './client.js'
 import { translateCodexWsStreamToAnthropic } from './codex-fetch-adapter.js'
 import {
   CodexPartialStreamReplaySkippedError,
@@ -54,6 +65,172 @@ describe('Codex partial-stream recovery', () => {
     }
     macroState.MACRO = originalMacro
   })
+
+  test.each(['disconnect', 'abort', 'complete', 'rate-limit'] as const)(
+    'compaction preparation accounts for reported usage and preserves foreground state on %s',
+    async scenario => {
+      process.env.ANTHROPIC_API_KEY = 'test-api-key'
+      macroState.MACRO = { VERSION: 'test-version' }
+
+      const model = 'claude-sonnet-4-6'
+      const pinnedCompactAccount = { accountId: 'preparation-fixture', generation: 1 }
+      const getClient = client.getAnthropicClient
+      // Exercise the streaming path with synthetic API-key auth. OAuth
+      // account routing is covered by the client tests.
+      const prepareClient = spyOn(client, 'getAnthropicClient').mockImplementation(
+        options => getClient({ ...options, pinnedCompactAccount: undefined }),
+      )
+      // Abort the raw generator midstream instead of waiting for VCR buffering.
+      const streaming = spyOn(vcr, 'withStreamingVCR').mockImplementation((_messages, stream) => stream())
+      const quotaHeaders = spyOn(limits, 'extractQuotaStatusFromHeaders')
+      const quotaError = spyOn(limits, 'extractQuotaStatusFromError')
+      const controller = new AbortController()
+      const before = { ...getModelUsage()[model] }
+      const duration = getTotalAPIDuration()
+      const completion = getLastApiCompletionTimestamp()
+      markPostCompaction()
+      let sends = 0
+
+      const events: Record<string, unknown>[] = [{
+        type: 'message_start',
+        message: {
+          id: 'msg_preparation', type: 'message', role: 'assistant',
+          model, content: [], stop_reason: null, stop_sequence: null,
+          usage: { input_tokens: 41, output_tokens: 2, cache_read_input_tokens: 9 },
+        },
+      }]
+      if (scenario === 'complete') {
+        events.push(
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '<summary>Earlier work.</summary>' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: null }, usage: { output_tokens: 3 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 7 } },
+          { type: 'message_stop' },
+        )
+      }
+      const fetchOverride = withFetchPreconnect(async () => {
+        sends++
+        if (scenario === 'rate-limit') {
+          return Response.json({ error: { type: 'rate_limit_error', message: 'Synthetic 429' } }, { status: 429 })
+        }
+        return new Response(new ReadableStream<Uint8Array>({
+          start(stream) {
+            for (const event of events) stream.enqueue(sseEvent(event))
+            if (scenario !== 'abort') stream.close()
+          },
+        }), { headers: { 'content-type': 'text/event-stream' } })
+      })
+
+      try {
+        for await (const frame of queryModelWithStreaming({
+          messages: [createUserMessage({ content: `Summarize the ${scenario} fixture.` })],
+          systemPrompt: asSystemPrompt(['Summarize only.']),
+          thinkingConfig: { type: 'disabled' },
+          tools: [],
+          signal: controller.signal,
+          options: {
+            getToolPermissionContext: async () => getEmptyToolPermissionContext(),
+            model, provider: 'firstParty', isNonInteractiveSession: true,
+            querySource: 'compact_precompute', agents: [], hasAppendSystemPrompt: false, fetchOverride,
+            mcpTools: [],
+            pinnedCompactAccount,
+          },
+        })) {
+          if (scenario === 'abort' && frame.type === 'stream_event' &&
+              (frame.event as BetaRawMessageStreamEvent).type === 'message_start') {
+            controller.abort()
+            break
+          }
+        }
+
+        expect(sends).toBe(1)
+        expect(prepareClient).toHaveBeenCalledWith(expect.objectContaining({ pinnedCompactAccount, singleAttempt: true }))
+        const usage = getModelUsage()[model]
+        const reported = scenario !== 'rate-limit'
+        expect((usage?.inputTokens ?? 0) - (before.inputTokens ?? 0)).toBe(reported ? 41 : 0)
+        expect((usage?.cacheReadInputTokens ?? 0) - (before.cacheReadInputTokens ?? 0)).toBe(reported ? 9 : 0)
+        expect((usage?.outputTokens ?? 0) - (before.outputTokens ?? 0)).toBe(scenario === 'complete' ? 7 : reported ? 2 : 0)
+        expect(getLastApiCompletionTimestamp()).toBe(completion)
+        expect(getTotalAPIDuration()).toBe(duration)
+        expect(consumePostCompaction()).toBe(true)
+        expect(quotaHeaders).not.toHaveBeenCalled()
+        expect(quotaError).not.toHaveBeenCalled()
+      } finally {
+        prepareClient.mockRestore()
+        streaming.mockRestore()
+        quotaHeaders.mockRestore()
+        quotaError.mockRestore()
+        consumePostCompaction()
+      }
+    },
+  )
+
+  test.each(['max_tokens', 'model_context_window_exceeded'] as const)(
+    'preserves %s when producing a provider limit error',
+    async stopReason => {
+      process.env.ANTHROPIC_API_KEY = 'test-api-key'
+      fixturesRoot = mkdtempSync(join(tmpdir(), 'cat-code-vcr-'))
+      process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT = fixturesRoot
+      macroState.MACRO = { VERSION: 'test-version' }
+
+      const output = [
+        {
+          type: 'message_start',
+          message: {
+            id: 'msg_limit',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-sonnet-4-6',
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 0 },
+          },
+        },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'sealed text' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 2 } },
+        { type: 'message_stop' },
+      ]
+      const fetchOverride = withFetchPreconnect(async () => new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const event of output) controller.enqueue(sseEvent(event))
+            controller.close()
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream', 'request-id': 'req_limit' } },
+      ))
+
+      const stream = queryModelWithStreaming({
+        messages: [createUserMessage({ content: 'Summarize.' })],
+        systemPrompt: asSystemPrompt(['Summarize only.']),
+        thinkingConfig: { type: 'disabled' },
+        tools: [],
+        signal: new AbortController().signal,
+        options: {
+          getToolPermissionContext: async () => getEmptyToolPermissionContext(),
+          model: 'claude-sonnet-4-6',
+          provider: 'firstParty',
+          isNonInteractiveSession: true,
+          querySource: 'compact',
+          agents: [],
+          hasAppendSystemPrompt: false,
+          fetchOverride,
+          mcpTools: [],
+        },
+      })
+      const messages = (await Array.fromAsync(stream)).filter(event => event.type === 'assistant')
+      expect(messages).toHaveLength(2)
+      expect(messages.at(-1)).toMatchObject({
+        isApiErrorMessage: true,
+        apiError: 'max_output_tokens',
+        message: { stop_reason: stopReason },
+      })
+    },
+  )
 
   test('does not dispatch the outer non-streaming fallback after visible output', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-api-key'
@@ -204,7 +381,7 @@ describe('Codex partial-stream recovery', () => {
     expect(parseCodexPartialStreamFailure(errorMessage!.apiError)).toBeNull()
   })
 
-  test('the non-streaming fallback goes through the caller fetch, not around it', async () => {
+  test.each(['end_turn', 'max_tokens'] as const)('the non-streaming fallback uses the caller fetch and handles %s', async stopReason => {
     // `executeNonStreamingRequest` takes a `fetchOverride` and forwards it, but
     // neither fallback call site used to supply one, so a caller's fetch was
     // honored for the streaming request and silently bypassed for the retry.
@@ -244,7 +421,7 @@ describe('Codex partial-stream recovery', () => {
           role: 'assistant',
           model: 'claude-sonnet-4-6',
           content: [{ type: 'text', text: 'answered by the fallback' }],
-          stop_reason: 'end_turn',
+          stop_reason: stopReason,
           stop_sequence: null,
           usage: {
             input_tokens: 1,
@@ -288,6 +465,12 @@ describe('Codex partial-stream recovery', () => {
     // The retry reached the caller's fetch rather than the real endpoint.
     expect(dispatchedStreamFlags).toEqual([true, false])
     expect(JSON.stringify(events)).toContain('answered by the fallback')
+    if (stopReason === 'max_tokens') {
+      expect(events.at(-1)).toMatchObject({
+        isApiErrorMessage: true,
+        message: { stop_reason: stopReason },
+      })
+    }
   })
 
   test.each(['response.failed', 'response.incomplete'])(

@@ -1,4 +1,5 @@
 import type { Base64ImageSource } from '@anthropic-ai/sdk/resources/index.mjs'
+import { constants as fsConstants } from 'node:fs'
 import { readdir, readFile as readFileAsync } from 'fs/promises'
 import * as path from 'path'
 import { posix, win32 } from 'path'
@@ -150,6 +151,7 @@ const BLOCKED_DEVICE_PATHS = new Set([
 type FileReadDeliveryOptions = {
   userMentioned?: boolean
   requireContents?: boolean
+  restoreExistingFile?: boolean
 }
 
 const fileReadDeliveryOptions = new WeakMap<object, FileReadDeliveryOptions>()
@@ -1119,7 +1121,10 @@ export async function callFileReadToolWithPreparedCapability(
   parentMessage?: Parameters<typeof FileReadTool.call>[3],
   options: FileReadDeliveryOptions = {},
 ): Promise<Awaited<ReturnType<typeof FileReadTool.call>>> {
-  if (getPreparedFileRead(context, FILE_READ_TOOL_NAME, input)) {
+  if (
+    !options.restoreExistingFile &&
+    getPreparedFileRead(context, FILE_READ_TOOL_NAME, input)
+  ) {
     return FileReadTool.call(input, context, canUseTool, parentMessage)
   }
 
@@ -1147,6 +1152,20 @@ export async function callFileReadToolWithPreparedCapability(
       const validation = await FileReadTool.validateInput(input, preparedContext)
       if (validation.result === false) {
         throw new Error(validation.message ?? 'Internal FileRead validation failed')
+      }
+    }
+    if (options.restoreExistingFile) {
+      // Restoration describes the cached path. Require a held regular file
+      // so missing-path suggestions, alternate files, and late replacements
+      // cannot become the restored contents.
+      const capability = getPreparedFileRead(
+        preparedContext, FILE_READ_TOOL_NAME, input,
+      )?.capability
+      if (
+        !capability ||
+        (capability.identity.mode & fsConstants.S_IFMT) !== fsConstants.S_IFREG
+      ) {
+        throw new Error('File restoration requires an existing regular file')
       }
     }
     return await FileReadTool.call(

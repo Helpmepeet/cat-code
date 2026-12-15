@@ -1,6 +1,6 @@
 import Anthropic, { type ClientOptions } from '@anthropic-ai/sdk'
 import { randomUUID } from 'crypto'
-import { assertSessionAccountRouteAvailable, SessionAccountRouteUnavailableError } from './sessionAccountRouting.js'
+import { assertSessionAccountRouteAvailable, getSessionAccountRouteBlock, SessionAccountRouteUnavailableError } from './sessionAccountRouting.js'
 import { readClaudeAccountAuthority } from './claudeAccountAuthority.js'
 import { createClaudeCredentialFetch } from './claudeCredentialUse.js'
 import {
@@ -15,6 +15,7 @@ import {
   captureClaudeCredentialGeneration,
   getActiveClaudeAccount,
   getClaudePoolStatus,
+  getSelectedClaudeAccountIdentity,
   isClaudePoolActive,
 } from './claudeAccountPool.js'
 import {
@@ -128,6 +129,37 @@ function createStderrLogger(): ClientOptions['logger'] {
 type CodexLeaseOwnerOptions = {
   codexLeaseOwnerId?: string
   codexLeaseOwnerType?: 'main' | 'subagent'
+  pinnedCodexAccount?: CompactAccount
+}
+
+export type CompactAccount = { accountId: string; generation: number }
+
+// Observation must not repair an unavailable lease or change the selection.
+function currentCompactCodexAccount(): PoolAccount | undefined {
+  if (getSessionAccountRouteBlock('openai')) return
+  if (!poolManagesCredentials()) return loadConfigAccount() ?? undefined
+  const { accounts, activeIndex } = getPoolStatus()
+  const lease = getCodexLeaseForOwner('main-thread')
+  const account = lease
+    ? accounts.find(candidate => candidate.accountId === lease.accountId)
+    : accounts[activeIndex]
+  return account && isCodexAccountSwitchable(account) ? account : undefined
+}
+
+export function getCompactAccount(provider: APIProvider): CompactAccount | undefined {
+  if (provider === 'firstParty') {
+    // A stored login can coexist with an explicit token, key helper or
+    // custom endpoint. Preparation must follow the active foreground route.
+    if (getSessionAccountRouteBlock('anthropic') || !isFirstPartyAnthropicBaseUrl() ||
+        Object.keys(getCustomHeaders()).some(name => ['authorization', 'x-api-key'].includes(name.toLowerCase())) ||
+        !hasSelectedStoredClaudeOAuthRoute()) return
+    return getSelectedClaudeAccountIdentity() ?? undefined
+  }
+  if (provider !== 'openai') return
+  const account = currentCompactCodexAccount()
+  if (account && account.credentialGeneration != null && account.expiresAt > Date.now() + 60_000) {
+    return { accountId: account.accountId, generation: account.credentialGeneration }
+  }
 }
 
 export type ResolvedCodexOAuthTokens = CodexCredentialHandle & {
@@ -327,8 +359,19 @@ async function resolveConfigAccount(
 export async function resolveCodexOAuthTokensForLeaseOwner({
   codexLeaseOwnerId,
   codexLeaseOwnerType,
+  pinnedCodexAccount,
 }: CodexLeaseOwnerOptions): Promise<ResolvedCodexOAuthTokens | null> {
   assertSessionAccountRouteAvailable('openai')
+  if (pinnedCodexAccount) {
+    const account = currentCompactCodexAccount()
+    if (!account || account.accountId !== pinnedCodexAccount.accountId ||
+        account.credentialGeneration !== pinnedCodexAccount.generation ||
+        account.expiresAt <= Date.now() + 60_000) return null
+    return {
+      ...createCodexCredentialHandle({ ...account, credentialSource: account.source, credentialPath: account.vaultFilePath }),
+      source: poolManagesCredentials() ? 'pool' : 'config',
+    }
+  }
   if (!poolManagesCredentials()) {
     const configAccount = loadConfigAccount()
     return configAccount ? resolveConfigAccount(configAccount) : null
@@ -392,6 +435,10 @@ export async function getAnthropicClient({
   codexConversationIdOverride,
   codexCredentialUse,
   pinnedClaudeAccountId,
+  pinnedCompactAccount,
+  singleAttempt,
+  compactRetryTransport,
+  compactFromMain,
 }: {
   apiKey?: string
   maxRetries: number
@@ -405,8 +452,20 @@ export async function getAnthropicClient({
   codexCredentialUse?: CodexCredentialUseOptions
   /** Require this existing OAuth account without refreshing or falling back. */
   pinnedClaudeAccountId?: string
+  pinnedCompactAccount?: CompactAccount
+  singleAttempt?: boolean
+  compactRetryTransport?: 'http' | 'websocket'
+  compactFromMain?: boolean
 }): Promise<Anthropic> {
   const resolvedProvider = resolveRequestProvider(model, provider)
+  if (pinnedCompactAccount) {
+    const selected = getCompactAccount(resolvedProvider)
+    if (selected?.accountId !== pinnedCompactAccount.accountId ||
+        selected.generation !== pinnedCompactAccount.generation) {
+      throw new Error('Compaction account changed')
+    }
+    if (resolvedProvider === 'firstParty') pinnedClaudeAccountId = selected.accountId
+  }
   if (resolvedProvider === 'openai' || resolvedProvider === 'firstParty') {
     assertSessionAccountRouteAvailable(resolvedProvider === 'openai' ? 'openai' : 'anthropic')
   }
@@ -454,9 +513,12 @@ export async function getAnthropicClient({
   const usesClaudeOAuth = canUseClaudeOAuth && (usesStoredClaudeOAuth || isClaudeAISubscriber())
   let preparedOAuth: Extract<ClaudeOAuthPreparationResult, { status: 'ready' }> | undefined
   if (pinnedClaudeAccountId) {
-    if (!canUseClaudeOAuth || maxRetries !== 0) throw new Error('Pinned Claude OAuth route unavailable')
+    if (!canUseClaudeOAuth || maxRetries !== 0 || (pinnedCompactAccount && !usesStoredClaudeOAuth)) {
+      throw new Error('Pinned Claude OAuth route unavailable')
+    }
     const authority = readClaudeAccountAuthority(pinnedClaudeAccountId)
     if (authority.status !== 'ready' || !authority.record.credentials ||
+        (pinnedCompactAccount && authority.handle.generation !== pinnedCompactAccount.generation) ||
         authority.record.credentials.expiresAt <= Date.now() + 300_000) {
       throw new Error('Pinned Claude credentials unavailable without refresh')
     }
@@ -501,6 +563,7 @@ export async function getAnthropicClient({
     const codexTokenOptions = {
       codexLeaseOwnerId,
       codexLeaseOwnerType,
+      pinnedCodexAccount: pinnedCompactAccount,
     }
     const codexTokens = await resolveCodexOAuthTokensForLeaseOwner(codexTokenOptions)
     if (codexTokens?.accessToken) {
@@ -518,6 +581,11 @@ export async function getAnthropicClient({
           resolveTokensForRequest: () =>
             resolveCodexOAuthTokensForLeaseOwner(codexTokenOptions),
           credentialUse: codexCredentialUse,
+          singleAttempt,
+          compactRetryTransport,
+          compactOutputRecovery: source === 'compact',
+          backgroundPreparation: !!pinnedCompactAccount,
+          compactFromMain,
         },
       )
       const clientConfig: ConstructorParameters<typeof Anthropic>[0] = {
@@ -532,6 +600,7 @@ export async function getAnthropicClient({
     // was not configured. Throw a clear error rather than falling through to the
     // Anthropic auth path, which would produce a misleading "Unable to connect
     // to API. Check your internet connection" message.
+    if (pinnedCompactAccount) throw new Error('Compaction account unavailable')
     throwNoHealthyCodexAccount(model)
   }
 
@@ -683,7 +752,7 @@ export async function getAnthropicClient({
   }
 
   // Determine authentication method based on available tokens
-  if (usesClaudeOAuth && isClaudePoolActive()) {
+  if (!pinnedCompactAccount && usesClaudeOAuth && isClaudePoolActive()) {
     const activeClaudeAccount = getActiveClaudeAccount()
     if (activeClaudeAccount) {
       emitRouteSelectedDiagnostic({

@@ -4,7 +4,7 @@ import type { persistentProfile } from '../../utils/persistentMode.js'
 
 type InputItem = Record<string, unknown>
 type Anchor = { length: number; digest: string }
-type Update = { anchor: Anchor; items: InputItem[] }
+type Update = { anchor: Anchor; items: InputItem[]; effectiveEffort: string; persistent?: PersistentContext }
 type PersistentContext = { turnId: string; deadline: number; reminder?: number }
 type Reasoning = { effort?: string; summary?: string }
 type RequestHistory = {
@@ -34,6 +34,7 @@ export function prepareCodexReasoningEffort(
   body: Record<string, unknown>,
   defaultEffort: string,
   mode?: { step: PersistentStep; profile: NonNullable<ReturnType<typeof persistentProfile>> },
+  scope: 'conversation' | 'compact' = 'conversation',
 ): (() => void) | undefined {
   if (!Array.isArray(body.input)) return
   const reasoning = body.reasoning as Reasoning | undefined
@@ -41,9 +42,11 @@ export function prepareCodexReasoningEffort(
   const input = body.input as InputItem[]
   const previous = conversations.get(key)?.history
   const attempt = Symbol()
-  conversations.delete(key)
-  conversations.set(key, { attempt, history: previous })
-  if (conversations.size > MAX_CONVERSATIONS) conversations.delete(conversations.keys().next().value!)
+  if (scope === 'conversation') {
+    conversations.delete(key)
+    conversations.set(key, { attempt, history: previous })
+    if (conversations.size > MAX_CONVERSATIONS) conversations.delete(conversations.keys().next().value!)
+  }
 
   const hash = createHash('sha256')
   let hashed = 0
@@ -53,10 +56,24 @@ export function prepareCodexReasoningEffort(
   }
   const matches = (anchor: Anchor) =>
     anchor.length <= input.length && digestThrough(anchor.length) === anchor.digest
-  const retained = previous && matches(previous.anchor) &&
-    previous.updates.every(({ anchor }) => matches(anchor))
-    ? previous
-    : undefined
+  let retained: RequestHistory | undefined
+  if (previous && matches(previous.anchor)) {
+    const mismatch = previous.updates.findIndex(({ anchor }) => !matches(anchor))
+    if (mismatch < 0) {
+      retained = previous
+    } else if (scope === 'compact') {
+      // Compaction intentionally cuts the transcript before later changes.
+      // Replay only matching updates and leave the live attempt untouched.
+      const updates = previous.updates.slice(0, mismatch)
+      const last = updates.at(-1)
+      retained = {
+        ...previous,
+        updates,
+        effectiveEffort: last?.effectiveEffort ?? previous.baseline,
+        persistent: last?.persistent,
+      }
+    }
+  }
   const baseline = retained?.baseline ?? selected
   const baselineReasoning = retained ? retained.reasoning : reasoning
   const items: InputItem[] = []
@@ -91,7 +108,9 @@ export function prepareCodexReasoningEffort(
 
   const originalUpdates = retained?.updates ?? []
   const anchor = { length: input.length, digest: digestThrough(input.length) }
-  const updates = items.length ? [...originalUpdates, { anchor, items }] : originalUpdates
+  const updates = items.length
+    ? [...originalUpdates, { anchor, items, effectiveEffort: selected, persistent }]
+    : originalUpdates
   if (updates.length) {
     const configuredInput: InputItem[] = []
     let start = 0
@@ -108,6 +127,7 @@ export function prepareCodexReasoningEffort(
     delete body.reasoning
   }
 
+  if (scope === 'compact') return
   return () => {
     if (conversations.get(key)?.attempt !== attempt) return
     conversations.set(key, {

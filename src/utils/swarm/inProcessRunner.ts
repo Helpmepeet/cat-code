@@ -30,12 +30,7 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../../services/analytics/index.js'
-import { getAutoCompactThreshold } from '../../services/compact/autoCompact.js'
-import {
-  buildPostCompactMessages,
-  compactConversation,
-  ERROR_MESSAGE_USER_ABORT,
-} from '../../services/compact/compact.js'
+import { ERROR_MESSAGE_USER_ABORT } from '../../services/compact/compact.js'
 import type { AppState } from '../../state/AppState.js'
 import type { Tool, Tools, ToolUseContext } from '../../Tool.js'
 import { appendTeammateMessage } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
@@ -43,7 +38,7 @@ import type {
   InProcessTeammateTaskState,
   TeammateIdentity,
 } from '../../tasks/InProcessTeammateTask/types.js'
-import { appendCappedMessage } from '../../tasks/InProcessTeammateTask/types.js'
+import { appendCappedMessage, TEAMMATE_MESSAGES_UI_CAP } from '../../tasks/InProcessTeammateTask/types.js'
 import {
   createActivityDescriptionResolver,
   createProgressTracker,
@@ -65,20 +60,19 @@ import { TASK_LIST_TOOL_NAME } from '../../tools/TaskListTool/constants.js'
 import { TASK_UPDATE_TOOL_NAME } from '../../tools/TaskUpdateTool/constants.js'
 import { TEAM_CREATE_TOOL_NAME } from '../../tools/TeamCreateTool/constants.js'
 import { TEAM_DELETE_TOOL_NAME } from '../../tools/TeamDeleteTool/constants.js'
-import type { Message } from '../../types/message.js'
+import type { Message, MessageOrigin } from '../../types/message.js'
 import type { PermissionDecision } from '../../types/permissions.js'
 import {
   createAssistantAPIErrorMessage,
   createUserMessage,
+  isCompactBoundaryMessage,
 } from '../../utils/messages.js'
 import { evictTaskOutput } from '../../utils/task/diskOutput.js'
 import { evictTerminalTask } from '../../utils/task/framework.js'
-import { tokenCountWithEstimation } from '../../utils/tokens.js'
 import { createAbortController } from '../abortController.js'
 import { type AgentContext, runWithAgentContext } from '../agentContext.js'
 import { count } from '../array.js'
 import { logForDebugging } from '../debug.js'
-import { cloneFileStateCache } from '../fileStateCache.js'
 import {
   SUBAGENT_REJECT_MESSAGE,
   SUBAGENT_REJECT_MESSAGE_WITH_REASON_PREFIX,
@@ -103,7 +97,6 @@ import {
 import { emitTaskTerminatedSdk } from '../sdkEventQueue.js'
 import { sleep } from '../sleep.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
-import { asSystemPrompt } from '../systemPromptType.js'
 import { claimTask, listTasks, type Task, updateTask } from '../tasks.js'
 import type { TeammateContext } from '../teammateContext.js'
 import { runWithTeammateContext } from '../teammateContext.js'
@@ -1416,6 +1409,7 @@ export async function runInProcessTeammate(
     teammateProvider,
   )
   let currentPrompt = wrappedInitialPrompt
+  let currentOrigin: MessageOrigin = { kind: 'teammate', messages: [initialTeammateMessage] }
   let shouldExit = false
 
   // Try to claim an available task immediately so the UI can show activity
@@ -1456,7 +1450,7 @@ export async function runInProcessTeammate(
     // and makes holistic replace-globally-largest decisions, diverging from
     // earlier iterations' incremental frozen-first decisions → wire prefix
     // differs → cache miss. Gated on parent to inherit feature-flag-off.
-    let teammateReplacementState = toolUseContext.contentReplacementState
+    const teammateReplacementState = toolUseContext.contentReplacementState
       ? createContentReplacementState()
       : undefined
 
@@ -1481,77 +1475,12 @@ export async function runInProcessTeammate(
       // Prepare prompt messages for this iteration
       // For the first iteration, start fresh
       // For subsequent iterations, pass accumulated messages as context
-      const userMessage = createUserMessage({ content: currentPrompt })
+      const userMessage = createUserMessage({ content: currentPrompt, origin: currentOrigin })
       const promptMessages: Message[] = [userMessage]
 
-      // Check if compaction is needed before building context
-      let contextMessages = allMessages
-      const tokenCount = tokenCountWithEstimation(
-        allMessages,
-        toolUseContext.options.mainLoopModel,
-      )
-      if (
-        tokenCount >
-        getAutoCompactThreshold(toolUseContext.options.mainLoopModel)
-      ) {
-        logForDebugging(
-          `[inProcessRunner] ${identity.agentId} compacting history (${tokenCount} tokens)`,
-        )
-        // Create an isolated copy of toolUseContext so that compaction
-        // does not clear the main session's readFileState cache or
-        // trigger the main session's UI callbacks.
-        const isolatedContext: ToolUseContext = {
-          ...toolUseContext,
-          readFileState: cloneFileStateCache(toolUseContext.readFileState),
-          onCompactProgress: undefined,
-          setStreamMode: undefined,
-        }
-        const compactedSummary = await compactConversation(
-          allMessages,
-          isolatedContext,
-          {
-            systemPrompt: asSystemPrompt([]),
-            userContext: {},
-            systemContext: {},
-            toolUseContext: isolatedContext,
-            forkContextMessages: [],
-          },
-          true, // suppressFollowUpQuestions
-          undefined, // customInstructions
-          true, // isAutoCompact
-        )
-        contextMessages = buildPostCompactMessages(compactedSummary)
-        // Deliberately NOT calling resetMicrocompactState() here. Microcompact
-        // module state is main-thread-owned and this teammate never writes it:
-        // teammate turns run with querySource 'agent:custom' (below), which
-        // fails both the cached-MC gate and the time-based trigger gate in
-        // microCompact.ts. Resetting it from here would only wipe the MAIN
-        // thread's cached-MC registrations and sticky cleared-id set — same
-        // process, same module globals — re-inflating its next request.
-        // Reset content replacement state — compact replaces all messages
-        // so old tool_use_ids are gone. Stale Map entries are harmless
-        // (UUID keys never match) but accumulate memory over long runs.
-        if (teammateReplacementState) {
-          teammateReplacementState = createContentReplacementState()
-        }
-        // Update allMessages in place with compacted version
-        allMessages.length = 0
-        allMessages.push(...contextMessages)
-
-        // Mirror compaction into task.messages — otherwise the AppState
-        // mirror grows unbounded (500 turns = 500+ messages, 10-50MB).
-        // Replace with the compacted messages, matching allMessages.
-        updateTaskState(
-          taskId,
-          task => ({ ...task, messages: [...contextMessages, userMessage] }),
-          setAppState,
-        )
-      }
-
-      // Pass previous messages as context to preserve conversation history
-      // allMessages accumulates all previous messages (user + assistant) from prior iterations
+      // Each query compacts with the teammate's resolved provider and tools.
       const forkContextMessages =
-        contextMessages.length > 0 ? [...contextMessages] : undefined
+        allMessages.length > 0 ? [...allMessages] : undefined
 
       // Add the user message to allMessages so it's included in future context
       // This ensures the full conversation (user + assistant turns) is preserved
@@ -1562,7 +1491,6 @@ export async function runInProcessTeammate(
       const resolveActivity = createActivityDescriptionResolver(
         toolUseContext.options.tools,
       )
-      const iterationMessages: Message[] = []
 
       // Read current permission mode from task state (may have been cycled by leader via Shift+Tab)
       const currentAppState = toolUseContext.getAppState()
@@ -1578,6 +1506,7 @@ export async function runInProcessTeammate(
 
       // Track if this iteration was interrupted by work abort (not lifecycle abort)
       let workWasAborted = false
+      let compactBoundaryIndex: number | undefined
 
       // Run agent within contexts
       await runWithTeammateContext(teammateContext, async () => {
@@ -1646,7 +1575,9 @@ export async function runInProcessTeammate(
               break
             }
 
-            iterationMessages.push(message)
+            // The query re-yields the retained rows after its new boundary.
+            const isBoundary = isCompactBoundaryMessage(message)
+            if (isBoundary) compactBoundaryIndex = allMessages.length
             allMessages.push(message)
 
             updateProgressFromMessage(
@@ -1692,17 +1623,50 @@ export async function runInProcessTeammate(
                 return {
                   ...task,
                   progress,
-                  messages: appendCappedMessage(task.messages, message),
+                  messages: appendCappedMessage(isBoundary ? undefined : task.messages, message),
                   inProgressToolUseIDs,
                 }
               },
               setAppState,
             )
           }
-
-          return { success: true, messages: iterationMessages }
         })
       })
+
+      if (compactBoundaryIndex !== undefined) {
+        const boundary = allMessages[compactBoundaryIndex]
+        if (currentWorkAbortController.signal.aborted && isCompactBoundaryMessage(boundary)) {
+          // A cancelled consumer can stop between the boundary and its retained
+          // rows. Keep the earlier context if that projection never arrived.
+          const projected = allMessages.slice(compactBoundaryIndex + 1)
+          const tailUuid = boundary.compactMetadata.preservedSegment?.tailUuid
+          const hasSummary = projected.some(message => message.type === 'user' && message.isCompactSummary)
+          if (!hasSummary || (tailUuid && !projected.some(message => message.uuid === tailUuid))) {
+            allMessages.length = compactBoundaryIndex
+            compactBoundaryIndex = undefined
+            updateTaskState(
+              taskId,
+              task => ({ ...task, messages: allMessages.slice(-TEAMMATE_MESSAGES_UI_CAP) }),
+              setAppState,
+            )
+          }
+        }
+      }
+      if (compactBoundaryIndex !== undefined) allMessages.splice(0, compactBoundaryIndex)
+      if (compactBoundaryIndex !== undefined && teammateReplacementState) {
+        const retainedToolResultIds = new Set<string>()
+        for (const message of allMessages) {
+          if (message.type !== 'user' || !Array.isArray(message.message.content)) continue
+          for (const block of message.message.content) {
+            if (block.type === 'tool_result') retainedToolResultIds.add(block.tool_use_id)
+          }
+        }
+        for (const id of teammateReplacementState.seenIds) {
+          if (retainedToolResultIds.has(id)) continue
+          teammateReplacementState.seenIds.delete(id)
+          teammateReplacementState.replacements.delete(id)
+        }
+      }
 
       // Clear the work controller from state (it's no longer valid)
       updateTaskState(
@@ -1805,6 +1769,7 @@ export async function runInProcessTeammate(
             [shutdownMessage],
             teammateProvider,
           )
+          currentOrigin = { kind: 'teammate', messages: [shutdownMessage] }
           // Add shutdown request to task.messages for transcript display
           appendTeammateMessage(
             taskId,
@@ -1831,6 +1796,7 @@ export async function runInProcessTeammate(
           // Messages from other teammates get XML wrapper for identification
           if (waitResult.from === 'user') {
             currentPrompt = waitResult.message
+            currentOrigin = { kind: 'human' }
           } else {
             const teammateMessage = createTeammateMessage(
               waitResult.from,
@@ -1842,6 +1808,7 @@ export async function runInProcessTeammate(
               [teammateMessage],
               teammateProvider,
             )
+            currentOrigin = { kind: 'teammate', messages: [teammateMessage] }
             // Add to task.messages for transcript display (only for non-user messages)
             // Messages from 'user' come from pendingUserMessages which are already
             // added by injectUserMessageToTeammate

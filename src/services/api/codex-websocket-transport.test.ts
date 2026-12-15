@@ -479,6 +479,45 @@ describe('streamTurnViaWebSocket', () => {
 
   // ── Happy path ──────────────────────────────────────────────────────────
 
+  test('sharing the parent cache key and session header keeps socket continuations separate', async () => {
+    const fork = `${CONV_ID}/acompact-fork`
+    const opened: Array<{ socket: FakeWebSocket; headers: Record<string, string> }> = []
+    _setWebSocketFactoryForTest((_url, { headers }) => {
+      const socket = new FakeWebSocket()
+      opened.push({ socket, headers })
+      queueMicrotask(() => socket.triggerOpen())
+      return socket as never
+    })
+    const user = { role: 'user', content: 'Review' }
+    const answer = { type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'Reviewed', annotations: [] }], status: 'completed' }
+    const body = { instructions: 'Keep reviewing', input: [user], prompt_cache_key: CONV_ID }
+    try {
+      for (const id of [CONV_ID, fork]) {
+        const headers = { ...AUTH, session_id: CONV_ID, 'conversation-id': id }
+        await ensureWebSocketSession(id, headers)
+        const { socket } = opened.at(-1)!
+        socket.responses = [{ type: 'response.output_item.done', item: answer },
+          completedEvent(id === fork ? 'summary_id' : 'main_id')]
+        await collectEvents(streamTurnViaWebSocket(id, body, headers, 1))
+      }
+      expect(opened).toHaveLength(2)
+      expect(opened[1]!.headers).toMatchObject({
+        session_id: CONV_ID, 'x-client-request-id': fork, 'conversation-id': fork,
+      })
+      expect(opened[1]!.socket.getSent()[0]!.previous_response_id).toBeUndefined()
+      clearWebSocketSession(fork)
+      const main = opened[0]!.socket
+      main.responses = [completedEvent('next_id')]
+      const input = [user, answer, { role: 'user', content: 'Correction' }]
+      await collectEvents(streamTurnViaWebSocket(CONV_ID, { ...body, input }, AUTH, 3))
+      expect(main.getSent()[1]!.previous_response_id).toBe('main_id')
+      expect(opened).toHaveLength(2)
+    } finally {
+      clearWebSocketSession(fork)
+    }
+  })
+
   test('full send on first turn — no previous_response_id', async () => {
     installFakeWs()
     await ensureWebSocketSession(CONV_ID, AUTH)
@@ -1346,6 +1385,23 @@ describe('streamTurnViaWebSocket', () => {
 
     expect(fakeSessions.length).toBeGreaterThan(1) // new WS was created
     expect(events.find(e => e.type === 'response.completed')).toBeDefined()
+  })
+
+  test('does not reconnect or resend a single-attempt request after a connection limit', async () => {
+    const sockets: FakeWebSocket[] = []
+    _setWebSocketFactoryForTest(() => {
+      const ws = new FakeWebSocket()
+      ws.responses = [{ type: 'error', error: { code: 'websocket_connection_limit_reached' } }]
+      sockets.push(ws)
+      queueMicrotask(() => ws.triggerOpen())
+      return ws as never
+    })
+    const context = { ...createCredentialContext('acct-single-attempt', 1), singleAttempt: true }
+    await expect(collectEvents(streamTurnViaWebSocketLocked(
+      CONV_ID, { instructions: 'sys', input: [] }, AUTH, 0, context,
+    ))).rejects.toThrow('websocket_connection_limit_reached')
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0]!.getSent()).toHaveLength(1)
   })
 
   // ── WS close before response.completed ─────────────────────────────────

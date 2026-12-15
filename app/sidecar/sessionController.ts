@@ -553,6 +553,7 @@ export async function createNormalSidecarQueryEngineConfig(
     commands,
     queryEngineConfig: {
       getWorkspaceCwd: getOriginalCwd,
+      subscribeAppState: appStateStore.subscribe,
       getPeerSystemPrompt: createDesktopPeerPrompt(),
       ...createQueryEngineAppSessionConfigFromSetup({
         cwd,

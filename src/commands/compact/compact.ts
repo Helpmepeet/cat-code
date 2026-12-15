@@ -61,7 +61,7 @@ export const call: LocalCommandCall = async (args, context) => {
         messages,
         context,
         undefined,
-        null,
+        'manual',
       )
       if (sessionMemoryResult) {
         getUserContext.cache.clear?.()

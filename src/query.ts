@@ -73,6 +73,7 @@ import { getCacheControl, getPromptCachingEnabled } from './services/api/claude.
 import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
   isPromptTooLongMessage,
+  parsePromptTooLongTokenCounts,
 } from './services/api/errors.js'
 import { logAntError, logForDebugging } from './utils/debug.js'
 import {
@@ -166,6 +167,17 @@ import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import { watchPostTurnStall } from './query/postTurnStall.js'
 import type { Terminal, Continue } from './query/transitions.js'
+import {
+  COMPACT_OUTPUT_CONTINUATION_PROMPT,
+  COMPACT_OUTPUT_CUTOFF_ATTEMPT_LIMIT,
+  getCompactLimitStopReason,
+  hasCompactToolUse,
+} from './services/compact/outputCutoff.js'
+import {
+  getRapidRefillDecision,
+  RAPID_REFILL_MESSAGE,
+  recordRapidRefillCompaction,
+} from './services/compact/rapidRefill.js'
 import { feature } from 'bun:bundle'
 import {
   getCurrentTurnTokenBudget,
@@ -332,6 +344,8 @@ function getEligibleCodexPartialStreamFailure(
 }
 
 export type QueryParams = {
+  compactPreparation?: import('./services/compact/precompute.js').CompactPreparation
+  compactFromMain?: { scriptHost: boolean; persistentTools?: boolean }
   messages: Message[]
   systemPrompt: SystemPrompt
   userContext: UserContext
@@ -782,6 +796,7 @@ async function* queryLoop(
     }
 
     let messagesForQuery = [...getMessagesAfterCompactBoundary(messages)]
+    let messagesForRefillTracking = messages
 
     let tracking = autoCompactTracking
 
@@ -873,13 +888,18 @@ async function* queryLoop(
 
     const appState = toolUseContext.getAppState()
     const permissionMode = appState.toolPermissionContext.mode
-    let currentModel = getRuntimeMainLoopModel({
-      permissionMode,
-      mainLoopModel: toolUseContext.options.mainLoopModel,
-      exceeds200kTokens:
-        permissionMode === 'plan' &&
-        doesMostRecentAssistantMessageExceed200k(messagesForQuery),
-    })
+    // Reapplying plan-mode selection to a compact fork's shorter transcript
+    // can switch away from a model its caller already resolved.
+    let currentModel =
+      querySource === 'compact' && toolUseContext.options.compactModelIsResolved
+        ? toolUseContext.options.mainLoopModel
+        : getRuntimeMainLoopModel({
+            permissionMode,
+            mainLoopModel: toolUseContext.options.mainLoopModel,
+            exceeds200kTokens:
+              permissionMode === 'plan' &&
+              doesMostRecentAssistantMessageExceed200k(messagesForQuery),
+          })
     let currentProvider = resolveRequestProvider(
       currentModel,
       toolUseContext.options.mainLoopProvider,
@@ -894,27 +914,41 @@ async function* queryLoop(
         ...toolUseContext.options,
         mainLoopModel: currentModel,
         mainLoopProvider: currentProvider,
+        compactModelIsResolved: true,
       },
     }
 
+    const compactPreparation = isMainThread && !toolUseContext.agentId
+      ? params.compactPreparation : undefined
+    const compactionInput = {
+      systemPrompt, userContext, systemContext,
+      toolUseContext: compactionToolUseContext,
+      forkContextMessages: messagesForQuery,
+      compactPreparation,
+      persistentTools: !!params.persistentTurn && !!persistentProfile(currentProvider, currentModel) &&
+        !persistentSettingsConflict() && toolUseContext.options.thinkingConfig.type !== 'disabled',
+    }
+    compactPreparation?.check(compactionInput)
     queryCheckpoint('query_autocompact_start')
-    const { compactionResult, consecutiveFailures } = await deps.autocompact(
+    const { compactionResult, consecutiveFailures, rapidRefillBlocked } = await deps.autocompact(
       messagesForQuery,
       compactionToolUseContext,
-      {
-        systemPrompt,
-        userContext,
-        systemContext,
-        toolUseContext: compactionToolUseContext,
-        forkContextMessages: messagesForQuery,
-      },
+      compactionInput,
       querySource,
       tracking,
       preRequestTokensFreed,
+      messagesForRefillTracking,
     )
     queryCheckpoint('query_autocompact_end')
 
+    if (rapidRefillBlocked) {
+      compactPreparation?.discard('rapid_refill')
+      yield createAssistantAPIErrorMessage({ content: RAPID_REFILL_MESSAGE, error: 'invalid_request' })
+      return { reason: 'blocking_limit' }
+    }
+
     if (compactionResult) {
+      compactPreparation?.discard('compacted')
       const {
         preCompactTokenCount,
         postCompactTokenCount,
@@ -982,6 +1016,7 @@ async function* queryLoop(
 
       // Continue on with the current query call using the post compact messages
       messagesForQuery = postCompactMessages
+      messagesForRefillTracking = postCompactMessages
       if (isMainThread) {
         // Compaction clears the instruction caches. This iteration sends the
         // summary immediately, so refresh the snapshot before the next request.
@@ -1023,7 +1058,8 @@ async function* queryLoop(
       ? [...(state.workerAnswerPrefix ?? []), ...assistantMessages.flatMap(workerAnswerText)]
       : undefined
     const executable = toolUseContext.options.tools
-    const scriptFirst = !!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true) &&
+    const scriptFirst = (params.compactFromMain?.scriptHost ||
+      (!!codeModeHost && (!toolUseContext.agentId || toolUseContext.inheritCodeMode === true))) &&
       appState.codeModePreference?.sessionId === getSessionId() && appState.codeModePreference.enabled && hasScriptTool(executable)
     toolUseContext.scriptFirstFileEdits = scriptFirst
     // A tool_use block schedules execution and a subsequent model round.
@@ -1056,6 +1092,7 @@ async function* queryLoop(
       }
     }
     const modelTools = codeModeModelTools(toolUseContext, scriptFirst)
+    let requestTools = modelTools
     let attemptOutputEscaped = false
     const toolResults: Message[] = []
     const virtualCalls = new Map<string, AssistantMessage>()
@@ -1206,7 +1243,7 @@ async function* queryLoop(
           const profile = turn?.sessionId === getSessionId() && isMainThread && !baseToolUseContext.agentId
             ? persistentProfile(currentProvider, currentModel)
             : undefined
-          const turnClockTools = profile ? getPersistentClockTools() : []
+          const turnClockTools = profile || params.compactFromMain?.persistentTools ? getPersistentClockTools() : []
           const clockTools = filterToolsByDenyRules(turnClockTools, appState.toolPermissionContext)
           const conflict = !turn ? undefined
             : !profile ? 'the current model or provider does not support it'
@@ -1345,12 +1382,15 @@ async function* queryLoop(
           }
           const modelSignal = requestController?.signal ?? toolUseContext.abortController.signal
           if (!modelSignal.aborted && !queuedInputAdmitted) params.onProviderInterruptible?.(true)
+          requestTools = (persistentStep || params.compactFromMain?.persistentTools) &&
+            !modelTools.some(tool => isPersistentClockTool(tool.name))
+            ? [...modelTools, ...clockTools] : modelTools
           for await (const message of modelSignal.aborted ? [] : deps.callModel({
             messages: instructionAssembly.messages,
             systemPrompt: instructionAssembly.systemPrompt,
             openAIInstructionAssembly: instructionAssembly.openAIInstructionAssembly,
             thinkingConfig: toolUseContext.options.thinkingConfig,
-            tools: persistentStep ? [...modelTools, ...clockTools] : modelTools,
+            tools: requestTools,
             signal: modelSignal,
             options: {
               async getToolPermissionContext() {
@@ -1396,6 +1436,7 @@ async function* queryLoop(
               queryTracking,
               effortValue: appState.effortValue,
               codexEffortUpdates: !toolUseContext.agentId && isMainThread,
+              compactFromMain: !!params.compactFromMain,
               persistentStep,
               advisorModel: appState.advisorModel,
               skipCacheWrite,
@@ -1591,7 +1632,9 @@ async function* queryLoop(
                 streamingToolExecutor?.stopUnstartedTools('stream_interrupted')
               }
 
-              const msgToolUseBlocks = assistant.message.content.filter(
+              // Compact forks keep tool declarations for the cached prefix.
+              // Never admit a call to the executor, including early reads and hooks.
+              const msgToolUseBlocks = querySource === 'compact' ? [] : assistant.message.content.filter(
                 content => content.type === 'tool_use',
               ) as ToolUseBlock[]
               for (const toolBlock of msgToolUseBlocks) {
@@ -1997,6 +2040,25 @@ async function* queryLoop(
       return { reason: 'completed' }
     }
 
+    if (querySource === 'compact' && hasCompactToolUse(assistantMessages)) {
+      // The caller rejects the entire summary. No stop hooks or continuations.
+      return { reason: 'completed' }
+    }
+
+    if (compactPreparation && providerCompletedResponse &&
+        (providerStopReason === 'end_turn' || providerStopReason === 'tool_use') &&
+        currentModel === compactionToolUseContext.options.mainLoopModel &&
+        currentProvider === compactionToolUseContext.options.mainLoopProvider &&
+        !assistantMessages.some(message => message.isApiErrorMessage)) {
+      compactPreparation.consider({
+        params: { ...compactionInput, userContext, forkContextMessages: messagesForQuery },
+        requestState: appState,
+        response: assistantMessages,
+        requestSystemPrompt,
+        tools: requestTools,
+      })
+    }
+
     // Yield tool use summary from previous turn — haiku (~1s) resolved during model streaming (5-30s)
     //
     // When it does NOT resolve, this await is the last thing between the final
@@ -2080,6 +2142,20 @@ async function* queryLoop(
         }
       }
       if ((isWithheld413 || isWithheldMedia) && reactiveCompact) {
+        // A preparatory cut can leave the offending media in the suffix.
+        // Use the normal media-aware split and stripping retry instead.
+        if (isWithheldMedia) compactPreparation?.discard('media_rejection')
+        const rapidRefillScopeId = toolUseContext.rapidRefillScopeId ?? toolUseContext.agentId
+        const rapidRefill = getRapidRefillDecision(messagesForRefillTracking, rapidRefillScopeId)
+        if (rapidRefill.blocked && !hasAttemptedReactiveCompact &&
+            !toolUseContext.abortController.signal.aborted &&
+            querySource !== 'compact' && querySource !== 'session_memory' &&
+            reactiveCompact.isReactiveCompactEnabled()) {
+          const error = createAssistantAPIErrorMessage({ content: RAPID_REFILL_MESSAGE, error: 'invalid_request' })
+          yield error
+          void executeStopFailureHooks(error, toolUseContext)
+          return { reason: 'blocking_limit' }
+        }
         const disarmStallWatch = watchPostTurnStall('reactive_compact', {
           turnCount,
           querySource,
@@ -2094,11 +2170,25 @@ async function* queryLoop(
             querySource,
             aborted: toolUseContext.abortController.signal.aborted,
             messages: messagesForQuery,
+            rejectedInputTokens:
+              isWithheld413 && typeof lastMessage.errorDetails === 'string'
+                ? parsePromptTooLongTokenCounts(lastMessage.errorDetails)
+                : undefined,
             cacheSafeParams: {
               systemPrompt,
               userContext,
               systemContext,
-              toolUseContext,
+              compactPreparation,
+              persistentTools: !!toolUseContext.persistentClock,
+              toolUseContext: {
+                ...toolUseContext,
+                options: {
+                  ...toolUseContext.options,
+                  mainLoopModel: currentModel,
+                  mainLoopProvider: currentProvider,
+                  compactModelIsResolved: true,
+                },
+              },
               forkContextMessages: messagesForQuery,
             },
           })
@@ -2107,6 +2197,7 @@ async function* queryLoop(
         }
 
         if (compacted) {
+          compactPreparation?.discard('compacted')
           // task_budget: same carryover as the proactive path above.
           // messagesForQuery still holds the pre-compact array here (the
           // 413-failed attempt's input).
@@ -2120,7 +2211,11 @@ async function* queryLoop(
             )
           }
 
-          const postCompactMessages = buildPostCompactMessages(compacted)
+          const postCompactMessages = buildPostCompactMessages(recordRapidRefillCompaction(
+            compacted,
+            rapidRefill.consecutiveRefills,
+            rapidRefillScopeId,
+          ))
           for (const msg of postCompactMessages) {
             yield msg
           }
@@ -2164,6 +2259,7 @@ async function* queryLoop(
       // was withheld from the stream above; only surface it if recovery
       // exhausts.
       if (isWithheldMaxOutputTokens(lastMessage)) {
+        const isCompactSummary = querySource === 'compact'
         // Escalating retry: if we used the capped 8k default and hit the
         // limit, retry the SAME request at 64k — no meta message, no
         // multi-turn dance. This fires once per turn (guarded by the
@@ -2175,6 +2271,7 @@ async function* queryLoop(
           false,
         )
         if (
+          !isCompactSummary &&
           capEnabled &&
           currentProvider !== 'openai' &&
           maxOutputTokensOverride === undefined &&
@@ -2201,18 +2298,29 @@ async function* queryLoop(
           continue
         }
 
-        if (maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT) {
+        const canContinueOutput = isCompactSummary
+          ? getCompactLimitStopReason(lastMessage) === 'max_tokens' &&
+            maxOutputTokensRecoveryCount < COMPACT_OUTPUT_CUTOFF_ATTEMPT_LIMIT - 1
+          : maxOutputTokensRecoveryCount < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
+        if (canContinueOutput) {
           const recoveryMessage = createUserMessage({
-            content:
-              `Output token limit hit. Resume directly — no apology, no recap of what you were doing. ` +
-              `Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.`,
+            content: isCompactSummary
+              ? COMPACT_OUTPUT_CONTINUATION_PROMPT
+              : `Output token limit hit. Resume directly — no apology, no recap of what you were doing. ` +
+                `Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.`,
             isMeta: true,
           })
+
+          // The internal fork needs to know that a continuation spent part of
+          // its budget, even when a cutoff contained no assistant text.
+          if (isCompactSummary) yield lastMessage
 
           const next: State = {
             messages: [
               ...messagesForQuery,
-              ...assistantMessages,
+              ...(isCompactSummary
+                ? assistantMessages.filter(message => message !== lastMessage)
+                : assistantMessages),
               recoveryMessage,
             ],
             toolUseContext,

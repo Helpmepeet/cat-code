@@ -86,6 +86,7 @@ import { registerFrontmatterHooks } from '../../utils/hooks/registerFrontmatterH
 import { clearSessionHooks } from '../../utils/hooks/sessionHooks.js'
 import { executeSubagentStartHooks } from '../../utils/hooks.js'
 import { createAssistantMessage, createUserMessage } from '../../utils/messages.js'
+import { getTeammateContext } from '../../utils/teammateContext.js'
 import { stampSubagentFrames, toSDKMessages } from '../../utils/messages/mappers.js'
 import { getCwd } from '../../utils/cwd.js'
 import {
@@ -635,8 +636,10 @@ async function* runAgentInCleanupScope({
     seededMessageUuids.size > 0
       ? findLastChainParticipantUuid(seededMessagesForPersistence)
       : null
+  // A teammate's fork history is its own previous turns. The launcher's
+  // Read cache is only valid when forking the launcher's conversation.
   const agentReadFileState =
-    forkContextMessages !== undefined
+    forkContextMessages !== undefined && agentToolEnvironment !== 'in-process-teammate'
       ? cloneFileStateCache(toolUseContext.readFileState)
       : createFileStateCacheWithSizeLimit(READ_FILE_STATE_CACHE_SIZE)
 
@@ -1121,6 +1124,10 @@ async function* runAgentInCleanupScope({
       agentDefinition.criticalSystemReminder_EXPERIMENTAL,
     contentReplacementState,
   })
+
+  if (agentToolEnvironment === 'in-process-teammate') {
+    agentToolUseContext.rapidRefillScopeId = getTeammateContext()?.agentId
+  }
 
   if (!isAsync && onHumanPermissionWait) {
     agentToolUseContext.onHumanPermissionWait = onHumanPermissionWait

@@ -126,6 +126,7 @@ export type CodexWebSocketCredentialContext = Readonly<{
   onCredentialUse?: (credential: CodexCredentialHandle) => void
   instructionsHash?: string
   userContextFingerprint?: string
+  singleAttempt?: boolean
 }>
 
 type ResolvedCredentialContext = {
@@ -727,7 +728,7 @@ async function openSession(
             Authorization: `Bearer ${authorizedCredential.accessToken}`,
             'chatgpt-account-id': authorizedCredential.accountId,
             'OpenAI-Beta': WS_BETA_HEADER,
-            session_id: conversationId,
+            session_id: authHeaders.session_id ?? conversationId,
             'x-client-request-id': conversationId,
           },
         })
@@ -1457,6 +1458,7 @@ export async function* streamTurnViaWebSocket(
       )
       return
     } catch (err) {
+      if (context.singleAttempt) throw err
       if (err instanceof StaleResponseIdError && attempt === 0) {
         retryingAfterStaleResponseId = true
         logForDebugging(
@@ -1989,8 +1991,9 @@ async function* _streamTurnAttempt(
               prev_sent_items: prevSentItemsAtSend,
               instructions_hash: instructionsHash,
               effort: currentEffort,
-              prompt_cache_key_prefix: conversationId.slice(0, 8),
-              session_id_prefix: conversationId.slice(0, 8),
+              prompt_cache_key_prefix: (typeof codexBody.prompt_cache_key === 'string'
+                ? codexBody.prompt_cache_key : conversationId).slice(0, 8),
+              session_id_prefix: (authHeaders.session_id ?? conversationId).slice(0, 8),
               account_id_prefix: session.accountId?.slice(0, 8) ?? null,
               ttfb_ms: ttfbMs,
               total_stream_ms: totalStreamMs,
