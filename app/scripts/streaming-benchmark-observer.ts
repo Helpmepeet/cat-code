@@ -26,6 +26,7 @@ export function benchmarkObserveBatch(frames: readonly ServerFrame[]): void {
 }
 
 let currentRawBatch: Identity[] | undefined
+type ObservedRawAction = RawMessageLogAction | BatchAction<ServerFrame>
 
 /** Instrumented calls from the batch reducer report actual per-frame changes. */
 export function benchmarkObserveRawFrame(frame: ServerFrame, changed: boolean): void {
@@ -35,12 +36,11 @@ export function benchmarkObserveRawFrame(frame: ServerFrame, changed: boolean): 
   else noRawStateChangeCount++
 }
 
-export function benchmarkWrapRawReducer<S, A extends RawMessageLogAction | BatchAction<ServerFrame> = ServerFrame>(
+export function benchmarkWrapRawReducer<S, A extends ObservedRawAction = ServerFrame>(
   reducer: (state: S, action: A) => S,
 ) {
   return (state: S, action: A): S => {
     const isBatch = 'type' in action && action.type === '__frameBatch'
-    const frame = isBatch ? action.actions[0] : 'kind' in action ? action : undefined
     const additions: Identity[] = []
     let next: S
     if (isBatch && action.actions.length > 1) {
@@ -52,6 +52,7 @@ export function benchmarkWrapRawReducer<S, A extends RawMessageLogAction | Batch
       }
     } else {
       next = reducer(state, action)
+      const frame = singleRawFrame(action)
       const identity = frame && identityOf(frame)
       if (identity && next === state) noRawStateChangeCount++
       else if (identity) additions.push(identity)
@@ -67,6 +68,13 @@ export function benchmarkWrapRawReducer<S, A extends RawMessageLogAction | Batch
     }
     return next
   }
+}
+
+function singleRawFrame(action: ObservedRawAction): ServerFrame | undefined {
+  if ('type' in action) {
+    return action.type === '__frameBatch' ? action.actions[0] : undefined
+  }
+  return action
 }
 
 /** Layout-phase endpoint: only identities in this exact committed state lineage qualify. */
