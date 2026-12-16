@@ -6,7 +6,6 @@ import { placeSubagentTooltip } from './subagentDockLayout.js'
 import { SubagentDock } from './SubagentDock.js'
 import { AgentFace } from './AgentChrome.js'
 import { AgentFaceRegistryContext, createAgentFaceRegistry } from './agentFace.js'
-import { WorkerPortraitProvider } from './WorkerPortraitProvider.js'
 import { workerPortraitUrl } from './workerPortraits.js'
 import { animateDockMorph, dockMorphStart } from './subagentDockMotion.js'
 import { isSubagentDockTerminal, type DerivedSubagentDock, type SubagentDockRow } from './subagentDockState.js'
@@ -68,46 +67,31 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
   return element
 }
 
-test('switching looks preserves worker and status in both dock modes and survives remount', async () => {
+test('expanded and collapsed docks share the worker portrait and status without a look selector', async () => {
   reduced = true
-  const data = new Map<string, string>()
-  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value) } }
   const registry = createAgentFaceRegistry()
   const active = row()
   const face = registry.faceFor(active.agentId, active.name)
   if (face.kind !== 'portrait') throw new Error('Expected a portrait for the first worker')
-  const sibling = createElement('div', { 'data-detail-face': true }, createElement(AgentFace, { face, size: 19 }))
-  const view = () => createElement(WorkerPortraitProvider, { storage, children:
-    createElement(AgentFaceRegistryContext.Provider, { value: registry },
-      fixture(state([active])), sibling),
-  })
-  const tree = await mount(view())
-  const panel = () => tree.container.querySelector('[data-dock-row="worker-a"]')!
-  const options = () => [...tree.container.querySelectorAll<HTMLButtonElement>('[aria-label="Worker portraits"] button')]
+  const tree = await mount(createElement(AgentFaceRegistryContext.Provider, { value: registry },
+    fixture(state([active])),
+    createElement('div', { 'data-detail-face': true }, createElement(AgentFace, { face, size: 19 })),
+  ))
+  const panel = button(tree.container, 'Ada, running')
   const href = (node: ParentNode) => node.querySelector('svg.agent-face image')?.getAttribute('href')
-  const detail = () => tree.container.querySelector('[data-detail-face]')!
-  const coat = workerPortraitUrl(face.portrait, 'coats')
-  const ink = workerPortraitUrl(face.portrait, 'ink')
+  const detail = tree.container.querySelector('[data-detail-face]')!
+  const portrait = workerPortraitUrl(face.portrait)
 
-  expect(options().map(node => node.getAttribute('aria-pressed'))).toEqual(['true', 'false'])
-  expect(href(panel())).toBe(coat)
-  expect(href(detail())).toBe(coat)
-  const badge = panel().querySelector('.subagent-dock-badge-running')
-  expect(badge).not.toBeNull()
-  expect(panel().querySelector('svg.agent-face')?.getAttribute('width')).toBe('15')
-  expect(detail().querySelector('svg.agent-face')?.getAttribute('width')).toBe('19')
+  expect([...tree.container.querySelectorAll('.subagent-dock-header button')]
+    .map(node => node.getAttribute('aria-label'))).toEqual(['Collapse subagents'])
+  expect(href(panel)).toBe(portrait)
+  expect(href(detail)).toBe(portrait)
+  expect(panel.querySelector('.subagent-dock-badge-running')).not.toBeNull()
 
-  await act(async () => options()[1].click())
-  expect(options().map(node => node.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
-  expect(href(panel())).toBe(ink)
-  expect(href(detail())).toBe(ink)
-  expect(panel().querySelector('.subagent-dock-badge-running')).toBe(badge)
   await act(async () => button(tree.container, 'Collapse subagents').click())
-  expect(href(button(tree.container, 'Ada'))).toBe(ink)
-
-  await harness.unmountAll()
-  const remounted = await mount(view())
-  expect(href(remounted.container.querySelector('[data-dock-row="worker-a"]')!)).toBe(ink)
+  const chip = button(tree.container, 'Ada')
+  expect(href(chip)).toBe(portrait)
+  expect(chip.querySelector('.subagent-dock-badge-running')).not.toBeNull()
 })
 
 test('chip tooltips use the specimen titles and details instead of native title tooltips', async () => {

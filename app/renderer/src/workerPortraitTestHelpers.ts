@@ -3,7 +3,7 @@ import { workerPortraitUrl } from './workerPortraits.js'
 
 export function portraitHref(face: AgentFaceIdentity): string {
   if (face.kind !== 'portrait') throw new Error('Expected an authored worker portrait')
-  return workerPortraitUrl(face.portrait, 'coats')
+  return workerPortraitUrl(face.portrait)
 }
 
 export function preferredPortraitHref(id: string): string {

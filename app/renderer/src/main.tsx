@@ -12,7 +12,6 @@ import { ProseArrivalProvider } from './ProseArrivalProvider.js'
 import { ToolCardStyleProvider } from './ToolCardStyleProvider.js'
 import { ToolsExpandedProvider } from './ToolsExpandedProvider.js'
 import { TranscriptModeProvider } from './TranscriptModeProvider.js'
-import { WorkerPortraitProvider } from './WorkerPortraitProvider.js'
 import { RendererErrorBoundary } from './RendererErrorBoundary.js'
 import { getBridge } from './bridge.js'
 import { installReactDevPerformanceTrackFilter } from './reactDevPerformanceTrack.js'
@@ -69,9 +68,7 @@ createRoot(root).render(
                       <ProseArrivalProvider>
                         <NotificationPreferencesProvider>
                           <TranscriptModeProvider>
-                            <WorkerPortraitProvider>
-                              <App />
-                            </WorkerPortraitProvider>
+                            <App />
                           </TranscriptModeProvider>
                         </NotificationPreferencesProvider>
                       </ProseArrivalProvider>

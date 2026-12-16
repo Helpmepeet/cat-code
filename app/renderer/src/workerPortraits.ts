@@ -1,26 +1,3 @@
-import { createContext } from 'react'
-import { readViewPreference, writeViewPreference, type ViewPreferenceStorage } from './viewPreference.js'
-
-export const WORKER_PORTRAIT_LOOKS = ['coats', 'ink'] as const
-export type WorkerPortraitLook = (typeof WORKER_PORTRAIT_LOOKS)[number]
-export const DEFAULT_WORKER_PORTRAIT_LOOK: WorkerPortraitLook = 'coats'
-export const WORKER_PORTRAIT_LOOK_LABELS: Record<WorkerPortraitLook, string> = { coats: 'Coats', ink: 'Ink' }
-const STORAGE_KEY = 'catcode.workerPortraitLook.v1'
-
-type WorkerPortraitPreference = { look: WorkerPortraitLook; setLook: (look: WorkerPortraitLook) => void }
-export const WorkerPortraitContext = createContext<WorkerPortraitPreference>({
-  look: DEFAULT_WORKER_PORTRAIT_LOOK,
-  setLook: () => {},
-})
-
-export function readWorkerPortraitLook(storage: ViewPreferenceStorage | null): WorkerPortraitLook | null {
-  return readViewPreference(storage, STORAGE_KEY, 'look', value => value === 'coats' || value === 'ink' ? value : null)
-}
-
-export function writeWorkerPortraitLook(storage: ViewPreferenceStorage | null, look: WorkerPortraitLook): void {
-  writeViewPreference(storage, STORAGE_KEY, 'look', look)
-}
-
 export const WORKER_PORTRAITS = [
   'pip', 'maple', 'fig', 'miso', 'sprout',
   'cool-hush', 'cool-iris', 'cool-kite', 'cool-nova',
@@ -38,12 +15,11 @@ export const WORKER_PORTRAITS = [
 ] as const
 export type WorkerPortrait = (typeof WORKER_PORTRAITS)[number]
 
-const urls = new Map<string, string>()
-export function workerPortraitUrl(portrait: WorkerPortrait, look: WorkerPortraitLook): string {
-  const key = `${portrait}-${look}`
-  const cached = urls.get(key)
+const urls = new Map<WorkerPortrait, string>()
+export function workerPortraitUrl(portrait: WorkerPortrait): string {
+  const cached = urls.get(portrait)
   if (cached !== undefined) return cached
-  const url = new URL(`./assets/worker-portraits/${key}.svg?no-inline`, import.meta.url).href
-  urls.set(key, url)
+  const url = new URL(`./assets/worker-portraits/${portrait}-coats.svg?no-inline`, import.meta.url).href
+  urls.set(portrait, url)
   return url
 }

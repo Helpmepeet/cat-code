@@ -11,7 +11,7 @@
  * (the P4-9 colourless-badge bug). Every class below is a literal; the colocated
  * test asserts the maps carry no interpolated/arbitrary classes.
  */
-import { useContext, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import {
   agentStateMeta,
   agentTranscriptStateWord,
@@ -19,7 +19,7 @@ import {
   type AgentStateKey,
 } from './agentIdentity.js'
 import { faceRects, type AgentFaceIdentity } from './agentFace.js'
-import { WorkerPortraitContext, workerPortraitUrl } from './workerPortraits.js'
+import { workerPortraitUrl } from './workerPortraits.js'
 import type { WorkerOwner } from './workersState.js'
 import {
   ACTION_BUTTON_TONE_CLASS,
@@ -49,7 +49,6 @@ export function AgentFace({
   size?: 19 | 17 | 15 | 13
   label?: string | null
 }) {
-  const { look } = useContext(WorkerPortraitContext)
   const pixelFill = face.kind === 'pixel' ? ` ${AGENT_FACE_IDENTITY_FILL[face.fill]}` : ''
   return (
     <svg
@@ -61,7 +60,7 @@ export function AgentFace({
       {...(label === null ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label })}
     >
       {face.kind === 'portrait' ? (
-        <image href={workerPortraitUrl(face.portrait, look)} width="15" height="15" />
+        <image href={workerPortraitUrl(face.portrait)} width="15" height="15" />
       ) : faceRects(face.axes).map(rect => (
         <rect key={`${rect.x}:${rect.y}`} x={rect.x} y={rect.y} width={rect.w} height={rect.h} />
       ))}

@@ -74,25 +74,9 @@ test.skipIf(!layoutBrowser)('side-pane chrome retains the approved type, selecti
       result.filesMenu=style('.file-pane-files',['boxShadow']);
       result.filesInput=style('.file-pane-files-search',['height','lineHeight','boxShadow']);
       result.filesRow=style('.file-pane-files .file-pane-file-row',['borderRadius','gap']);
-      const panel = q('.subagent-dock-panel');
-      const choices = [...panel.querySelectorAll('.worker-portrait-looks button, [aria-label="Collapse subagents"]')];
-      const portraitHeader = () => {
-        const box = panel.getBoundingClientRect();
-        return {
-          width: box.width,
-          fits: choices.every(button => {
-            const bounds = button.getBoundingClientRect();
-            return bounds.left >= box.left && bounds.right <= box.right;
-          }),
-          swatch: style('.worker-portrait-swatch', ['display']).display,
-        };
-      };
-      result.portraitHeader = portraitHeader();
       result.dockFace = style('.subagent-dock-row .agent-face', ['width', 'height']);
       result.dockBadge = style('.subagent-dock-row .subagent-dock-badge', ['width', 'height']);
       result.detailFace = style('.subagent-side-header .agent-face', ['width', 'height']);
-      q('.dock-parent').style.width = '160px';
-      result.narrowPortraitHeader = portraitHeader();
       q('#result').textContent = JSON.stringify(result);
     </script></html>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1200)
@@ -120,8 +104,6 @@ test.skipIf(!layoutBrowser)('side-pane chrome retains the approved type, selecti
     expect(result.filesMenu.boxShadow).toBe('rgba(0, 0, 0, 0.5) 0px 14px 38px 0px')
     expect(result.filesInput).toEqual({ height: '34px', lineHeight: 'normal', boxShadow: 'none' })
     expect(result.filesRow).toEqual({ borderRadius: '7px', gap: '9px' })
-    expect(result.portraitHeader).toEqual({ width: 288, fits: true, swatch: 'block' })
-    expect(result.narrowPortraitHeader).toEqual({ width: 112, fits: true, swatch: 'none' })
     expect(result.dockFace).toEqual({ width: '15px', height: '15px' })
     expect(result.dockBadge).toEqual({ width: '7px', height: '7px' })
     expect(result.detailFace).toEqual({ width: '19px', height: '19px' })

@@ -1,7 +1,6 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { AgentFace } from './AgentChrome.js'
 import { useAgentFaceRegistry } from './agentFace.js'
-import { WORKER_PORTRAIT_LOOKS, WORKER_PORTRAIT_LOOK_LABELS, WorkerPortraitContext } from './workerPortraits.js'
 import { useEntranceLatch, useEntranceOnChange } from './entranceLatch.js'
 import { subagentDockLayout, placeSubagentTooltip } from './subagentDockLayout.js'
 import { animateDockMorph, animateDockReorder, dockMorphStart, dockRowRects, type DockMorphStart } from './subagentDockMotion.js'
@@ -260,7 +259,6 @@ export function SubagentDock({ state, collapsed, hidden = false, onCollapsedChan
           {hasAgents ? (
             <div className="subagent-dock-header">
               <span>SUBAGENTS</span>
-              <WorkerPortraitSwitch />
               <button type="button" aria-label="Collapse subagents" onClick={() => changeExpanded(false)}>⌃</button>
             </div>
           ) : null}
@@ -282,20 +280,6 @@ export function SubagentDock({ state, collapsed, hidden = false, onCollapsedChan
         </>}
       </div> : null}
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
-    </div>
-  )
-}
-
-function WorkerPortraitSwitch() {
-  const { look, setLook } = useContext(WorkerPortraitContext)
-  return (
-    <div className="worker-portrait-looks" role="group" aria-label="Worker portraits">
-      {WORKER_PORTRAIT_LOOKS.map(option => (
-        <button type="button" key={option} aria-pressed={look === option} onClick={() => setLook(option)}>
-          <span className={`worker-portrait-swatch worker-portrait-swatch-${option}`} aria-hidden="true" />
-          {WORKER_PORTRAIT_LOOK_LABELS[option]}
-        </button>
-      ))}
     </div>
   )
 }
