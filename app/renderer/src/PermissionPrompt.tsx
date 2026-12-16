@@ -456,8 +456,7 @@ export function PermissionPrompt({
                   against 11px text. */}
               <span className="inline-block align-text-bottom">
                 <AgentFace
-                  axes={workerFace.axes}
-                  fill={workerFace.fill}
+                  face={workerFace}
                   size={13}
                 />
               </span>{' '}

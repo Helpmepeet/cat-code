@@ -543,7 +543,7 @@ function WorkerRow({
       onClick={onSelect}
       type="button"
     >
-      <AgentFace axes={face.axes} fill={face.fill} size={15} />
+      <AgentFace face={face} size={15} />
       <AgentPip size="sm" state={state} />
       {name ? <AgentHandle name={name} /> : null}
       <span className="min-w-0 flex-1 truncate text-[11.5px] text-text-subtle">
@@ -601,7 +601,7 @@ export function WorkerDetailPanel({
         <span aria-hidden="true">‹</span>All workers
       </button>
       <div className="flex flex-wrap items-center gap-2 border-b border-shell-seam pb-3">
-        <AgentFace axes={face.axes} fill={face.fill} size={19} />
+        <AgentFace face={face} size={19} />
         {name ? <AgentHandle name={name} /> : null}
         <AgentTypeLabel role={worker.role} />
         <AgentStateLabel state={state} />

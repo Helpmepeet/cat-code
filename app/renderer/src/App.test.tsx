@@ -46,10 +46,8 @@ import {
   AgentFaceRegistryContext,
   AgentFaceRegistryStoreContext,
   createAgentFaceRegistryStore,
-  faceHash,
-  FACE_FILL_COUNT,
 } from './agentFace.js'
-import { AGENT_FACE_IDENTITY_FILL } from './agentChromeModel.js'
+import { portraitCollision, preferredPortraitHref } from './workerPortraitTestHelpers.js'
 import {
   MENTION_LISTBOX_ID,
   mentionOptionId,
@@ -2368,25 +2366,10 @@ test('P4-32a — WIRING TRIPWIRE (source text, NOT reachability) for worker join
  * An agent id whose own hash lands on `fill`, so registering it FIRST into an
  * empty registry claims exactly that colour.
  */
-function faceSquatterId(fill: number): string {
-  for (let index = 0; index < 500; index += 1) {
-    const candidate = `w-squat-${index}`
-    if (faceHash(candidate, 8) % FACE_FILL_COUNT === fill) return candidate
-  }
-  throw new Error(`no squatter id hashes to fill ${fill}`)
-}
-
 test('two panes on two sessions never spend one face pool, and one session agrees with itself', () => {
-  // Each pane draws from its own session's registry. The shell used to hand
-  // every pane the SAME registry, minted from the active session, so the ten identity colours
-  // were spent across unrelated transcripts and a worker's face depended on what
-  // some other session had drawn first.
-  //
-  // Colour is the discriminator, the same recipe WorkerRoster.test uses:
-  // the pane that renders FIRST draws a worker whose colour is the one the
-  // second pane's worker hashes to. A shared pool must therefore move the second
-  // worker off that colour; a per-session pool cannot know to.
-  const adaFill = faceHash('w-ada', 8) % FACE_FILL_COUNT
+  // The first pane independently claims the same portrait as the second. If
+  // the two sessions inadvertently share a registry, the second worker moves.
+  const preferred = preferredPortraitHref('w-ada')
   const store = createAgentFaceRegistryStore()
   const ada = agentWorkerForTest({
     agentId: 'w-ada',
@@ -2402,7 +2385,7 @@ test('two panes on two sessions never spend one face pool, and one session agree
           activeSessionId="session-b"
           workers={[
             agentWorkerForTest({
-              agentId: faceSquatterId(adaFill),
+              agentId: portraitCollision('w-ada'),
               handle: 'Bo',
               description: 'Session B work',
             }),
@@ -2419,12 +2402,12 @@ test('two panes on two sessions never spend one face pool, and one session agree
   )
 
   const faces =
-    html.match(/<svg[^>]*shape-rendering="crispEdges"[\s\S]*?<\/svg>/g) ?? []
+    html.match(/<svg[^>]*class="agent-face\b[\s\S]*?<\/svg>/g) ?? []
   expect(faces).toHaveLength(4)
-  // Session B took that colour first, and session A's worker keeps it anyway:
+  // Session B took that portrait first, and session A's worker keeps it anyway:
   // the two panes are not drawing from one pool.
-  expect(faces[0]).toContain(AGENT_FACE_IDENTITY_FILL[adaFill])
-  expect(faces[2]).toContain(AGENT_FACE_IDENTITY_FILL[adaFill])
+  expect(faces[0]).toContain(preferred)
+  expect(faces[2]).toContain(preferred)
   // One session, two surfaces, one face.
   expect(faces[3]).toBe(faces[2])
 })

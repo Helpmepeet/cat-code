@@ -77,7 +77,7 @@ test('the same session hands every caller the same faces', async () => {
   const again = registry.faceFor('agent-1', 'Ada')
 
   expect(again).toEqual(first)
-  expect(registry.faceFor('agent-2', 'Grace').fill).not.toBe(first.fill)
+  expect(registry.faceFor('agent-2', 'Grace')).not.toEqual(first)
 })
 
 /* ── the shell's per-session store (2026-08-22) ─────────────────────────────── */

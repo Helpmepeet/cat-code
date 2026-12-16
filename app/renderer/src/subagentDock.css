@@ -1,4 +1,17 @@
 .subagent-dock { font:13px/1.4 var(--font-sans); }
+.subagent-dock-panel { container-type:inline-size; }
+.subagent-dock-header:has(> .worker-portrait-looks) > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.subagent-dock-header .worker-portrait-looks { display:flex; flex:none; gap:1px; margin:0 9px 0 auto; }
+.subagent-dock-header .worker-portrait-looks + button { flex:none; }
+@container (max-width: 150px) {
+  .subagent-dock-header .worker-portrait-looks { margin-right:0; }
+  .worker-portrait-swatch { display:none; }
+}
+.subagent-dock-header .worker-portrait-looks button { width:auto; height:18px; gap:5px; padding:0 6px; font:500 10.5px/18px var(--font-sans); color:var(--text-muted); }
+.worker-portrait-looks button[aria-pressed='true'] { background:var(--shell-active); color:var(--text-primary); }
+.worker-portrait-swatch { width:8px; height:8px; flex:none; border-radius:50%; }
+.worker-portrait-swatch-coats { background:linear-gradient(125deg, #f8a85f 48%, #fff1ce 50%); }
+.worker-portrait-swatch-ink { background:#171722; border:1.35px solid #c4b4ff; }
 .subagent-dock .subagent-dock-switcher { gap:1px; padding:0 3px; max-width:none; }
 .subagent-dock .subagent-dock-switcher:hover { background:var(--subagent-dock-fill); }
 .subagent-dock .dock-slot { position:relative; display:flex; flex:none; align-items:center; justify-content:center; width:23px; height:21px; border-radius:7px; color:var(--text-muted); cursor:pointer; }

@@ -71,7 +71,7 @@ export function EditPermissionContent({
       {worker || (scriptSource && !scriptCode) || blocked_path || input?.replace_all === true ? (
         <div className="edit-permission-context">
           {worker ? <span className="edit-permission-worker" title={`Relayed from ${worker.name ?? `a ${worker.role}`}`}>
-            <AgentFace axes={worker.face.axes} fill={worker.face.fill} size={13} />
+            <AgentFace face={worker.face} size={13} />
             <span>{worker.name ?? worker.role}</span>
           </span> : null}
           {scriptSource && !scriptCode ? <span className="code-mode-permission-badge">from script{!scriptReview && scriptSource.line ? ` · line ${scriptSource.line}` : ''}</span> : null}

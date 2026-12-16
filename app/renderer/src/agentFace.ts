@@ -1,35 +1,7 @@
-/**
- * The subagent face stamp — a 9x9 pixel silhouette computed from the worker's
- * identity, drawn as a solid mass in that worker's own colour with every feature
- * cleared out of it.
- *
- * Why generated rather than authored: an earlier pass drew six cats as line
- * marks on a 24 grid at stroke-width 1.6, which measures ~1.3px effective at the
- * 19px a card renders and collapses entirely below ~16px. Nothing here depends
- * on a hairline stroke — the silhouette is filled, and a feature is an absent
- * cell.
- *
- * THE WHOLE STAMP IS IDENTITY, shape and colour both, and nothing about a
- * worker's run reaches it. Two workers must never share a silhouette, and a
- * worker must never change silhouette mid-session — which is what
- * `createAgentFaceRegistry` enforces, because the connectivity fallback below can
- * otherwise drop the one axis that separated two identifiers.
- *
- * Pipeline: FNV-1a hash of the worker's identifier (one salt per axis, plus one
- * for the colour) -> fallback ladder -> connectivity check -> session dedupe ->
- * run-length the grid into rects. A missing identifier skips the hash and uses
- * the featureless base.
- *
- * The pipeline was ported from the design source
- * (`docs/design-html/2026-08-19-subagent-card-spec.html`, 2026-08-19). The
- * vocabulary was not kept: 74% of the faces it drew for 163 real agent ids read
- * as something other than a cat (antennae, legs, a bucket, a four-eyed grille),
- * so it was redrawn on 2026-09-27 against
- * `docs/design-html/2026-09-27-agent-face-cat-before-after.html`. THE RULE EVERY
- * AXIS VALUE MUST PASS: the face still reads as a cat at 13px.
- */
+/** The previous pixel stamp is the fallback when the authored portrait pool is exhausted. */
 
 import { createContext, useContext, useRef } from 'react'
+import { WORKER_PORTRAITS, type WorkerPortrait } from './workerPortraits.js'
 
 /**
  * Every ear is a triangle: a tip one cell wide over a base two or three wide.
@@ -564,8 +536,14 @@ const AXIS_SPACE: readonly FaceAxes[] = WIDTHS.flatMap(width =>
  */
 export const FACE_FILL_COUNT = 10
 
-/** One worker's whole stamp: the shape it draws and the colour it draws in. */
-export type AgentFaceIdentity = { axes: FaceAxes; fill: number }
+type PixelFace = { kind: 'pixel'; axes: FaceAxes; fill: number }
+export type AgentFaceIdentity = { kind: 'portrait'; portrait: WorkerPortrait } | PixelFace
+
+const UNKNOWN_FACE: PixelFace = { kind: 'pixel', axes: FEATURELESS_AXES, fill: 0 }
+
+function portraitStart(identifier: string): number {
+  return faceHash(identifier, 9) % WORKER_PORTRAITS.length
+}
 
 export type AgentFaceRegistry = {
   /**
@@ -587,36 +565,11 @@ export type AgentFaceRegistry = {
 }
 
 /**
- * One registry per session. The hash proposes, but a stamp already live in the
- * session wins: the connectivity fallback can collapse the only axis that
- * separated two names, so two different hashes really do converge. On a clash we
- * walk the axis lists until the DRAWN silhouette is clear of every live face, and
- * keep the axes it ended up with — they are what the face actually is now.
- *
- * "Clear of" is a DISTANCE, not inequality — see `MIN_FACE_DISTANCE`. A name is
- * offered each bar in `DISTANCE_BARS` in turn, so a session takes well-separated
- * faces while the supply lasts and only then falls back to the merely-distinct
- * ones.
- *
- * Assignment order is first-DRAW order, which is NOT transcript order and must
- * not be reasoned about as if it were. A group header stacks only
- * `MAX_STACKED_GROUP_FACES` member faces, `BoundedChildList` mounts a window of
- * children rather than all of them, and a collapsed card renders no children at
- * all, so a worker registers when the reader reaches it. Two readings of one
- * settled transcript, scrolled and expanded differently, can hand the same
- * worker different faces.
- *
- * The consequence, stated because it is easy to promise otherwise: a face is
- * stable for the life of a window, and identical across sessions only for the
- * workers the distance rule never had to move: about 90% in a five-worker
- * session, 80% in a ten-worker one (simulated over random agent ids,
- * 2026-09-27). Making it stable in
- * general needs the assignment persisted with the transcript, or the drawn face
- * made a pure function of the identifier, which reopens `MIN_FACE_DISTANCE`.
- * Both are larger than this module.
- * A name that survives every bar still crowded keeps its own stamp rather than
- * none: a shared silhouette is a worse reading than a missing one, but a blank
- * card is worse than both.
+ * One registry per session. The hash proposes a portrait and we take the next
+ * free one on collision. First draw owns that assignment; scrolling or opening
+ * a different group first can change the order after a reload. Once the artwork
+ * runs out, the pixel allocator keeps later workers distinct without recycling
+ * a portrait already in this chat.
  */
 export function createAgentFaceRegistry(): AgentFaceRegistry {
   const assigned = new Map<string, AgentFaceIdentity>()
@@ -631,6 +584,7 @@ export function createAgentFaceRegistry(): AgentFaceRegistry {
    * those two defects you did not write the check for.
    */
   const aliasOwner = new Map<string, string | null>()
+  const takenPortraits = new Set<WorkerPortrait>()
   const taken: Uint8Array[] = [silhouetteMask(FEATURELESS_AXES)]
   const takenFills = new Set<number>()
   const sweptTo = new Map<number, number>()
@@ -714,7 +668,16 @@ export function createAgentFaceRegistry(): AgentFaceRegistry {
       }
       if (known !== undefined) return bind(known)
       const identifier = key ?? alias
-      if (!identifier) return { axes: FEATURELESS_AXES, fill: 0 }
+      if (!identifier) return UNKNOWN_FACE
+      if (takenPortraits.size < WORKER_PORTRAITS.length) {
+        const start = portraitStart(identifier)
+        for (let step = 0; step < WORKER_PORTRAITS.length; step += 1) {
+          const portrait = WORKER_PORTRAITS[(start + step) % WORKER_PORTRAITS.length]
+          if (takenPortraits.has(portrait)) continue
+          takenPortraits.add(portrait)
+          return bind({ kind: 'portrait', portrait })
+        }
+      }
       let resolved: FaceAxes | null = null
       for (const bar of DISTANCE_BARS) {
         resolved = resolveAt(identifier, bar)
@@ -724,7 +687,7 @@ export function createAgentFaceRegistry(): AgentFaceRegistry {
       const fill = resolveFill(identifier)
       taken.push(silhouetteMask(axes))
       takenFills.add(fill)
-      return bind({ axes, fill })
+      return bind({ kind: 'pixel', axes, fill })
     },
   }
 }
@@ -871,10 +834,8 @@ export function useAgentFaceRegistryStore(): AgentFaceRegistryStore {
 const UNSCOPED_REGISTRY: AgentFaceRegistry = {
   faceFor: (key, alias = null) => {
     const identifier = key ?? alias
-    return {
-      axes: axesForName(identifier),
-      fill: identifier ? faceHash(identifier, 8) % FACE_FILL_COUNT : 0,
-    }
+    if (!identifier) return UNKNOWN_FACE
+    return { kind: 'portrait', portrait: WORKER_PORTRAITS[portraitStart(identifier)] }
   },
 }
 

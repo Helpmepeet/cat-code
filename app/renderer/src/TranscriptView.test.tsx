@@ -52,10 +52,8 @@ import { MAX_MOUNTED_COMPOSITE_CHILDREN } from './compositeChildWindow.js'
 import {
   AgentFaceRegistryContext,
   createAgentFaceRegistry,
-  faceHash,
-  FACE_FILL_COUNT,
 } from './agentFace.js'
-import { AGENT_FACE_IDENTITY_FILL } from './agentChromeModel.js'
+import { portraitCollision, portraitHref, preferredPortraitHref } from './workerPortraitTestHelpers.js'
 import type { AccountsSnapshot, AccountStatus, SessionId } from '../../shared/protocol.js'
 
 // P4-24 empty-state Welcome fixtures — a real `AccountsSnapshot` shape (mirrors
@@ -3148,9 +3146,9 @@ test('two workers under one handle draw two faces, through the real render path'
       agentName: 'scout',
       agentId,
     } as ToolResultProjection)
-  // The face is the 9x9 svg; a card can carry other icons.
+  // A card can carry other icons, so compare just the worker artwork.
   const stamps = (html: string) =>
-    [...html.matchAll(/<svg[^>]*viewBox="0 0 9 9"[^>]*>(.*?)<\/svg>/g)].map(m => m[1])
+    [...html.matchAll(/<image href="([^"]+)"/g)].map(m => m[1])
 
   const html = renderToStaticMarkup(
     <TranscriptRowsView rows={[settled('one', 'agent_aaa'), settled('two', 'agent_bbb')]} />,
@@ -3220,21 +3218,12 @@ test('the finish row keeps a multi-word worker name whole', () => {
 })
 
 test('a face drawn in the transcript comes from the shell registry, not a private one', () => {
-  // The registry is mounted at the shell so the transcript and the docked
-  // surfaces agree about every worker. A transcript that minted its own would
-  // dedupe against a different set and hand the same worker a second colour on
-  // the roster.
-  //
-  // The discriminator is colour. Ada's hashed colour is claimed here by another
-  // worker first, so a SHARED registry must move her off it; a private registry
-  // would have nothing taken and would hand her the hashed one.
+  // Force a collision so a fresh private registry would pick a different cat.
   const registry = createAgentFaceRegistry()
-  const hashedFill = faceHash('Ada', 8) % FACE_FILL_COUNT
-  for (let index = 0; index < FACE_FILL_COUNT; index += 1) {
-    if (registry.faceFor(`squatter-${index}`).fill === hashedFill) break
-  }
-  const shared = registry.faceFor(null, 'Ada')
-  expect(shared.fill).not.toBe(hashedFill)
+  const preferred = preferredPortraitHref('Ada')
+  registry.faceFor(portraitCollision('Ada'))
+  const shared = portraitHref(registry.faceFor(null, 'Ada'))
+  expect(shared).not.toBe(preferred)
 
   const html = renderToStaticMarkup(
     <AgentFaceRegistryContext.Provider value={registry}>
@@ -3257,8 +3246,8 @@ test('a face drawn in the transcript comes from the shell registry, not a privat
     </AgentFaceRegistryContext.Provider>,
   )
 
-  expect(html).toContain(AGENT_FACE_IDENTITY_FILL[shared.fill])
-  expect(html).not.toContain(AGENT_FACE_IDENTITY_FILL[hashedFill])
+  expect(html).toContain(shared)
+  expect(html).not.toContain(preferred)
 })
 
 test('the finish row highlights the name, and prints no at-sign anywhere', () => {
@@ -3606,7 +3595,7 @@ test('P4-8c: the Agent card + DelegateGroup emit only static tone utilities (no 
   // Static utilities from the 8a tone maps actually reach the DOM (a dynamic
   // `text-[${hex}]`/`fill-[${hex}]` would silently never generate — the P4-9 trap).
   expect(html).toContain('text-blue-400') // live slot tone (AGENT_STATE_TONE_CLASS.info)
-  expect(html).toMatch(/class="shrink-0 fill-[a-z]+-300/) // identity face fill
+  expect(html).toContain('class="agent-face shrink-0')
   expect(html).toContain('text-sky-300') // Explore type tone on the NAME (AGENT_TYPE_TONE_CLASS.sky)
   // No template-literal interpolation ever leaks into a className.
   expect(html).not.toContain('${')
@@ -5531,10 +5520,8 @@ test('an orphaned subagent tail renders as an agent frame, never as user or assi
   // The face replaced the hollow diamond: the frame's other unanswered question
   // is WHO, and an identity-only stamp answers it without claiming anything
   // about a run the missing parent was carrying.
-  expect(html).toContain('shape-rendering="crispEdges"')
+  expect(html).toContain(preferredPortraitHref('Ada'))
   expect(html).not.toContain('◇')
-  // Named, so the stamp is that name's own, not the featureless base.
-  const named = /<svg[^>]*shape-rendering="crispEdges"[\s\S]*?<\/svg>/.exec(html)?.[0] ?? ''
   const anonymous = renderToStaticMarkup(
     <TranscriptRowsView
       rows={[
@@ -5553,9 +5540,8 @@ test('an orphaned subagent tail renders as an agent frame, never as user or assi
       ]}
     />,
   )
-  expect(named).not.toBe(
-    /<svg[^>]*shape-rendering="crispEdges"[\s\S]*?<\/svg>/.exec(anonymous)?.[0] ?? '',
-  )
+  expect(anonymous).toMatch(/<svg[^>]*shape-rendering="crispEdges"[^>]*class="agent-face/)
+  expect(anonymous).not.toContain('<image href=')
 })
 
 test('P4-1/F1: findNestedToolUseRow re-derives the row by id, or null when gone', () => {

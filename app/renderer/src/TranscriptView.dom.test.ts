@@ -36,7 +36,7 @@ import type { DomTestHarness, MountedTree } from './domTestHarness.js'
 import { TranscriptRowsView } from './TranscriptView.js'
 import type { AgentRevealRequest } from './transcriptAgentReveal.js'
 import type { RestorePhase } from './TranscriptView.js'
-import { axesForName, faceRects } from './agentFace.js'
+import { portraitCollision, preferredPortraitHref } from './workerPortraitTestHelpers.js'
 import {
   createToolCardExpansionStore,
   ToolCardExpansionContext,
@@ -1123,10 +1123,11 @@ test('CC-63: a composite container reports its height change to the pane', async
  * for either version of the rejected fix.
  */
 describe('the face stamp across a restore', () => {
-  // The prefix is chosen, not arbitrary: the teeth check below needs one of the
-  // previewed ids to collide under the face vocabulary in force. Re-pick it when
-  // that vocabulary changes.
-  const WORKER_IDS = Array.from({ length: 12 }, (_unused, index) => `agent_745_${index}`)
+  const collidingId = 'agent_745_10'
+  const WORKER_IDS = [
+    ...Array.from({ length: 10 }, (_unused, index) => `agent_745_${index}`),
+    collidingId, portraitCollision(collidingId),
+  ]
   /** How many of the transcript's 12 workers the cached preview holds. */
   const PREVIEW_FROM = 7
 
@@ -1154,25 +1155,8 @@ describe('the face stamp across a restore', () => {
     }
   }
 
-  /** Every drawn stamp in document order: its colour class and its geometry. */
-  function drawnFaces(root: ParentNode): { tone: string; shape: string }[] {
-    return [...root.querySelectorAll<Element>('svg[viewBox="0 0 9 9"]')].map(svg => ({
-      tone: svg.getAttribute('class') ?? '',
-      shape: [...svg.querySelectorAll<Element>('rect')]
-        .map(
-          rect =>
-            `${rect.getAttribute('x')},${rect.getAttribute('y')},` +
-            `${rect.getAttribute('width')},${rect.getAttribute('height')}`,
-        )
-        .join(' '),
-    }))
-  }
-
-  /** The silhouette the hash asks for, before the session dedupes it. */
-  function hashedShape(agentId: string): string {
-    return faceRects(axesForName(agentId))
-      .map(rect => `${rect.x},${rect.y},${rect.w},${rect.h}`)
-      .join(' ')
+  function drawnFaces(root: ParentNode): (string | null)[] {
+    return [...root.querySelectorAll('svg.agent-face image')].map(image => image.getAttribute('href'))
   }
 
   test('a restored card keeps the face its preview drew', async () => {
@@ -1186,7 +1170,7 @@ describe('the face stamp across a restore', () => {
     // the bare hash here would already disagree with this row.
     expect(
       previewFaces.filter(
-        (face, index) => face.shape !== hashedShape(WORKER_IDS[PREVIEW_FROM + index]),
+        (face, index) => face !== preferredPortraitHref(WORKER_IDS[PREVIEW_FROM + index]),
       ).length,
     ).toBeGreaterThan(0)
 
@@ -1200,8 +1184,8 @@ describe('the face stamp across a restore', () => {
 
     // Nothing the reader had already seen moved.
     expect(settledFaces.slice(PREVIEW_FROM)).toEqual(previewFaces)
-    // And the distance rule still holds across the whole settled transcript.
-    expect(new Set(settledFaces.map(face => `${face.tone}|${face.shape}`)).size).toBe(
+    // The settled transcript still shows a different portrait for every worker.
+    expect(new Set(settledFaces).size).toBe(
       all.length,
     )
   })

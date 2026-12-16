@@ -176,7 +176,7 @@ import {
   useAgentFaceRegistry,
   useSessionAgentFaceRegistry,
   AgentFaceRegistryContext,
-  type FaceAxes,
+  type AgentFaceIdentity,
 } from './agentFace.js'
 import { AgentFace } from './AgentChrome.js'
 import { deriveTarget, derivePeerTargetParts, peerTargetFragment, peerSendNames, singlePatchFile, toolCardFilePath, displayFilePath, toolSearchCardView, type PeerTargetParts } from './transcriptToolTarget.js'
@@ -4141,8 +4141,7 @@ function agentTypeWord(vocab: ReturnType<typeof deriveAgentDisplayVocabulary>): 
 
 /** Line 1: face, name, type, and the one right-hand slot. */
 function AgentIdentityLine({
-  axes,
-  fill,
+  face,
   pulse,
   name,
   nameToneClass,
@@ -4152,8 +4151,7 @@ function AgentIdentityLine({
   slotYields = false,
   review,
 }: {
-  axes: FaceAxes
-  fill: number
+  face: AgentFaceIdentity
   pulse: boolean
   name: string | null
   nameToneClass: string
@@ -4176,7 +4174,7 @@ function AgentIdentityLine({
   // rides as a sibling of the collapse button instead (`AgentToolCard`).
   return (
     <span className={`flex items-center gap-[9px] ${TOOL_CARD_INSET_CLASS[style]}`}>
-      <AgentFace axes={axes} fill={fill} pulse={pulse} />
+      <AgentFace face={face} pulse={pulse} />
       <AutoModeReviewMark review={review} />
       <span className="inline-flex min-w-0 items-baseline gap-1.5">
         {/* The name is absent until the worker's first nested frame lands, and
@@ -4450,8 +4448,7 @@ function AgentToolCard({ row }: { row: ToolUseNestedRow }) {
   const lines = (
     <>
       <AgentIdentityLine
-        axes={face.axes}
-        fill={face.fill}
+        face={face}
         pulse={facePulse}
         name={vocab.identity.name}
         nameToneClass={nameToneClass}
@@ -4571,7 +4568,7 @@ function OrphanedAgentCard({ row }: { row: OrphanedAgentNestedRow }) {
         aria-expanded={expanded}
         className="flex w-full items-center gap-2.5 px-3 py-2 text-left"
       >
-        <AgentFace axes={orphanFace.axes} fill={orphanFace.fill} size={17} />
+        <AgentFace face={orphanFace} size={17} />
         <span className="min-w-0 flex-1 truncate font-mono text-[13px] font-semibold leading-[18px] text-text-muted">
           {row.agentName ?? NAMELESS_AGENT_LABEL}
         </span>
@@ -4650,8 +4647,7 @@ function DelegateGroup({ members }: { members: NestedToolUseRow[] }) {
             return (
               <span key={member.id} className={index === 0 ? '' : '-ml-[3px]'}>
                 <AgentFace
-                  axes={memberFace.axes}
-                  fill={memberFace.fill}
+                  face={memberFace}
                   pulse={memberPulse}
                   size={17}
                 />
@@ -6573,7 +6569,7 @@ function TaskNotificationBox({ row }: { row: TaskNotificationRow }) {
     <span className="task-notification-gutter" aria-hidden>
       {result !== null ? <span className="focused-fold-chevron" data-open={open ? '' : undefined}><FocusedChevron /></span> : null}
     </span>
-    <AgentFace axes={notificationFace.axes} fill={notificationFace.fill} size={13} />
+    <AgentFace face={notificationFace} size={13} />
     <span className="task-notification-line">
       {label !== null ? <>
         <span className={name !== null ? 'task-notification-name' : 'task-notification-reason'}>{label}</span>{' '}

@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { AgentFace } from './AgentChrome.js'
 import { useAgentFaceRegistry } from './agentFace.js'
+import { WORKER_PORTRAIT_LOOKS, WORKER_PORTRAIT_LOOK_LABELS, WorkerPortraitContext } from './workerPortraits.js'
 import { useEntranceLatch, useEntranceOnChange } from './entranceLatch.js'
 import { subagentDockLayout, placeSubagentTooltip } from './subagentDockLayout.js'
 import { animateDockMorph, animateDockReorder, dockMorphStart, dockRowRects, type DockMorphStart } from './subagentDockMotion.js'
@@ -256,7 +257,13 @@ export function SubagentDock({ state, collapsed, hidden = false, onCollapsedChan
       </div> : null}
       <div ref={panel} id={panelId} data-window-overlay role="region" aria-label="Side panes" aria-hidden={!panelShown || undefined} inert={!expanded} className={`subagent-dock-panel subagent-dock-unified${panelShown ? '' : ' subagent-dock-hidden'}${flat ? '' : ' subagent-dock-floating'}`}>
         <div className="subagent-dock-list">
-          {hasAgents ? <div className="subagent-dock-header"><span>SUBAGENTS</span><button type="button" aria-label="Collapse subagents" onClick={() => changeExpanded(false)}>⌃</button></div> : null}
+          {hasAgents ? (
+            <div className="subagent-dock-header">
+              <span>SUBAGENTS</span>
+              <WorkerPortraitSwitch />
+              <button type="button" aria-label="Collapse subagents" onClick={() => changeExpanded(false)}>⌃</button>
+            </div>
+          ) : null}
           <div className="subagent-dock-agents" data-selected-worker={selectedKind === 'worker' ? selectedWorker ?? undefined : undefined}>
           {rows.map(row => <div key={row.agentId} className="subagent-dock-row-wrapper"><DockRow row={row} selected={selectedKind === 'worker' && selectedWorker === row.agentId} arriving={freshResumes.has(row.agentId)} reducedMotion={reducedMotion} describedBy={tip?.agentId === row.agentId && tip.mode === 'row' ? tipId : undefined} onOpen={onOpenWorker} onShow={showTip} onHide={closeTip} /></div>)}
           </div>
@@ -279,6 +286,20 @@ export function SubagentDock({ state, collapsed, hidden = false, onCollapsedChan
   )
 }
 
+function WorkerPortraitSwitch() {
+  const { look, setLook } = useContext(WorkerPortraitContext)
+  return (
+    <div className="worker-portrait-looks" role="group" aria-label="Worker portraits">
+      {WORKER_PORTRAIT_LOOKS.map(option => (
+        <button type="button" key={option} aria-pressed={look === option} onClick={() => setLook(option)}>
+          <span className={`worker-portrait-swatch worker-portrait-swatch-${option}`} aria-hidden="true" />
+          {WORKER_PORTRAIT_LOOK_LABELS[option]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function DockIconTip({ name, detail }: { name: string; detail?: string }) {
   return <span className="subagent-dock-tip" aria-hidden="true">
     <span className="subagent-dock-tip-who dock-plain"><span>{name}</span></span>
@@ -295,7 +316,7 @@ function DockIcon({ kind }: { kind: 'file' | DockView['kind'] }) {
 
 function DockFace({ row }: { row: SubagentDockRow }) {
   const face = useAgentFaceRegistry().faceFor(row.agentId, row.name)
-  return <span className="subagent-dock-face" data-dock-face={row.agentId} aria-hidden="true"><AgentFace axes={face.axes} fill={face.fill} size={15} /><span className={`subagent-dock-badge subagent-dock-badge-${row.state}`} /></span>
+  return <span className="subagent-dock-face" data-dock-face={row.agentId} aria-hidden="true"><AgentFace face={face} size={15} /><span className={`subagent-dock-badge subagent-dock-badge-${row.state}`} /></span>
 }
 
 function DockRow({ row, selected, arriving, reducedMotion, describedBy, onOpen, onShow, onHide }: {

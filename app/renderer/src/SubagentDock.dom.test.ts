@@ -4,6 +4,10 @@ import { act, createElement, useState } from 'react'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { placeSubagentTooltip } from './subagentDockLayout.js'
 import { SubagentDock } from './SubagentDock.js'
+import { AgentFace } from './AgentChrome.js'
+import { AgentFaceRegistryContext, createAgentFaceRegistry } from './agentFace.js'
+import { WorkerPortraitProvider } from './WorkerPortraitProvider.js'
+import { workerPortraitUrl } from './workerPortraits.js'
 import { animateDockMorph, dockMorphStart } from './subagentDockMotion.js'
 import { isSubagentDockTerminal, type DerivedSubagentDock, type SubagentDockRow } from './subagentDockState.js'
 
@@ -64,6 +68,48 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
   return element
 }
 
+test('switching looks preserves worker and status in both dock modes and survives remount', async () => {
+  reduced = true
+  const data = new Map<string, string>()
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value) } }
+  const registry = createAgentFaceRegistry()
+  const active = row()
+  const face = registry.faceFor(active.agentId, active.name)
+  if (face.kind !== 'portrait') throw new Error('Expected a portrait for the first worker')
+  const sibling = createElement('div', { 'data-detail-face': true }, createElement(AgentFace, { face, size: 19 }))
+  const view = () => createElement(WorkerPortraitProvider, { storage, children:
+    createElement(AgentFaceRegistryContext.Provider, { value: registry },
+      fixture(state([active])), sibling),
+  })
+  const tree = await mount(view())
+  const panel = () => tree.container.querySelector('[data-dock-row="worker-a"]')!
+  const options = () => [...tree.container.querySelectorAll<HTMLButtonElement>('[aria-label="Worker portraits"] button')]
+  const href = (node: ParentNode) => node.querySelector('svg.agent-face image')?.getAttribute('href')
+  const detail = () => tree.container.querySelector('[data-detail-face]')!
+  const coat = workerPortraitUrl(face.portrait, 'coats')
+  const ink = workerPortraitUrl(face.portrait, 'ink')
+
+  expect(options().map(node => node.getAttribute('aria-pressed'))).toEqual(['true', 'false'])
+  expect(href(panel())).toBe(coat)
+  expect(href(detail())).toBe(coat)
+  const badge = panel().querySelector('.subagent-dock-badge-running')
+  expect(badge).not.toBeNull()
+  expect(panel().querySelector('svg.agent-face')?.getAttribute('width')).toBe('15')
+  expect(detail().querySelector('svg.agent-face')?.getAttribute('width')).toBe('19')
+
+  await act(async () => options()[1].click())
+  expect(options().map(node => node.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
+  expect(href(panel())).toBe(ink)
+  expect(href(detail())).toBe(ink)
+  expect(panel().querySelector('.subagent-dock-badge-running')).toBe(badge)
+  await act(async () => button(tree.container, 'Collapse subagents').click())
+  expect(href(button(tree.container, 'Ada'))).toBe(ink)
+
+  await harness.unmountAll()
+  const remounted = await mount(view())
+  expect(href(remounted.container.querySelector('[data-dock-row="worker-a"]')!)).toBe(ink)
+})
+
 test('chip tooltips use the specimen titles and details instead of native title tooltips', async () => {
   reduced = true
   const tree = await mount(createElement('section', {}, createElement(SubagentDock, {
@@ -108,7 +154,7 @@ test('unified switcher retains narrow card, ordered groups, selected views and o
   expect([...tree.container.querySelectorAll('.subagent-dock-header > span')].map(node => node.textContent)).toEqual(['SUBAGENTS', 'VIEWS', 'FILES'])
   expect(tree.container.querySelectorAll('.subagent-dock-panel .dock-file')).toHaveLength(1)
   expect(tree.container.querySelector('.subagent-dock-panel')?.textContent).not.toContain('All files')
-  await act(async () => tree.container.querySelector<HTMLButtonElement>('.subagent-dock-panel [aria-pressed="true"]')!.click())
+  await act(async () => tree.container.querySelector<HTMLButtonElement>('.subagent-dock-panel [data-dock-view="browser"][aria-pressed="true"]')!.click())
   expect(opened).toEqual(['browser'])
   await act(async () => document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
   expect(tree.container.querySelector<HTMLElement>('.subagent-dock')?.dataset.layout).toBe('floating')

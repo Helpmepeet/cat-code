@@ -77,7 +77,7 @@ export function CommandPermissionContent({
       </div> : null}
       {worker || pendingCount > 1 || later ? <div className="command-permission-header-actions">
         {worker ? <span className="command-permission-worker" title={`Relayed from ${worker.name ?? `a ${worker.role}`}`}>
-          <AgentFace axes={worker.face.axes} fill={worker.face.fill} size={13} />
+          <AgentFace face={worker.face} size={13} />
           <span>{worker.name ?? worker.role}</span>
         </span> : null}
         {pendingCount > 1 ? <span className="command-permission-count" title={`${pendingCount} pending requests`} aria-label={`${pendingCount} pending requests`}>{pendingCount}</span> : null}

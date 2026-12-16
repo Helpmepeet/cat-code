@@ -21,10 +21,8 @@ import type { PermissionRequest } from './permissionState.js'
 import {
   AgentFaceRegistryContext,
   createAgentFaceRegistry,
-  faceHash,
-  FACE_FILL_COUNT,
 } from './agentFace.js'
-import { AGENT_FACE_IDENTITY_FILL } from './agentChromeModel.js'
+import { portraitCollision, portraitHref, preferredPortraitHref } from './workerPortraitTestHelpers.js'
 
 const REQUEST: PermissionRequest = {
   requestId: 'perm-1',
@@ -196,23 +194,18 @@ test('a relayed command keeps the worker face and bare name in its header', () =
   expect(html).toContain('>Vale<')
   expect(html).not.toContain('@Vale')
   expect(html).not.toContain('worker-42')
-  expect(html).toContain('shape-rendering="crispEdges"')
+  expect(html).toMatch(/<svg width="13" height="13"[^>]*class="agent-face/)
+  expect(html).toContain(preferredPortraitHref('worker-42'))
   expect(html).not.toContain('Worker request')
 })
 
 test('the relayed card draws from the session registry, not the raw hash', () => {
-  // The test above proves a stamp is THERE, which it would be even if this card
-  // minted its own face and disagreed with the roster and the transcript about
-  // who this worker is. Colour is the discriminator: squat the worker's hashed
-  // fill so a shared registry has to move it off, and a card that never reads
-  // one cannot know to.
+  // Force a collision: the permission card should use the same assigned cat as the dock.
   const registry = createAgentFaceRegistry()
-  const hashedFill = faceHash('worker-42', 8) % FACE_FILL_COUNT
-  for (let index = 0; index < FACE_FILL_COUNT; index += 1) {
-    if (registry.faceFor(`squatter-${index}`).fill === hashedFill) break
-  }
-  const shared = registry.faceFor('worker-42', 'Vale')
-  expect(shared.fill).not.toBe(hashedFill)
+  const preferred = preferredPortraitHref('worker-42')
+  registry.faceFor(portraitCollision('worker-42'))
+  const shared = portraitHref(registry.faceFor('worker-42', 'Vale'))
+  expect(shared).not.toBe(preferred)
 
   const html = renderToStaticMarkup(
     <AgentFaceRegistryContext.Provider value={registry}>
@@ -228,12 +221,10 @@ test('the relayed card draws from the session registry, not the raw hash', () =>
     </AgentFaceRegistryContext.Provider>,
   )
 
-  expect(html).toContain(AGENT_FACE_IDENTITY_FILL[shared.fill])
-  expect(html).not.toContain(AGENT_FACE_IDENTITY_FILL[hashedFill])
+  expect(html).toContain(shared)
+  expect(html).not.toContain(preferred)
 
-  // And the discriminator really discriminates: with no session above it, the
-  // card falls back to the unscoped hash and draws the squatted colour. Without
-  // this line the asserts above could hold for a card that reads no registry.
+  // Without a provider, the card uses the unscoped portrait.
   expect(
     renderToStaticMarkup(
       <PermissionPrompt
@@ -246,7 +237,7 @@ test('the relayed card draws from the session registry, not the raw hash', () =>
         workers={[worker()]}
       />,
     ),
-  ).toContain(AGENT_FACE_IDENTITY_FILL[hashedFill])
+  ).toContain(preferred)
 })
 
 test('a relayed request with an unnamed worker names the engine role only', () => {

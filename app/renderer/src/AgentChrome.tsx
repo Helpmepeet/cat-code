@@ -11,14 +11,15 @@
  * (the P4-9 colourless-badge bug). Every class below is a literal; the colocated
  * test asserts the maps carry no interpolated/arbitrary classes.
  */
-import type { ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import {
   agentStateMeta,
   agentTranscriptStateWord,
   agentTypeMeta,
   type AgentStateKey,
 } from './agentIdentity.js'
-import { faceRects, type FaceAxes } from './agentFace.js'
+import { faceRects, type AgentFaceIdentity } from './agentFace.js'
+import { WorkerPortraitContext, workerPortraitUrl } from './workerPortraits.js'
 import type { WorkerOwner } from './workersState.js'
 import {
   ACTION_BUTTON_TONE_CLASS,
@@ -36,61 +37,33 @@ const PIP_SIZE_CLASS: Record<PipSize, string> = {
   sm: 'h-2 w-2',
 }
 
-/**
- * The worker's face — a filled 9x9 pixel stamp in that worker's OWN colour, with
- * every feature cut through to the background (`agentFace.ts` owns the algorithm
- * and the reasons).
- *
- * `shape-rendering="crispEdges"` because the whole point of the redesign is that
- * nothing depends on a sub-pixel stroke: the rects must land on device pixels at
- * 17px as squarely as at 19px.
- *
- * ARIA: leave `label` null. The stamp says WHO, never what a worker is doing
- * (operator ruling, 2026-08-21), and it sits beside that worker's own name, so
- * it is decorative and labelling it only announces the name twice. The state is
- * carried in text every place the face appears. This comment used to say the
- * opposite, back when colour and expression were the lifecycle.
- */
+/** Decorative identity art. Status belongs to the surrounding text or badge. */
 export function AgentFace({
-  axes,
-  fill,
+  face,
   pulse = false,
   size = 19,
   label = null,
 }: {
-  axes: FaceAxes
-  /**
-   * The worker's own colour as an index into `AGENT_FACE_IDENTITY_FILL`, handed
-   * out by the session registry so two workers on screen do not share one. Never
-   * a state.
-   */
-  fill: number
+  face: AgentFaceIdentity
   pulse?: boolean
-  /**
-   * 19 in a card or a worker detail header, 17 in a finish row, a group header
-   * or an orphan row, 15 in a docked list row, 13 inline in a sentence.
-   */
   size?: 19 | 17 | 15 | 13
   label?: string | null
 }) {
-  const colour = AGENT_FACE_IDENTITY_FILL[fill % AGENT_FACE_IDENTITY_FILL.length]
+  const { look } = useContext(WorkerPortraitContext)
+  const pixelFill = face.kind === 'pixel' ? ` ${AGENT_FACE_IDENTITY_FILL[face.fill]}` : ''
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 9 9"
-      shapeRendering="crispEdges"
-      className={`shrink-0 ${colour}${pulse ? ' animate-face-pulse' : ''}`}
+      viewBox={face.kind === 'portrait' ? '0 0 15 15' : '0 0 9 9'}
+      shapeRendering={face.kind === 'pixel' ? 'crispEdges' : undefined}
+      className={`agent-face shrink-0${pixelFill}${pulse ? ' animate-face-pulse' : ''}`}
       {...(label === null ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label })}
     >
-      {faceRects(axes).map(rect => (
-        <rect
-          key={`${rect.x}:${rect.y}`}
-          x={rect.x}
-          y={rect.y}
-          width={rect.w}
-          height={rect.h}
-        />
+      {face.kind === 'portrait' ? (
+        <image href={workerPortraitUrl(face.portrait, look)} width="15" height="15" />
+      ) : faceRects(face.axes).map(rect => (
+        <rect key={`${rect.x}:${rect.y}`} x={rect.x} y={rect.y} width={rect.w} height={rect.h} />
       ))}
     </svg>
   )

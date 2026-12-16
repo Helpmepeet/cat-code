@@ -59,7 +59,7 @@ export function SubagentSidePanel({ worker, agent, steps, incomplete, cwd, onClo
   return <aside className="subagent-side-panel" aria-label={`${worker.name || worker.task}, ${worker.state}`}>
     <header className="subagent-side-header">
       <SidePaneNavigation />
-      <AgentFace axes={face.axes} fill={face.fill} size={19} />
+      <AgentFace face={face} size={19} />
       <div className="subagent-side-identity" title={task}>
         <div className="subagent-side-line">
           <span className="subagent-side-name">{worker.name ?? 'AGENT'}</span>

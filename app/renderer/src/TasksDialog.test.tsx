@@ -16,10 +16,8 @@ import {
 import {
   AgentFaceRegistryContext,
   createAgentFaceRegistry,
-  faceHash,
-  FACE_FILL_COUNT,
 } from './agentFace.js'
-import { AGENT_FACE_IDENTITY_FILL } from './agentChromeModel.js'
+import { portraitCollision, portraitHref, preferredPortraitHref } from './workerPortraitTestHelpers.js'
 import { tasksDialogKeyAction } from './tasksState.js'
 
 /**
@@ -476,34 +474,23 @@ test('the Workers row and the detail header both draw the worker face', () => {
     <WorkerDetailPanel lease={null} onBack={noop} worker={worker} />,
   )
 
-  const rects = (html: string): string =>
-    (/<svg[^>]*shape-rendering="crispEdges"[\s\S]*?<\/svg>/.exec(html) ?? [''])[0]
-
-  expect(rects(roster)).not.toBe('')
-  // Identical but for the size the two surfaces draw at.
-  expect(rects(roster).replace(/"15"/g, '')).toBe(
-    rects(detail).replace(/"19"/g, ''),
-  )
-  // The face LEADS the compact row, and the lifecycle pip is still behind it:
-  // the face is identity only, so it cannot stand in for the pip.
-  expect(roster.indexOf('shape-rendering')).toBeLessThan(roster.indexOf('>Turing<'))
+  const href = preferredPortraitHref(worker.agentId)
+  expect(roster).toContain(href)
+  expect(detail).toContain(href)
+  expect(roster).toMatch(/<svg width="15" height="15"[^>]*class="agent-face/)
+  expect(detail).toMatch(/<svg width="19" height="19"[^>]*class="agent-face/)
+  expect(roster.indexOf(href)).toBeLessThan(roster.indexOf('>Turing<'))
   expect(roster).toContain('rounded-full')
 })
 
 test('both Workers surfaces draw from the session registry, not the raw hash', () => {
-  // The test above renders both panels with NO provider, so both fall back to
-  // the unscoped hash and agree with each other no matter how the registry is
-  // wired, including when it is not wired at all. Colour is the discriminator:
-  // squat this worker's hashed fill so a shared registry has to move it off,
-  // and a panel that never consults one cannot know to.
+  // Force a collision: using the unscoped hash would show the wrong cat.
   const worker = workerFixture({ agentId: 'agent-face-1', handle: 'Turing' })
   const registry = createAgentFaceRegistry()
-  const hashedFill = faceHash('agent-face-1', 8) % FACE_FILL_COUNT
-  for (let index = 0; index < FACE_FILL_COUNT; index += 1) {
-    if (registry.faceFor(`squatter-${index}`).fill === hashedFill) break
-  }
-  const shared = registry.faceFor('agent-face-1', 'Turing')
-  expect(shared.fill).not.toBe(hashedFill)
+  const preferred = preferredPortraitHref('agent-face-1')
+  registry.faceFor(portraitCollision('agent-face-1'))
+  const shared = portraitHref(registry.faceFor('agent-face-1', 'Turing'))
+  expect(shared).not.toBe(preferred)
 
   const inSession = (node: React.ReactNode): string =>
     renderToStaticMarkup(
@@ -516,17 +503,14 @@ test('both Workers surfaces draw from the session registry, not the raw hash', (
     inSession(<WorkerRosterPanel onSelect={noop} workers={[worker]} />),
     inSession(<WorkerDetailPanel lease={null} onBack={noop} worker={worker} />),
   ]) {
-    expect(html).toContain(AGENT_FACE_IDENTITY_FILL[shared.fill])
-    expect(html).not.toContain(AGENT_FACE_IDENTITY_FILL[hashedFill])
+    expect(html).toContain(shared)
+    expect(html).not.toContain(preferred)
   }
 
-  // And the discriminator really discriminates: with no session above it, the
-  // same panel falls back to the unscoped hash and draws the squatted colour.
-  // Without this line the two asserts above could hold for a panel that reads
-  // no registry at all.
+  // Without a provider, the same panel starts from the unscoped portrait.
   expect(
     renderToStaticMarkup(<WorkerRosterPanel onSelect={noop} workers={[worker]} />),
-  ).toContain(AGENT_FACE_IDENTITY_FILL[hashedFill])
+  ).toContain(preferred)
 })
 
 test('Workers compact rows normalize general-purpose and keep the state accessible but not visible', () => {

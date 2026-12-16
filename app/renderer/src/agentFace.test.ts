@@ -14,9 +14,11 @@ import {
   createAgentFaceRegistry,
   createAgentFaceRegistryStore,
   faceRects,
+  type AgentFaceIdentity,
   type FaceAxes,
   type FaceRect,
 } from './agentFace.js'
+import { WORKER_PORTRAITS } from './workerPortraits.js'
 
 /** A wide, unremarkable sample: real worker names, plus enough noise to hit every axis. */
 const NAMES = [
@@ -24,6 +26,17 @@ const NAMES = [
   'Ada', 'Ramanujan', 'Beacon', 'Drift', 'Ledger', 'Quill', 'Fen', 'Tor',
   ...Array.from({ length: 120 }, (_unused, index) => `worker-${index}`),
 ]
+
+function pixel(face: AgentFaceIdentity) {
+  if (face.kind !== 'pixel') throw new Error('Expected a pixel fallback')
+  return face
+}
+
+function registryAfterPortraits() {
+  const registry = createAgentFaceRegistry()
+  WORKER_PORTRAITS.forEach((_, i) => registry.faceFor(`preexisting-portrait-${i}`))
+  return registry
+}
 
 /** Rects back to the 9x9 grid they were run-length encoded from. */
 function rasterize(rects: readonly FaceRect[]): boolean[][] {
@@ -172,42 +185,42 @@ describe('identity', () => {
   })
 })
 
-describe('the session registry', () => {
+describe('the pixel fallback', () => {
   test('no two workers in a session share a silhouette', () => {
-    const registry = createAgentFaceRegistry()
+    const registry = registryAfterPortraits()
     const seen = new Set<string>()
     for (const name of NAMES) {
-      const key = silhouette(registry.faceFor(name).axes)
+      const key = silhouette(pixel(registry.faceFor(name)).axes)
       expect(seen.has(key)).toBe(false)
       seen.add(key)
     }
   })
 
   test('a named worker never wears the nameless stamp', () => {
-    const registry = createAgentFaceRegistry()
-    const nameless = silhouette(registry.faceFor(null).axes)
+    const registry = registryAfterPortraits()
+    const nameless = silhouette(pixel(registry.faceFor(null)).axes)
     for (const name of NAMES) {
-      expect(silhouette(registry.faceFor(name).axes)).not.toBe(nameless)
+      expect(silhouette(pixel(registry.faceFor(name)).axes)).not.toBe(nameless)
     }
   })
 
   test('a worker keeps its silhouette for the whole session', () => {
-    const registry = createAgentFaceRegistry()
-    const first = NAMES.map(name => registry.faceFor(name).axes)
+    const registry = registryAfterPortraits()
+    const first = NAMES.map(name => pixel(registry.faceFor(name)).axes)
     // Interleave other names between the repeat reads: a registry that recomputed
     // instead of remembering would drift as the taken set grew.
     for (let index = 0; index < NAMES.length; index += 1) {
       registry.faceFor(`late-arrival-${index}`)
-      expect(registry.faceFor(NAMES[index]).axes).toEqual(first[index])
+      expect(pixel(registry.faceFor(NAMES[index])).axes).toEqual(first[index])
     }
   })
 
   test('deduped faces still draw as one mass', () => {
     // The dedupe walk swaps axis values AFTER the connectivity fallback picked a
     // level, so its result has to be re-checked rather than assumed.
-    const registry = createAgentFaceRegistry()
+    const registry = registryAfterPortraits()
     for (const name of NAMES) {
-      expect(isOneMass(rasterize(faceRects(registry.faceFor(name).axes)))).toBe(true)
+      expect(isOneMass(rasterize(faceRects(pixel(registry.faceFor(name)).axes)))).toBe(true)
     }
   })
 
@@ -228,15 +241,15 @@ describe('telling two workers apart', () => {
   test('the reported near-twins separate', () => {
     // @scout and @deckard drew one cell apart — a single temple marking — and the
     // registry reported them unique. This is the case that motivated the rule.
-    const registry = createAgentFaceRegistry()
-    const scout = maskOf(registry.faceFor('scout').axes)
-    const deckard = maskOf(registry.faceFor('deckard').axes)
+    const registry = registryAfterPortraits()
+    const scout = maskOf(pixel(registry.faceFor('scout')).axes)
+    const deckard = maskOf(pixel(registry.faceFor('deckard')).axes)
     expect(cellsApart(scout, deckard)).toBeGreaterThanOrEqual(4)
   })
 
   test('a plausible session has no pair a reader would confuse', () => {
-    const registry = createAgentFaceRegistry()
-    const masks = NAMES.slice(0, 40).map(name => maskOf(registry.faceFor(name).axes))
+    const registry = registryAfterPortraits()
+    const masks = NAMES.slice(0, 40).map(name => maskOf(pixel(registry.faceFor(name)).axes))
     expect(closestPair(masks)).toBeGreaterThanOrEqual(4)
   })
 
@@ -245,11 +258,11 @@ describe('telling two workers apart', () => {
     // session of 32 (2026-09-27, 159 transcripts). Stated as a floor rather than
     // pinned exactly: the figure moves with the axis space, and what the rule
     // promises is "far more than a session holds", not a constant.
-    const registry = createAgentFaceRegistry()
+    const registry = registryAfterPortraits()
     const masks: Uint8Array[] = []
     let separated = 0
     for (let index = 0; index < 300; index += 1) {
-      const mask = maskOf(registry.faceFor(`worker-${index}`).axes)
+      const mask = maskOf(pixel(registry.faceFor(`worker-${index}`)).axes)
       const closest = masks.reduce((best, held) => Math.min(best, cellsApart(held, mask)), 81)
       if (closest < 4) break
       separated += 1
@@ -261,10 +274,10 @@ describe('telling two workers apart', () => {
   test('outrunning the supply degrades to distinct, never to shared', () => {
     // The ladder's whole point: the strict bar must not make the crowded case
     // WORSE than the byte-inequality rule it replaced.
-    const registry = createAgentFaceRegistry()
+    const registry = registryAfterPortraits()
     const seen = new Set<string>()
     for (let index = 0; index < 300; index += 1) {
-      const key = silhouette(registry.faceFor(`crowd-${index}`).axes)
+      const key = silhouette(pixel(registry.faceFor(`crowd-${index}`)).axes)
       expect(seen.has(key)).toBe(false)
       seen.add(key)
     }
@@ -298,10 +311,10 @@ describe('telling two workers apart', () => {
       'scout', 'deckard', 'Wren', 'Ledger', 'Beacon', 'Drift', 'Quill', 'Ash', 'Nim', 'Odo',
       ...Array.from({ length: 60 }, (_unused, index) => `worker-${index}`),
     ]
-    const registry = createAgentFaceRegistry()
+    const registry = registryAfterPortraits()
     const drawn = new Map<string, [string, number]>()
     for (const name of order) {
-      const identity = registry.faceFor(name)
+      const identity = pixel(registry.faceFor(name))
       drawn.set(name, [axesKeyOf(identity.axes), identity.fill])
     }
     for (const [name, expected] of Object.entries(PINNED)) {
@@ -476,6 +489,14 @@ describe('the head axis and the chin-dot', () => {
   })
 })
 
+test('every authored portrait is assigned once before falling back, including on hash collisions', () => {
+  const registry = createAgentFaceRegistry()
+  const faces = WORKER_PORTRAITS.map((_, index) => registry.faceFor(`agent-${index}`, 'Shared'))
+  expect(new Set(faces.map(face => face.kind === 'portrait' ? face.portrait : null))).toEqual(new Set(WORKER_PORTRAITS))
+  expect(registry.faceFor('one-more').kind).toBe('pixel')
+  expect(registry.faceFor('agent-0', 'Shared')).toBe(faces[0])
+})
+
 describe('the face is identity, not state', () => {
   // 2026-08-21 operator ruling. The eyes used to be state — `open` live, `shut`
   // completed, `away` backgrounded — which is what made a fan-out of five
@@ -486,8 +507,8 @@ describe('the face is identity, not state', () => {
     // There is no state input left to vary, which is the property: the drawing
     // function cannot be told what the worker is up to.
     const registry = createAgentFaceRegistry()
-    const first = NAMES.map(name => silhouette(registry.faceFor(name).axes))
-    const second = NAMES.map(name => silhouette(registry.faceFor(name).axes))
+    const first = NAMES.map(name => registry.faceFor(name))
+    const second = NAMES.map(name => registry.faceFor(name))
     expect(second).toEqual(first)
   })
 
@@ -505,9 +526,9 @@ describe('the face is identity, not state', () => {
     // The completion notification has only a name; the card has an id. Without
     // the alias the same worker would wear two faces in one transcript.
     const registry = createAgentFaceRegistry()
-    const fromCard = silhouette(registry.faceFor('agent_01H', 'scout').axes)
-    expect(silhouette(registry.faceFor('scout').axes)).toBe(fromCard)
-    expect(silhouette(registry.faceFor('agent_01H').axes)).toBe(fromCard)
+    const fromCard = registry.faceFor('agent_01H', 'scout')
+    expect(registry.faceFor('scout')).toBe(fromCard)
+    expect(registry.faceFor('agent_01H')).toBe(fromCard)
   })
 
   test('the id arriving after the name does not move the face', () => {
@@ -515,29 +536,29 @@ describe('the face is identity, not state', () => {
     // because the id only rides the settled result. Adopting the name's face is
     // what keeps the card from redrawing the moment the worker finishes.
     const registry = createAgentFaceRegistry()
-    const byName = silhouette(registry.faceFor(null, 'lambert').axes)
-    expect(silhouette(registry.faceFor('agent_05C', 'lambert').axes)).toBe(byName)
+    const byName = registry.faceFor(null, 'lambert')
+    expect(registry.faceFor('agent_05C', 'lambert')).toBe(byName)
   })
 
   test('a second worker under a taken name does NOT adopt the first one', () => {
     // The other half of the same rule. An alias already owned by an id is spoken
     // for; only an unowned one is adoptable.
     const registry = createAgentFaceRegistry()
-    const first = silhouette(registry.faceFor('agent_06D', 'kane').axes)
-    expect(silhouette(registry.faceFor('agent_07E', 'kane').axes)).not.toBe(first)
+    const first = registry.faceFor('agent_06D', 'kane')
+    expect(registry.faceFor('agent_07E', 'kane')).not.toBe(first)
   })
 
-  test('colour is deduped like shape, so a plausible session has no repeat', () => {
+  test('fallback colour is deduped like shape, so a plausible session has no repeat', () => {
     // Ten hashes over ten fills collide about 70% of the time at five workers.
     // The registry walks up from the proposed fill instead.
-    const registry = createAgentFaceRegistry()
-    const fills = NAMES.slice(0, 10).map(name => registry.faceFor(name).fill)
+    const registry = registryAfterPortraits()
+    const fills = NAMES.slice(0, 10).map(name => pixel(registry.faceFor(name)).fill)
     expect(new Set(fills).size).toBe(10)
   })
 
   test('past the palette a colour repeats rather than going blank', () => {
-    const registry = createAgentFaceRegistry()
-    const fills = NAMES.slice(0, 14).map(name => registry.faceFor(name).fill)
+    const registry = registryAfterPortraits()
+    const fills = NAMES.slice(0, 14).map(name => pixel(registry.faceFor(name)).fill)
     expect(new Set(fills).size).toBe(10)
     for (const fill of fills) {
       expect(fill).toBeGreaterThanOrEqual(0)
@@ -547,16 +568,16 @@ describe('the face is identity, not state', () => {
 
   test('the name arriving after the id does not move the face', () => {
     const registry = createAgentFaceRegistry()
-    const byId = silhouette(registry.faceFor('agent_02K').axes)
-    expect(silhouette(registry.faceFor('agent_02K', 'ripley').axes)).toBe(byId)
-    expect(silhouette(registry.faceFor('ripley').axes)).toBe(byId)
+    const byId = registry.faceFor('agent_02K')
+    expect(registry.faceFor('agent_02K', 'ripley')).toBe(byId)
+    expect(registry.faceFor('ripley')).toBe(byId)
   })
 
   test('two workers sharing a name still get two faces', () => {
     // The reason identity is keyed on the id: a name is not unique per spawn.
     const registry = createAgentFaceRegistry()
-    const first = silhouette(registry.faceFor('agent_03A', 'scout').axes)
-    const second = silhouette(registry.faceFor('agent_04B', 'scout').axes)
+    const first = registry.faceFor('agent_03A', 'scout')
+    const second = registry.faceFor('agent_04B', 'scout')
     expect(second).not.toBe(first)
   })
 })
