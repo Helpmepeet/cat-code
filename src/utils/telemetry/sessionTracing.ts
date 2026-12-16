@@ -75,11 +75,7 @@ export function endLLMRequestSpan(
   },
 ): void {}
 
-export function startToolSpan(
-  _toolName: string,
-  _toolAttributes?: SpanMetadata,
-  _toolInput?: string,
-): Span {
+export function startToolSpan(_toolName: string): Span {
   const span = createNoopSpan()
   currentToolSpan = span
   return span
@@ -94,26 +90,9 @@ export function endToolBlockedOnUserSpan(
   _source?: string,
 ): void {}
 
-export function startToolExecutionSpan(): Span {
-  return createNoopSpan()
-}
-
-export function endToolExecutionSpan(_metadata?: {
-  success?: boolean
-  error?: string
-}): void {}
-
-export function endToolSpan(
-  _toolResult?: string,
-  _resultTokens?: number,
-): void {
+export function endToolSpan(): void {
   currentToolSpan = null
 }
-
-export function addToolContentEvent(
-  _eventName: string,
-  _attributes: SpanMetadata,
-): void {}
 
 export function getCurrentSpan(): Span | null {
   return currentToolSpan ?? currentInteractionSpan

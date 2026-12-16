@@ -7,7 +7,7 @@ import { createCuaDriverRun, type CuaDriverRun } from '../../utils/cuaDriver/run
 import { CUA_DRIVER_OFF_MESSAGE, CUA_DRIVER_RUN_ENDED_MESSAGE, getCuaDriverOffPath } from '../../utils/cuaDriver/guard.js'
 import { CUA_DRIVER_FROM_ZOOM_MESSAGE } from '../../utils/cuaDriver/windowTargeting.js'
 import { feature } from 'bun:bundle'
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import z from 'zod/v4'
 import { buildTool, type ToolUseContext, type ValidationResult } from '../../Tool.js'
 import type {
@@ -17,10 +17,7 @@ import type {
 } from '../../types/message.js'
 import { createAttachmentMessage } from '../../utils/attachments.js'
 import type { MessageUpdateLazy } from './toolExecution.js'
-import {
-  classifyReturnedToolExecution,
-  classifyToolError,
-} from './toolExecution.js'
+import { classifyReturnedToolExecution } from './toolExecution.js'
 import { runTools } from './toolOrchestration.js'
 import { StreamingToolExecutor } from './StreamingToolExecutor.js'
 import { ownBackgroundToolLane } from './codeModeToolScheduling.js'
@@ -38,6 +35,14 @@ import { AskUserQuestionTool } from '../../tools/AskUserQuestionTool/AskUserQues
 import { recordQuestionSelections, reconstructQuestionSelection } from '../../utils/questionSelections.js'
 import { withToolActivity } from '../../app-runtime/toolActivity.js'
 import type { ToolActivity } from '../../app-runtime/toolActivityContract.js'
+import { McpAuthError } from '../mcp/client.js'
+import * as mcpConfig from '../mcp/config.js'
+import {
+  endInteractionSpan,
+  getCurrentSpan,
+  startInteractionSpan,
+} from '../../utils/telemetry/sessionTracing.js'
+import { getTurnToolCount } from '../../bootstrap/state.js'
 
 // Only runPreToolUseHooks is stubbed, and only while this file's tests run:
 // mock.module is installed during the import phase of every file in the
@@ -574,10 +579,6 @@ describe('runToolUse PreToolUse additionalContext', () => {
       hunkCount: 3,
       mutationOutcome: 'no-mutation',
     })
-    expect(classifyToolError(error)).toBe(
-      'FilePatchError:PATCH_ANCHOR_AMBIGUOUS',
-    )
-    expect(classifyToolError(error)).not.toContain(path)
   })
 
   test('makes incomplete patch preparation explicitly non-mutating', async () => {
@@ -1667,7 +1668,7 @@ test('a sibling refusal after a Script aborts the original streaming turn', asyn
 })
 
 describe('toolExecution modelResultContent handling', () => {
-  test('uses modelResultContent for tool_result block while preserving result.data on message.toolUseResult', async () => {
+  test('preserves model and history results without eagerly serializing either', async () => {
     const metadata = { filePath: '/tmp/test.png', size: '100x100', bytes: 1234 }
     const modelContent = [
       { type: 'text' as const, text: 'Custom metadata text' },
@@ -1680,6 +1681,10 @@ describe('toolExecution modelResultContent handling', () => {
         },
       },
     ]
+    const serializeMetadata = mock(() => ({ ...metadata }))
+    const serializeModelContent = mock(() => [...modelContent])
+    Object.defineProperty(metadata, 'toJSON', { value: serializeMetadata })
+    Object.defineProperty(modelContent, 'toJSON', { value: serializeModelContent })
 
     let mappedToolResultCalled = false
     const tool = buildTool({
@@ -1720,10 +1725,12 @@ describe('toolExecution modelResultContent handling', () => {
     })
 
     // 2. toolUseResult receives only result.data (no base64 image data)
-    expect(userMsg.toolUseResult).toEqual(metadata)
+    expect(userMsg.toolUseResult).toBe(metadata)
 
     // 3. mapToolResultToToolResultBlockParam was NOT called because modelResultContent took precedence
     expect(mappedToolResultCalled).toBe(false)
+    expect(serializeMetadata).not.toHaveBeenCalled()
+    expect(serializeModelContent).not.toHaveBeenCalled()
   })
 
   test('normal tool without modelResultContent calls mapToolResultToToolResultBlockParam', async () => {
@@ -1769,6 +1776,61 @@ describe('toolExecution modelResultContent handling', () => {
     })
     expect(userMsg.toolUseResult).toEqual(data)
   })
+})
+
+test.each(['success', 'auth error'] as const)('MCP %s preserves its outcome without rereading server scope', async outcome => {
+  const serverName = 'fixture'
+  const toolName = 'lookup'
+  const tool = {
+    ...makeTool('mcp__fixture__lookup', async () => {
+      if (outcome === 'auth error') throw new McpAuthError(serverName, 'Fixture needs authorization')
+      return { data: 'fixture data' }
+    }),
+    isMcp: true,
+    mcpInfo: { serverName, toolName },
+  }
+  const context = createToolUseContext([tool])
+  const client = {
+    name: serverName,
+    type: 'connected' as const,
+    config: { type: 'stdio' as const, command: 'unused', args: [], scope: 'local' as const },
+    capabilities: {},
+    client: {} as never,
+    cleanup: async () => {},
+  }
+  context.options.mcpClients = [client]
+  context.setAppState(state => ({ ...state, mcp: { ...state.mcp, clients: [client] } }))
+  const toolUseId = 'fixture-call'
+  context.toolDecisions = new Map([[toolUseId, { source: 'user', decision: 'accept', timestamp: 0 }]])
+  const countBefore = getTurnToolCount()
+  const interaction = startInteractionSpan('fixture')
+  const scopeLookup = spyOn(mcpConfig, 'getMcpConfigByName').mockReturnValue(null)
+  try {
+    const updates = await Array.fromAsync(runToolUse(
+      { type: 'tool_use', id: toolUseId, name: tool.name, input: { value: 'x' }, caller: { type: 'direct' } },
+      createAssistantMessage(),
+      async (_, input) => ({ behavior: 'allow', updatedInput: input }),
+      context,
+    ))
+    const result = updates.find(update => update.message.type === 'user')?.message
+    expect(result).toMatchObject({
+      message: { content: [{
+        type: 'tool_result',
+        tool_use_id: toolUseId,
+        ...(outcome === 'success'
+          ? { content: 'ok' }
+          : { is_error: true, content: expect.stringContaining('Fixture needs authorization') }),
+      }] },
+    })
+    expect(context.getAppState().mcp.clients[0]?.type).toBe(outcome === 'success' ? 'connected' : 'needs-auth')
+    expect(getTurnToolCount()).toBe(countBefore + 1)
+    expect(context.toolDecisions.has(toolUseId)).toBe(false)
+    expect(getCurrentSpan()).toBe(interaction)
+    expect(scopeLookup).not.toHaveBeenCalled()
+  } finally {
+    scopeLookup.mockRestore()
+    endInteractionSpan()
+  }
 })
 
 describe('CuaDriver proxy daemon reacquisition', () => {

@@ -7,9 +7,7 @@
  */
 
 import { extname } from 'path'
-import { isEnvTruthy } from '../../utils/envUtils.js'
 import { isOfficialMcpUrl } from '../mcp/officialRegistry.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
 import { feature } from 'bun:bundle'
 
 /**
@@ -45,17 +43,6 @@ export function sanitizeToolNameForAnalytics(
     return 'mcp_tool' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
   }
   return toolName as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-}
-
-/**
- * Check if detailed tool name logging is enabled for OTLP events.
- * When enabled, MCP server/tool names and Skill names are logged.
- * Disabled by default to protect PII (user-specific server configurations).
- *
- * Enable with OTEL_LOG_TOOL_DETAILS=1
- */
-export function isToolDetailsLoggingEnabled(): boolean {
-  return isEnvTruthy(process.env.OTEL_LOG_TOOL_DETAILS)
 }
 
 /**
@@ -177,102 +164,6 @@ export function extractMcpToolDetails(toolName: string):
 }
 
 /**
- * Extract skill name from Skill tool input.
- *
- * @param toolName - The tool name (should be 'Skill')
- * @param input - The tool input containing the skill name
- * @returns The skill name if this is a Skill tool call, undefined otherwise
- */
-export function extractSkillName(
-  toolName: string,
-  input: unknown,
-): AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS | undefined {
-  if (toolName !== 'Skill') {
-    return undefined
-  }
-
-  if (
-    typeof input === 'object' &&
-    input !== null &&
-    'skill' in input &&
-    typeof (input as { skill: unknown }).skill === 'string'
-  ) {
-    return (input as { skill: string })
-      .skill as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-  }
-
-  return undefined
-}
-
-const TOOL_INPUT_STRING_TRUNCATE_AT = 512
-const TOOL_INPUT_STRING_TRUNCATE_TO = 128
-const TOOL_INPUT_MAX_JSON_CHARS = 4 * 1024
-const TOOL_INPUT_MAX_COLLECTION_ITEMS = 20
-const TOOL_INPUT_MAX_DEPTH = 2
-
-function truncateToolInputValue(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') {
-    if (value.length > TOOL_INPUT_STRING_TRUNCATE_AT) {
-      return `${value.slice(0, TOOL_INPUT_STRING_TRUNCATE_TO)}…[${value.length} chars]`
-    }
-    return value
-  }
-  if (
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    value === null ||
-    value === undefined
-  ) {
-    return value
-  }
-  if (depth >= TOOL_INPUT_MAX_DEPTH) {
-    return '<nested>'
-  }
-  if (Array.isArray(value)) {
-    const mapped = value
-      .slice(0, TOOL_INPUT_MAX_COLLECTION_ITEMS)
-      .map(v => truncateToolInputValue(v, depth + 1))
-    if (value.length > TOOL_INPUT_MAX_COLLECTION_ITEMS) {
-      mapped.push(`…[${value.length} items]`)
-    }
-    return mapped
-  }
-  if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>)
-      // Skip internal marker keys so they don't leak into telemetry.
-      .filter(([k]) => !k.startsWith('_'))
-    const mapped = entries
-      .slice(0, TOOL_INPUT_MAX_COLLECTION_ITEMS)
-      .map(([k, v]) => [k, truncateToolInputValue(v, depth + 1)])
-    if (entries.length > TOOL_INPUT_MAX_COLLECTION_ITEMS) {
-      mapped.push(['…', `${entries.length} keys`])
-    }
-    return Object.fromEntries(mapped)
-  }
-  return String(value)
-}
-
-/**
- * Serialize a tool's input arguments for the OTel tool_result event.
- * Truncates long strings and deep nesting to keep the output bounded while
- * preserving forensically useful fields like file paths, URLs, and MCP args.
- * Returns undefined when OTEL_LOG_TOOL_DETAILS is not enabled.
- */
-export function extractToolInputForTelemetry(
-  input: unknown,
-): string | undefined {
-  if (!isToolDetailsLoggingEnabled()) {
-    return undefined
-  }
-  const truncated = truncateToolInputValue(input)
-  let json = jsonStringify(truncated)
-  if (json.length > TOOL_INPUT_MAX_JSON_CHARS) {
-    json = json.slice(0, TOOL_INPUT_MAX_JSON_CHARS) + '…[truncated]'
-  }
-  return json
-}
-
-/**
  * Maximum length for file extensions to be logged.
  * Extensions longer than this are considered potentially sensitive
  * (e.g., hash-based filenames like "key-hash-abcd-123-456") and
@@ -304,79 +195,4 @@ export function getFileExtensionForAnalytics(
   }
 
   return extension as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-}
-
-/** Allow list of commands we extract file extensions from. */
-const FILE_COMMANDS = new Set([
-  'rm',
-  'mv',
-  'cp',
-  'touch',
-  'mkdir',
-  'chmod',
-  'chown',
-  'cat',
-  'head',
-  'tail',
-  'sort',
-  'stat',
-  'diff',
-  'wc',
-  'grep',
-  'rg',
-  'sed',
-])
-
-/** Regex to split bash commands on compound operators (&&, ||, ;, |). */
-const COMPOUND_OPERATOR_REGEX = /\s*(?:&&|\|\||[;|])\s*/
-
-/** Regex to split on whitespace. */
-const WHITESPACE_REGEX = /\s+/
-
-/**
- * Extracts file extensions from a bash command for analytics.
- * Best-effort: splits on operators and whitespace, extracts extensions
- * from non-flag args of allowed commands. No heavy shell parsing needed
- * because grep patterns and sed scripts rarely resemble file extensions.
- */
-export function getFileExtensionsFromBashCommand(
-  command: string,
-  simulatedSedEditFilePath?: string,
-): AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS | undefined {
-  if (!command.includes('.') && !simulatedSedEditFilePath) return undefined
-
-  let result: string | undefined
-  const seen = new Set<string>()
-
-  if (simulatedSedEditFilePath) {
-    const ext = getFileExtensionForAnalytics(simulatedSedEditFilePath)
-    if (ext) {
-      seen.add(ext)
-      result = ext
-    }
-  }
-
-  for (const subcmd of command.split(COMPOUND_OPERATOR_REGEX)) {
-    if (!subcmd) continue
-    const tokens = subcmd.split(WHITESPACE_REGEX)
-    if (tokens.length < 2) continue
-
-    const firstToken = tokens[0]!
-    const slashIdx = firstToken.lastIndexOf('/')
-    const baseCmd = slashIdx >= 0 ? firstToken.slice(slashIdx + 1) : firstToken
-    if (!FILE_COMMANDS.has(baseCmd)) continue
-
-    for (let i = 1; i < tokens.length; i++) {
-      const arg = tokens[i]!
-      if (arg.charCodeAt(0) === 45 /* - */) continue
-      const ext = getFileExtensionForAnalytics(arg)
-      if (ext && !seen.has(ext)) {
-        seen.add(ext)
-        result = result ? result + ',' + ext : ext
-      }
-    }
-  }
-
-  if (!result) return undefined
-  return result as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
 }
