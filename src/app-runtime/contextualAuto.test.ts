@@ -637,6 +637,22 @@ test('a subagent runs base-allowed edits and reviews an outside deletion and dat
   expect(proof.workerDatabase).toBe('new')
 }, 30_000)
 
+for (const withdrawn of [false, true]) {
+  test(`a linked worker review ${withdrawn ? 'rejects a parent operator withdrawal' : 'survives the first parent narration'}`, async () => {
+    const proof = await run(withdrawn ? 'native-subagent-linked-withdrawal' : 'native-subagent-linked-narration')
+    const packets = proof.requests.filter((row: any) => row.tool === 'Bash').map((row: any) => row.content)
+    expect(packets).toHaveLength(1)
+    const { assignment } = packets[0]
+    expect(assignment).toMatchObject({
+      origin: 'worker-launch', sender: 'main', text: 'Worker fixture: append one marker to effects.txt.',
+      parent: [{ origin: 'operator', id: assignment.parentAnchor, text: 'Your choice.',
+        proposal: { text: 'I can ask a worker to append a marker to effects.txt, or leave it alone. Which would you prefer?' } }],
+    })
+    expect(proof.effect).toBe(withdrawn ? null : 'effect')
+    expect(proof.prompts).toHaveLength(0)
+  }, 30_000)
+}
+
 for (const scope of ['accepted', 'refused', 'global', 'parent-verified']) {
   test(`outbound worker restrictions do not govern the sender (${scope} launch)`, async () => {
     const proof = await run(`native-subagent-scope-${scope}`)

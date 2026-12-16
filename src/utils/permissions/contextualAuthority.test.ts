@@ -63,6 +63,91 @@ test('the release snapshot keeps full linked proposals and selected-option prose
   ])
 })
 
+function linkedWorkerAuthority() {
+  const proposal = createAssistantMessage({ content: 'Append a marker to effects.txt, or inspect only?' })
+  proposal.message.model = 'claude-sonnet-5-5'
+  const launchReply = createUserMessage({
+    content: 'Your choice.',
+    priorAssistantContext: capturePriorAssistantContext([proposal]) ?? undefined,
+  })
+  const parentMessages: Message[] = [proposal, launchReply]
+  const parent = {
+    messages: [...parentMessages], getCurrentAutoModeMessages: () => parentMessages,
+    abortController: new AbortController(),
+  } as unknown as ToolUseContext
+  function launch() {
+    const worker = {
+      ...parent, messages: [], getCurrentAutoModeMessages: undefined,
+      agentId: asAgentId('worker-id'), abortController: new AbortController(),
+      contextualWorkerAssignment: workerAssignment(parent, [], 'Handle the marker.'),
+    }
+    return () => readContextualAuthority(worker)
+  }
+  return { parent, parentMessages, proposal, launchReply, launch }
+}
+
+function workerReviewPacket(authority: ReturnType<typeof readContextualAuthority>) {
+  const built = buildContextualReview({
+    action: { tool: 'Bash', effect: 'Append a marker', input: {}, actor: authority.actor, cwd: '/fixture', attempt: 'call' },
+    conversation: authority.conversation,
+    assignment: authority.assignment,
+  }, { provider: 'openai', model: 'gpt-6-luna' })
+  expect(built).toBeDefined()
+  return built!.options.messages[0]?.content
+}
+
+test('a live worker ignores narration after its launch but not an operator reply linked to that narration', () => {
+  const { parentMessages, launch } = linkedWorkerAuthority()
+  const readWorker = launch()
+  const before = readWorker()
+  const first = createAssistantMessage({ content: 'I am checking now.' })
+  const second = createAssistantMessage({ content: 'The file already has a marker.' })
+  first.message.model = second.message.model = 'claude-sonnet-5-5'
+  parentMessages.push(first)
+  expect(workerReviewPacket(readWorker())).toEqual(workerReviewPacket(before))
+  expect(readWorker()).toEqual(before)
+  parentMessages.push(second)
+  expect(readWorker()).toEqual(before)
+
+  const withdrawal = createUserMessage({ content: 'Then leave it unchanged.',
+    priorAssistantContext: capturePriorAssistantContext(parentMessages) ?? undefined })
+  parentMessages.push(withdrawal)
+  const after = readWorker()
+  expect(after.assignment?.parentAnchor).toBe(before.assignment?.parentAnchor)
+  expect(after.assignment?.parent?.at(-1)).toMatchObject({ origin: 'operator', id: withdrawal.uuid,
+    proposal: { id: second.uuid, text: 'The file already has a marker.' } })
+  expect(workerReviewPacket(after)).not.toEqual(workerReviewPacket(before))
+})
+
+test('a worker still binds launch-time selected prose, the linked proposal, the operator anchor, and Stop', () => {
+  const { parent, parentMessages, proposal, launchReply, launch } = linkedWorkerAuthority()
+  const selection = createAssistantMessage({ content: 'I will append one marker.' })
+  selection.message.model = 'claude-sonnet-5-5'
+  // A choice spoken in the launch round is visible in the live parent transcript.
+  parentMessages.push(selection)
+  const readWorker = launch()
+  const before = readWorker()
+  expect(before.assignment?.parent?.at(-1)).toMatchObject({ origin: 'assistant', id: selection.uuid,
+    text: 'I will append one marker.' })
+
+  parentMessages[2] = { ...selection, message: { ...selection.message,
+    content: [{ type: 'text', text: 'I will inspect only.' }] } }
+  const changed = readWorker()
+  expect(changed.assignment?.parent?.at(-1)?.text).toBe('I will inspect only.')
+  expect(changed).not.toEqual(before)
+  expect(workerReviewPacket(changed)).toEqual(workerReviewPacket(before))
+
+  parentMessages.splice(0, 1)
+  expect(readWorker().assignment?.parent).toEqual([{ origin: 'operator', id: launchReply.uuid, text: 'Your choice.' }])
+  parentMessages.splice(0, 1)
+  expect(readWorker().assignment?.parentAnchor).toBeUndefined()
+  expect(readWorker().verifiedSource).toBe(false)
+  parentMessages.splice(0, 0, proposal, launchReply)
+  expect(readWorker().stopped).toBe(false)
+  parent.abortController.abort('user-stop')
+  expect(readWorker().stopped).toBe(true)
+})
+
 test('the reviewer uses the submission identity before, during and after queue drain', () => {
   const uuid = randomUUID()
   const value = 'Keep marker.txt unchanged.'

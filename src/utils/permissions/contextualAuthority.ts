@@ -42,7 +42,10 @@ function isLiveAssistant(message: AssistantMessage): boolean {
 function conversationEvidence(
   messages: readonly Message[],
   worker?: Pick<ContextualWorkerAssignment, 'excluded' | 'history'>,
-  includeCoordinator = false,
+  { includeCoordinator = false, unselectedLaunchAnchor }: {
+    includeCoordinator?: boolean
+    unselectedLaunchAnchor?: string
+  } = {},
 ): ConversationEntry[] {
   const proposals = new Map<string, ReturnType<typeof readAssistantProposal>>()
   const askedQuestions = new Map<string, { assistantUuid: string; questions: unknown }>()
@@ -58,7 +61,8 @@ function conversationEvidence(
       if (isLiveAssistant(message)) {
         // Keep the selected option in the full snapshot compared at release.
         // The reviewer packet projects it out separately.
-        if (evidence.at(-1)?.proposal) {
+        const reply = evidence.at(-1)
+        if (reply?.proposal && reply.id !== unselectedLaunchAnchor) {
           const response = proposals.get(message.uuid)
           if (response) evidence.push({ origin: 'assistant', id: message.uuid, text: response.text })
         }
@@ -195,10 +199,11 @@ export type ContextualWorkerAssignment = {
   parentWorker?: Pick<ContextualWorkerAssignment, 'excluded' | 'history'>
   parentMessages: () => readonly Message[]
   anchor?: string
+  anchorHadSelection: boolean
   parentSignal: AbortSignal
 }
 
-export type ContextualWorkerParentBinding = Pick<ContextualWorkerAssignment, 'anchor' | 'sender'>
+export type ContextualWorkerParentBinding = Pick<ContextualWorkerAssignment, 'anchor' | 'anchorHadSelection' | 'sender'>
 
 export function findContextualAssignmentMessage(context: ToolUseContext): { id: string; text: string } | undefined {
   if (context.agentId !== undefined) return undefined
@@ -209,9 +214,19 @@ export function findContextualAssignmentMessage(context: ToolUseContext): { id: 
 
 export function captureContextualWorkerParent(parent: ToolUseContext): ContextualWorkerParentBinding {
   const evidence = conversationEvidence(parent.messages, parent.contextualWorkerAssignment)
-  const anchor = evidence.findLast(record => record.origin === 'operator' && record.id)?.id
+  const anchorIndex = evidence.findLastIndex(record => record.origin === 'operator' && record.id)
+  const anchor = evidence[anchorIndex]?.id
+  // The current model round may have spoken a choice before calling the
+  // worker. It is in live history, not necessarily in the submitted messages.
+  let anchorHadSelection = anchorIndex >= 0 && evidence[anchorIndex + 1]?.origin === 'assistant'
+  const live = anchor && !anchorHadSelection ? parent.getCurrentAutoModeMessages?.() : undefined
+  if (live && live !== parent.messages) {
+    const liveEvidence = conversationEvidence(live, parent.contextualWorkerAssignment)
+    const index = liveEvidence.findIndex(record => record.origin === 'operator' && record.id === anchor)
+    anchorHadSelection = index >= 0 && liveEvidence[index + 1]?.origin === 'assistant'
+  }
   const sender = parent.agentId ?? (parent.peerCreatorAppSessionId ? 'peer-session' : 'main')
-  return { anchor, sender }
+  return { anchor, anchorHadSelection, sender }
 }
 
 export function workerAssignment(
@@ -232,16 +247,19 @@ export function readContextualAuthority(context: ToolUseContext, conversationVie
   const worker = context.contextualWorkerAssignment
   const live = conversationView === 'live'
   const messages = (live ? context.getCurrentAutoModeMessages?.() : undefined) ?? context.messages
-  const conversation = conversationEvidence(messages, worker, true)
+  const conversation = conversationEvidence(messages, worker, { includeCoordinator: true })
   const actor = context.agentId ?? (context.peerCreatorAppSessionId ? 'peer-session' : 'main')
   for (const entry of conversation) {
     if (entry.origin === 'assistant' && !entry.actor) entry.actor = actor
   }
   const parentMessages = worker?.parentMessages()
-  const parentEvidence = parentMessages ? conversationEvidence(parentMessages, worker?.parentWorker) : undefined
-  // The launch captures the anchor before crossing into the assistant-authored
-  // worker brief. A stale or compacted-away grant cannot establish authority.
   const anchor = worker?.anchor
+  // Later narration cannot become the selection behind an already launched
+  // worker. Keep reading any actual launch-time selection and all operator
+  // evidence live; a stale or compacted-away anchor cannot establish authority.
+  const parentEvidence = parentMessages ? conversationEvidence(parentMessages, worker?.parentWorker, {
+    unselectedLaunchAnchor: worker?.anchorHadSelection === false ? anchor : undefined,
+  }) : undefined
   const parent = anchor && parentEvidence?.some(record => record.id === anchor && record.origin === 'operator')
     ? parentEvidence : undefined
   const delegated = Boolean(context.agentId)
