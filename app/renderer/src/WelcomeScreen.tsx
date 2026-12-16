@@ -43,8 +43,11 @@
  * it.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import './branchPicker.css'
+import './newChat.css'
+import paperAirplane from './assets/generated-welcome-cats/launching-paper-airplane.png'
+import type { NewChatWorkspace } from './newChatWorkspaces.js'
 import { shouldShowFirstRunOAuth } from './appModel.js'
 import {
   handleMenuRovingKeyDown,
@@ -53,7 +56,7 @@ import {
 import { welcomeCatPoses, welcomeCatActions } from './welcomeCatCollections.js'
 import { basename } from './pathUtils.js'
 import { ProviderLogo } from './ProviderLogo.js'
-import { resolveRecentOpenRoute } from './sessionsCatalogState.js'
+import { formatRelativeTime, resolveRecentOpenRoute } from './sessionsCatalogState.js'
 import type { RecentWorkspace } from './sessionsCatalogState.js'
 import { useAccountUsageWindows } from './welcomeUsage.js'
 import type { AccountsSnapshot, AccountStatus } from '../../shared/protocol.js'
@@ -126,6 +129,202 @@ type WelcomeScreenProps =
       /** True only while this renderer document awaits its first global pool snapshot. */
       accountsUsagePending?: boolean
     }
+
+type NewChatHeroProps = Pick<Extract<WelcomeScreenProps, { variant: 'session' }>,
+  'managedChat' | 'cwd' | 'branch' | 'onListBranches' | 'onSwitchBranch' |
+  'onFocusBranchChat' | 'branchPending' | 'sandboxed'> & {
+    workspaceName?: string
+    onUnsetWorkspace?: () => void
+  }
+
+export function NewChatHero({
+  managedChat, cwd, branch, onListBranches, onSwitchBranch, onFocusBranchChat,
+  branchPending, sandboxed, workspaceName, onUnsetWorkspace,
+}: NewChatHeroProps) {
+  const canSwitch = onListBranches != null && onSwitchBranch != null
+  return (
+    <header className="new-chat-hero" data-unbound={managedChat || undefined}>
+      <div className="new-chat-illustration" aria-hidden="true">
+        <svg className="new-chat-trail" viewBox="0 0 704 193">
+          <path d="M511 100C479 77 411 127 411 81C411 36 487 78 429 107Q399 119 358 88" strokeWidth="1.8" fill="none" strokeDasharray="3 6" strokeLinecap="round" />
+        </svg>
+        <div className="new-chat-cat"><img src={paperAirplane} alt="" draggable={false} /></div>
+        <div className="new-chat-plane"><img src={paperAirplane} alt="" draggable={false} /></div>
+      </div>
+      <h1 className="new-chat-brand">cat <span>code</span></h1>
+      {managedChat ? null : (
+        <div className="new-chat-place">
+          <span className="new-chat-location">
+            <FolderIcon />
+            <span title={cwd ?? undefined}>{workspaceName || (cwd && basename(cwd)) || cwd || 'This workspace'}</span>
+            {onUnsetWorkspace ? (
+              <button type="button" aria-label="Clear workspace" title="Clear workspace" onClick={onUnsetWorkspace}>
+                <WorkspaceCloseIcon />
+              </button>
+            ) : null}
+          </span>
+          {canSwitch || branch ? <span aria-hidden="true">/</span> : null}
+          {canSwitch ? (
+            <BranchPicker branch={branch} onList={onListBranches} onSwitch={onSwitchBranch}
+              onFocusChat={onFocusBranchChat} handoffPending={branchPending} compact />
+          ) : branch ? (
+            <span className="new-chat-branch-readout" title={branch}><BranchIcon /><span>{branch}</span></span>
+          ) : null}
+          <span className="new-chat-local">
+            <MonitorIcon />
+            {sandboxed === true ? 'Sandboxed' : sandboxed === false ? 'Local' : 'Unknown'}
+          </span>
+        </div>
+      )}
+    </header>
+  )
+}
+
+function WorkspaceCloseIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+      <path d="m6 6 12 12M18 6 6 18" />
+    </svg>
+  )
+}
+
+function WorkspaceRecency({ modifiedAtMs, now }: { modifiedAtMs: number; now: number }) {
+  if (modifiedAtMs <= 0) return null
+  const date = new Date(modifiedAtMs)
+  const today = new Date(now)
+  const yesterday = new Date(now)
+  yesterday.setDate(today.getDate() - 1)
+  return (
+    <time dateTime={date.toISOString()} title={date.toLocaleString()}>
+      {date.toDateString() === today.toDateString() ? 'Used today'
+        : date.toDateString() === yesterday.toDateString() ? 'Yesterday'
+        : formatRelativeTime(modifiedAtMs, now)}
+    </time>
+  )
+}
+
+export function NewChatWorkspaces({ workspaces, onSelect }: {
+  workspaces: readonly NewChatWorkspace[]
+  onSelect: (workspace: NewChatWorkspace) => void
+}) {
+  const pickerId = useId()
+  const resultsId = useId()
+  const { open, setOpen, close, ref, triggerRef } = usePopover(undefined, {
+    selector: 'input', prioritySelector: 'input',
+  })
+  const [query, setQuery] = useState('')
+  const [cursor, setCursor] = useState(0)
+  const activeRow = useRef<HTMLButtonElement>(null)
+  const normalized = query.trim().toLocaleLowerCase()
+  const matches = open ? workspaces.filter(workspace => !normalized ||
+    workspace.name.toLocaleLowerCase().includes(normalized) ||
+    workspace.cwd.toLocaleLowerCase().includes(normalized)) : []
+  const selected = Math.min(cursor, matches.length - 1)
+  const now = Date.now()
+
+  useLayoutEffect(() => {
+    if (open) activeRow.current?.scrollIntoView({ block: 'nearest' })
+  }, [open, selected, normalized])
+
+  const choose = (workspace: NewChatWorkspace) => {
+    if (open) close()
+    onSelect(workspace)
+  }
+
+  return (
+    <section ref={ref} className="new-chat-workspaces" aria-label="Workspaces">
+      <button
+        className="new-chat-workspace-topic"
+        type="button"
+        ref={triggerRef}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? pickerId : undefined}
+        onClick={() => {
+          if (open) close()
+          else {
+            triggerRef.current?.focus()
+            setQuery('')
+            setCursor(0)
+            setOpen(true)
+          }
+        }}
+      >
+        Workspaces
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+          <path d="m10 6 6 6-6 6" />
+        </svg>
+      </button>
+      <div className="new-chat-workspace-shortcuts">
+        {workspaces.slice(0, 2).map(workspace => (
+          <button key={workspace.cwd} type="button" className="new-chat-workspace-row" title={workspace.cwd} onClick={() => choose(workspace)}>
+            <FolderIcon />
+            <span>{workspace.name}</span>
+            <WorkspaceRecency modifiedAtMs={workspace.modifiedAtMs} now={now} />
+          </button>
+        ))}
+      </div>
+      {open ? (
+        <div className="new-chat-workspace-picker" id={pickerId} role="dialog" aria-label="Choose workspace">
+          <div className="new-chat-workspace-search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+              <path d="m16 16 5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0" />
+            </svg>
+            <input
+              type="text"
+              role="combobox"
+              aria-label="Find a workspace"
+              aria-autocomplete="list"
+              aria-expanded="true"
+              aria-controls={resultsId}
+              aria-activedescendant={selected >= 0 ? resultsId + '-' + selected : undefined}
+              placeholder="Find a workspace"
+              autoComplete="off"
+              value={query}
+              onChange={event => { setQuery(event.target.value); setCursor(0) }}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || selected < 0) return
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  setCursor((selected + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length)
+                } else if (event.key === 'Enter') {
+                  event.preventDefault()
+                  choose(matches[selected]!)
+                }
+              }}
+            />
+            <button type="button" aria-label="Close workspace picker" onClick={close}><WorkspaceCloseIcon /></button>
+          </div>
+          <div className="new-chat-workspace-results" id={resultsId} role="listbox" aria-label="Matching workspaces">
+            {matches.map((workspace, index) => {
+              const at = normalized ? workspace.name.toLocaleLowerCase().indexOf(normalized) : -1
+              return (
+                <button
+                  key={workspace.cwd}
+                  id={resultsId + '-' + index}
+                  ref={selected === index ? activeRow : undefined}
+                  type="button"
+                  className="new-chat-workspace-row"
+                  role="option"
+                  aria-selected={selected === index}
+                  tabIndex={-1}
+                  title={workspace.cwd}
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => choose(workspace)}
+                >
+                  <FolderIcon />
+                  <span>{at < 0 ? workspace.name : <>{workspace.name.slice(0, at)}<mark>{workspace.name.slice(at, at + normalized.length)}</mark>{workspace.name.slice(at + normalized.length)}</>}</span>
+                  <WorkspaceRecency modifiedAtMs={workspace.modifiedAtMs} now={now} />
+                </button>
+              )
+            })}
+          </div>
+          {matches.length === 0 ? <p role="status">{normalized ? 'No matching workspaces' : 'No recent workspaces'}</p> : null}
+        </div>
+      ) : null}
+    </section>
+  )
+}
 
 export function WelcomeScreen(props: WelcomeScreenProps) {
   const { accounts } = props
@@ -261,12 +460,14 @@ function BranchPicker({
   onSwitch,
   onFocusChat,
   handoffPending = false,
+  compact = false,
 }: {
   branch: string | null
   onList: () => Promise<HostResult<WorkspaceBranches>>
   onSwitch: (branch: string) => Promise<string | null>
   onFocusChat?: (sessionId: string) => void
   handoffPending?: boolean
+  compact?: boolean
 }) {
   const { open, setOpen, close, ref, triggerRef } = usePopover(undefined, {
     selector: 'input, [role="menuitemradio"]:not(:disabled), .branch-picker-chat-link',
@@ -367,17 +568,19 @@ function BranchPicker({
     }).catch(() => setSwitchError('Could not switch branches.')).finally(() => setPendingTarget(null))
   }
   return (
-    <div ref={ref} className="relative inline-block max-w-full">
+    <div ref={ref} className={compact ? 'relative inline-block max-w-full new-chat-branch' : 'relative inline-block max-w-full'}>
       <button
         ref={triggerRef}
         type="button"
         aria-label={`Choose Git branch. Current branch: ${current}${sessionBranchStale ? `. This chat started on ${branch}` : ''}`}
+        title={compact ? current : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={pending}
         onClick={() => setOpen(value => !value)}
         className="inline-flex max-w-full items-center gap-1.5 rounded-sm text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
+        {compact ? <BranchIcon /> : null}
         <span className={`truncate font-mono text-[13px] text-text-muted${pending ? ' opacity-50' : ''}`}>{current}</span>
         {sessionBranchStale ? <span className="text-tone-warn" title={`This chat started on ${branch}. Start a fresh chat to use ${branches?.current ?? 'this checkout'}.`}>!</span> : null}
         <ChevronIcon open={open} />

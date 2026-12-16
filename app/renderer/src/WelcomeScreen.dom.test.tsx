@@ -1,12 +1,68 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { act } from 'react'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
-import { WelcomeScreen } from './WelcomeScreen.js'
+import { NewChatHero, NewChatWorkspaces, WelcomeScreen } from './WelcomeScreen.js'
+import type { NewChatWorkspace } from './newChatWorkspaces.js'
 
 let harness: DomTestHarness
 beforeAll(async () => { harness = await createDomTestHarness() })
 afterEach(async () => { await harness.unmountAll() })
 afterAll(async () => { await harness.teardown() })
+
+test('New chat bound metadata uses the registered workspace and the host branch picker', async () => {
+  const branches: string[] = []
+  let unbound = 0
+  const tree = await harness.mount(<NewChatHero
+    cwd="/work/local-name"
+    workspaceName="Registered Name"
+    branch="main"
+    sandboxed={false}
+    onUnsetWorkspace={() => { unbound++ }}
+    onListBranches={async () => ({ ok: true, value: { current: 'main', branches: ['main', 'feature'], dirty: false } })}
+    onSwitchBranch={async branch => { branches.push(branch); return null }}
+  />)
+  expect(tree.container.querySelector('.new-chat-place')?.textContent).toContain('Registered Name')
+  expect(tree.container.querySelector('.new-chat-place')?.textContent).toContain('Local')
+  expect(tree.container.querySelectorAll('.new-chat-cat img, .new-chat-plane img, .new-chat-trail')).toHaveLength(3)
+  await act(async () => tree.container.querySelector<HTMLButtonElement>('[aria-label^="Choose Git branch"]')?.click())
+  await act(async () => tree.container.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="false"]')?.click())
+  expect(branches).toEqual(['feature'])
+  await act(async () => tree.container.querySelector<HTMLButtonElement>('[aria-label="Clear workspace"]')?.click())
+  expect(unbound).toBe(1)
+  const managed = await harness.mount(<NewChatHero managedChat cwd="/managed" branch={null} />)
+  expect(managed.container.querySelector('.new-chat-place')).toBeNull()
+})
+
+test('New chat displays two shortcuts and searches the full workspace list by name and path', async () => {
+  const workspaces: NewChatWorkspace[] = ['First', 'Second', 'Third'].map((name, index) => ({
+    name, cwd: '/work/path-' + index, modifiedAtMs: Date.now(), target: { kind: 'project', id: name },
+  }))
+  const selected: NewChatWorkspace[] = []
+  const tree = await harness.mount(<NewChatWorkspaces workspaces={workspaces} onSelect={workspace => selected.push(workspace)} />)
+  const root = tree.container
+  const shortcuts = root.querySelectorAll<HTMLButtonElement>('.new-chat-workspace-shortcuts button')
+  expect(shortcuts).toHaveLength(2)
+  await act(async () => shortcuts[1]?.click())
+  expect(selected).toEqual([workspaces[1]])
+
+  const trigger = root.querySelector<HTMLButtonElement>('.new-chat-workspace-topic')!
+  await act(async () => trigger.click())
+  await act(async () => { await harness.nextFrame() })
+  const input = root.querySelector<HTMLInputElement>('[role="combobox"]')!
+  expect(document.activeElement).toBe(input)
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })))
+  expect(root.querySelector('[aria-selected="true"]')?.textContent).toContain('Third')
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'path-2')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(root.querySelectorAll('[role="option"]')).toHaveLength(1)
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  expect(selected).toEqual([workspaces[1], workspaces[2]])
+  expect(root.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
 
 test('the empty-session branch picker reads Git, names the current branch, and switches selection', async () => {
   const chosen: string[] = []

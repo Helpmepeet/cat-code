@@ -162,6 +162,36 @@ function render(props: Partial<Parameters<typeof ComposerActionsBar>[0]> = {}) {
   )
 }
 
+test('New chat shows live 5-hour and weekly windows, green availability and no empty context gauge', () => {
+  const personal = account({
+    alias: 'Personal', usagePrimary: 58, usageWeekly: 34,
+    usagePrimaryWindowSeconds: 604_800, usageSecondaryWindowSeconds: 18_000,
+  })
+  const emptyContext = { ...USAGE, usedTokens: 0, percentUsed: 0 }
+  const html = render({ newChat: true, account: personal, contextUsage: emptyContext, onSwitchAccount() {} })
+  expect(html).toContain('new-chat-tools')
+  expect(html).toContain('5-hour usage: 34%')
+  expect(html).toContain('Weekly usage: 58%')
+  expect(html).toContain('bg-tone-good')
+  expect(html).not.toContain('data-composer-face="context"')
+  const ordinary = render({ account: personal, contextUsage: emptyContext, onSwitchAccount() {} })
+  expect(ordinary).toContain('data-composer-face="context"')
+  expect(ordinary).not.toContain('new-chat-quota')
+  expect(render({ newChat: true, contextUsage: USAGE })).toContain('data-composer-face="context"')
+  expect(render({ newChat: true, account: { ...personal, availability: 'blocked' } })).toContain('bg-tone-danger')
+})
+
+test('New chat matches Claude quota to the active account and ignores expired usage', () => {
+  const claude = anthropicAccount()
+  const html = render({ newChat: true, anthropicAccount: claude, anthropicAccounts: [
+    anthropicAccount({ id: 'different', usageFiveHour: 90 }),
+    { ...claude, usageFiveHour: 20, usageWeekly: 80, usageWeeklyResetAt: Math.floor(Date.now() / 1000) - 1 },
+  ] })
+  expect(html).toContain('5-hour usage: 20%')
+  expect(html).not.toContain('5-hour usage: 90%')
+  expect(html).not.toContain('Weekly usage: 80%')
+})
+
 test('renders the REAL active-account alias from the snapshot fixture', () => {
   const html = render({ account: account({ alias: 'hiby' }) })
   expect(html).toContain('hiby')

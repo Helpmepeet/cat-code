@@ -52,6 +52,27 @@ async function open(trigger: HTMLButtonElement) {
   return document.querySelector<HTMLElement>('[role="menu"][aria-label="Permission mode"]')!
 }
 
+test('New chat reuses the permission, attachment and model controls as real faces', async () => {
+  let attachments = 0
+  const modes: PermissionSetModeMode[] = []
+  const tree = await harness.mount(bar(mode => modes.push(mode), {
+    newChat: true, onAttach: () => { attachments++ },
+  }))
+  const root = tree.container
+  const attach = root.querySelector<HTMLButtonElement>('[data-composer-face="attach"]')!
+  const mode = root.querySelector<HTMLButtonElement>('[data-composer-face="mode"]')!
+  expect(root.querySelector('[data-composer-face="run-controls"]')?.textContent).toContain('GPT-5.6 Sol')
+  await act(async () => { attach.click() })
+  expect(attachments).toBe(1)
+  await act(async () => { mode.focus(); mode.click() })
+  await act(async () => { await harness.nextFrame() })
+  const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Permission mode"]')!
+  expect(document.activeElement?.getAttribute('aria-checked')).toBe('true')
+  await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]')?.click())
+  expect(modes).toEqual(['plan'])
+  expect(document.activeElement).toBe(mode)
+})
+
 test('a Default-only model list disables the empty model submenu', async () => {
   const runControls = bar(() => {}).props.runControls
   if (!runControls) throw new Error('Expected run controls in the bar fixture')

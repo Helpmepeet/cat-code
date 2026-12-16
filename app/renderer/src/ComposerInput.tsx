@@ -509,6 +509,7 @@ export function ComposerInput({
       {value.length === 0 && !placeholderHeld ? (
         <div
           aria-hidden
+          data-composer-placeholder=""
           className={`pointer-events-none absolute left-0 top-1.5 text-[15px] font-medium leading-normal text-text-faint${
             (placeholderJustReleased ? ' animate-arrive' : '') + (placeholderDimmed ? ' workspace-moving-placeholder' : '')
           }`}

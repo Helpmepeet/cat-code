@@ -46,12 +46,14 @@ const MODE_DISPLAY_ORDER = [
 ] as const satisfies readonly PermissionSetModeMode[]
 
 export function PermissionModeChip({
+  newChat = false,
   context,
   onSetMode,
   readOnlyMode = null,
   faceProps,
   onFocusComposer,
 }: {
+  newChat?: boolean
   context: PermissionContextSnapshot | null
   onSetMode: (mode: PermissionSetModeMode) => void
   /** The mode a session with no live context is in, from its cached transcript
@@ -85,16 +87,17 @@ export function PermissionModeChip({
     const label = permissionModeShortLabel(readOnlyMode)
     return (
       <span
-        className={`${READ_ONLY_FACE} ${meta?.toneText ?? 'text-text-muted'}`}
+        className={`${READ_ONLY_FACE} ${meta?.toneText ?? 'text-text-muted'}${newChat ? ' new-chat-mode' : ''}`}
         title={`Permission mode: ${permissionModeTitle(readOnlyMode)}`}
       >
+        {newChat ? <ModeShield /> : null}
         {label}
       </span>
     )
   }
 
   return (
-    <div ref={ref} className="relative shrink-0">
+    <div ref={ref} className={newChat ? 'relative shrink-0 composer-mode-trigger' : 'relative shrink-0'}>
       {/* Borderless quiet face (the prototype's `ColumnChipFace`,
        * Surfaces.jsx:222): the mode's short label tinted by tone, no dot, no
        * pill — brightening to text-primary on hover like the rest of the rail. */}
@@ -107,9 +110,12 @@ export function PermissionModeChip({
         aria-label={`Permission mode: ${permissionModeShortLabel(context.mode)}`}
         disabled={!context}
         onClick={() => setOpen(value => !value)}
-        className={`inline-flex max-w-[170px] shrink-0 items-center overflow-hidden text-ellipsis whitespace-nowrap rounded-md px-[5px] py-[3px] text-[12.5px] font-medium transition-colors hover:text-text-primary disabled:opacity-50 ${current?.toneText ?? 'text-text-subtle'}`}
+        className={`inline-flex max-w-[170px] shrink-0 items-center overflow-hidden text-ellipsis whitespace-nowrap rounded-md px-[5px] py-[3px] text-[12.5px] font-medium transition-colors hover:text-text-primary disabled:opacity-50 ${current?.toneText ?? 'text-text-subtle'}${newChat ? ' new-chat-mode' : ''}`}
+        data-mode={newChat ? context.mode : undefined}
       >
+        {newChat ? <ModeShield /> : null}
         {permissionModeShortLabel(context.mode)}
+        {newChat ? <svg className="new-chat-rail-chevron" aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg> : null}
       </button>
 
       {open && context ? (
@@ -134,6 +140,14 @@ export function PermissionModeChip({
         </ComposerPopoverPanel>
       ) : null}
     </div>
+  )
+}
+
+function ModeShield() {
+  return (
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2 4 5v6q0 6 8 11 8-5 8-11V5zM9 11l2 2 4-4" />
+    </svg>
   )
 }
 

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type Ref,
+  type ReactNode,
 } from 'react'
 import {
   anthropicAccountCapped,
@@ -42,7 +43,7 @@ import {
   selectBreakdownRows,
   type ContextBreakdownRow,
 } from './contextBreakdownState.js'
-import { PermissionModeOptions } from './PermissionModeChip.js'
+import { PermissionModeChip, PermissionModeOptions } from './PermissionModeChip.js'
 import { ProviderLogo } from './ProviderLogo.js'
 import { permissionModeMeta, permissionModeShortLabel } from './permissionLabels.js'
 import { ToggleSwitch } from './SettingsEditors.js'
@@ -211,6 +212,7 @@ const ANTHROPIC_STATUS_LABEL: Record<AnthropicAccountStatus['status'], string> =
 /** One face for the session's run settings. The engine snapshot remains the
  * authority after a model pick, including any reconciled effort selection. */
 function RunControl({
+  newChat,
   model,
   modelLabel,
   reasoningEffort,
@@ -228,6 +230,7 @@ function RunControl({
   onFocusComposer,
   openRequest,
 }: {
+  newChat: boolean
   model: string | null
   modelLabel: string | null
   reasoningEffort: string | null
@@ -314,7 +317,7 @@ function RunControl({
     label ? `Model: ${label}` : null,
     effortLabel ? `Reasoning effort: ${effortLabel}` : null,
     fast !== null ? `Fast mode ${fast ? 'on' : 'off'}` : null,
-    modeLabel ? `Permission mode: ${modeLabel}` : null,
+    !newChat && modeLabel ? `Permission mode: ${modeLabel}` : null,
   ].filter(Boolean).join(', ')
   const interactive = snapshot != null && (
     permissionContext !== null ||
@@ -330,10 +333,10 @@ function RunControl({
   const contents = (
     <>
       {provider && label ? <ProviderLogo provider={provider} size={12} className={`composer-provider-logo composer-provider-${provider}`} /> : null}
-      {label ? <span className="truncate text-[light-dark(#0e7490,#22d3ee)]">{label}</span> : null}
-      {effortLabel ? <span className="shrink-0 text-accent">{effortLabel}</span> : null}
+      {label ? <span className="composer-model-label truncate text-[light-dark(#0e7490,#22d3ee)]">{label}</span> : null}
+      {effortLabel ? <span className="composer-effort-label shrink-0 text-accent">{effortLabel}</span> : null}
       {fast === true ? <span className="flex shrink-0 text-tone-warn"><FastGlyph active /></span> : null}
-      {modeLabel && mode !== 'auto' ? <span className={`shrink-0 ${modeTone}`}>{modeLabel}</span> : null}
+      {!newChat && modeLabel && mode !== 'auto' ? <span className={`shrink-0 ${modeTone}`}>{modeLabel}</span> : null}
     </>
   )
   const returnToMain = () => {
@@ -380,7 +383,7 @@ function RunControl({
     )
   }
   return (
-    <div ref={ref} className="relative shrink-0">
+    <div ref={ref} className="composer-run-trigger relative shrink-0">
       <button
         ref={triggerRef}
         {...faceProps}
@@ -400,6 +403,7 @@ function RunControl({
         className={`${RAIL_FACE} composer-run-face`}
       >
         {contents}
+        {newChat ? <NewChatRailChevron /> : null}
       </button>
       {open ? (
         <ComposerPopoverPanel panelRef={panelRef} triggerRef={triggerRef}>
@@ -1134,7 +1138,74 @@ export function AccountSwitcherPanel({
 }
 
 /** Both providers use the same face and pool popover. */
+function NewChatQuota({ account }: { account: AccountStatus | AnthropicAccountStatus }) {
+  const codex = 'availabilityLabel' in account ? account : null
+  const claude = 'subscriptionType' in account ? account : null
+  const shortReset = codex?.usageResetAt ?? claude?.usageFiveHourResetAt
+  const longReset = account.usageWeeklyResetAt
+  const [, refresh] = useState(0)
+  useEffect(() => {
+    const now = Date.now()
+    const timers = [shortReset, longReset].flatMap(reset => {
+      const delay = (reset ?? 0) * 1000 - now
+      return delay > 0 ? [setTimeout(() => refresh(value => value + 1), delay + 1)] : []
+    })
+    return () => timers.forEach(clearTimeout)
+  }, [shortReset, longReset])
+
+  const now = Date.now()
+  const claudeWindow = (percent: number | null | undefined, resetAt: number | null | undefined) =>
+    percent == null || (resetAt == null ? claude?.usageStale === true : resetAt * 1000 <= now)
+      ? null : { percent, resetAt: resetAt ?? null }
+  const { fiveHour, weekly } = codex ? selectWelcomeUsageWindows(codex, now) : {
+    fiveHour: claudeWindow(claude?.usageFiveHour, shortReset),
+    weekly: claudeWindow(claude?.usageWeekly, longReset),
+  }
+  const periods = [
+    { key: '5h', label: '5-hour', usage: fiveHour },
+    { key: '7d', label: 'Weekly', usage: weekly },
+  ]
+  if (periods.every(({ usage }) => usage?.percent == null)) return null
+  return (
+    <span className="new-chat-quota">
+      {periods.map(({ key, label, usage }) => {
+        if (usage?.percent == null) return null
+        const percent = Math.round(Math.max(0, Math.min(100, usage.percent)))
+        const description = label + ' usage: ' + percent + '%' +
+          (usage.resetAt ? ', resets ' + formatResetLabel(usage.resetAt, now) : '') +
+          (account.usageStale ? ' (last reading)' : '')
+        return (
+          <span key={key} role="img" title={description} aria-label={description}>
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+              <circle className="new-chat-quota-track" cx="8" cy="8" r="6" strokeWidth="2.4" />
+              {percent > 0 ? <circle className="new-chat-quota-fill" cx="8" cy="8" r="6" strokeWidth="2.4" strokeLinecap="round" pathLength="100" strokeDasharray={percent + ' 100'} /> : null}
+            </svg>
+            <span>{key}</span><b>{percent}%</b>
+          </span>
+        )
+      })}
+    </span>
+  )
+}
+
+function NewChatRailChevron() {
+  return (
+    <svg className="new-chat-rail-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  )
+}
+
+function accountFaceTone(account: AccountStatus | AnthropicAccountStatus, newChat: boolean) {
+  if ('availabilityLabel' in account) {
+    if (!newChat) return statusDotTone(account)
+    return account.availability === 'available' ? 'good' : account.availability === 'warned' ? 'warn' : 'danger'
+  }
+  return anthropicStatusDotTone(newChat ? { ...account, isDefault: false } : account)
+}
+
 function AccountChip({
+  newChatUsage,
   active,
   accounts,
   anthropicAccounts,
@@ -1147,6 +1218,7 @@ function AccountChip({
   onFocusComposer,
   openRequest,
 }: {
+  newChatUsage?: ReactNode
   active: AccountStatus | AnthropicAccountStatus
   accounts: AccountStatus[]
   anthropicAccounts: AnthropicAccountStatus[]
@@ -1173,7 +1245,7 @@ function AccountChip({
     claude?.status === 'dead' ? ANTHROPIC_STATUS_LABEL.dead :
     anthropicAccountCapped(claude!) ? 'Capped' : ANTHROPIC_STATUS_LABEL.healthy
   )
-  const dotTone = codex ? statusDotTone(codex) : anthropicStatusDotTone(claude!)
+  const dotTone = accountFaceTone(active, newChatUsage != null)
   return (
     <div ref={ref} className="composer-account-face relative shrink-0">
       <button
@@ -1190,7 +1262,7 @@ function AccountChip({
           className={`h-[7px] w-[7px] shrink-0 rounded-full ${toneClasses(dotTone).dot}`}
           aria-hidden
         />
-        {alias}
+        {newChatUsage ? <><span className="new-chat-account-name">{alias}</span>{newChatUsage}</> : alias}
       </button>
       {open ? (
         <ComposerPopoverPanel panelRef={popoverRef} triggerRef={triggerRef} align="end">
@@ -1625,6 +1697,7 @@ function ContextChip({
 }
 
 export function ComposerActionsBar({
+  newChat = false,
   inert,
   attachDisabled,
   onAttach,
@@ -1658,6 +1731,7 @@ export function ComposerActionsBar({
   workspaceBranch = null,
   commandsRef,
 }: {
+  newChat?: boolean
   inert?: boolean
   attachDisabled: boolean
   onAttach: () => void
@@ -1738,6 +1812,11 @@ export function ComposerActionsBar({
   // present; otherwise the read-only alias face.
   const activeAccount = account ?? anthropicAccount
   const accountInteractive = activeAccount != null && onSwitchAccount != null
+  const quotaAccount = account ?? (anthropicAccount &&
+    (anthropicAccounts.find(row => row.id === anthropicAccount.id) ?? anthropicAccount))
+  const newChatUsage = newChat && quotaAccount ? <NewChatQuota account={quotaAccount} /> : undefined
+  const showContext = contextUsage !== null && (!newChat ||
+    (selectContextPercent(contextUsage) ?? contextUsage.usedTokens) > 0)
   const tokenWarning = selectTokenWarning(
     contextUsage ?? null,
     runControls?.autoCompact,
@@ -1861,7 +1940,7 @@ export function ComposerActionsBar({
       aria-orientation="horizontal"
       onKeyDown={onToolbarKeyDown}
       onBlur={onToolbarBlur}
-      className="composer-actions mt-3 flex items-center gap-[7px] px-1"
+      className={'composer-actions mt-3 flex items-center gap-[7px] px-1' + (newChat ? ' new-chat-tools' : '')}
     >
       {/* Attach (§10, Chat.jsx:1435): quiet #3f3f46 glyph brightening to
        * #a1a1aa on hover. The owner opens main's native file picker. */}
@@ -1893,6 +1972,7 @@ export function ComposerActionsBar({
       {/* Run settings share one face; the account cluster stays at the right edge. */}
       <div className="composer-controls flex min-w-0 flex-1 items-center gap-[7px]">
         <RunControl
+          newChat={newChat}
           model={model}
           modelLabel={modelLabel}
           reasoningEffort={reasoningEffort}
@@ -1910,10 +1990,20 @@ export function ComposerActionsBar({
           onFocusComposer={onFocusComposer}
           openRequest={openRequest}
         />
+        {newChat ? (
+          <PermissionModeChip
+            newChat
+            context={permissionContext}
+            readOnlyMode={permissionModeReadOnly}
+            onSetMode={onSetMode}
+            faceProps={faceProps('mode')}
+            onFocusComposer={onFocusComposer}
+          />
+        ) : null}
 
         <div className="composer-account-controls ml-auto flex min-w-0 items-center gap-[7px]">
           <div className="composer-account-identity flex min-w-0 items-center gap-[7px]">
-          {workspaceBranch ? (
+          {!newChat && workspaceBranch ? (
             <span
               {...faceProps('git-branch')}
               className={`workspace-branch${workspaceBranch.previous ? ' workspace-branch-changed' : ''}`}
@@ -1935,6 +2025,7 @@ export function ComposerActionsBar({
           <LidClosedCup faceProps={faceProps('lid-closed')} />
           {accountInteractive && activeAccount && onSwitchAccount ? (
             <AccountChip
+              newChatUsage={newChatUsage}
               key={'availabilityLabel' in activeAccount ? 'openai' : 'anthropic'}
               active={activeAccount}
               accounts={accounts ?? []}
@@ -1960,10 +2051,10 @@ export function ComposerActionsBar({
               title={`Active account: ${accountAlias} · ${account.availabilityLabel}`}
             >
               <span
-                className={`h-[7px] w-[7px] shrink-0 rounded-full ${toneClasses(statusDotTone(account)).dot}`}
+                className={`h-[7px] w-[7px] shrink-0 rounded-full ${toneClasses(accountFaceTone(account, newChat)).dot}`}
                 aria-hidden
               />
-              {accountAlias}
+              {newChatUsage ? <><span className="new-chat-account-name">{accountAlias}</span>{newChatUsage}</> : accountAlias}
             </span>
           ) : anthropicAccount && anthropicAccountLabel ? (
             <span
@@ -1971,14 +2062,14 @@ export function ComposerActionsBar({
               title={`Active account: ${anthropicAccountLabel} · ${anthropicAccount.status === 'dead' ? ANTHROPIC_STATUS_LABEL.dead : anthropicAccountCapped(anthropicAccount) ? 'Capped' : ANTHROPIC_STATUS_LABEL.healthy}`}
             >
               <span
-                className={`h-[7px] w-[7px] shrink-0 rounded-full ${toneClasses(anthropicStatusDotTone(anthropicAccount)).dot}`}
+                className={`h-[7px] w-[7px] shrink-0 rounded-full ${toneClasses(accountFaceTone(anthropicAccount, newChat)).dot}`}
                 aria-hidden
               />
-              {anthropicAccountLabel}
+              {newChatUsage ? <><span className="new-chat-account-name">{anthropicAccountLabel}</span>{newChatUsage}</> : anthropicAccountLabel}
             </span>
           ) : null}
           </div>
-          {(accountInteractive || showAccount || anthropicAccountLabel) && contextUsage ? (
+          {(accountInteractive || showAccount || anthropicAccountLabel) && showContext ? (
             <RailSep />
           ) : null}
           {tokenWarning ? (
@@ -1987,7 +2078,7 @@ export function ComposerActionsBar({
               faceProps={faceProps('token-warning')}
             />
           ) : null}
-          {contextUsage ? (
+          {showContext ? (
             <ContextChip
               usage={contextUsage}
               breakdown={contextBreakdown}
