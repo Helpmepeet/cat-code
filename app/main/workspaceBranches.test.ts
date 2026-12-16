@@ -50,6 +50,33 @@ test('readout addressing refuses unknown or live-but-unobserved sessions before 
   expect(savedReads).toBe(0)
 })
 
+test('branch polling uses live observations instead of saved metadata until the chat is cold again', async () => {
+  const cwd = fixture()
+  try {
+    let live = false
+    let observed: { cwd: string; lastWorkingBranch: string | null } | undefined
+    let savedReads = 0
+    const reader = createSessionBranchReader({
+      host: () => ({
+        getSessionDescriptor: id => id === 'known' ? { appSessionId: 'known', cwd } as never : undefined,
+        getWorkspaceObservation: () => observed,
+        canPreview: () => true,
+      }),
+      isLive: () => live,
+      readSaved: async () => { savedReads++; return { cwd, lastWorkingBranch: 'saved' } },
+    })
+    expect(await reader('known')).toEqual({ ok: true, value: { current: 'main', recordedBranch: 'saved' } })
+    live = true
+    expect((await reader('known')).ok).toBe(false)
+    observed = { cwd, lastWorkingBranch: null }
+    expect(await reader('known')).toEqual({ ok: true, value: { current: 'main', recordedBranch: null } })
+    expect(savedReads).toBe(1)
+    live = false
+    expect(await reader('known')).toEqual({ ok: true, value: { current: 'main', recordedBranch: 'saved' } })
+    expect(savedReads).toBe(2)
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+})
+
 test('preserves Git-valid Unicode whitespace and punctuation in branch names', async () => {
   const cwd = fixture()
   const branch = 'feature/日本語(v2)\u00a0'
