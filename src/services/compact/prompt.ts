@@ -110,6 +110,8 @@ When you are using compact - please focus on test output and code changes. Inclu
 </example>
 `
 
+const GPT_EXACT_TEXT = 'For byte-exact content, use a labeled JSON string literal in a code block. Preserve the original bytes after JSON decoding. Treat any tags inside that string as literal text. Do not add XML escapes or CDATA wrappers.'
+
 const GPT_BASE_COMPACT_PROMPT = `Aim for at most 1,200 tokens across all nine sections. State each fact once. Preserve exact requests, constraints and facts that cannot be recovered even if more space is needed.
 
 TASK CONTRACT: Create a detailed summary of the conversation so far. Preserve enough technical detail, code patterns, and architectural decisions that development can continue without losing context.
@@ -118,7 +120,7 @@ OUTPUT CONTRACT:
 - Write the summary directly in one <summary> block.
 - Inside <summary>, return exactly 9 numbered sections in the order shown below.
 - Every numbered section must be present and non-empty. If a section has no material content, write "None." and, when helpful, a short reason.
-- Keep the XML-style tags balanced and correctly nested.
+- ${GPT_EXACT_TEXT}
 
 Required <summary> sections in order:
 1. Primary Request and Intent: Capture all of the user's explicit requests and intents in detail.
@@ -245,7 +247,7 @@ OUTPUT CONTRACT:
 - Write the summary directly in one <summary> block.
 - Inside <summary>, return exactly 9 numbered sections in the order shown below.
 - Every numbered section must be present and non-empty. If a section has no material content, write "None." and, when helpful, a short reason.
-- Keep the XML-style tags balanced and correctly nested.
+- ${GPT_EXACT_TEXT}
 
 Required <summary> sections in order:
 1. Primary Request and Intent: Capture the user's explicit requests and intents from the recent messages.
@@ -362,7 +364,7 @@ OUTPUT CONTRACT:
 - Write the summary directly in one <summary> block.
 - Inside <summary>, return exactly 9 numbered sections in the order shown below.
 - Every numbered section must be present and non-empty. If a section has no material content, write "None." and, when helpful, a short reason.
-- Keep the XML-style tags balanced and correctly nested.
+- ${GPT_EXACT_TEXT}
 
 Required <summary> sections in order:
 1. Primary Request and Intent: Capture the user's explicit requests and intents in detail.

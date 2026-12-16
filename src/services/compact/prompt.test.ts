@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { createUserMessage, normalizeMessagesForAPI } from '../../utils/messages.js'
+import {
+  createUserMessage,
+  getUserMessageText,
+  normalizeMessagesForAPI,
+} from '../../utils/messages.js'
 import {
   formatCompactSummary,
   getCompactPrompt,
@@ -97,6 +101,37 @@ describe('compaction prompt safeguards', () => {
     expect(prompt).toContain('Additional Instructions:\nKeep the failed receipt IDs.')
     expect(getCompactPrompt(undefined, 'firstParty')).not.toContain('1,200 tokens')
     expect(getPartialCompactPrompt(undefined, 'up_to', 'openai')).not.toContain('1,200 tokens')
+  })
+
+  test('all GPT summary prompts distinguish exact text from XML markup', () => {
+    for (const prompt of [
+      getCompactPrompt(undefined, 'openai'),
+      getPartialCompactPrompt(undefined, 'from', 'openai'),
+      getPartialCompactPrompt(undefined, 'up_to', 'openai'),
+    ]) {
+      expect(prompt).toContain('labeled JSON string literal in a code block')
+      expect(prompt).toContain('Preserve the original bytes after JSON decoding')
+      expect(prompt).toContain('Do not add XML escapes or CDATA wrappers')
+    }
+  })
+
+  test.each([
+    '<summary id="9">ราคา $& + $1</summary>',
+    '<![CDATA[raw&valid]]>',
+    String.raw`/^([a-z]+)\s+\1$/i`,
+    '\tconst title = h.title ?? (h.fallback || "n/a"); // T9  \r\n',
+  ])('passes an exact JSON literal through to the resumed GPT request: %s', value => {
+    const literal = JSON.stringify(value)
+    const content = getCompactUserSummaryMessage(
+      `<summary>Fixture\n\`\`\`json\n${literal}\n\`\`\`</summary>`,
+      { trigger: 'auto', retainedMessages: 'after' },
+    )
+    const [resumed] = normalizeMessagesForAPI(
+      [createUserMessage({ content, isCompactSummary: true })],
+      [],
+      'openai',
+    )
+    expect(getUserMessageText(resumed!)).toContain(`\n${literal}\n`)
   })
 
   test.each([
