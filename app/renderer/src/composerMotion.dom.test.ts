@@ -584,6 +584,34 @@ test('first send starts immediately and flies only the matching live bubble, wit
   })
 })
 
+test('the outgoing draft stays visible until the real bubble starts its flight', async () => {
+  await withNewChatLayout(async () => {
+    const animate = Element.prototype.animate
+    const fades: Array<{ delay: number; cancelled: boolean }> = []
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options)
+      if (this.classList.contains('new-chat-motion-draft')) {
+        const fade = { delay: typeof options === 'object' ? options.delay ?? 0 : 0, cancelled: false }
+        animation.cancel = () => { fade.cancelled = true }
+        fades.push(fade)
+      }
+      return animation
+    }
+    try {
+      const tree = await harness.mount(createElement(FirstSendFixture))
+      await act(async () => composerForm(tree)?.requestSubmit())
+      expect(fades[0]?.delay).toBeGreaterThanOrEqual(200)
+      expect(fades[0]?.cancelled).toBe(false)
+      await tree.render(createElement(FirstSendFixture, {
+        transcript: withUserRow(EMPTY_FIRST_SEND, 'handoff', FIRST_PROMPT),
+      }))
+      expect(flight(tree)?.textContent).toBe(FIRST_PROMPT)
+      expect(fades[0]?.cancelled).toBe(true)
+      expect(fades[1]?.delay).toBeLessThan(50)
+    } finally { Element.prototype.animate = animate }
+  })
+})
+
 test('an echoed bubble whose geometry settles after the parent commit still flies', async () => {
   await withNewChatLayout(async () => {
     const tree = await harness.mount(createElement(FirstSendFixture))

@@ -239,6 +239,11 @@ export function playNewChatSend(capture: NewChatSendCapture, target: {
     clips.push(clip)
     return clip
   }
+  let draftFade: Animation | undefined
+  const fadeDraft = (delay: number) => {
+    draftFade?.cancel()
+    draftFade = animate(capture.draft, [{ opacity: 1 }, { opacity: 0 }], delay, draftRect.height > 126 ? 95 : 32, 'linear')
+  }
   const awaitBubble = () => active && !landed && elapsed() <= NEW_CHAT_ECHO_CUTOFF_MS
   function land(bubble: HTMLElement | null): void {
     if (!bubble || !awaitBubble()) return
@@ -253,6 +258,7 @@ export function playNewChatSend(capture: NewChatSendCapture, target: {
       copy.classList.add('new-chat-motion-bubble')
       const start = Math.max(0, BUBBLE_START_MS - elapsed())
       const end = Math.max(1, BUBBLE_LAND_MS - elapsed())
+      fadeDraft(start)
       const flight = animate(copy.firstElementChild, [
         { transform: translate(x, y) + ` scale(${scale})`, backgroundColor: 'transparent', borderColor: 'transparent' },
         { transform: 'none', backgroundColor: style.backgroundColor, borderColor: style.borderTopColor },
@@ -312,7 +318,9 @@ export function playNewChatSend(capture: NewChatSendCapture, target: {
     ], 28, 407, DROP)
     const toolDrop = target.tools ? (target.tools.getBoundingClientRect().top - capture.toolsTop) * .41 : drop * .41
     animate(capture.tools, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: translate(0, toolDrop) }], 36, 152, OUT)
-    animate(capture.draft, [{ opacity: 1 }, { opacity: 0 }], BUBBLE_START_MS, draftRect.height > 126 ? 95 : 32, 'linear')
+    // Keep the text on screen until its real bubble can take over, even if
+    // the virtualized row mounts a few frames after the outgoing surface.
+    fadeDraft(NEW_CHAT_ECHO_CUTOFF_MS)
     animate(target.tools, [{ opacity: 0, transform: 'translateY(-30px)' }, { opacity: 1, transform: 'none' }], 199, 240)
     animate(target.input, [{ opacity: 0, transform: 'translateY(-12px)' }, { opacity: 1, transform: 'none' }], 303, 184)
     animate(target.separator, [{ opacity: 0, transform: 'scaleX(.74)' }, { opacity: 1, transform: 'none' }], 245, 198)

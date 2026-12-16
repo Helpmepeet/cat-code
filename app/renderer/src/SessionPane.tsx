@@ -2304,12 +2304,12 @@ export function SessionPane({
           branch={branchSwitchTarget ?? branch}
           branchPending={workspaceSwitchPending || branchSwitchTarget !== null}
           onFocusBranchChat={workspaceSwitchPending ? undefined : onFocusBranchChat}
-          onListBranches={onSwitchBranch && !workspaceSwitchPending ? listBranches : undefined}
-          onSwitchBranch={onSwitchBranch && !workspaceSwitchPending ? branchName => {
+          onListBranches={onSwitchBranch && !workspaceMoving ? listBranches : undefined}
+          onSwitchBranch={onSwitchBranch && !workspaceMoving ? branchName => {
             if (preparingImage || pickingFile) return Promise.resolve('Wait for the attachment to finish before switching branches.')
             return onSwitchBranch(branchName)
           } : undefined}
-          onUnsetWorkspace={activeDescriptor?.canMoveBack && !activeDescriptor.moving ? moveBack : undefined}
+          onUnsetWorkspace={activeDescriptor?.canMoveBack && !workspaceSwitchPending ? moveBack : undefined}
           sandboxed={sandboxed}
         />
       ) : null}

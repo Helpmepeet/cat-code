@@ -626,7 +626,7 @@ test('Move to project and Move back retain the mounted conversation through dela
 
   const expectContinuous = () => {
     expect(tree.container.textContent).toContain('The same conversation')
-    expect(tree.container.textContent).not.toContain('Welcome back')
+    expect(tree.container.querySelector('.new-chat-hero')).toBeNull()
     expect(tree.container.querySelectorAll('[data-row-key]')).toHaveLength(tree.container.querySelector('[data-workspace-move]') ? 2 : 1)
     expect(sameComposer()).toBe(composer)
     expect(composer.textContent).toContain('unfinished draft')
@@ -680,9 +680,9 @@ test('moving an empty Chat keeps its existing Welcome mounted through reconnect'
     />
   )
   const tree = await harness.mount(pane(false))
-  const welcome = [...tree.container.querySelectorAll('div')]
-    .find(node => node.textContent?.trim() === 'Welcome back')
-  if (!welcome) throw new Error('no Welcome greeting')
+  const welcome = tree.container.querySelector('.new-chat-hero h1')
+  if (!welcome) throw new Error('no New chat wordmark')
+  expect(welcome.textContent).toBe('cat code')
   const composer = composerOf(tree)
   const sameComposer = () => tree.container.querySelector<HTMLElement>('[aria-label="Prompt"]')
   gate.startRelocationReplayCoalescing(MOVE_SESSION)

@@ -48,7 +48,7 @@
   height: 148px;
   overflow: hidden;
   pointer-events: none;
-  transform-origin: top right;
+  transform-origin: bottom right;
 }
 
 .new-chat-cat,
@@ -120,6 +120,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: calc(100% - 150px);
   margin: 9px 0 0 -6px;
   font-size: 13px;
   color: var(--text-faint);
@@ -341,8 +342,9 @@
   color: var(--text-muted);
 }
 
-.new-chat-tools .composer-account-face > button[data-composer-face='account'] {
-  max-width: min(200px, 100%);
+.new-chat-tools .composer-account-face > button[data-composer-face='account'],
+.new-chat-tools span.composer-account-face {
+  max-width: min(240px, 100%);
 }
 
 .new-chat-account-name {
@@ -555,11 +557,30 @@
   .new-chat-illustration {
     transform: scale(0.82);
   }
+
+  .new-chat-brand {
+    font-size: clamp(24px, 8.4cqi, 43px);
+  }
+
+  .new-chat-hero:not([data-unbound]) {
+    padding-top: 63px;
+  }
+
+  .new-chat-place {
+    position: absolute;
+    bottom: 4px;
+    width: 100%;
+    max-width: calc(100% - 120px);
+  }
 }
 
-@container session-pane (max-width: 440px) {
+@container session-pane (max-width: 456px) {
   .new-chat-illustration {
     transform: scale(0.66);
+  }
+
+  .new-chat-place {
+    max-width: calc(100% - 94px);
   }
 
   .new-chat-workspace-shortcuts {
@@ -570,6 +591,17 @@
 @container session-pane (max-width: 360px) {
   .new-chat-illustration {
     transform: scale(0.55);
+  }
+
+  .new-chat-place {
+    max-width: calc(100% - 76px);
+    gap: 2px;
+  }
+
+  .new-chat-location,
+  .new-chat-place .new-chat-branch > button {
+    gap: 4px;
+    padding-inline: 3px;
   }
 
   .new-chat-place .new-chat-local {
