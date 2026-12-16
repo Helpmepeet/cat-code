@@ -3,6 +3,7 @@ import { StrictMode, act } from 'react'
 import { App } from './App.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import type { SessionDescriptor, HostEvent } from '../../shared/hostApi.js'
+import { PARKED_EXIT_CODE } from '../../shared/limits.js'
 import { PROTOCOL_VERSION, type CatCodeBridge, type ServerFrame } from '../../shared/protocol.js'
 
 let harness: DomTestHarness
@@ -481,32 +482,70 @@ test.each(['unchanged', 'text', 'whitespace', 'failure', 'throw'] as const)('cre
   expect(state.otherActions).toEqual([])
 })
 
-test('choosing a workspace moves the same empty chat, keeping its unsent draft and file', async () => {
+test('choosing a workspace keeps the same New chat composer through the engine replacement', async () => {
   const origin = descriptor('origin')
   const project = descriptor('field-notes', true)
-  const { tree, host, creates, submits, restores, otherActions } = await mountCommands({ sessions: [origin, project] })
+  const { tree, host, frame, ready, creates, submits, restores, otherActions } = await mountCommands({ sessions: [origin, project] })
   await act(async () => selectTab(tree.container, 'origin').click())
   const moves: unknown[] = []
-  window.catcode.moveSession = async (sessionId, destination) => {
-    moves.push([sessionId, destination])
-    const session = { ...origin, cwd: project.cwd, binding: project.binding, canMoveBack: true }
-    host({ type: 'session-status', session })
-    return { ok: true, value: session }
+  const moveResult = deferred<Awaited<ReturnType<CatCodeBridge['moveSession']>>>()
+  const move = { id: 'move-to-field-notes', phase: 'moving', target: { kind: 'project', name: 'field-notes', path: project.cwd } } as const
+  const moving = { ...origin, moving: true, workspaceMove: move }
+  const destination = { ...moving, cwd: project.cwd, binding: project.binding, canMoveBack: true }
+  window.catcode.moveSession = (sessionId, target) => {
+    moves.push([sessionId, target])
+    host({ type: 'session-status', session: moving })
+    return moveResult.promise
   }
   const field = prompts(tree.container)[0]!
+  const form = field.closest('form')!
   await edit(field, 'Keep this draft')
-  const attach = field.closest('form')!.querySelector<HTMLButtonElement>('[aria-label="Add attachment"]')!
-  await act(async () => attach.click())
+  await act(async () => form.querySelector<HTMLButtonElement>('[aria-label="Add attachment"]')!.click())
+  const hero = tree.container.querySelector('.new-chat-hero')!
+  expect(hero).not.toBeNull()
+  const expectSameDesk = () => {
+    expect(tree.container.querySelector('.new-chat-hero') === hero).toBe(true)
+    expect(prompts(tree.container)[0] === field).toBe(true)
+    expect(field.textContent).toBe('Keep this draft')
+    expect(form.textContent).toContain('notes.txt')
+    expect(tree.container.querySelector('[data-workspace-move]')).toBeNull()
+    expect(tree.container.textContent).not.toContain('This session lost its connection')
+  }
   const choice = [...tree.container.querySelectorAll<HTMLButtonElement>('.new-chat-workspaces button')]
     .find(button => button.textContent?.includes(project.appSessionId))
   expect(choice).toBeDefined()
   await act(async () => choice!.click())
   expect(moves).toEqual([['origin', { kind: 'session', id: 'field-notes' }]])
+  expectSameDesk()
+
+  // The old engine can lose its socket before the park exit is reported.
+  await act(async () => frame([{
+    kind: 'lifecycle', sessionId: origin.appSessionId, protocolVersion: PROTOCOL_VERSION,
+    status: 'disconnected',
+  }]))
+  expectSameDesk()
+  await act(async () => frame([{
+    kind: 'lifecycle', sessionId: origin.appSessionId, protocolVersion: PROTOCOL_VERSION,
+    status: 'exited', exit: { code: PARKED_EXIT_CODE, signal: null },
+  }]))
+  expectSameDesk()
+  await act(async () => host({ type: 'session-status', session: { ...destination, status: 'spawning' } }))
+  expectSameDesk()
+  await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+  expect(submits).toEqual([])
+
+  await ready(origin.appSessionId)
+  expectSameDesk()
+  const arrived = { ...destination, moving: false, workspaceMove: { ...move, phase: 'arrived' as const } }
+  await act(async () => {
+    host({ type: 'session-status', session: arrived })
+    moveResult.resolve({ ok: true, value: arrived })
+  })
+  expectSameDesk()
   expect([...creates, ...submits, ...restores, ...otherActions]).toEqual([])
   expect(tree.container.querySelector('.new-chat-workspaces')).toBeNull()
-  expect(tree.container.querySelector('.new-chat-hero')?.textContent).toContain('field-notes')
-  expect(prompts(tree.container)[0]?.textContent).toBe('Keep this draft')
-  expect(tree.container.querySelector('form')?.textContent).toContain('notes.txt')
+  expect(hero.textContent).toContain('field-notes')
+  expect(send(field).disabled).toBe(false)
 })
 
 test('old descriptors without binding retain the project fallback', async () => {

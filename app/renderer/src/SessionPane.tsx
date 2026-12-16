@@ -1069,8 +1069,10 @@ export function SessionPane({
       ? 'connecting'
       : null
 
+  // Choosing a workspace replaces the empty chat's engine, not its composer.
+  const manualWorkspaceMoving = workspaceMoving && jumpMove === null
   const newChatSession = activeSessionId !== null && restorePhase === null &&
-    (restoreConnecting || activeConnection.status === 'ready') &&
+    (restoreConnecting || activeConnection.status === 'ready' || manualWorkspaceMoving) &&
     activeDescriptor?.lastMessageSentAt == null && !activeDescriptor?.forked &&
     !historyIncomplete && (paneFileSession?.rows.length ?? 0) === 0 && nestedRows.length === 0 &&
     permissionQueue.length === 0 && !askQuestion && !pendingQuestions?.pending.length && !planReview
@@ -1835,10 +1837,12 @@ export function SessionPane({
        * P4-6b `SessionActionsMenu`, a separate surface). The cwd/status debug
        * line and the "Copy for LLM" dev button are dropped — Copy-for-LLM stays
        * reachable via its keyboard shortcut. */}
-      <ConnectionRecovery
-        connection={activeConnection}
-        sessionId={activeSessionId}
-      />
+      {!(newChatActive && manualWorkspaceMoving) ? (
+        <ConnectionRecovery
+          connection={activeConnection}
+          sessionId={activeSessionId}
+        />
+      ) : null}
       {isManagedChat && managedFolderState === 'missing' ? (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-tone-warn/30 bg-tone-warn/[0.06] px-3 py-2 text-[12px] text-text-muted">
           <span className="min-w-0 flex-1">
