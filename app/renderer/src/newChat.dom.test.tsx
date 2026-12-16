@@ -481,6 +481,34 @@ test.each(['unchanged', 'text', 'whitespace', 'failure', 'throw'] as const)('cre
   expect(state.otherActions).toEqual([])
 })
 
+test('choosing a workspace moves the same empty chat, keeping its unsent draft and file', async () => {
+  const origin = descriptor('origin')
+  const project = descriptor('field-notes', true)
+  const { tree, host, creates, submits, restores, otherActions } = await mountCommands({ sessions: [origin, project] })
+  await act(async () => selectTab(tree.container, 'origin').click())
+  const moves: unknown[] = []
+  window.catcode.moveSession = async (sessionId, destination) => {
+    moves.push([sessionId, destination])
+    const session = { ...origin, cwd: project.cwd, binding: project.binding, canMoveBack: true }
+    host({ type: 'session-status', session })
+    return { ok: true, value: session }
+  }
+  const field = prompts(tree.container)[0]!
+  await edit(field, 'Keep this draft')
+  const attach = field.closest('form')!.querySelector<HTMLButtonElement>('[aria-label="Add attachment"]')!
+  await act(async () => attach.click())
+  const choice = [...tree.container.querySelectorAll<HTMLButtonElement>('.new-chat-workspaces button')]
+    .find(button => button.textContent?.includes(project.appSessionId))
+  expect(choice).toBeDefined()
+  await act(async () => choice!.click())
+  expect(moves).toEqual([['origin', { kind: 'session', id: 'field-notes' }]])
+  expect([...creates, ...submits, ...restores, ...otherActions]).toEqual([])
+  expect(tree.container.querySelector('.new-chat-workspaces')).toBeNull()
+  expect(tree.container.querySelector('.new-chat-hero')?.textContent).toContain('field-notes')
+  expect(prompts(tree.container)[0]?.textContent).toBe('Keep this draft')
+  expect(tree.container.querySelector('form')?.textContent).toContain('notes.txt')
+})
+
 test('old descriptors without binding retain the project fallback', async () => {
   const old = descriptor('legacy', true)
   delete old.binding

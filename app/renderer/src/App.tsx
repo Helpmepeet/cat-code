@@ -24,6 +24,7 @@ import {
 import { getBridge } from './bridge.js'
 import { useNotificationVisibility } from './notificationVisibility.js'
 import { parseNotificationOpenEvent } from '../../shared/notificationNavigation.js'
+import { newChatWorkspaces } from './newChatWorkspaces.js'
 import { requestSessionMove } from './sessionMoveAction.js'
 import type { ProjectRouteSnapshot } from '../../shared/projectRouting.js'
 import { buildDebugShellStateSnapshot } from './debugStateReport.js'
@@ -1941,6 +1942,10 @@ export function App() {
   const settingsProjects = useMemo(
     () => groupByWorkspace(sessionCatalogRows, null, projects).filter(group => group.cwd),
     [sessionCatalogRows, projects],
+  )
+  const workspaceChoices = useMemo(
+    () => newChatWorkspaces(settingsProjects, projects),
+    [settingsProjects, projects],
   )
 
   useEffect(() => {
@@ -4098,6 +4103,13 @@ export function App() {
           <FilePaneFilesContext.Provider value={{ transcript: panelTranscript.transcript, cwd: descriptor?.cwd ?? null, contextTransitions: descriptor?.contextTransitions }}>
 	          <SessionPane
 	            projects={projects}
+            newChatWorkspaces={workspaceChoices}
+            onSelectNewChatWorkspace={workspace => {
+              if (descriptor?.binding?.kind !== 'managed' || descriptor.moving) return
+              void getBridge().moveSession(sessionId, workspace.target).then(result => {
+                if (!result.ok) toast(result.error.message, { tone: 'warn' })
+              }).catch(() => toast('Could not move this Chat.', { tone: 'warn' }))
+            }}
 	            /* P4-32b read seam, reused: the agent card names the Codex account
 	             * its worker holds. This pane's own session, not the active one. */
 	            leases={panelLeases}
