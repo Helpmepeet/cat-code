@@ -1,14 +1,34 @@
 import { afterEach, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runWorkspaceListingWorker } from './workspaceListingRunner.js'
+import { createWorkspaceListingRunner } from './workspaceListingRunner.js'
 import type { WorkerTiming } from '../shared/workerTiming.js'
-import { parseWorkspaceListingRequest, parseWorkspaceListingResult, type WorkspaceMetadata } from '../shared/workspaceListingWorker.js'
+import { MAX_WORKSPACE_LISTING_BYTES, parseWorkspaceListingRequest, parseWorkspaceListingResult, type WorkspaceListingRequest, type WorkspaceMetadata } from '../shared/workspaceListingWorker.js'
 
 const directories: string[] = []
-afterEach(() => { for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+const runners: ReturnType<typeof createWorkspaceListingRunner>[] = []
+const workerPath = fileURLToPath(new URL('../sidecar/workspaceListingWorker.ts', import.meta.url))
+function createListing(...args: Parameters<typeof createWorkspaceListingRunner>) {
+  const runner = createWorkspaceListingRunner(...args)
+  runners.push(runner)
+  return runner
+}
+function request(roots: string[], metadataOffset?: number): WorkspaceListingRequest {
+  return { type: 'workspace-list', version: 1, roots, ...(metadataOffset === undefined ? {} : { metadataOffset }) }
+}
+async function inspectOnce(options: Parameters<typeof createWorkspaceListingRunner>[0] & {
+  request: WorkspaceListingRequest; onTiming?: (timing: WorkerTiming) => void; onMetadata?: (value: WorkspaceMetadata[]) => void
+}) {
+  const result = await createListing(options).inspect(options.request, options.onTiming)
+  if (result.metadata) options.onMetadata?.(result.metadata)
+  return result.trustedRoots
+}
+afterEach(async () => {
+  await Promise.all(runners.splice(0).map(runner => runner.dispose()))
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 function isolated() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-listing-')))
   directories.push(dir)
@@ -32,11 +52,10 @@ test.skipIf(process.platform !== 'darwin')('macOS Electron Node runner invokes t
   const runner = fileURLToPath(new URL('./workspaceListingRunner.ts', import.meta.url))
   const worker = fileURLToPath(new URL('../sidecar/workspaceListingWorker.ts', import.meta.url))
   writeFileSync(entry, `
-    import { runWorkspaceListingWorker } from ${JSON.stringify(runner)};
+    import { createWorkspaceListingRunner } from ${JSON.stringify(runner)};
     async function main() {
       if (process.versions.bun || !process.versions.electron) throw new Error('Expected Electron Node runtime');
-      let metadata;
-      const roots = await runWorkspaceListingWorker({
+      const listing = createWorkspaceListingRunner({
         command: ${JSON.stringify(process.execPath)},
         args: [${JSON.stringify(worker)}],
         cwd: ${JSON.stringify(h.trusted)},
@@ -45,10 +64,11 @@ test.skipIf(process.platform !== 'darwin')('macOS Electron Node runner invokes t
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
           ANTHROPIC_API_KEY: '', OPENAI_API_KEY: ''
         },
-        request: { type: 'workspace-list', version: 1, roots: ${JSON.stringify([h.untrusted, h.trusted])}, metadataOffset: 0 },
-        onMetadata: value => { metadata = value; }
       });
-      console.log(JSON.stringify({ roots, metadata, electron: process.versions.electron }));
+      try {
+        const { trustedRoots: roots, metadata } = await listing.inspect({ type: 'workspace-list', version: 1, roots: ${JSON.stringify([h.untrusted, h.trusted])}, metadataOffset: 0 });
+        console.log(JSON.stringify({ roots, metadata, electron: process.versions.electron }));
+      } finally { await listing.dispose(); }
     }
     main().catch(error => { console.error(error); process.exitCode = 1; });
   `)
@@ -79,7 +99,7 @@ test('real observation worker lists only saved-trusted roots without executing c
     SessionStart: [{ hooks: [{ type: 'command', command: `touch '${marker}'` }] }],
   } }))
   const timings: WorkerTiming[] = []
-  const roots = await runWorkspaceListingWorker({ command: process.execPath,
+  const roots = await inspectOnce({ command: process.execPath,
     onTiming: timing => { timings.push(timing) },
     args: [fileURLToPath(new URL('../sidecar/workspaceListingWorker.ts', import.meta.url))], cwd: h.trusted,
     env: { NODE_ENV: 'production', CLAUDE_CONFIG_DIR: h.config, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
@@ -93,19 +113,6 @@ test('real observation worker lists only saved-trusted roots without executing c
   ])
   expect(timings.every(timing => timing.outcome === 'completed' && timing.durationMs >= 0)).toBe(true)
 }, 20_000)
-
-test.each([
-  JSON.stringify({ type: 'workspace-list-result', version: 1, trustedRoots: ['/not-requested'] }),
-  JSON.stringify({ type: 'workspace-list-result', version: 1, trustedRoots: ['/known'], extra: true }),
-  `${JSON.stringify({ type: 'workspace-list-result', version: 1, trustedRoots: ['/known'] })}\n${JSON.stringify({ type: 'workspace-list-result', version: 1, trustedRoots: ['/known'] })}`,
-])('listing rejects malformed, unsolicited, and duplicate worker records', async output => {
-  const h = isolated()
-  await expect(runWorkspaceListingWorker({ command: process.execPath,
-    args: ['-e', 'process.stdout.write(process.env.LISTING_FIXTURE_OUTPUT + "\\n")'], cwd: h.dir,
-    env: { CLAUDE_CONFIG_DIR: h.config, LISTING_FIXTURE_OUTPUT: output },
-    request: { type: 'workspace-list', version: 1, roots: ['/known'] },
-  })).rejects.toThrow('Saved project trust could not be read')
-})
 
 test('real worker reads only requested saved-trusted metadata without loading project instructions', async () => {
   const h = isolated()
@@ -123,7 +130,7 @@ test('real worker reads only requested saved-trusted metadata without loading pr
   mkdirSync(join(h.trusted, '.claude'))
   writeFileSync(join(h.trusted, '.claude', 'settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `touch '${marker}'` }] }] } }))
   let metadata: WorkspaceMetadata[] | undefined
-  const roots = await runWorkspaceListingWorker({
+  const roots = await inspectOnce({
     command: process.execPath, args: [fileURLToPath(new URL('../sidecar/workspaceListingWorker.ts', import.meta.url))], cwd: h.trusted,
     env: { NODE_ENV: 'production', CLAUDE_CONFIG_DIR: h.config, DISABLE_TELEMETRY: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '' },
     request: { type: 'workspace-list', version: 1, roots: [h.untrusted, h.trusted, malformed, linked, missing], metadataOffset: 0 },
@@ -156,38 +163,107 @@ test('metadata request and nested response schemas are closed and bounded', () =
   ]) expect(parseWorkspaceListingResult({ ...result, metadata })).toBeNull()
 })
 
+
+function fakeListing(h: ReturnType<typeof isolated>, code: string, limits?: Parameters<typeof createWorkspaceListingRunner>[1]) {
+  return createListing({ command: process.execPath, cwd: h.dir,
+    args: ['-e', 'import { createInterface } from "node:readline"; for await (const line of createInterface({input: process.stdin})) { const {id,request} = JSON.parse(line); ' + code + ' }'],
+    env: { HOME: h.dir, CLAUDE_CONFIG_DIR: h.config },
+  }, limits)
+}
+
+const known = { type: 'workspace-list-result', version: 1, trustedRoots: ['/known'] }
+const row = { path: '/known', aliases: [], description: '' }
+const reply = (result: unknown) => 'JSON.stringify({id, result: ' + JSON.stringify(result) + ', timings: []})'
+
 test.each([
-  { metadata: undefined, offset: 0 },
-  { metadata: [{ path: '/known', aliases: [], description: '' }], offset: undefined },
-  { metadata: [{ path: '/unknown', aliases: [], description: '' }], offset: 0 },
-  { metadata: Array(2).fill({ path: '/known', aliases: [], description: '' }), offset: 0 },
-  { metadata: [], offset: 0 },
-])('runner rejects missing, unsolicited, unknown or duplicate metadata %#', async ({ metadata, offset }) => {
-  const h = isolated()
-  let called = false
-  await expect(runWorkspaceListingWorker({
-    command: process.execPath, args: ['-e', 'console.log(process.env.LISTING_FIXTURE_OUTPUT)'], cwd: h.dir,
-    env: { LISTING_FIXTURE_OUTPUT: JSON.stringify({ type: 'workspace-list-result', version: 1, trustedRoots: ['/known'], ...(metadata === undefined ? {} : { metadata }) }) },
-    request: { type: 'workspace-list', version: 1, roots: ['/known'], ...(offset === undefined ? {} : { metadataOffset: offset }) },
-    onMetadata: () => { called = true },
-  })).rejects.toThrow('Saved project trust could not be read')
-  expect(called).toBe(false)
+  ['malformed JSON', 'console.log("{")', undefined],
+  ['unexpected root', 'console.log(' + reply({ ...known, trustedRoots: ['/unexpected'] }) + ')', undefined],
+  ['extra field', 'console.log(' + reply({ ...known, extra: true }) + ')', undefined],
+  ['uncorrelated reply', 'console.log(JSON.stringify({id: crypto.randomUUID(), result: ' + JSON.stringify(known) + ', timings: []}))', undefined],
+  ['duplicate records', 'console.log(' + reply(known) + ' + "\n" + ' + reply(known) + ')', undefined],
+  ['missing metadata', 'console.log(' + reply(known) + ')', 0],
+  ['unsolicited metadata', 'console.log(' + reply({ ...known, metadata: [row] }) + ')', undefined],
+  ['unknown metadata root', 'console.log(' + reply({ ...known, metadata: [{ ...row, path: '/unknown' }] }) + ')', 0],
+  ['duplicate metadata', 'console.log(' + reply({ ...known, metadata: [row, row] }) + ')', 0],
+  ['incomplete metadata', 'console.log(' + reply({ ...known, metadata: [] }) + ')', 0],
+  ['unterminated reply', 'process.stdout.write(' + reply(known) + '); process.exit(1)', undefined],
+  ['oversize reply', 'console.log("x".repeat(' + (MAX_WORKSPACE_LISTING_BYTES + 1) + '))', undefined],
+] as const)('rejects %s', async (_, code, offset) => {
+  await expect(fakeListing(isolated(), code).inspect(request(['/known'], offset))).rejects.toThrow('Saved project trust could not be read')
 })
 
-test('runner applies offset before trust filtering and delivers only after successful exit', async () => {
+test('runner applies offset before trust filtering and limits metadata to eight trusted rows', async () => {
+  const roots = ['/skipped', ...Array.from({ length: 10 }, (_, i) => '/root' + i)]
+  const metadata = roots.slice(1, 9).map(path => ({ path, aliases: [], description: '' }))
+  const runner = fakeListing(isolated(), 'console.log(' + reply({ ...known, trustedRoots: roots, metadata }) + ')')
+  await expect(runner.inspect(request(['/skipped', '/untrusted', ...roots.slice(1)], 1))).resolves.toMatchObject({ trustedRoots: roots, metadata })
+})
+
+test('warm worker rereads trust, config selection, canonical identity and metadata per request', async () => {
   const h = isolated()
-  const trustedRoots = ['/skipped', ...Array.from({ length: 10 }, (_, i) => `/root${i}`)]
-  const metadata = trustedRoots.slice(1, 9).map(path => ({ path, aliases: [], description: '' }))
-  for (const code of [0, 1]) {
-    let received: WorkspaceMetadata[] | undefined
-    const pending = runWorkspaceListingWorker({
-      command: process.execPath, args: ['-e', `console.log(process.env.LISTING_FIXTURE_OUTPUT); process.exit(${code})`], cwd: h.dir,
-      env: { LISTING_FIXTURE_OUTPUT: JSON.stringify({ type: 'workspace-list-result', version: 1, trustedRoots, metadata }) },
-      request: { type: 'workspace-list', version: 1, roots: ['/skipped', '/untrusted', ...trustedRoots.slice(1)], metadataOffset: 1 },
-      onMetadata: value => { received = value },
-    })
-    expect(received).toBeUndefined()
-    if (code === 0) { expect(await pending).toEqual(trustedRoots); expect(received).toEqual(metadata) }
-    else { await expect(pending).rejects.toThrow(); expect(received).toBeUndefined() }
+  const config = join(h.config, '.cat-code.json')
+  const legacy = join(h.config, '.config.json')
+  const payload = JSON.stringify({ projects: { [h.dir]: { hasTrustDialogAccepted: true } } })
+  writeFileSync(config, payload)
+  let starts = 0
+  const runner = createListing({ command: process.execPath, args: ['run', workerPath], cwd: h.dir,
+    env: { HOME: h.dir, CLAUDE_CONFIG_DIR: h.config, NODE_ENV: 'production', DISABLE_TELEMETRY: '1' },
+    onWorkerLifecycle: event => { if (event.phase === 'started') starts++ },
+  })
+  mkdirSync(join(h.trusted, '.cat-code'))
+  const metadata = join(h.trusted, '.cat-code', 'project.json')
+  writeFileSync(metadata, '{"description":"First"}')
+  const timings: string[] = []
+  const inspect = () => runner.inspect(request([h.trusted], 0), stage => { timings.push(stage.phase) })
+  await expect(inspect()).resolves.toMatchObject({ trustedRoots: [h.trusted], metadata: [{ description: 'First' }] })
+  expect(timings).toContain('worker_bootstrap_imports')
+  timings.length = 0
+  writeFileSync(metadata, '{"description":"Changed"}')
+  await expect(inspect()).resolves.toMatchObject({ metadata: [{ description: 'Changed' }] })
+  expect(timings).toEqual(['trust_evaluation'])
+  const sameTime = new Date(2026, 0, 1)
+  for (const [content, trustedRoots] of [['{}', []], [payload, [h.trusted]], ['{}', []]] as const) {
+    writeFileSync(legacy, content)
+    utimesSync(legacy, sameTime, sameTime)
+    await expect(inspect()).resolves.toMatchObject({ trustedRoots })
   }
+  renameSync(legacy, join(h.config, 'legacy.old'))
+  await expect(inspect()).resolves.toMatchObject({ trustedRoots: [h.trusted] })
+  renameSync(h.trusted, join(h.dir, 'previous'))
+  symlinkSync(h.untrusted, h.trusted)
+  await expect(inspect()).resolves.toMatchObject({ trustedRoots: [], metadata: [] })
+  expect(starts).toBe(1)
+  writeFileSync(config, '{invalid')
+  await expect(inspect()).rejects.toThrow('Saved project trust could not be read')
+  writeFileSync(config, payload)
+  await expect(runner.inspect(request([h.untrusted]))).resolves.toMatchObject({ trustedRoots: [h.untrusted] })
+  expect(starts).toBe(2)
+})
+
+test('concurrent inspections keep replies correlated, and idle expiry starts a new worker', async () => {
+  const h = isolated()
+  let starts = 0, exits = 0
+  const runner = createListing({ command: process.execPath, args: ['run', workerPath], cwd: h.dir,
+    env: { HOME: h.dir, CLAUDE_CONFIG_DIR: h.config, NODE_ENV: 'production' },
+    onWorkerLifecycle: event => { if (event.phase === 'started') starts++; if (event.phase === 'exited') exits++ },
+  }, { idleMs: 30 })
+  writeFileSync(join(h.config, '.config.json'), JSON.stringify({ projects: { [h.trusted]: { hasTrustDialogAccepted: true } } }))
+  const [trusted, untrusted] = await Promise.all([runner.inspect(request([h.trusted])), runner.inspect(request([h.untrusted]))])
+  expect(trusted.trustedRoots).toEqual([h.trusted])
+  expect(untrusted.trustedRoots).toEqual([])
+  expect(starts).toBe(1)
+  const deadline = performance.now() + 2_000
+  while (!exits && performance.now() < deadline) await Bun.sleep(10)
+  expect(exits).toBe(1)
+  await expect(runner.inspect(request([h.trusted]))).resolves.toMatchObject({ trustedRoots: [h.trusted] })
+  expect(starts).toBe(2)
+})
+
+test('request expiry and disposal reject pending work, and dispose prevents respawn', async () => {
+  const runner = fakeListing(isolated(), 'await new Promise(resolve => setTimeout(resolve, 60_000))', { requestMs: 50 })
+  await expect(runner.inspect(request(['/known']))).rejects.toThrow('Saved project trust could not be read')
+  const rejected = expect(runner.inspect(request(['/known']))).rejects.toThrow('Saved project trust could not be read')
+  await runner.dispose()
+  await rejected
+  await expect(runner.inspect(request(['/known']))).rejects.toThrow('Saved project trust could not be read')
 })

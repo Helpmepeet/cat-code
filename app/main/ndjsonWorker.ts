@@ -50,8 +50,8 @@ export type NdjsonWorkerOptions = {
   maxRecordBytes: number
   /** Written once to stdin before it is closed. Absent closes stdin empty. */
   input?: string
-  /** Interactive workers keep stdin open and return a cleanup for their sender. */
-  connectInput?: (send: (input: string) => void) => () => void
+  /** Interactive workers receive stdin send/close functions and return sender cleanup. */
+  connectInput?: (send: (input: string) => void, close: () => void) => () => void
   /**
    * Destructive one-shot writes cannot outlive Electron teardown. Abort sends
    * SIGKILL immediately because app.exit can destroy escalation timers.
@@ -259,7 +259,7 @@ export async function runNdjsonWorker(
   let disconnectInput: (() => void) | undefined
   try {
     if (options.connectInput) {
-      disconnectInput = options.connectInput(input => { child.stdin.write(input) })
+      disconnectInput = options.connectInput(input => { child.stdin.write(input) }, () => { child.stdin.end() })
     } else {
       child.stdin.end(options.input)
     }

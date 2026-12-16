@@ -54,7 +54,7 @@ import type { WorkerProcessLifecycle } from './ndjsonWorker.js'
 import { WorkspaceJumpCoordinator, loadWorkspaceJumpRetention, type WorkspaceProjectInspection } from './workspaceJumpCoordinator.js'
 import { SessionCloseCoordinator } from './sessionCloseCoordinator.js'
 import { WorkspaceHandoffControl, type WorkspaceControlAction, type WorkspaceControlDelivery } from './workspaceHandoffControl.js'
-import { runWorkspaceListingWorker } from './workspaceListingRunner.js'
+import { createWorkspaceListingRunner } from './workspaceListingRunner.js'
 import {
   parseProjectRouteCommand,
   type ProjectRouteSnapshot,
@@ -736,6 +736,7 @@ let scheduledTasks: ScheduledTasks | null = null
 let scheduledTasksError: string | undefined
 let projectRouting: ProjectRoutingController | null = null
 let workspaceJump: WorkspaceJumpCoordinator | null = null
+let workspaceListing: ReturnType<typeof createWorkspaceListingRunner> | null = null
 const workspaceFailureLogs = new Map<string, string>()
 const observedWorkspaceHandoffs = new Map<string, { generation: string; operationId: string; tipUuid: string; toolUseId: string }>()
 let workspaceControl: WorkspaceHandoffControl | null = null
@@ -5459,6 +5460,15 @@ function ensureHost(): Host {
   }, 30_000)
   workspaceStatusTimer.unref()
   workspaceJump?.dispose()
+  let listingLifecycle: ReturnType<typeof createWorkerLifecycleLogger> | undefined
+  const listing = createWorkspaceListingRunner({
+    command: sidecarLaunch().command, args: sidecarLaunch().argsFor('workspace-listing'), cwd: process.cwd(),
+    onWorkerLifecycle: event => {
+      if (event.phase === 'started') listingLifecycle = createWorkerLifecycleLogger('workspace-listing')
+      listingLifecycle?.(event)
+    },
+  })
+  workspaceListing = listing
   const inspectProjectRoots = async (roots: readonly string[], metadataOffset?: number): Promise<WorkspaceProjectInspection> => {
     const invocation = randomUUID()
     const started = performance.now()
@@ -5467,16 +5477,12 @@ function ensureHost(): Host {
       try { operationalLog.write({ process: 'main', level: 'info', event: 'workspace.jump.timing',
         fields: { ...measurement, invocationId: invocation } }) } catch { /* Observation only. */ }
     }
-    let metadata: WorkspaceProjectInspection['metadata'] = []
     try {
-      const trustedRoots = await runWorkspaceListingWorker({ command: sidecarLaunch().command,
-        args: sidecarLaunch().argsFor('workspace-listing'), cwd: process.cwd(),
-        request: { type: 'workspace-list', version: 1, roots: [...roots],
-          ...(metadataOffset !== undefined ? { metadataOffset } : {}) },
-        onMetadata: value => { metadata = value },
-        onTiming: record })
+      if (runtimeStopping) throw new Error('Application is shutting down')
+      const { trustedRoots, metadata } = await listing.inspect({ type: 'workspace-list', version: 1, roots: [...roots],
+        ...(metadataOffset !== undefined ? { metadataOffset } : {}) }, record)
       outcome = 'completed'
-      return { trustedRoots, metadata }
+      return { trustedRoots, metadata: metadata ?? [] }
     } finally { record({ phase: 'listing_worker', durationMs: performance.now() - started, outcome }) }
   }
   workspaceJump = new WorkspaceJumpCoordinator({
@@ -5728,6 +5734,8 @@ function shutdownRuntime(): Promise<ShutdownResult> {
     browserPanePresentation.rendererLost()
     stopBackgroundDrivers()
     workspaceJump?.dispose()
+    const listingStopped = workspaceListing?.dispose()
+    workspaceListing = null
     if (workspaceStatusTimer) clearInterval(workspaceStatusTimer)
     workspaceStatusTimer = null
     desktopPower?.dispose()
@@ -5743,7 +5751,7 @@ function shutdownRuntime(): Promise<ShutdownResult> {
     const sidecars = host ? host.shutdownAll() : supervisor?.shutdown() ??
       Promise.resolve({ confirmed: true, unresolvedSessionIds: [] })
     const browserCleanup = Promise.all([...browserPaneHost.records.keys()].map(id => browserPaneHost.close(id)))
-    const workersAndBrowser = Promise.all([ownedWorkers.waitForExit(), browserCleanup]).then(([confirmed]) => confirmed)
+    const workersAndBrowser = Promise.all([ownedWorkers.waitForExit(), browserCleanup, listingStopped]).then(([confirmed]) => confirmed)
     return settleShutdownTasks(sidecars, helperShutdown, workersAndBrowser)
   })
   return runtimeShutdown()

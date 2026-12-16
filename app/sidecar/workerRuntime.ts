@@ -12,7 +12,7 @@
  * module-scope statement in each worker, above every engine import.
  */
 
-import { workerTiming, workerTimingSync } from '../shared/workerTiming.js'
+import { workerTiming, workerTimingSync, type WorkerTimingSink } from '../shared/workerTiming.js'
 
 /** The one error-to-string form all three workers use for their diagnostics. */
 export function errorText(error: unknown): string {
@@ -63,13 +63,13 @@ export function emitWorkerRecord(
  * imports are what the `CLAUDE_CODE_SIMPLE` switch above them guards, and both
  * calls here run once the graph is loaded either way.
  */
-export async function bootstrapWorkerEngine(): Promise<void> {
+export async function bootstrapWorkerEngine(timing?: WorkerTimingSink): Promise<void> {
   const [{ ensureEngineMacro }, { enableConfigs }] = await workerTiming('worker_bootstrap_imports', () => Promise.all([
     import('./engineMetadata.js'),
     import('../../src/utils/config.js'),
-  ]))
-  ensureEngineMacro()
-  workerTimingSync('configuration_prepare', () => enableConfigs())
+  ]), timing)
+  ensureEngineMacro(timing)
+  workerTimingSync('configuration_prepare', () => enableConfigs(), timing)
 }
 
 /**

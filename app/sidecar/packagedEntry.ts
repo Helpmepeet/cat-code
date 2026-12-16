@@ -20,7 +20,7 @@
 
 import { join } from 'node:path'
 import { setPackagedRipgrepPath } from '../../src/utils/bundledRipgrep.js'
-import { packagedBinPath, resolvePackagedSidecarPath } from './packagedEnvironment.js'
+import { appendPackagedBinToPath, packagedBinPath, resolvePackagedSidecarPath } from './packagedEnvironment.js'
 
 const MODES = {
   session: () => import('./index.js'),
@@ -58,10 +58,14 @@ if (!isMode(requested)) {
   process.exit(2)
 }
 
-// A GUI launch has only the system PATH. Restore the user's tool directories
-// and keep the bundled rg available after user tools before engine discovery.
 setPackagedRipgrepPath(join(packagedBinPath(process.execPath), 'rg'))
-if (requested !== 'preview-document') process.env.PATH = await resolvePackagedSidecarPath(process.execPath, process.env)
+// These workspace workers read trust/metadata or move saved history. Neither
+// runs project hooks or commands; only the replacement session needs user tools.
+if (requested === 'workspace-listing' || requested === 'relocation') {
+  process.env.PATH = appendPackagedBinToPath(process.execPath, process.env.PATH)
+} else if (requested !== 'preview-document') {
+  process.env.PATH = await resolvePackagedSidecarPath(process.execPath, process.env)
+}
 
 // Normalize argv to the shape the entry modules already see under `bun run`.
 // A compiled binary starts at ["bun", "/$bunfs/root/<binary>", ...args], so the

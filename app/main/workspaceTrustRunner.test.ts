@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runWorkspaceTrustWorker } from './workspaceTrustRunner.js'
-import { runWorkspaceListingWorker } from './workspaceListingRunner.js'
+import { createWorkspaceListingRunner } from './workspaceListingRunner.js'
 import { ProjectStore } from './projectStore.js'
 import { ProjectCreationController } from './projectCreation.js'
 import type { WorkspaceTrustWorkerRequest } from '../shared/workspaceTrustWorker.js'
@@ -19,9 +19,12 @@ function isolated() {
   const env = { NODE_ENV: 'production', CLAUDE_CONFIG_DIR: config, HOME: config, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '' }
   const worker = (path: string, request: WorkspaceTrustWorkerRequest) => runWorkspaceTrustWorker({ command: process.execPath,
     args: [fileURLToPath(new URL('../sidecar/workspaceTrustWorker.ts', import.meta.url))], cwd: path, env, request })
-  const list = (roots: string[]) => runWorkspaceListingWorker({ command: process.execPath,
-    args: [fileURLToPath(new URL('../sidecar/workspaceListingWorker.ts', import.meta.url))], cwd: dir, env,
-    request: { type: 'workspace-list', version: 1, roots } })
+  const list = async (roots: string[]) => {
+    const listing = createWorkspaceListingRunner({ command: process.execPath,
+      args: [fileURLToPath(new URL('../sidecar/workspaceListingWorker.ts', import.meta.url))], cwd: dir, env })
+    try { return (await listing.inspect({ type: 'workspace-list', version: 1, roots })).trustedRoots }
+    finally { await listing.dispose() }
+  }
   return { dir, config, cwd, env, worker, list }
 }
 

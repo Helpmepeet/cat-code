@@ -10,8 +10,8 @@ import { SessionRegistry } from '../host/registry.js'
 import { SidecarSupervisor } from '../supervisor/supervisor.js'
 import { resolveSidecarLaunch, type SidecarMode } from '../main/mainDecisions.js'
 import { runSessionRelocationWorker } from '../main/sessionRelocationRunner.js'
-import { runWorkspaceListingWorker } from '../main/workspaceListingRunner.js'
-import { WorkspaceJumpCoordinator, type WorkspaceProjectInspection } from '../main/workspaceJumpCoordinator.js'
+import { createWorkspaceListingRunner } from '../main/workspaceListingRunner.js'
+import { WorkspaceJumpCoordinator } from '../main/workspaceJumpCoordinator.js'
 import { WorkspaceHandoffControl } from '../main/workspaceHandoffControl.js'
 import { validateHostRequest, type WorkspaceHostRequest } from '../main/peerRequestPlane.js'
 import type { OperationalRecordInput } from '../shared/operationalLog.js'
@@ -27,15 +27,22 @@ import { sanitizePath } from '../../src/utils/sessionStoragePortable.js'
 import { readSessionRelocation } from '../../src/utils/sessionRelocationState.js'
 import { BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE } from '../shared/limits.js'
 
-const launch = resolveSidecarLaunch({ packaged: false, mainDir: resolve('app/main') })
+// Compiled children cannot use the source fetch preload. Run this optional
+// benchmark inside an OS-level loopback/Unix-socket-only network sandbox.
+const compiledResources = process.env.CATCODE_JUMP_BENCH_RESOURCES
+const launch = resolveSidecarLaunch({ packaged: !!compiledResources, resourcesPath: compiledResources, mainDir: resolve('app/main') })
 function launchArgs(blocker: string, mode: SidecarMode, fixture?: string) {
   const args = launch.argsFor(mode)
+  if (compiledResources) {
+    if (fixture) throw new Error('Fixture wrappers require a source launch')
+    return args
+  }
   // Fixture wrappers replace only the entrypoint, retaining session features.
   if (fixture) args[args.length - 1] = resolve(fixture)
   return [`--preload=${blocker}`, ...args]
 }
 
-test('baseline launch policy keeps session features off listing and relocation workers', () => {
+test.skipIf(!!compiledResources)('baseline launch policy keeps session features off listing and relocation workers', () => {
   for (const [mode, file] of [['workspace-listing', 'workspaceListingWorker.ts'], ['relocation', 'sessionRelocationWorker.ts']] as const) {
     expect(launchArgs('network.ts', mode)).toEqual(['--preload=network.ts', 'run', resolve('app/sidecar', file)])
   }
@@ -75,10 +82,12 @@ const samples = Number(process.env.CATCODE_JUMP_BASELINE_SAMPLES ?? 1)
 function withoutInheritedLaunchKeys() {
   return Object.fromEntries(Object.keys(process.env).filter(key => key.startsWith('CATCODE_')).map(key => [key, undefined])) as unknown as Record<string, string>
 }
-for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused', 'bypass_late_refused', 'parked_bypass', 'parked_accept_edits', 'queued_human', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
+for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused', 'bypass_late_refused', 'parked_bypass', 'parked_accept_edits', 'queued_human', 'revoked_before_acceptance', 'revoked_before_ready', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
   const unresolved = fixture === 'unresolved_installation'
   const retained = fixture === 'retained'
   const queuedHuman = fixture === 'queued_human'
+  const revokeAt = fixture === 'revoked_before_acceptance' ? 'workspaces.list' : fixture === 'revoked_before_ready' ? 'workspace.jump' : null
+  let sawTrustRefusal = false
   const bypass = fixture.startsWith('bypass')
   const refusedMove = fixture === 'bypass_refused' || fixture === 'bypass_hook_refused'
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'jump-baseline-')))
@@ -194,7 +203,7 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       code: 'output((await tools.call({name:"Read", input:{file_path:"src/app-runtime/sample.txt"}})).data);',
       description: 'Read the migration fixture',
     } : undefined
-    return new Response(sse(destination ? undefined : projectPath, undefined, script), { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline' } })
+    return new Response(sse(destination || (revokeAt && sourceRequests > 1) ? undefined : projectPath, undefined, script), { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline' } })
   } })
   const blocker = join(root, 'network.ts')
   writeFileSync(blocker, `const original = globalThis.fetch; globalThis.fetch = (async (input, init) => { const url = String(input instanceof Request ? input.url : input); if (new URL(url).origin !== ${JSON.stringify(server.url.origin)}) throw new Error('External network disabled'); return original(input, init) }) as typeof fetch\n`)
@@ -213,6 +222,8 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
     outcome?: 'completed' | 'failed'; childStages: WorkerTiming[];
   }> = []
   let workerBoundary = 0
+  const jumpReceipts = new Map<string, number>()
+  let requestToSettlementMs: number | undefined
   async function observeWorker<T>(kind: 'listing' | 'relocation', run: (onTiming: (measurement: WorkerTiming) => void) => Promise<T>): Promise<T> {
     const invocation: typeof workerInvocations[number] = {
       invocationId: randomUUID(), kind, request: requestContext.getStore() ?? 'host.relocation',
@@ -248,6 +259,9 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       timings.push(record)
       if (record.fields.phase === 'continuation_to_provider_request' && record.fields.outcome === 'completed') coordinator?.observeProviderRequest(record.appSessionId!, record.engineSessionId!, String(record.fields.operationId), String(record.fields.generation))
     } })
+  let listingStarts = 0
+  const listing = createWorkspaceListingRunner({ command: launch.command, args: launchArgs(blocker, 'workspace-listing'),
+    cwd: root, env, onWorkerLifecycle: event => { if (event.phase === 'started') listingStarts++ } })
   try {
     await registry.launch()
     const host = new Host({ supervisor, registry, timing: input => { timings.push(input) }, log: () => {},
@@ -267,17 +281,11 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
     })
     coordinator = new WorkspaceJumpCoordinator({ host, row: id => registry.findSession(id), knownProjects: () => savedRows,
       validateCwd: path => { validationCalls++; try { return { ok: true, realpath: realpathSync(path) } } catch { return { ok: false } } },
-      trustedProjectRoots: roots => observeWorker('listing', onTiming => runWorkspaceListingWorker({ command: launch.command, args: launchArgs(blocker, 'workspace-listing'),
-        cwd: root, request: { type: 'workspace-list', version: 1, roots: [...roots] }, env, onTiming })),
-      inspectTrustedProjects: async (roots, metadataOffset) => {
-        let metadata: WorkspaceProjectInspection['metadata'] = []
-        const trustedRoots = await observeWorker('listing', onTiming => runWorkspaceListingWorker({
-          command: launch.command, args: launchArgs(blocker, 'workspace-listing'),
-          cwd: root, request: { type: 'workspace-list', version: 1, roots: [...roots], metadataOffset }, env, onTiming,
-          onMetadata: value => { metadata = value },
-        }))
-        return { trustedRoots, metadata }
-      },
+      trustedProjectRoots: roots => observeWorker('listing', async onTiming => (await listing.inspect({ type: 'workspace-list', version: 1, roots: [...roots] }, onTiming)).trustedRoots),
+      inspectTrustedProjects: (roots, metadataOffset) => observeWorker('listing', async onTiming => {
+        const { trustedRoots, metadata } = await listing.inspect({ type: 'workspace-list', version: 1, roots: [...roots], metadataOffset }, onTiming)
+        return { trustedRoots, metadata: metadata ?? [] }
+      }),
       timing: input => { timings.push(input) },
       verifyReady: async (identity, boundary, state) => {
         const delivery = await control!.request(identity.appSessionId, state.operationId, { action: 'verify', ...boundary })
@@ -285,7 +293,13 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       }, control: (state, action) => control!.request(state.appSessionId, state.operationId, action),
       waitForControlSlot: (id, operationId, generation) => control!.waitForSlot(id, operationId, generation),
       controlSlotOccupied: (id, operationId) => control!.isSlotOccupied(id, operationId),
-      onStateChanged: state => { observations.push({ phase: state.phase, location: state.location, dispatch: state.continuation.dispatch, outcome: state.continuation.outcome }); host.publishWorkspaceJumpDisplay(state) },
+      onStateChanged: state => {
+        const started = jumpReceipts.get(state.operationId)
+        if (requestToSettlementMs === undefined && started !== undefined && state.phase === 'settled' && state.location === 'destination') {
+          requestToSettlementMs = performance.now() - started
+        }
+        observations.push({ phase: state.phase, location: state.location, dispatch: state.continuation.dispatch, outcome: state.continuation.outcome }); host.publishWorkspaceJumpDisplay(state)
+      },
     })
     control = new WorkspaceHandoffControl({ generation: id => supervisor.getSessionGeneration(id),
       send: (id, message) => {
@@ -358,8 +372,15 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       }
       if (!validated.ok || !['workspaces.list', 'workspace.jump', 'workspace.ready', 'workspace.cancel'].includes(validated.request.verb)) throw new Error('Unexpected baseline host request')
       const request = validated.request as WorkspaceHostRequest
+      if (request.verb === 'workspace.jump') jumpReceipts.set(request.operationId, receivedAt)
       const task = (async () => {
         const result = await requestContext.run(request.verb, () => coordinator!.handleRequest(event.sessionId, request, receivedAt))
+        if (result.ok && request.verb === revokeAt) writeFileSync(join(config, '.config.json'), '{}')
+        if (!result.ok && ((revokeAt === 'workspaces.list' && request.verb === 'workspace.jump') ||
+            (revokeAt === 'workspace.jump' && request.verb === 'workspace.ready'))) {
+          expect(result.error.message).toContain('no longer available and trusted')
+          sawTrustRefusal = true
+        }
         supervisor.send(event.sessionId, { type: 'host.result', requestId: validated.requestId, ...result })
         coordinator!.afterResponse(event.sessionId, request, true)
       })()
@@ -371,6 +392,7 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
     await until(() => supervisor.listSessions().some(row => row.sessionId === id && row.status === 'ready'))
     await until(() => registry.findSession(id)?.engineSessionId != null)
     const originalRow = registry.findSession(id)!
+    const originalGeneration = supervisor.getSessionGeneration(id)
     if (fixture === 'parked_bypass' || fixture === 'parked_accept_edits') {
       const mode = fixture === 'parked_bypass' ? 'bypassPermissions' : 'acceptEdits'
       supervisor.send(id, { type: 'permission.setMode', requestId: randomUUID(), mode })
@@ -407,6 +429,19 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       supervisor.send(id, { type: 'app.submit', requestId: randomUUID(), prompt: queuedText })
       await until(() => queuedUuid !== undefined)
       releaseSource!()
+    }
+    if (revokeAt) {
+      await until(() => sawTrustRefusal)
+      await Promise.all(pending)
+      expect(listingStarts).toBe(1)
+      expect(workerInvocations.filter(invocation => invocation.kind === 'listing').map(invocation => invocation.request))
+        .toEqual(revokeAt === 'workspaces.list' ? ['workspaces.list', 'workspace.jump'] : ['workspaces.list', 'workspace.jump', 'workspace.ready'])
+      expect(workerInvocations.some(invocation => invocation.kind === 'relocation')).toBe(false)
+      expect(supervisor.getSessionGeneration(id)).toBe(originalGeneration)
+      expect(registry.findSession(id)?.cwd).toBe(originalRow.cwd)
+      expect(readSessionRelocation(originalRow.engineSessionId!)).toBeNull()
+      expect(destinationRequests).toBe(0)
+      return
     }
     if (refusedMove) {
       await until(() => coordinator!.requiresReview(id) && registry.findSession(id)?.cwd === originalRow.cwd)
@@ -468,11 +503,12 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
     const providerResponses = completed.filter(record => record.fields?.phase === 'provider_request_to_response')
     expect(providerResponses).toHaveLength(queuedHuman || fixture === 'short' ? 3 : 2)
     expect(Number(providerResponses.at(-1)?.fields?.durationMs)).toBeGreaterThanOrEqual(25)
-    for (const phase of ['first_submit_to_catalog', 'first_submit_to_provider_response', 'accepted_to_source_boundary', 'park_to_clean_exit', 'relocation_worker', 'resume', 'controller', 'display_history', 'subagent_history', 'listening_to_ready_frame', 'ready_to_controls', 'admission_to_continuation', 'continuation_to_provider_request', 'provider_request_to_response', 'accepted_to_provider_request_observed', 'request_received_to_acceptance', 'request_received_to_provider_request_observed', 'startup_validation', 'runtime_initialize_body', 'replacement_to_runtime_init', 'listing_worker', 'worker_bootstrap_imports', 'build_metadata', 'build_provenance_git', 'configuration_prepare', 'trust_evaluation', 'relocation_module_load', 'relocation_work']) {
+    for (const phase of ['first_submit_to_catalog', 'first_submit_to_provider_response', 'accepted_to_source_boundary', 'park_to_clean_exit', 'relocation_worker', 'resume', 'controller', 'display_history', 'subagent_history', 'listening_to_ready_frame', 'ready_to_controls', 'admission_to_continuation', 'continuation_to_provider_request', 'provider_request_to_response', 'accepted_to_provider_request_observed', 'request_received_to_acceptance', 'request_received_to_provider_request_observed', 'startup_validation', 'runtime_initialize_body', 'replacement_to_runtime_init', 'listing_worker', 'worker_bootstrap_imports', 'build_metadata', ...(compiledResources ? [] : ['build_provenance_git']), 'configuration_prepare', 'trust_evaluation', 'relocation_module_load', 'relocation_work']) {
       // This stage observes the acknowledgement, deliberately absent in this fault case.
       expect(completed.some(record => record.fields?.phase === phase), phase).toBe(!(fixture === 'lost_continue_ack' && phase === 'admission_to_continuation'))
     }
     const listingInvocations = workerInvocations.filter(invocation => invocation.kind === 'listing')
+    expect(listingStarts).toBe(1)
     expect(listingInvocations.map(invocation => invocation.request)).toEqual(['workspaces.list', 'workspace.jump', 'workspace.ready', 'workspaces.list'])
     expect(workerInvocations.filter(invocation => invocation.kind === 'relocation')).toHaveLength(1)
     expect(new Set(workerInvocations.map(invocation => invocation.invocationId)).size).toBe(5)
@@ -481,7 +517,8 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       expect(invocation.durationMs).toBeGreaterThanOrEqual(0)
       expect(invocation.endBoundary!).toBeGreaterThan(invocation.startBoundary)
       expect(invocation.childStages.map(stage => stage.phase)).toEqual([
-        'worker_bootstrap_imports', 'build_provenance_git', 'build_metadata', 'configuration_prepare',
+        ...(invocation.kind === 'relocation' || invocation === listingInvocations[0]
+          ? ['worker_bootstrap_imports', ...(compiledResources ? [] : ['build_provenance_git'] as const), 'build_metadata', 'configuration_prepare'] as const : []),
         ...(invocation.kind === 'listing' ? ['trust_evaluation'] as const : ['relocation_module_load', 'relocation_work'] as const),
       ])
       expect(invocation.childStages.every(stage => stage.outcome === 'completed' && stage.durationMs >= 0)).toBe(true)
@@ -584,7 +621,7 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
       checkRestored(frames.slice(coldStart), true)
     }
     process.stdout.write(JSON.stringify({ fixture, savedRows: savedRows.length, folders: roots.length, validationCalls, pairs: retained ? 200 : 0, subagentMessages: retained ? 100 : 0, sample: sample + 1,
-      workerInvocations,
+      requestToSettlementMs, listingStarts, workerInvocations,
       stages: completed.map(record => ({ stage: record.fields!.phase, ms: Math.round(Number(record.fields!.durationMs) * 100) / 100,
         ...(record.fields!.generation ? { generation: record.fields!.generation } : {}),
         ...(record.fields!.invocationId ? { invocationId: record.fields!.invocationId } : {}),
@@ -596,6 +633,7 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
   } finally {
     coordinator?.dispose()
     control?.dispose()
+    await listing.dispose()
     expect((await supervisor.shutdown()).confirmed).toBe(true)
     releaseSource?.()
     server.stop(true)
@@ -605,7 +643,7 @@ for (const fixture of ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused
   }
 }, 120_000)
 
-for (const delay of [200, -1]) test(`normal controller installation baseline ${delay < 0 ? 'never' : 'delayed'}`, async () => {
+for (const delay of compiledResources ? [] : [200, -1]) test(`normal controller installation baseline ${delay < 0 ? 'never' : 'delayed'}`, async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'jump-install-baseline-')))
   const config = join(root, 'config'), cwd = join(root, 'project'), home = join(root, 'home')
   mkdirSync(config); mkdirSync(cwd); mkdirSync(home)

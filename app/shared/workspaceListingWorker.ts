@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { ProjectMetadata } from './projectMetadata.js'
+import { parseWorkerTiming, type WorkerTiming } from './workerTiming.js'
 export const MAX_WORKSPACE_LISTING_BYTES = 1024 * 1024
 export type WorkspaceMetadata = ProjectMetadata & { path: string }
 export type WorkspaceListingRequest = { type: 'workspace-list'; version: 1; roots: string[]; metadataOffset?: number }
@@ -36,4 +37,29 @@ export function parseWorkspaceListingResult(value: unknown): WorkspaceListingRes
   if (!record(value, 'workspace-list-result', 'trustedRoots', 'metadata')) return null
   if (Object.hasOwn(value, 'metadata') && !metadata(value.metadata, value.trustedRoots as string[])) return null
   return value as WorkspaceListingResult
+}
+
+function envelope(value: unknown, keys: string): value is Record<string, unknown> & { id: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const v = value as Record<string, unknown>
+  return Object.keys(v).sort().join(',') === keys && typeof v.id === 'string' && /^[0-9a-f-]{36}$/.test(v.id)
+}
+
+export function parseWorkspaceListingJob(value: unknown): { id: string; request: WorkspaceListingRequest } | null {
+  if (!envelope(value, 'id,request')) return null
+  const request = parseWorkspaceListingRequest(value.request)
+  return request ? { id: value.id, request } : null
+}
+
+export function parseWorkspaceListingReply(value: unknown): { id: string; result: WorkspaceListingResult; timings: WorkerTiming[] } | null {
+  if (!envelope(value, 'id,result,timings') || !Array.isArray(value.timings) || value.timings.length > 5) return null
+  const result = parseWorkspaceListingResult(value.result)
+  if (!result) return null
+  const timings: WorkerTiming[] = []
+  for (const raw of value.timings) {
+    const timing = parseWorkerTiming(raw)
+    if (!timing) return null
+    timings.push(timing)
+  }
+  return { id: value.id, result, timings }
 }

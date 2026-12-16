@@ -1,6 +1,6 @@
 import { feature } from 'bun:bundle'
 import { randomBytes } from 'crypto'
-import { realpathSync, unwatchFile, watchFile } from 'fs'
+import { realpathSync, statSync, unwatchFile, watchFile } from 'fs'
 import memoize from 'lodash-es/memoize.js'
 import pickBy from 'lodash-es/pickBy.js'
 import { basename, dirname, join, resolve } from 'path'
@@ -16,7 +16,7 @@ import { getCwd } from '../utils/cwd.js'
 import { registerCleanup } from './cleanupRegistry.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
-import { getGlobalClaudeFile } from './env.js'
+import { getGlobalClaudeFile, resolveGlobalClaudeFile } from './env.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { isManagedSession } from './managedSessionPolicy.js'
 import { ConfigParseError, getErrnoCode } from './errors.js'
@@ -801,6 +801,22 @@ export function isPathTrusted(dir: string): boolean {
     // A caller may ask about a path that no longer exists; preserve the logical
     // lookup so a missing directory cannot throw or become trusted by accident.
   }
+  return hasSavedTrust(config, currentPath)
+}
+
+/** Workspace discovery is an observation, not a session cache. Re-resolve the
+ * config filename too: creating/removing the legacy file can change its owner. */
+export function readFreshTrustedWorkspaceRoots(roots: readonly string[]): string[] {
+  const config = getConfig(resolveGlobalClaudeFile(), createDefaultGlobalConfig, true)
+  return roots.filter(root => {
+    try {
+      if (!statSync(root).isDirectory() || realpathSync(root).normalize('NFC') !== root) return false
+    } catch { return false }
+    return hasSavedTrust(config, normalizePathForConfigKey(root))
+  })
+}
+
+function hasSavedTrust(config: GlobalConfig, currentPath: string): boolean {
   while (true) {
     if (config.projects?.[currentPath]?.hasTrustDialogAccepted) return true
     const parentPath = normalizePathForConfigKey(resolve(currentPath, '..'))
