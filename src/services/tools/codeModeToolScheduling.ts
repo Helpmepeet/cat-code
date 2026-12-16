@@ -3,7 +3,7 @@ import type { ToolUseContext } from '../../Tool.js'
 type Lane = { backgrounds: number; pending: number; tail: Promise<void>; reads: Set<Promise<void>> }
 export type CodeModeToolSlot = {
   release(): void
-  assertExclusive(): void
+  waitForExclusive(): Promise<void> | undefined
   beginExecution(read: boolean): void
 }
 const lanes = new WeakMap<object, Lane>()
@@ -101,7 +101,19 @@ export async function acquireCodeModeToolLane(
   }
   return {
     release,
-    assertExclusive,
+    waitForExclusive() {
+      if (!lane.reads.size) return
+      // Keep this call's preparation slot while its earlier readers drain.
+      // A later admission must not start a new reader or overtake this call.
+      return (async () => {
+        if (signal.aborted) return
+        signal.addEventListener('abort', onAbort, { once: true })
+        try {
+          await Promise.race([Promise.all(lane.reads), cancelled.promise])
+          if (!signal.aborted) assertExclusive()
+        } finally { signal.removeEventListener('abort', onAbort) }
+      })()
+    },
     beginExecution(read) {
       if (!read) {
         assertExclusive()

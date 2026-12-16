@@ -73,3 +73,48 @@ test('eligibility is checked once the prior owner reaches its effect boundary', 
   ;(await second)!.release()
   endBackground()
 })
+
+test.each(['drain', 'cancel'] as const)('a preparing read retains its lane position when readers %s', async action => {
+  const key = {}
+  const owner = context(key)
+  const close = ownBackgroundToolLane(owner)
+  const first = (await acquireCodeModeToolLane(owner, () => true))!
+  first.beginExecution(true)
+  const second = (await acquireCodeModeToolLane(owner, () => true))!
+  second.beginExecution(true)
+  const preparingContext = context(key)
+  const preparing = (await acquireCodeModeToolLane(preparingContext, () => true))!
+  const order: string[] = []
+  const exclusive = preparing.waitForExclusive()!.then(() => order.push('preparing'))
+  const following = acquireCodeModeToolLane(owner, action === 'drain' ? () => true : undefined).then(slot => {
+    order.push('following')
+    slot?.release()
+  })
+  try {
+    expect(() => preparing.beginExecution(false)).toThrow('Read overlap eligibility changed')
+    first.release()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(order).toEqual([])
+    if (action === 'cancel') {
+      preparingContext.abortController.abort()
+      await exclusive
+      preparing.release()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(order).toEqual(['preparing'])
+      second.release()
+    } else {
+      second.release()
+      await exclusive
+      expect(order).toEqual(['preparing'])
+      preparing.beginExecution(false)
+      preparing.release()
+    }
+    await following
+    expect(order).toEqual(['preparing', 'following'])
+  } finally {
+    first.release()
+    second.release()
+    preparing.release()
+    close()
+  }
+})

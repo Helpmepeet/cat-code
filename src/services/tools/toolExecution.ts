@@ -568,6 +568,30 @@ export async function* runToolUse(
   }
 }
 
+function toolPreparationRefusal(
+  context: ToolUseContext,
+  tool: Tool | undefined,
+  toolUseID: string,
+  assistantMessage: AssistantMessage,
+): MessageUpdateLazy | undefined {
+  const taskControl = !tool?.isMcp && !tool?.mcpInfo && (tool?.name === 'TaskStop' || tool?.name === 'TaskOutput')
+  if (authoringWorkspaceChanged(context, tool)) {
+    return { message: checkoutChangedResult(toolUseID, assistantMessage) }
+  }
+  const fence = context.interruptedToolRun?.blocked && !taskControl
+    ? `${UNRESOLVED_TOOL_MESSAGE} End this turn and wait for the results.`
+    : context.getCodeModeDispatchFence?.()
+  if (fence) {
+    return { message: createUserMessage({
+      content: [{ type: 'tool_result', tool_use_id: toolUseID, is_error: true, content: fence }],
+      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
+    }) }
+  }
+  if (isHandoffExecutionFenced(context)) {
+    return { message: createHandoffSkippedResult(toolUseID, assistantMessage) }
+  }
+}
+
 async function* runToolUseUnscheduled(
   toolUse: ToolUseBlock,
   assistantMessage: AssistantMessage,
@@ -579,29 +603,9 @@ async function* runToolUseUnscheduled(
   // even if a provider reuses the same tool-use id and arguments.
   discardQuestionSelections(toolUse.id)
   const resolvedTool = findToolByName(toolUseContext.options.tools, toolUse.name)
-  const canonicalName = resolvedTool?.name
-  const taskControl = !resolvedTool?.isMcp && !resolvedTool?.mcpInfo && (canonicalName === 'TaskStop' || canonicalName === 'TaskOutput')
-  if (authoringWorkspaceChanged(toolUseContext, resolvedTool)) {
-    yield { message: checkoutChangedResult(toolUse.id, assistantMessage) }
-    return
-  }
-  if (toolUseContext.interruptedToolRun?.blocked && !taskControl) {
-    yield { message: createUserMessage({
-      content: [{ type: 'tool_result', tool_use_id: toolUse.id, is_error: true, content: `${UNRESOLVED_TOOL_MESSAGE} End this turn and wait for the results.` }],
-      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
-    }) }
-    return
-  }
-  const codeModeFence = toolUseContext.getCodeModeDispatchFence?.()
-  if (codeModeFence) {
-    yield { message: createUserMessage({
-      content: [{ type: 'tool_result', tool_use_id: toolUse.id, is_error: true, content: codeModeFence }],
-      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
-    }) }
-    return
-  }
-  if (isHandoffExecutionFenced(toolUseContext)) {
-    yield { message: createHandoffSkippedResult(toolUse.id, assistantMessage) }
+  const refusal = toolPreparationRefusal(toolUseContext, resolvedTool, toolUse.id, assistantMessage)
+  if (refusal) {
+    yield refusal
     return
   }
   const toolName = toolUse.name
@@ -1113,7 +1117,25 @@ async function checkPermissionsAndCallTool(
   let hookPermissionResult: PermissionResult | undefined
   const preToolHookInfos: StopHookInfo[] = []
   if (slot && assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead &&
-      !canOverlapCodeModeRead(toolUseContext, tool.name, processedInput)) slot.assertExclusive()
+      !canOverlapCodeModeRead(toolUseContext, tool.name, processedInput)) {
+    // Validation may yield while an earlier read publishes an instruction
+    // trigger. Finish preparation in the same slot, but drain readers before
+    // any hooks or permission checks run under the now-exclusive path.
+    const exclusive = slot.waitForExclusive()
+    if (exclusive) {
+      await exclusive
+      if (toolUseContext.abortController.signal.aborted) {
+        const content = createToolResultStopMessage(toolUseID)
+        content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
+        return [{ message: createUserMessage({
+          content: [content], toolUseResult: CANCEL_MESSAGE, toolResultStatus: 'cancelled',
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
+        }) }]
+      }
+      const refusal = toolPreparationRefusal(toolUseContext, tool, toolUseID, assistantMessage)
+      if (refusal) return [refusal]
+    }
+  }
   const preToolHookStart = Date.now()
   for await (const result of runPreToolUseHooks(
     toolUseContext,

@@ -1,6 +1,6 @@
 import { mock, spyOn } from 'bun:test'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const root = process.env.CODE_MODE_TEST_ROOT!
 const mode = process.env.CODE_MODE_TEST_SCENARIO
@@ -8,6 +8,8 @@ const detached = mode === 'detached'
 const activeFailure = mode === 'active-failure'
 const protectedPath = mode === 'protected-path'
 const separate = mode === 'separate-cells' || mode === 'next-response'
+const autoRead = mode?.startsWith('auto-read-')
+const holdBeforeBookkeeping = mode === 'auto-read-overlap'
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
   throw new Error('Isolated fixture required')
 }
@@ -23,6 +25,8 @@ await writeFile('src/retry\npolicy.ts', 'function retryPolicy() {}\n')
 await writeFile('test/retry policy.test.ts', 'retryPolicy()\n')
 const instruction = 'SHELL-SEARCH-NESTED-INSTRUCTION: Keep the wording exact.'
 const unrelatedInstruction = 'THE-SEARCH-PATTERN-IS-NOT-A-PATH'
+const readInstruction = 'NATIVE-READ-NESTED-INSTRUCTION: Keep the wording exact.'
+if (autoRead && !holdBeforeBookkeeping) await writeFile('test/CLAUDE.md', readInstruction)
 if (mode === 'instructions') {
   await writeFile('src/CLAUDE.md', instruction)
   await mkdir('function retryPolicy(')
@@ -98,7 +102,7 @@ const refused = await tools.call({name:'Write', input:{file_path:'forbidden.txt'
   .catch(error => ({isError:true, content:error.message}));
 output({ names: tools.list(), found, described: described.inputSchema.required, denied, write: typeof write,
   values: [bare.file.content, scoped.file.content], invalid, refused: refused.isError });
-` : mode === 'read' || workerMode ? `
+` : mode === 'read' || workerMode || autoRead ? `
 const both = await Promise.all([file("src/one.txt").text(), file("test/two.txt").text()]);
 output(${workerMode ? '{ reads: both, shell: typeof sh }' : 'both'});
 ` : mode === 'instructions' ? `
@@ -124,13 +128,17 @@ output({ target, callers, later: later.data.stdout.trim() });
 
 const requests: unknown[] = []
 const workerRequests: unknown[] = []
+let pollOffered = false
+const readAdmissions: unknown[] = []
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
-  getAnthropicClient: async () => ({ beta: { messages: { create: (body: { messages: { role: string; content: unknown }[] }) => {
+  getAnthropicClient: async () => ({ beta: { messages: { create: (body: { stream?: boolean; tools?: { name: string }[]; messages: { role: string; content: unknown }[] }) => {
+    if (autoRead && !body.stream) throw new Error('Native workspace Reads should not request contextual review')
     const worker = workerMode && body.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes(workerPrompt))
     const target = worker ? workerRequests : requests
     const index = target.length
+    if (autoRead && index === 0) pollOffered = body.tools?.some(tool => tool.name === 'Poll') ?? false
     target.push(body.messages)
     const anotherResponse = mode === 'next-response'
     if (index > (anotherResponse ? 2 : 1)) throw new Error('Unexpected provider request')
@@ -138,7 +146,7 @@ mock.module('../services/api/client.js', () => ({
     const hasCall = index === 0 || secondRequest
     const name = workerMode && !worker ? 'Agent' : 'REPL'
     const input = name === 'Agent' ? { subagent_type: 'Explore', description: 'Run read-only Script worker', prompt: workerPrompt }
-      : secondRequest ? secondCell : { code, description: 'Read isolated files', ...(detached || separate ? { run_in_background: true } : {}) }
+      : secondRequest ? secondCell : { code, description: 'Read isolated files', ...(detached || separate ? { run_in_background: true } : mode === 'auto-read-foreground' ? { run_in_background: false } : {}) }
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       yield { type: 'content_block_start', index: 0, content_block: hasCall ? { type: 'tool_use', id: worker ? 'worker-cell' : secondRequest ? 'second-cell' : 'cell', name, input: {} } : { type: 'text', text: '' } }
@@ -194,6 +202,60 @@ if (mode === 'read' || workerMode || separate) {
   })
 }
 
+if (autoRead) {
+  const validatingSecond = Promise.withResolvers<void>()
+  const firstBookkept = Promise.withResolvers<void>()
+  const secondValidated = Promise.withResolvers<void>()
+  const secondStarted = Promise.withResolvers<void>()
+  const hooks = await import('../services/tools/toolHooks.js')
+  const preToolUse = hooks.runPreToolUseHooks
+  spyOn(hooks, 'runPreToolUseHooks').mockImplementation((...args) => {
+    if (args[1] === FileReadTool && String(args[2].file_path).endsWith('/two.txt')) trace.push('pre-hook:two.txt')
+    return preToolUse(...args)
+  })
+  const validate = FileReadTool.validateInput!.bind(FileReadTool)
+  let validations = 0
+  spyOn(FileReadTool, 'validateInput').mockImplementation(async (...args) => {
+    const result = await validate(...args)
+    if (args[0].file_path.endsWith('/two.txt') && ++validations === 1) {
+      trace.push('validate:two.txt')
+      validatingSecond.resolve()
+      if (!holdBeforeBookkeeping) await firstBookkept.promise
+      trace.push('validated:two.txt')
+      secondValidated.resolve()
+    }
+    return result
+  })
+  const read = FileReadTool.call.bind(FileReadTool)
+  spyOn(FileReadTool, 'call').mockImplementation(async (...args) => {
+    const { file_path: path } = args[0]
+    const context = args[1]
+    readAdmissions.push([context.getAppState().toolPermissionContext.mode, context.contextualAutoAttempt?.mode])
+    const label = path.split('/').at(-1)
+    trace.push(`start:${label}`)
+    if (label === 'one.txt') {
+      await validatingSecond.promise
+      if (holdBeforeBookkeeping) await secondStarted.promise
+      const result = await read(...args)
+      if (!context.nestedMemoryAttachmentTriggers?.has(resolve(path))) throw new Error('The real Read did not queue its instruction trigger')
+      trace.push('bookkept:one.txt')
+      firstBookkept.resolve()
+      if (!holdBeforeBookkeeping) {
+        await secondValidated.promise
+        // Let validation resume while the first result is still held. The
+        // pipeline's pre-hook overlap decision is in that microtask turn.
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      trace.push('end:one.txt')
+      return result
+    }
+    secondStarted.resolve()
+    const result = await read(...args)
+    trace.push('end:two.txt')
+    return result
+  })
+}
+
 if (separate) {
   const write = FileWriteTool.call.bind(FileWriteTool)
   spyOn(FileWriteTool, 'call').mockImplementation(async (...args) => {
@@ -207,14 +269,15 @@ let state = getDefaultAppState()
 state = {
   ...state,
   toolPermissionContext: {
-    ...state.toolPermissionContext, mode: separate ? 'bypassPermissions' : 'acceptEdits', alwaysAllowRules: { session: ['Agent'] },
+    ...state.toolPermissionContext, mode: autoRead ? 'auto' : separate ? 'bypassPermissions' : 'acceptEdits', alwaysAllowRules: { session: ['Agent'] },
+    ...(autoRead && { isAutoModeAvailable: true }),
     ...(mode === 'named' ? { alwaysDenyRules: { session: ['Write'] } } : {}),
     ...(protectedPath ? { alwaysDenyRules: { session: ['Read(./test)'] } } : {}),
   },
 }
 const setAppState: Parameters<typeof addSessionHook>[0] = update => { state = update(state) }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, AgentTool, ...(separate ? [PollTool] : [])], commands: [], mcpClients: [],
+  cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, AgentTool, ...(separate || autoRead ? [PollTool] : [])], commands: [], mcpClients: [],
   agents: workerMode ? [{ ...EXPLORE_AGENT, model: 'inherit', tools: ['REPL', 'Read'] }] : [],
   getAppState: () => state, setAppState,
   readFileCache: createFileStateCacheWithSizeLimit(20), customSystemPrompt: 'Run the requested isolated script.',
@@ -264,5 +327,5 @@ if (detached || separate) {
 if (mode === 'bash' || mode === 'hook' || mode === 'instructions' || detached || activeFailure || protectedPath) {
   trace.push(...(await readFile(searchTrace, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean))
 }
-await writeFile(join(root, 'evidence.json'), JSON.stringify({ trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed }))
+await writeFile(join(root, 'evidence.json'), JSON.stringify({ trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed, pollOffered, readInstruction, readAdmissions }))
 process.exit(0)

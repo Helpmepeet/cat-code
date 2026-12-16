@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response' | 'protected-path') {
+async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response' | 'protected-path' | 'auto-read-race' | 'auto-read-foreground' | 'auto-read-overlap') {
+  const autoRead = scenario.startsWith('auto-read-')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
   const workspace = join(root, 'workspace')
   const rg = Bun.which('rg')
@@ -11,7 +12,9 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
   try {
     await mkdir(workspace)
     await mkdir(join(root, 'config'))
-    const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', new URL('./codeModeConcurrency.fixture.ts', import.meta.url).pathname], {
+    const features = ['--feature=CODE_MODE']
+    if (autoRead) features.push('--feature=TRANSCRIPT_CLASSIFIER', '--feature=AUTO_MODE_UPSTREAM_PORT', '--feature=AUTO_MODE_CONTEXTUAL_REVIEW')
+    const child = Bun.spawn([process.execPath, ...features, new URL('./codeModeConcurrency.fixture.ts', import.meta.url).pathname], {
       cwd: workspace, stdout: 'pipe', stderr: 'pipe',
       env: {
         PATH: `${dirname(rg)}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin`, HOME: root, TMPDIR: root,
@@ -20,6 +23,7 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
         CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY: '2', CLAUDE_CODE_SHELL: '/bin/bash',
         CODE_MODE_TEST_ROOT: root, CODE_MODE_TEST_SCENARIO: scenario,
+        ...(autoRead && { NODE_ENV: 'test', CLAUDE_CODE_AUTO_MODE_MODEL: 'claude-sonnet-5-5', CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'experimental' }),
       },
     })
     const timer = setTimeout(() => child.kill(), 25_000)
@@ -27,7 +31,7 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
       child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
     ]).finally(() => clearTimeout(timer))
     if (exit !== 0) throw new Error(`Concurrency fixture failed (${exit}): ${stderr}\n${stdout}`)
-    const { trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
+    const { trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed, pollOffered, readInstruction, readAdmissions } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
     const result = completed ?? transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
     if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe(scenario === 'active-failure' ? 'failed' : 'completed')
     if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
@@ -35,7 +39,7 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
     if (scenario === 'separate-cells' || scenario === 'next-response') {
       expect(await readFile(join(workspace, 'created.txt'), 'utf8')).toBe('second-marker\n')
     }
-    return { result, trace, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, other }
+    return { result, trace, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, other, pollOffered, readInstruction, readAdmissions }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -93,6 +97,29 @@ test('Script file helpers deliver independent native reads concurrently', async 
   expect(trace.slice(2).sort()).toEqual(['end:one.txt', 'end:two.txt'])
   expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual(['first-marker\n', 'second-marker\n'])
 }, 30_000)
+
+test.each(['auto-read-foreground', 'auto-read-race', 'auto-read-overlap'] as const)(
+  'Auto Script preserves native Reads with Poll available (%s)', async scenario => {
+    const { result, trace, requests, permissionCommands, pollOffered, readInstruction, readAdmissions } = await runScenario(scenario)
+    expect(pollOffered).toBe(true)
+    expect(readAdmissions).toEqual([['auto', 'experimental'], ['auto', 'experimental']])
+    expect(permissionCommands).toEqual([])
+    expect(result.calls.map(({ name, status, started }: any) => [name, status, started])).toEqual([
+      ['Read', 'completed', true], ['Read', 'completed', true],
+    ])
+    expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual(['first-marker\n', 'second-marker\n'])
+    if (scenario === 'auto-read-overlap') {
+      expect(trace.slice(0, 5)).toEqual(['start:one.txt', 'validate:two.txt', 'validated:two.txt', 'pre-hook:two.txt', 'start:two.txt'])
+    } else {
+      const boundary = scenario === 'auto-read-race' ? ['end:one.txt', 'pre-hook:two.txt'] : ['pre-hook:two.txt', 'end:one.txt']
+      expect(trace).toEqual([
+        'start:one.txt', 'validate:two.txt', 'bookkept:one.txt', 'validated:two.txt', ...boundary, 'start:two.txt', 'end:two.txt',
+      ])
+      expect(JSON.stringify(requests[0])).not.toContain(readInstruction)
+      expect(JSON.stringify(requests[1]).split(readInstruction)).toHaveLength(2)
+    }
+  }, 30_000,
+)
 
 test('named Script tools use native grants, discovery schemas, and structured results', async () => {
   const { result } = await runScenario('named')
