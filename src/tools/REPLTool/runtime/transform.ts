@@ -30,6 +30,11 @@ function instrument(source: string, ast: ReturnType<typeof parse>): { source: st
   const replaces = new Map<number, number>()
   let asyncAssignments = false
   function add(at: number, text: string) { inserts.set(at, [...(inserts.get(at) ?? []), text]) }
+  function wrap(expression: { start: number; end: number }, helper: string) {
+    // The original operand may touch a keyword (return{}, await[], of[]).
+    add(expression.start, ` ${helper}((`)
+    add(expression.end, '))')
+  }
   type Labels = { start: number; names: string[] }
   function walk(value: unknown, scope: 'cell' | 'sync' | 'async' = 'cell', labels?: Labels, aliases?: Map<string, string>): void {
     if (!value || typeof value !== 'object') return
@@ -41,8 +46,7 @@ function instrument(source: string, ast: ReturnType<typeof parse>): { source: st
       const controller = `__cmIteration${node.start}`
       const threw = `__cmIterationThrew${node.start}`
       add(labels?.start ?? node.start, `{const ${controller}=__cmForAwait();let ${threw}=false;try{`)
-      add(node.right.start, `${controller}.iterable((`)
-      add(node.right.end, '))')
+      wrap(node.right, `${controller}.iterable`)
       asyncAssignments ||= node.left.type === 'ArrayPattern' || node.left.type === 'ObjectPattern'
       closeLoop = `}catch(__cmIterationError){${threw}=true;throw __cmIterationError}finally{`
         + `const __cmClosing=${controller}.close();if(__cmClosing){try{await __cmAdopt(__cmClosing)}`
@@ -72,12 +76,10 @@ function instrument(source: string, ast: ReturnType<typeof parse>): { source: st
     if (expression) {
       // An async function exposes a separate native promise to its caller.
       // Track the inner await until that outer promise can make progress.
-      add(expression.start, scope === 'async' ? '__cmAsyncAwait((' : '__cmAdopt((')
-      add(expression.end, '))')
+      wrap(expression, scope === 'async' ? '__cmAsyncAwait' : '__cmAdopt')
     }
     if (node.type === 'ReturnStatement' && scope === 'cell' && node.argument) {
-      add(node.argument.start, '__cmSelect((')
-      add(node.argument.end, '))')
+      wrap(node.argument, '__cmSelect')
     }
     for (const [key, child] of Object.entries(node)) {
       if (key === 'start' || key === 'end') continue

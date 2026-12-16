@@ -24,6 +24,23 @@ test('persistent declarations, top-level await, output and retained helper ident
     expect(h.outputs[0]?.line).toBe(2)
   } finally { h.runtime.dispose() }
 })
+test.each([
+  ['object return', 'return{ok:true}', { ok: true }],
+  ['array return', 'return[1]', [1]],
+  ['await expression', 'await[1]', [1]],
+  ['nested compact await', 'return await await[2]', [2]],
+  ['async returns', 'async function obj(){return{ok:true}} const arr = async () => {return[1]}; return [await obj(), await arr()]', [{ ok: true }, [1]]],
+  ['for-await operand', 'const result = []; for await (const n of[1, 2]) result.push(n); return result', [1, 2]],
+  ['comment and parentheses', 'return/*kept*/({ok:await([true])})', { ok: [true] }],
+  ['sync return and newline ASI', 'function sync(){return[1]} async function asi(){return\n[2]} return [sync(), (await asi()) === undefined]', [[1], true]],
+])('preserves JavaScript token boundaries: %s', async (_label, source, expected) => {
+  const h = harness()
+  try {
+    expect(await h.run(source)).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(output => output.value)).toEqual([expected])
+  } finally { h.runtime.dispose() }
+})
+
 test('redeclared functions are available from the start of a cell, including to retained helpers', async () => {
   const h = harness()
   try {
