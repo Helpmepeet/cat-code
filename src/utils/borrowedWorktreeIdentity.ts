@@ -29,7 +29,7 @@ async function directoryId(path: string): Promise<string> {
 export async function inspectBorrowedWorktreeIdentity(origin: string, path: string, readGit: ReadGit): Promise<BorrowedWorktreeIdentity> {
   if (!isAbsolute(path)) throw new Error('Use the absolute path to the existing worktree.')
   const [checkout, originRoot] = await Promise.all([
-    realpath(path), readGit(origin, 'rev-parse', '--show-toplevel').then(realpath),
+    realpath(path), readGit(origin, 'rev-parse', '--show-toplevel').then(value => realpath(value)),
   ])
   const registrations = await readGit(originRoot, 'worktree', 'list', '--porcelain', '-z')
   const rows = registrations.split('\0\0').map(row => row.split('\0'))
@@ -53,7 +53,7 @@ export async function inspectBorrowedWorktreeIdentity(origin: string, path: stri
   const [backlink, common, topLevel] = await Promise.all([
     readFile(join(gitDir, 'gitdir'), 'utf8').then(value => realpath(resolve(gitDir, value.trim()))),
     readFile(join(gitDir, 'commondir'), 'utf8').then(value => realpath(resolve(gitDir, value.trim()))),
-    readGit(checkout, 'rev-parse', '--show-toplevel').then(realpath),
+    readGit(checkout, 'rev-parse', '--show-toplevel').then(value => realpath(value)),
   ])
   if (backlink !== pointer || common !== commonDir || topLevel !== checkout) throw new Error('Git worktree registration does not match the checkout.')
   const [checkoutId, commonId, gitDirId] = await Promise.all([directoryId(checkout), directoryId(commonDir), directoryId(gitDir)])

@@ -119,7 +119,7 @@ test('saved borrowed checkouts recheck registration and reject removal and same-
   const f = fixture()
   try {
     const poll = await f.start('mint-borrowed')
-    const external = { ok: true, value: { current: 'external', recordedBranch: 'entered' } }
+    const external = { ok: true, value: { current: 'external', recordedBranch: 'entered' } } as const
     expect(await poll()).toEqual({ ok: true, value: { current: 'entered', recordedBranch: 'entered' } })
     f.git(f.worktree, 'switch', '-c', 'external')
     for (let i = 0; i < 3; i++) expect(await poll()).toEqual(external)
