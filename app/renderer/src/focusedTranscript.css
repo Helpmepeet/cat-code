@@ -63,7 +63,7 @@
   position: static; width: 12px; flex: none; order: -1; opacity: 1;
 }
 .focused-step-head[data-script-heading] .focused-step-mark.code-mode-identity { width: 14px; opacity: 1; }
-.focused-step-head[data-script-heading] .focused-step-text { margin-inline-end: 10px; }
+.focused-step-head[data-script-heading] .focused-step-text { margin-inline: 6px 10px; }
 .focused-step-head[data-script-heading] .focused-diff,
 .focused-step-head[data-script-heading] .focused-meta,
 .focused-step-head[data-script-heading] .focused-warn-note { margin-inline-start: 8px; }
