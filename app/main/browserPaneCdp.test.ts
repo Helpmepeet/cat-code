@@ -10,6 +10,7 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
   const calls: { method: string; params: any }[] = []
   let password = false
   let crossOrigin = false
+  const center = { x: 20, y: 30 }
   let covered = false
   let foreignFrameAtPoint = false
   const cdp = new BrowserPaneCdp({
@@ -23,7 +24,17 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
         return { exceptionDetails: { text: 'Cross-origin iframe actions are refused' } }
       }
       if (method === 'Runtime.evaluate') return { result: { objectId: 'element' } }
-      if (method === 'Runtime.callFunctionOn' && params.functionDeclaration.includes('root.elementFromPoint')) return { result: { value: covered ? null : { x: 20, y: 30 } } }
+      if (method === 'Runtime.callFunctionOn' && params.functionDeclaration.includes('root.elementFromPoint')) {
+        const element = {
+          isConnected: true,
+          ownerDocument: { defaultView: { innerWidth: viewport.width, innerHeight: viewport.height, get top() { return this } } },
+          getBoundingClientRect: () => ({ left: center.x - 10, top: center.y - 20, width: 20, height: 40 }),
+          getRootNode: () => ({ elementFromPoint: () => covered ? null : element }),
+          contains: (hit: unknown) => hit === element,
+        }
+        const point = new Function('return (' + params.functionDeclaration + ')')().call(element)
+        return { result: { value: point } }
+      }
       if (method === 'Runtime.callFunctionOn' && params.returnByValue) return { result: { value: { password, crossOrigin, x: 20, y: 30, role: 'textbox', name: 'Display name', tag: 'INPUT' } } }
       if (method === 'Runtime.callFunctionOn') return { result: { objectId: 'element' } }
       return {}
@@ -31,7 +42,7 @@ function fixture(image = { data: 'png', width: 800, height: 600 }, viewport = { 
     url: () => 'http://localhost:3000/',
     capture,
   })
-  return { cdp, calls, password: () => { password = true }, crossOrigin: () => { crossOrigin = true }, cover: () => { covered = true },
+  return { cdp, calls, center, password: () => { password = true }, crossOrigin: () => { crossOrigin = true }, cover: () => { covered = true },
     foreignFrameAtPoint: () => { foreignFrameAtPoint = true } }
 }
 
@@ -165,6 +176,34 @@ test('hover moves only the page pointer at a ref or a scaled screenshot point', 
   await expect(cdp.act(point, () => {})).rejects.toThrow('Cross-origin')
   expect(calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(2)
 })
+
+for (const action of ['click', 'scroll'] as const) {
+  const input = { action, ref: 'g1r1', ...(action === 'scroll' && { deltaY: 25 }) }
+  test(`a ref ${action} refuses a covered target or a foreign frame at the final point`, async () => {
+    const { cdp, calls, cover, foreignFrameAtPoint } = fixture()
+    await cdp.read(() => {})
+    foreignFrameAtPoint()
+    await expect(cdp.act(input, () => {})).rejects.toThrow('Cross-origin')
+    cover()
+    await expect(cdp.act(input, () => {})).rejects.toThrow('covered or outside the page')
+    expect(calls.some(call => call.method.startsWith('Input.'))).toBe(false)
+  })
+
+  test(`a ref ${action} checks the current viewport and uses the freshly validated point`, async () => {
+    const viewport = { width: 400, height: 300 }
+    const { cdp, calls, center } = fixture(undefined, viewport)
+    await cdp.read(() => {})
+    Object.assign(viewport, { width: 0, height: 0 })
+    await expect(cdp.act(input, () => {})).rejects.toThrow('covered or outside the page')
+    expect(calls.some(call => call.method.startsWith('Input.'))).toBe(false)
+    Object.assign(viewport, { width: 400, height: 300 })
+    Object.assign(center, { x: 24, y: 32 })
+    await cdp.act(input, () => {})
+    const events = calls.filter(call => call.method === 'Input.dispatchMouseEvent').map(call => call.params)
+    expect(events.map(event => event.type)).toEqual(action === 'click' ? ['mousePressed', 'mouseReleased'] : ['mouseWheel'])
+    for (const event of events) expect(event).toMatchObject({ x: 24, y: 32 })
+  })
+}
 
 test('screenshots use injected capturePage, not CDP screenshot; gate before each dispatch', async () => {
   const { cdp, calls } = fixture()

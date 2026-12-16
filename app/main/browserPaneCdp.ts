@@ -54,13 +54,14 @@ const TARGET_DETAILS = `function() {
     tag: e.tagName, role: e.getAttribute('role') || (e.tagName === 'INPUT' ? 'textbox' : e.tagName.toLowerCase()),
     name: (e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.innerText || e.getAttribute('placeholder') || '').slice(0, 200) };
 }`
-// A ref names an element, but a mouse move hits whatever is on top at that point.
-const HOVER_POINT = `function() {
+// A ref names an element, but pointer events hit whatever is on top at that point.
+const REF_POINT = `function() {
   let element = this, w = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
   if (!element.isConnected || box.width <= 0 || box.height <= 0) return null;
   let x = box.left + box.width / 2, y = box.top + box.height / 2;
   for (let depth = 0; depth < 20; depth++) {
+    if (x < 0 || y < 0 || x >= w.innerWidth || y >= w.innerHeight) return null;
     const root = element.getRootNode(), hit = root.elementFromPoint(x, y);
     if (!hit || !element.contains(hit)) return null;
     if (root.host) { element = root.host; continue; }
@@ -319,36 +320,37 @@ export class BrowserPaneCdp {
       const target = await this.target(input, gate, pointAction)
       if (target.details.password && (input.action === 'type' || input.action === 'key')) throw new Error('Typing into password fields is refused; take over to type it')
       description = await this.description(input, target.details)
-      const x = input.x ?? target.details.x, y = input.y ?? target.details.y
-      let markX = x, markY = y
-      if (pointAction && (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0)) throw new Error('The browser target has no usable point')
+      let x = input.x ?? target.details.x, y = input.y ?? target.details.y
       const actionGate = () => { gate(); if (generation !== this.generation) throw new Error('The page changed before the action completed') }
       const dispatch = (method: string, params: any) => { actionGate(); return this.send(method, params, gate) }
+      if (pointAction) {
+        if (input.ref !== undefined) {
+          const { result } = await dispatch('Runtime.callFunctionOn', {
+            objectId: target.objectId, functionDeclaration: REF_POINT, returnByValue: true,
+          })
+          const point = result?.value
+          if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y) || point.x < 0 || point.y < 0) {
+            throw new Error('The browser target is covered or outside the page. Read the page again or choose a visible point.')
+          }
+          x = point.x; y = point.y
+        } else if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+          throw new Error('The browser target has no usable point')
+        }
+        // Even a hit inside the referenced element can land in a descendant iframe.
+        await this.target({ action: input.action, x, y }, actionGate)
+      }
       if (input.action === 'click') {
         await dispatch('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
         await dispatch('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
       } else if (input.action === 'hover') {
-        if (input.ref !== undefined) {
-          const { result } = await dispatch('Runtime.callFunctionOn', {
-            objectId: target.objectId, functionDeclaration: HOVER_POINT, returnByValue: true,
-          })
-          const point = result?.value
-          if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y) || point.x < 0 || point.y < 0) {
-            throw new Error('The hover target is covered or outside the page. Read the page again or choose a visible point.')
-          }
-          markX = point.x; markY = point.y
-        }
-        // The element’s visible center can hit a descendant iframe. Apply the same
-        // origin check to the final point for both ref and coordinate hovers.
-        await this.target({ action: 'hover', x: markX, y: markY }, actionGate)
-        await dispatch('Input.dispatchMouseEvent', { type: 'mouseMoved', x: markX, y: markY })
+        await dispatch('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
       } else if (input.action === 'scroll') {
         await dispatch('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: input.deltaX ?? 0, deltaY: input.deltaY ?? 0 })
       } else {
         await dispatch('Runtime.callFunctionOn', { objectId: target.objectId, functionDeclaration: 'function() { this.focus(); }' })
         // Focusing can run page code. Inspect the actual focused field before any typing.
         const focused = await this.target({ action: input.action }, actionGate)
-        markX = focused.details.x; markY = focused.details.y
+        x = focused.details.x; y = focused.details.y
         if (focused.details.password && (input.action === 'type' || input.action === 'key')) throw new Error('Typing into password fields is refused; take over to type it')
         if (input.action === 'type') await dispatch('Input.insertText', { text: input.text })
         if (input.action === 'key') {
@@ -358,7 +360,7 @@ export class BrowserPaneCdp {
         }
         if (input.action === 'select') await dispatch('Runtime.callFunctionOn', { objectId: target.objectId, functionDeclaration: `function(value) { if (this.tagName !== 'SELECT') throw new Error('Target is not a select'); if (![...this.options].some(o => o.value === value)) throw new Error('Select value is unavailable'); this.value = value; this.dispatchEvent(new Event('input', { bubbles: true })); this.dispatchEvent(new Event('change', { bubbles: true })); }`, arguments: [{ value: input.value }] })
       }
-      if (generation === this.generation) await this.markPoint(markX, markY, gate)
+      if (generation === this.generation) await this.markPoint(x, y, gate)
     }
     if (this.dialogs.length) description += `; ${this.dialogs.splice(0).join('; ')}`
     return { url: this.deps.url(), description: description.length > 8192 ? `${description.slice(0, 8170)} [truncated]` : description }
