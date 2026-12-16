@@ -2,7 +2,7 @@ import { access, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime'
-import { runNdjsonWorker } from './ndjsonWorker.js'
+import { runNdjsonWorker, type WorkerRssMonitor } from './ndjsonWorker.js'
 import { MAX_DOCUMENT_INPUT_BYTES, MAX_DOCUMENT_OUTPUT_BYTES, parsePreviewDocumentTableResult, type PreviewDocumentTableResult } from '../shared/previewDocument.js'
 
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
@@ -15,24 +15,56 @@ async function executable(command: string): Promise<string> {
   }
   throw new Error('Document runtime unavailable')
 }
-type Pending = { resolve: (value: PreviewDocumentTableResult) => void; timer: ReturnType<typeof setTimeout> }
-type WarmWorker = { control: AbortController; send: ((line: string) => void) | null; pending: Pending | null; done: Promise<unknown>; invalid: boolean; expired: boolean }
-export function createPreviewDocumentRunner(options: { command: string; args: string[]; cwd: string }) {
+type Pending = { resolve: (value: PreviewDocumentTableResult) => void; timer: ReturnType<typeof setTimeout>; received?: boolean }
+type WarmWorker = {
+  control: AbortController
+  send?: (line: string) => void
+  rss?: WorkerRssMonitor
+  idle?: ReturnType<typeof setTimeout>
+  pending?: Pending
+  done: Promise<void>
+  invalid?: boolean
+  expired?: boolean
+}
+
+function clearIdle(worker: WarmWorker): void {
+  clearTimeout(worker.idle)
+  worker.idle = undefined
+}
+
+function stop(worker: WarmWorker | null): void {
+  if (!worker) return
+  clearIdle(worker)
+  worker.control.abort()
+}
+
+function settle(worker: WarmWorker, result: PreviewDocumentTableResult): void {
+  const pending = worker.pending
+  if (!pending) return
+  worker.pending = undefined
+  clearTimeout(pending.timer)
+  pending.resolve(result)
+}
+
+export function createPreviewDocumentRunner(options: { command: string; args: string[]; cwd: string }, limits: { idleMs?: number; requestMs?: number } = {}) {
   let worker: WarmWorker | null = null
   let operation: AbortController | null = null
   let serial: Promise<unknown> = Promise.resolve()
   let generation = 0
-  async function start(control: AbortController): Promise<WarmWorker> {
+  async function start(signal: AbortSignal): Promise<WarmWorker> {
     const command = await executable(options.command)
+    signal.throwIfAborted()
     const wrapped = await SandboxManager.wrapWithSandbox(`exec ${[command, ...options.args].map(quote).join(' ')}`, '/bin/sh', {
       network: { allowedDomains: [], deniedDomains: [] },
       filesystem: { allowWrite: [], denyWrite: ['/'], denyRead: [] },
-    }, control.signal)
-    if (control.signal.aborted) throw new Error('Cancelled')
-    const next: WarmWorker = { control, send: null, pending: null, done: Promise.resolve(), invalid: false, expired: false }
+    }, signal)
+    signal.throwIfAborted()
+    const control = new AbortController()
+    const next: WarmWorker = { control, done: Promise.resolve() }
     worker = next
     const finish = (reason: 'failed' | 'limit' | 'cancelled') => {
-      if (next.pending) { clearTimeout(next.pending.timer); next.pending.resolve({ ok: false, reason }); next.pending = null }
+      clearIdle(next)
+      settle(next, { ok: false, reason })
       if (worker === next) worker = null
     }
     next.done = runNdjsonWorker({
@@ -42,12 +74,19 @@ export function createPreviewDocumentRunner(options: { command: string; args: st
       // Per-request timeouts below kill this warm worker; this is its outer lifetime cap.
       timeoutMs: 24 * 60 * 60 * 1000, escalateKillAfterMs: 250, maxRecordBytes: MAX_DOCUMENT_OUTPUT_BYTES,
       mutationKey: 'preview-document-parser',
-      connectInput: send => { next.send = send; return () => { next.send = null } },
+      connectInput: send => { next.send = send; return () => { next.send = undefined } },
+      connectRssMonitor: rss => { next.rss = rss },
       onRecord: line => {
+        const pending = next.pending
         try {
           const parsed = parsePreviewDocumentTableResult(JSON.parse(line.toString('utf8')))
-          if (!next.pending || !parsed) next.invalid = true
-          else { clearTimeout(next.pending.timer); next.pending.resolve(parsed); next.pending = null }
+          if (!pending || pending.received || !parsed || !next.rss) next.invalid = true
+          else {
+            pending.received = true
+            void next.rss.finish().then(healthy => {
+              if (healthy && !next.invalid && !control.signal.aborted && next.pending === pending) settle(next, parsed)
+            })
+          }
         } catch { next.invalid = true }
         return next.invalid ? 'stop' : 'continue'
       },
@@ -59,37 +98,49 @@ export function createPreviewDocumentRunner(options: { command: string; args: st
   }
   return {
     abort(): Promise<void> {
-      generation++; operation?.abort(); worker?.control.abort()
+      const current = worker
       const pending = serial
-      return Promise.resolve(worker?.done).then(() => pending).then(() => {})
+      generation++; operation?.abort(); stop(current)
+      return Promise.all([current?.done, pending]).then(() => {})
     },
     read(input: { format: 'csv' | 'tsv' | 'xlsx'; bytes: Uint8Array; sheet?: string; sourceTruncated?: boolean }, signal?: AbortSignal): Promise<PreviewDocumentTableResult> {
       const ticket = ++generation
       // A newer request replaces a busy parser, while an idle one stays warm.
-      if (operation) { operation.abort(); worker?.control.abort() }
+      if (operation) { operation.abort(); stop(worker) }
       const task = serial.catch(() => {}).then(async (): Promise<PreviewDocumentTableResult> => {
         if (ticket !== generation || signal?.aborted) return { ok: false, reason: 'cancelled' }
         if (input.bytes.byteLength > MAX_DOCUMENT_INPUT_BYTES) return { ok: false, reason: 'limit' }
         if (process.platform !== 'darwin' || SandboxManager.getConfig()) return { ok: false, reason: 'refused' }
         const own = new AbortController()
         operation = own
-        const cancel = () => { own.abort(); worker?.control.abort() }
+        const cancel = () => { own.abort(); stop(worker) }
         signal?.addEventListener('abort', cancel, { once: true })
         try {
-          if (worker?.control.signal.aborted) await worker.done
-          const current = worker ?? await start(new AbortController())
-          if (own.signal.aborted || ticket !== generation) { current.control.abort(); await current.done; return { ok: false, reason: 'cancelled' } }
+          if (worker && (worker.invalid || worker.control.signal.aborted)) await worker.done
+          own.signal.throwIfAborted()
+          const current = worker ?? await start(own.signal)
+          own.signal.throwIfAborted()
+          clearIdle(current)
           const result = await new Promise<PreviewDocumentTableResult>(resolve => {
-            current.expired = false
-            const timer = setTimeout(() => { current.expired = true; current.control.abort() }, 15_000)
+            if (!current.send || !current.rss) { resolve({ ok: false, reason: 'failed' }); return }
+            const timer = setTimeout(() => { current.expired = true; stop(current) }, limits.requestMs ?? 15_000)
             current.pending = { resolve, timer }
-            if (!current.send) { clearTimeout(timer); current.pending = null; resolve({ ok: false, reason: 'failed' }); return }
+            current.rss.start()
             current.send(`${JSON.stringify({ format: input.format, bytes: Buffer.from(input.bytes).toString('base64'), ...(input.sheet === undefined ? {} : { sheet: input.sheet }), sourceTruncated: input.sourceTruncated === true })}\n`)
           })
-          if (own.signal.aborted || ticket !== generation) { current.control.abort(); await current.done; return { ok: false, reason: 'cancelled' } }
-          if (!result.ok) { current.control.abort(); await current.done }
+          own.signal.throwIfAborted()
+          if (!result.ok) { stop(current); await current.done; own.signal.throwIfAborted() }
+          else if (worker === current && !current.control.signal.aborted && !current.invalid) {
+            current.idle = setTimeout(() => stop(current), limits.idleMs ?? 5_000)
+            current.idle.unref()
+          }
           return result
-        } catch { worker?.control.abort(); if (worker) await worker.done; return { ok: false, reason: own.signal.aborted ? 'cancelled' : 'failed' } }
+        } catch {
+          const current = worker
+          stop(current)
+          await current?.done
+          return { ok: false, reason: own.signal.aborted ? 'cancelled' : 'failed' }
+        }
         finally { signal?.removeEventListener('abort', cancel); if (operation === own) operation = null }
       })
       serial = task

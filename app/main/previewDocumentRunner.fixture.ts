@@ -11,8 +11,8 @@ for await (const chunk of Bun.stdin.stream()) {
     const value=JSON.parse(Buffer.from(request.bytes,'base64').toString('utf8'))
     if(value.hang) { process.on('SIGTERM',()=>{}); await new Promise(()=>{}) }
     let write=false, network=false
-    try { writeFileSync(value.path,'changed');write=true } catch {}
-    network=await new Promise<boolean>(resolve=>{
+    if (value.path !== undefined) try { writeFileSync(value.path,'changed');write=true } catch {}
+    if (value.port !== undefined) network=await new Promise<boolean>(resolve=>{
       const socket=connect(value.port,'127.0.0.1')
       socket.once('connect',()=>{socket.destroy();resolve(true)})
       socket.once('error',()=>resolve(false))

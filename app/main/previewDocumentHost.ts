@@ -16,33 +16,15 @@ export function createPreviewDocumentHost(deps: {
 }) {
   let generation = 0
   let active: { id: string; control: AbortController } | null = null
-  let owner: { id: string; revision: number; sequence: number } | null = null
-  let authorityTimer: ReturnType<typeof setInterval> | undefined
-  let checkingAuthority = false
-  function clearOwner() {
-    owner = null
-    clearInterval(authorityTimer)
-    authorityTimer = undefined
-  }
+  // The runner expires the idle process. A new read must authorize its own
+  // snapshot and result even when it can reuse that process.
+  let owner: { id: string; sequence: number } | null = null
   async function abort(id?: string) {
     const activeMatches = id === undefined || active?.id === id
     const ownerMatches = id === undefined || owner?.id === id
     if (!activeMatches && !ownerMatches) return
     if (activeMatches) { generation++; active?.control.abort(); active = null }
-    if (ownerMatches) { clearOwner(); await deps.abort() }
-  }
-  function retain(id: string, revision: number, sequence: number) {
-    owner = { id, revision, sequence }
-    if (authorityTimer) return
-    authorityTimer = setInterval(() => {
-      const current = owner
-      if (!current || checkingAuthority) return
-      checkingAuthority = true
-      void deps.authorized(current.id, current.revision).catch(() => false).then(allowed => {
-        if (owner === current && !allowed) void abort(current.id)
-      }).finally(() => { checkingAuthority = false })
-    }, 1500)
-    authorityTimer.unref?.()
+    if (ownerMatches) { owner = null; await deps.abort() }
   }
   return {
     abort,
@@ -56,26 +38,27 @@ export function createPreviewDocumentHost(deps: {
       if (!request) return { ok: false, reason: 'refused' }
       const { id, revision } = record as { id: string; revision: number }
       const sequence = ++generation
-      const previous = active
-      previous?.control.abort()
-      if (previous && owner?.id === previous.id) clearOwner()
+      active?.control.abort()
       const own = { id, control: new AbortController() }
       active = own
       try {
         const snapshot = await deps.snapshot(id, revision)
         if (sequence !== generation || own.control.signal.aborted) return { ok: false, reason: 'cancelled' }
-        if (!snapshot) return { ok: false, reason: 'refused' }
+        if (!snapshot) {
+          if (owner?.id === id) { owner = null; await deps.abort() }
+          return { ok: false, reason: 'refused' }
+        }
         let result: FilePreviewDocumentResult
         if (request.kind === 'pdf') {
           if (snapshot.descriptor.kind !== 'pdf') return { ok: false, reason: 'refused' }
-          if (owner) { clearOwner(); await deps.abort() }
+          if (owner) { owner = null; await deps.abort() }
           result = { ok: true, kind: 'pdf', bytes: snapshot.bytes }
         } else {
           const extension = /\.([^.\/]+)$/.exec(snapshot.descriptor.path)?.[1]?.toLowerCase()
           const format = snapshot.descriptor.kind === 'xlsx' ? 'xlsx'
             : snapshot.descriptor.kind === 'text' && (extension === 'csv' || extension === 'tsv') ? extension : null
           if (!format || format !== 'xlsx' && snapshot.descriptor.textWindow?.truncated && snapshot.descriptor.textWindow.side === 'end') return { ok: false, reason: 'refused' }
-          retain(id, revision, sequence)
+          owner = { id, sequence }
           result = await deps.table({ format, bytes: snapshot.bytes,
             ...(request.sheet === undefined ? {} : { sheet: request.sheet }),
             sourceTruncated: snapshot.descriptor.textWindow?.truncated ?? false }, own.control.signal)
@@ -83,10 +66,10 @@ export function createPreviewDocumentHost(deps: {
         if (sequence !== generation || own.control.signal.aborted) return { ok: false, reason: 'cancelled' }
         const authorized = await deps.authorized(id, revision)
         if (sequence !== generation || own.control.signal.aborted) return { ok: false, reason: 'cancelled' }
-        if ((!authorized || !result.ok) && owner?.sequence === sequence) { clearOwner(); await deps.abort() }
+        if ((!authorized || !result.ok) && owner?.sequence === sequence) { owner = null; await deps.abort() }
         return authorized ? result : { ok: false, reason: 'refused' }
       } catch {
-        if (owner?.sequence === sequence) { clearOwner(); await deps.abort() }
+        if (owner?.sequence === sequence) { owner = null; await deps.abort() }
         return { ok: false, reason: sequence === generation ? 'failed' : 'cancelled' }
       } finally { if (active === own) active = null }
     },

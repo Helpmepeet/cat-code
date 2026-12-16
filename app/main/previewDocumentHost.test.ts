@@ -87,20 +87,50 @@ test('completed table reads retain one warm owner across sheets and close its id
   expect(aborted).toBe(1)
 })
 
-test('an idle table worker is retired when its retained preview loses authority', async () => {
+test('idle authority is not polled, and a subsequent read must authorize a new snapshot', async () => {
   let authorized = true
-  let retired!: () => void
-  const stopped = new Promise<void>(resolve => { retired = resolve })
+  let checked = 0
+  let parsed = 0
+  let retired = 0
   const host = createPreviewDocumentHost({
-    snapshot: async () => ({ descriptor, bytes: new Uint8Array([1]) }),
-    authorized: async () => authorized,
-    table: async () => emptyTable,
-    abort: () => { retired() },
+    snapshot: async () => authorized ? { descriptor, bytes: new Uint8Array([1]) } : null,
+    authorized: async () => { checked++; return authorized },
+    table: async () => { parsed++; return emptyTable },
+    abort: () => { retired++ },
   })
-  expect(await host.read({ id, revision: 1, request: { kind: 'table' } })).toEqual(emptyTable)
-  authorized = false
-  await Promise.race([stopped, Bun.sleep(1900).then(() => { throw new Error('Idle worker was not retired') })])
-  await host.abort()
+  const request = { id, revision: 1, request: { kind: 'table' } }
+  try {
+    expect(await host.read(request)).toEqual(emptyTable)
+    authorized = false
+    await Bun.sleep(1650)
+    expect(checked).toBe(1)
+    expect(retired).toBe(0)
+    expect(await host.read(request)).toEqual({ ok: false, reason: 'refused' })
+    expect(parsed).toBe(1)
+    expect(retired).toBe(1)
+  } finally { await host.abort() }
+})
+
+test('switching to PDF retires the parser even during the prior table result authority check', async () => {
+  const pdfId = 'b'.repeat(48)
+  const bytes = new Uint8Array([1])
+  let started!: () => void
+  let finish!: (allowed: boolean) => void
+  const checking = new Promise<void>(resolve => { started = resolve })
+  let retired = 0
+  const host = createPreviewDocumentHost({
+    snapshot: async id => ({ descriptor: id === pdfId ? { ...descriptor, id, kind: 'pdf' } : descriptor, bytes }),
+    authorized: async id => id === pdfId ? true : new Promise(resolve => { finish = resolve; started() }),
+    table: async () => emptyTable,
+    abort: () => { retired++ },
+  })
+  const pending = host.read({ id, revision: 1, request: { kind: 'table' } })
+  await checking
+  try {
+    expect(await host.read({ id: pdfId, revision: 1, request: { kind: 'pdf' } })).toEqual({ ok: true, kind: 'pdf', bytes })
+    expect(retired).toBe(1)
+  } finally { finish(true) }
+  expect(await pending).toEqual({ ok: false, reason: 'cancelled' })
 })
 
 test('a truncated CSV tail never reaches the record parser', async () => {

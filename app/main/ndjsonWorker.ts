@@ -33,6 +33,12 @@ export type WorkerProcessLifecycle = Readonly<{
  */
 export type NdjsonRecordDisposition = 'continue' | 'stop'
 
+export type WorkerRssMonitor = {
+  start: () => void
+  /** Stop polling and require a fresh sample before retaining an idle worker. */
+  finish: () => Promise<boolean>
+}
+
 export type NdjsonWorkerOptions = {
   command: string
   args: string[]
@@ -41,6 +47,8 @@ export type NdjsonWorkerOptions = {
   /** Parsers receive only explicitly allowed environment variables. */
   inheritEnv?: boolean
   maxRssBytes?: number
+  /** With a cap, opt out of lifetime polling. The caller brackets each request. */
+  connectRssMonitor?: (monitor: WorkerRssMonitor) => void
   /** Inventory reads need the full user/project command and agent catalogs. */
   simpleMode?: boolean
   signal?: AbortSignal
@@ -138,11 +146,20 @@ export async function runNdjsonWorker(
   let killRequested = false
   let processExited = false
   let reportedUnconfirmed = false
+  const rssLimit = options.maxRssBytes
+  let memoryTimer: ReturnType<typeof setInterval> | undefined
+  const memoryControl = rssLimit && child.pid ? new AbortController() : undefined
+  const pauseMemoryPolling = () => {
+    if (memoryTimer !== undefined) clearInterval(memoryTimer)
+    memoryTimer = undefined
+  }
+  const stopMemoryMonitoring = () => { pauseMemoryPolling(); memoryControl?.abort() }
   if (options.mutationKey) pendingWriters.add(options.mutationKey)
   const confirmedExit = (code = child.exitCode, signal = child.signalCode) => {
     // Exit may precede close and a replacement claim. Release only once.
     if (processExited) return
     processExited = true
+    stopMemoryMonitoring()
     if (options.mutationKey) pendingWriters.delete(options.mutationKey)
     child.removeListener('exit', confirmedExit)
     child.removeListener('close', confirmedExit)
@@ -164,6 +181,7 @@ export async function runNdjsonWorker(
   const terminate = (force = false) => {
     if (terminationRequested && !force) return
     terminationRequested = true
+    stopMemoryMonitoring()
     if (!processExited && child.exitCode === null && child.signalCode === null) {
       if (force) forceKill()
       else sendSignal('SIGTERM')
@@ -175,23 +193,29 @@ export async function runNdjsonWorker(
       }, options.escalateKillAfterMs ?? 2_000)
     }
   }
-  let sampling = false
-  const memoryTimer = options.maxRssBytes && child.pid ? setInterval(() => {
-    if (sampling || processExited || terminationRequested) return
-    sampling = true
-    const failed = () => { sampling = false; if (!processExited && !terminationRequested) { memoryCheckFailed = true; terminate(true) } }
-    try {
-      execFile('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { timeout: 1_000 }, (error, stdout) => {
-        sampling = false
-        if (processExited || terminationRequested) return
-        if (error) { failed(); return }
-        const rss = Number(stdout.trim()) * 1024
-        if (!Number.isFinite(rss) || rss <= 0) { failed(); return }
-        if (rss > options.maxRssBytes!) { memoryExceeded = true; terminate(true) }
-      })
-    } catch { failed() }
-  }, 100) : null
-  memoryTimer?.unref()
+  let sampling: Promise<boolean> | undefined
+  const startMemoryPolling = () => {
+    if (!rssLimit || !memoryControl || memoryControl.signal.aborted || memoryTimer !== undefined) return
+    memoryTimer = setInterval(() => { void sampleRss(rssLimit) }, 100)
+    memoryTimer.unref()
+  }
+  function sampleRss(limit: number): Promise<boolean> {
+    if (!memoryControl || memoryControl.signal.aborted) return Promise.resolve(false)
+    sampling ??= new Promise<boolean>(resolve => {
+      const measured = (rss: number) => {
+        if (memoryControl.signal.aborted) { resolve(false); return }
+        memoryCheckFailed = !Number.isFinite(rss) || rss <= 0
+        memoryExceeded = rss > limit && !memoryCheckFailed
+        if (memoryCheckFailed || memoryExceeded) { terminate(true); resolve(false) }
+        else resolve(true)
+      }
+      try {
+        execFile('/bin/ps', ['-o', 'rss=', '-p', String(child.pid)], { timeout: 1_000, signal: memoryControl.signal },
+          (error, stdout) => measured(error ? NaN : Number(stdout.trim()) * 1024))
+      } catch { measured(NaN) }
+    }).finally(() => { sampling = undefined })
+    return sampling
+  }
   const timeout = setTimeout(() => {
     timedOut = true
     terminate()
@@ -258,6 +282,18 @@ export async function runNdjsonWorker(
   let signal: NodeJS.Signals | null
   let disconnectInput: (() => void) | undefined
   try {
+    if (rssLimit && memoryControl) {
+      if (options.connectRssMonitor) {
+        options.connectRssMonitor({
+          start: startMemoryPolling,
+          async finish() {
+            pauseMemoryPolling()
+            if (sampling && !await sampling) return false
+            return sampleRss(rssLimit)
+          },
+        })
+      } else startMemoryPolling()
+    }
     if (options.connectInput) {
       disconnectInput = options.connectInput(input => { child.stdin.write(input) }, () => { child.stdin.end() })
     } else {
@@ -269,7 +305,7 @@ export async function runNdjsonWorker(
     options.onWorkerLifecycle?.({ phase: reportedUnconfirmed ? 'termination-unconfirmed' : 'exited', pid: child.pid ?? 0, code, signal })
   } finally {
     clearTimeout(timeout)
-    if (memoryTimer) clearInterval(memoryTimer)
+    stopMemoryMonitoring()
     if (forceKillTimer !== null) clearTimeout(forceKillTimer)
     if (finalTimer !== null) clearTimeout(finalTimer)
     options.signal?.removeEventListener('abort', onAbort)
