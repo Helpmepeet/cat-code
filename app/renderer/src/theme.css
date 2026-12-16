@@ -2649,6 +2649,7 @@ html[data-glass='on'] [data-window-frame] {
 }
 .inline-command-tooltip {
   display: none;
+  pointer-events: none;
   position: absolute;
   right: 0;
   top: 100%;

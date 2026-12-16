@@ -160,9 +160,10 @@ export function MarkdownCodeBlock({
   // exists to avoid, whichever way the wallpaper pushed it. Marked so glass
   // clears it and the toggle stops changing this block's relationship to the
   // page it sits in.
+  // Run and Copy tooltips must be able to paint past the frame's border.
   return (
     <div
-      className="relative my-3 overflow-hidden rounded-lg border border-shell-seam bg-app-bg"
+      className={`relative my-3 rounded-lg border border-shell-seam bg-app-bg${runnable ? '' : ' overflow-hidden'}`}
       data-window-ground
     >
       <pre className={`whitespace-pre-wrap break-words py-3.5 pl-3.5 font-mono text-[12.5px] leading-[1.65] ${inlineSource ? 'inline-command-code pr-3.5' : 'pr-10'}`} data-language={language}>
