@@ -421,6 +421,7 @@ let resolveBackground!: () => void
 const backgroundFinished = new Promise<void>(resolve => { resolveBackground = resolve })
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
+  getCompactAccount: () => undefined,
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async (client: { provider: string }) => ({ beta: { messages: { create(body: any) {
     if (!body.stream) {
