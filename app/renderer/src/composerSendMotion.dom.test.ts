@@ -12,7 +12,6 @@ import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import {
   afterNextScrollCorrection,
   captureComposerGhost,
-  computeFlightTransform,
   finishTranscriptColumnSlide,
   playTranscriptColumnSlide,
   prefersReducedMotion,
@@ -62,17 +61,6 @@ test('captureComposerGhost is null with no field or wrap resolved', () => {
   field.textContent = 'hi'
   expect(captureComposerGhost(null, wrap)).toBeNull()
   expect(captureComposerGhost(field, null)).toBeNull()
-})
-
-test('computeFlightTransform keeps the draft words aligned into the bubble at 15/14 scale', () => {
-  const transform = computeFlightTransform(
-    { top: 500, left: 20 },
-    { top: 100, left: 40 },
-  )
-  const k = 15 / 14
-  expect(transform.scale).toBeCloseTo(k, 10)
-  expect(transform.originXPx).toBeCloseTo(20 - k * 17 - 40, 10)
-  expect(transform.originYPx).toBeCloseTo(500 + 6 - k * 11 - 100, 10)
 })
 
 test('prefersReducedMotion reads the live matchMedia query and tolerates its absence', () => {

@@ -29,7 +29,6 @@ import {
 } from 'react'
 import { RecoveredInputReview } from './RecoveredInputReview.js'
 import { OlderDraftNotice } from './OlderDraftNotice.js'
-import { createPortal } from 'react-dom'
 import { getBridge } from './bridge.js'
 import { InlineCommandProvider } from './InlineCommandProvider.js'
 import { getInlineCommandAvailability } from './inlineCommandState.js'
@@ -39,15 +38,21 @@ import { selectContextUsage } from './contextUsage.js'
 import {
   afterNextScrollCorrection,
   captureComposerGhost,
-  computeFlightTransform,
   COMPOSER_LIFT_HOLD_MS,
-  playFlight,
   playTranscriptColumnSlide,
   prefersReducedMotion,
-  WELCOME_EXIT_FALLBACK_MS,
-  WELCOME_FLIGHT_ECHO_TIMEOUT_MS,
   type ComposerGhostSnapshot,
 } from './composerSendMotion.js'
+import {
+  captureNewChatSend,
+  NEW_CHAT_SEND_MS,
+  playNewChatSend,
+  type NewChatSendCapture,
+  type NewChatSendMotion,
+} from './composerSendMotionNewChat.js'
+import './composerSendMotion.css'
+import { NewChatHero, NewChatWorkspaces } from './WelcomeScreen.js'
+import type { NewChatWorkspace } from './newChatWorkspaces.js'
 import {
   ComposerActionsBar,
   type ComposerRailCommands,
@@ -162,6 +167,7 @@ import {
   type ImageAttachment,
   type PasteEntry,
   type PendingSubmit,
+  expandPasteRefs,
 } from './composerState.js'
 import {
   ACCEPTED_IMAGE_TYPES,
@@ -242,7 +248,8 @@ export function SessionPane({
   projects,
   leases = null,
   accountsSnapshot,
-  accountsUsagePending,
+  newChatWorkspaces,
+  onSelectNewChatWorkspace,
   activeAccount,
   activeAnthropicAccount,
   onSwitchAccount,
@@ -1062,58 +1069,42 @@ export function SessionPane({
       ? 'connecting'
       : null
 
-  // ── Send-message motion (docs/design-html/2026-09-28-send-message-motion.html) ──
-  //
-  // Behavior 1 (composer lift, every immediate send): `composerGhost` is the
-  // pre-clear draft, held over the field (`fieldWrapRef`) until it fades — or,
-  // on an empty chat's first send, stays static until the flight or the
-  // fallback timeout takes it. `placeholderHeld` covers both cases the same
-  // way; `arrowFading`/`stopArriving` are the send-glyph half, tied to the
-  // turn actually going live rather than the optimistic clear (CC-16: the
-  // engine may take a moment to echo — see `WELCOME_FLIGHT_ECHO_TIMEOUT_MS`).
+  const newChatSession = activeSessionId !== null && restorePhase === null &&
+    (restoreConnecting || activeConnection.status === 'ready') &&
+    activeDescriptor?.lastMessageSentAt == null && !activeDescriptor?.forked &&
+    !historyIncomplete && (paneFileSession?.rows.length ?? 0) === 0 && nestedRows.length === 0 &&
+    permissionQueue.length === 0 && !askQuestion && !pendingQuestions?.pending.length && !planReview
+  const [newChatSend, setNewChatSend] = useState<{
+    sessionId: SessionId
+    text: string
+    capture: NewChatSendCapture | null
+  } | null>(null)
+  // A real hold or cleared first draft puts the existing composer in its dock
+  // immediately. An echo, not this brief handoff, owns the transcript.
+  const newChatActive = newChatSession && !activityRunning && !compacting && !pendingSubmit &&
+    !(newChatSend?.sessionId === activeSessionId && prompt === '' && !transportError)
+
+  const sessionPaneRef = useRef<HTMLElement>(null)
+  const newChatMotionRef = useRef<NewChatSendMotion | null>(null)
+  const writerRef = useRef<HTMLFormElement>(null)
+  const inputRowRef = useRef<HTMLDivElement>(null)
+  const separatorRef = useRef<HTMLDivElement>(null)
+  const activityRef = useRef<HTMLDivElement>(null)
+  const transcriptColumnRef = useRef<HTMLDivElement>(null)
   const fieldWrapRef = useRef<HTMLDivElement>(null)
   const composerGhostRef = useRef<HTMLDivElement>(null)
   const [composerGhost, setComposerGhost] = useState<ComposerGhostSnapshot | null>(null)
-  const [composerGhostLifting, setComposerGhostLifting] = useState(false)
   const [placeholderHeld, setPlaceholderHeld] = useState(false)
   const [arrowFading, setArrowFading] = useState(false)
   const [stopArriving, setStopArriving] = useState(false)
   const liftAwaitingTurnRef = useRef(false)
   const wasGeneratingForLiftRef = useRef(generating)
   const placeholderRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  // Behavior 3 (Welcome flight, first send in an empty chat): `welcomeSendRef`
-  // holds the ghost for the pending send between submit and either the echo or
-  // the fallback bound; `welcomePhase` drives `TranscriptView`'s
-  // `welcomeExiting` (Welcome stays mounted, exiting, for one more render once
-  // the row lands) and gates the ghost's static-vs-lifting look above.
-  const transcriptColumnRef = useRef<HTMLDivElement>(null)
-  const welcomeSendRef = useRef<{ ghost: ComposerGhostSnapshot; fellBack: boolean } | null>(null)
-  const welcomeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const welcomeExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [welcomePhase, setWelcomePhase] = useState<'idle' | 'pending' | 'exiting'>('idle')
-  const [flight, setFlight] = useState<{
-    html: string
-    toTopPx: number
-    toLeftPx: number
-    toWidthPx: number
-    transform: ReturnType<typeof computeFlightTransform>
-    background: string
-    borderColor: string
-  } | null>(null)
-  const flightElRef = useRef<HTMLDivElement>(null)
-  const flightLandingBubbleRef = useRef<HTMLElement | null>(null)
-  // Behavior 2 (in-chat slide): tracks the previous last row's identity, purely
-  // to detect a FRESH one landing; the slide itself measures the scroller, not
-  // this row (see `playTranscriptColumnSlide`'s header).
   const lastRowTrackRef = useRef<{ id: string; kind: string } | undefined>(undefined)
-  const rowCountTrackRef = useRef<number | undefined>(undefined)
   const pendingTurnSlideRef = useRef<{
     scrollTopBefore: number
     cancel?: () => void
   } | null>(null)
-  // The activity row mounts when the turn goes live, before the engine echoes
-  // the user row. Its entrance must start on that mount, not on the echo.
   const activityEntrance = useEntranceOnChange(
     activityRunning,
     activityRunning && liftAwaitingTurnRef.current && nestedRows.length > 0 &&
@@ -1121,122 +1112,101 @@ export function SessionPane({
       !prefersReducedMotion(),
     'animate-arrive',
   )
+  const latchActivityNode = activityEntrance.ref
+  const trackActivity = useCallback((node: HTMLDivElement | null) => {
+    activityRef.current = node
+    latchActivityNode(node)
+  }, [latchActivityNode])
 
-  const clearWelcomeTimeout = (): void => {
-    if (welcomeTimeoutRef.current !== null) {
-      clearTimeout(welcomeTimeoutRef.current)
-      welcomeTimeoutRef.current = null
-    }
-  }
   const clearPlaceholderRevealTimer = (): void => {
     if (placeholderRevealTimerRef.current !== null) {
       clearTimeout(placeholderRevealTimerRef.current)
       placeholderRevealTimerRef.current = null
     }
   }
-  const revealPlaceholderAfterHold = (): void => {
+  const beginSendMotion = (): void => {
+    if (prefersReducedMotion()) return
+    if (!focusedMode && nestedRows.length > 0 && atBottomRef.current && restorePhase === null &&
+      !historyLoadEarlierPending && transcriptScrollRef.current) {
+      pendingTurnSlideRef.current = { scrollTopBefore: transcriptScrollRef.current.scrollTop }
+    }
+    const ghost = captureComposerGhost(composerRef.current?.element ?? null, fieldWrapRef.current)
+    liftAwaitingTurnRef.current = true
+    setArrowFading(true)
+    if (!ghost) return
+    setComposerGhost(ghost)
+    setPlaceholderHeld(true)
     clearPlaceholderRevealTimer()
     placeholderRevealTimerRef.current = setTimeout(() => {
       placeholderRevealTimerRef.current = null
       setPlaceholderHeld(false)
     }, COMPOSER_LIFT_HOLD_MS)
   }
-  // The ordinary composer lift (behavior 1), and the empty-chat fallback
-  // (behavior 3's own spec: a held/cold-spawn send, or an echo that never
-  // showed up within the bound, "use the plain lift from (1) instead").
-  const beginComposerLift = (ghost: ComposerGhostSnapshot): void => {
-    setComposerGhost(ghost)
-    setComposerGhostLifting(true)
-    setPlaceholderHeld(true)
-    revealPlaceholderAfterHold()
-  }
-  const beginWelcomeFlight = (ghost: ComposerGhostSnapshot): void => {
+
+  const firstLiveUser = newChatSend && nestedRows.find(row => row.kind === 'user-text' && !row.isReplay)
+  const newChatLandingId = firstLiveUser?.kind === 'user-text' && firstLiveUser.content.trim() === newChatSend?.text
+    ? firstLiveUser.id : null
+  const newChatLandingBubble = (): HTMLElement | null => {
     const scroller = transcriptScrollRef.current
-    const bubble = scroller?.querySelector<HTMLElement>('[data-user-bubble]') ?? null
-    if (!bubble) {
-      // Never draw a bubble the engine has not echoed: fall back rather than
-      // guess at a destination.
-      beginComposerLift(ghost)
-      return
-    }
-    const fromRect = composerGhostRef.current?.getBoundingClientRect() ?? null
-    if (!fromRect) {
-      beginComposerLift(ghost)
-      return
-    }
-    const toRect = bubble.getBoundingClientRect()
-    const settled = getComputedStyle(bubble)
-    setComposerGhost(null)
-    setFlight({
-      // The flight clones the LANDED bubble, not the draft ghost: it is
-      // positioned at the bubble's own resting rect the whole time (matching
-      // `--send-flight-*` below), and the WAAPI transform below is what makes
-      // it APPEAR to originate from the draft's position and font size.
-      // Cloning the ghost's markup instead would show 15px field text where
-      // the transcript's own 14px bubble markdown belongs.
-      html: bubble.innerHTML,
-      toTopPx: toRect.top,
-      toLeftPx: toRect.left,
-      toWidthPx: toRect.width,
-      transform: computeFlightTransform(fromRect, toRect),
-      background: settled.backgroundColor,
-      borderColor: settled.borderTopColor,
-    })
-    bubble.classList.add('invisible')
-    flightLandingBubbleRef.current = bubble
-    setWelcomePhase('exiting')
+    if (!newChatLandingId || !scroller) return null
+    return Array.from(scroller.querySelectorAll<HTMLElement>('[data-user-bubble]'))
+      .find(bubble => bubble.dataset.userBubble === newChatLandingId) ?? null
   }
 
-  // Behavior 1 + the Welcome-empty-chat carve-out (behavior 3's own fallback):
-  // captured on submit, before anything clears, because React's own state
-  // update for the clear has not painted yet either way — order here is just
-  // for readability, not correctness.
-  const beginSendMotion = (): void => {
-    if (prefersReducedMotion()) return
-    if (!focusedMode && nestedRows.length > 0 && atBottomRef.current && restorePhase === null &&
-      !historyLoadEarlierPending && transcriptScrollRef.current) {
-      pendingTurnSlideRef.current = {
-        scrollTopBefore: transcriptScrollRef.current.scrollTop,
-      }
-    }
-    const ghost = captureComposerGhost(composerRef.current?.element ?? null, fieldWrapRef.current)
-    const emptyChat = nestedRows.length === 0
-    liftAwaitingTurnRef.current = true
-    setArrowFading(true)
-    if (!ghost) return
-    if (!emptyChat || focusedMode) {
-      beginComposerLift(ghost)
+  // Capture before submit, play after the same commit retires the draft. The
+  // transport can refuse synchronously; in that case nothing leaves the desk.
+  useLayoutEffect(() => {
+    if (!newChatSend || newChatSend.sessionId !== activeSessionId) return
+    if (prompt !== '' || transportError || !isActivePane) {
+      setNewChatSend(null)
       return
     }
-    // Behavior 3: hold the draft in place and wait for the echo (or the
-    // fallback bound) instead of the ordinary 120ms lift.
-    welcomeSendRef.current = { ghost, fellBack: false }
-    setComposerGhost(ghost)
-    setComposerGhostLifting(false)
-    setPlaceholderHeld(true)
-    setWelcomePhase('pending')
-    clearWelcomeTimeout()
-    welcomeTimeoutRef.current = setTimeout(() => {
-      welcomeTimeoutRef.current = null
-      const pending = welcomeSendRef.current
-      if (!pending || pending.fellBack) return
-      pending.fellBack = true
-      beginComposerLift(pending.ghost)
-    }, WELCOME_FLIGHT_ECHO_TIMEOUT_MS)
-  }
-  /** The same carve-out for a HELD (cold-spawn "Queued") send: `planSessionSubmit`
-   * never clears the draft through the immediate path, but the Welcome screen
-   * still needs to exit once the parked prompt drains and its row eventually
-   * lands, so this still opens the 'pending' wait — just pre-fallen-back, since
-   * there is no engine yet to echo anything. */
-  const beginHeldSendMotion = (): void => {
-    if (prefersReducedMotion() || nestedRows.length > 0) return
-    const ghost = captureComposerGhost(composerRef.current?.element ?? null, fieldWrapRef.current)
-    if (!ghost) return
-    welcomeSendRef.current = { ghost, fellBack: true }
-    setWelcomePhase('pending')
-    beginComposerLift(ghost)
-  }
+    const motion = newChatSend.capture && playNewChatSend(newChatSend.capture, {
+      bubble: newChatLandingBubble(),
+      scroller: transcriptScrollRef.current,
+      separator: separatorRef.current,
+      input: inputRowRef.current,
+      tools: actionBarRef.current,
+      activity: activityRef.current,
+    })
+    newChatMotionRef.current = motion
+    const timeout = setTimeout(() => setNewChatSend(null), NEW_CHAT_SEND_MS)
+    return () => {
+      clearTimeout(timeout)
+      motion?.cancel()
+      if (newChatMotionRef.current === motion) newChatMotionRef.current = null
+    }
+  }, [newChatSend, activeSessionId, isActivePane])
+
+  useLayoutEffect(() => {
+    if (!newChatSend) return
+    if (prompt !== '' || transportError || restorePhase !== null || workspaceMoving ||
+      activeConnection.userStopped || activeConnection.status !== 'ready') {
+      setNewChatSend(null)
+      return
+    }
+    const motion = newChatMotionRef.current
+    if (!motion) return
+    motion.enterActivity(activityRef.current)
+    const scroller = transcriptScrollRef.current
+    if (!scroller || !newChatLandingId || !motion.awaitingBubble()) return
+    motion.land(newChatLandingBubble())
+    if (!motion.awaitingBubble()) return
+    // Virtualization may commit the real row after its parent sees the echo.
+    // Watch only this short handoff, without forcing the row into the viewport.
+    const tryLanding = () => {
+      if (motion.awaitingBubble()) motion.land(newChatLandingBubble())
+      if (!motion.awaitingBubble()) observer.disconnect()
+    }
+    const observer = new MutationObserver(tryLanding)
+    observer.observe(scroller, { childList: true, subtree: true })
+    const stopWatching = afterNextScrollCorrection(scroller, tryLanding)
+    return () => {
+      observer.disconnect()
+      stopWatching()
+    }
+  }, [newChatSend, newChatLandingId, activityRunning, prompt, transportError, restorePhase,
+    workspaceMoving, activeConnection.status, activeConnection.userStopped])
 
   // Sync the ghost's captured geometry onto the DOM through a ref (no inline
   // style): `--composer-ghost-top`/`--composer-ghost-width` in `theme.css`.
@@ -1291,38 +1261,13 @@ export function SessionPane({
     pendingTurnSlideRef.current = null
   }, [prompt])
 
-  // The row-landing detector for behaviors 2 and 3: fires at most once per
+  // The in-chat row-landing detector: fires at most once per
   // fresh LAST row, so a re-render that changes nothing about the rows (a
   // keystroke, another session's frame) never re-evaluates this.
   useLayoutEffect(() => {
-    const previousCount = rowCountTrackRef.current
     const previousLast = lastRowTrackRef.current
-    const currentLast = nestedRows.length > 0 ? nestedRows[nestedRows.length - 1] : undefined
-    rowCountTrackRef.current = nestedRows.length
+    const currentLast = nestedRows[nestedRows.length - 1]
     lastRowTrackRef.current = currentLast ? { id: currentLast.id, kind: currentLast.kind } : undefined
-    // Never on first mount / a tab-pane remount: there is no PREVIOUS commit to
-    // compare against yet.
-    if (previousCount === undefined) return
-
-    if (previousCount === 0 && nestedRows.length > 0) {
-      const pending = welcomeSendRef.current
-      if (pending && currentLast?.kind === 'user-text') {
-        clearWelcomeTimeout()
-        welcomeSendRef.current = null
-        if (pending.fellBack) {
-          // No flight to outlast it: unmount `WelcomeScreen` once its own
-          // `animate-welcome-exit` (`--motion-panel`) has had time to finish.
-          setWelcomePhase('exiting')
-          welcomeExitTimerRef.current = setTimeout(() => {
-            welcomeExitTimerRef.current = null
-            setWelcomePhase('idle')
-          }, WELCOME_EXIT_FALLBACK_MS)
-        } else {
-          beginWelcomeFlight(pending.ghost)
-        }
-      }
-      return
-    }
 
     if (
       previousLast && currentLast && currentLast.id !== previousLast.id &&
@@ -1345,49 +1290,10 @@ export function SessionPane({
     }
   }, [nestedRows, generating, restorePhase, historyLoadEarlierPending])
 
-  // Plays the Welcome→bubble flight once its destination rect is committed to
-  // state (`beginWelcomeFlight`); the Web Animations API bypasses CSS, so
-  // reduced motion is re-checked here (already excluded above, but this path
-  // can also be entered — bounded — from the send moment, before that gate).
-  useLayoutEffect(() => {
-    if (!flight) return
-    const el = flightElRef.current
-    if (!el) return
-    el.style.setProperty('--send-flight-top', `${flight.toTopPx}px`)
-    el.style.setProperty('--send-flight-left', `${flight.toLeftPx}px`)
-    el.style.setProperty('--send-flight-width', `${flight.toWidthPx}px`)
-    const landOnBubble = (): void => {
-      flightLandingBubbleRef.current?.classList.remove('invisible')
-      flightLandingBubbleRef.current = null
-      setFlight(null)
-      setWelcomePhase('idle')
-    }
-    if (prefersReducedMotion()) {
-      landOnBubble()
-      return
-    }
-    let cancelled = false
-    const animation = playFlight(el, flight.transform, flight.background, flight.borderColor)
-    animation.finished.catch(() => {}).finally(() => {
-      if (!cancelled) landOnBubble()
-    })
-    return () => {
-      cancelled = true
-    }
-    // `flight` is an object literal rebuilt per send; comparing its identity is
-    // exactly the "a new flight started" signal this effect wants.
-  }, [flight])
-
-  // Tear down any pending timer/flight if the pane unbinds mid-motion (a tab
-  // switch away, or the session itself closing).
-  useEffect(() => {
-    return () => {
-      clearWelcomeTimeout()
-      clearPlaceholderRevealTimer()
-      pendingTurnSlideRef.current?.cancel?.()
-      pendingTurnSlideRef.current = null
-      if (welcomeExitTimerRef.current !== null) clearTimeout(welcomeExitTimerRef.current)
-    }
+  useEffect(() => () => {
+    clearPlaceholderRevealTimer()
+    pendingTurnSlideRef.current?.cancel?.()
+    pendingTurnSlideRef.current = null
   }, [])
 
   // Stop → the real `app.abort` boundary. The requestId is a message envelope
@@ -1922,7 +1828,8 @@ export function SessionPane({
       onOpenWorkers={() => onOpenTasks?.(undefined, true)} rows={nestedRows} cwd={activeDescriptor?.cwd ?? null}
       running={generating} stopped={activeConnection.userStopped} onStop={stopTurn} runKey={turnStartedAt === null ? null : String(turnStartedAt)}
       outputRows={revealHidden ? selectNestedTranscriptRows(transcript, activeSessionId, true) : nestedRows}>
-    <main data-pending-question-owner={activeSessionId ?? undefined} className="session-pane relative flex min-h-0 flex-1 flex-col gap-4 overflow-hidden pb-8">
+    <main ref={sessionPaneRef} data-pending-question-owner={activeSessionId ?? undefined}
+      className={`session-pane relative flex min-h-0 flex-1 flex-col gap-4 overflow-hidden pb-8${newChatActive ? ' new-chat-active' : ''}`}>
       {/* No chat header row: the prototype's ChatView has none (the session
        * title lives in the TabBar; the title + actions overflow menu is the
        * P4-6b `SessionActionsMenu`, a separate surface). The cwd/status debug
@@ -1932,22 +1839,6 @@ export function SessionPane({
         connection={activeConnection}
         sessionId={activeSessionId}
       />
-      {/* Send-message motion (behavior 3): the Welcome→bubble flight, portaled
-       * to `document.body` so the transcript scroller's own overflow never
-       * clips it on its way up from the composer. `flight.html` is the SAME
-       * captured draft the ghost showed; the landed bubble's own classes are
-       * duplicated here (`.send-flight`, `UserBubble`'s bubble div) so the
-       * flight's resting look matches exactly what it hands off to. */}
-      {flight
-        ? createPortal(
-            <div
-              ref={flightElRef}
-              className="send-flight conversation-prose max-w-[82%] break-words rounded-2xl rounded-br border border-accent/20 bg-accent/10 px-4 py-2.5"
-              dangerouslySetInnerHTML={{ __html: flight.html }}
-            />,
-            document.body,
-          )
-        : null}
       {isManagedChat && managedFolderState === 'missing' ? (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-tone-warn/30 bg-tone-warn/[0.06] px-3 py-2 text-[12px] text-text-muted">
           <span className="min-w-0 flex-1">
@@ -2017,21 +1908,9 @@ export function SessionPane({
             restingUntil={activeConnection.restingUntil}
             focusedTasks={tasksSnapshot}
             columnRef={transcriptColumnRef}
-            welcomeExiting={welcomePhase === 'exiting'}
-            accounts={accountsSnapshot}
-            accountsUsagePending={accountsUsagePending}
+            showEmptyWelcome={false}
             activeSessionId={activeSessionId}
             cwd={activeDescriptor?.cwd ?? null}
-            managedChat={activeDescriptor?.binding?.kind === 'managed'}
-            branch={branchSwitchTarget ?? branch}
-            branchPending={checkoutSwitchPending || branchSwitchTarget !== null}
-            onFocusBranchChat={onFocusBranchChat}
-            onListBranches={onSwitchBranch && !activeDescriptor?.moving ? listBranches : undefined}
-            onSwitchBranch={onSwitchBranch && !activeDescriptor?.moving ? branchName => {
-              if (preparingImage || pickingFile) return Promise.resolve('Wait for the attachment to finish before switching branches.')
-              return onSwitchBranch(branchName)
-            } : undefined}
-            sandboxed={sandboxed}
             restorePhase={restorePhase}
             revealHidden={revealHidden}
             state={transcript}
@@ -2059,8 +1938,8 @@ export function SessionPane({
             revealAgent={revealAgent}
             revealRow={revealOutlineRow}
             initialScrollRowKey={scrollAnchor?.kind === 'row' ? scrollAnchor.rowKey : null}
-            contextTransitions={activeDescriptor?.contextTransitions}
-            workspaceMove={activeDescriptor?.workspaceMove}
+            contextTransitions={newChatActive ? undefined : activeDescriptor?.contextTransitions}
+            workspaceMove={newChatActive ? undefined : activeDescriptor?.workspaceMove}
             onMoveBack={activeDescriptor?.canMoveBack && activeDescriptor.binding?.kind === 'project'
               ? moveBack
               : undefined}
@@ -2260,7 +2139,7 @@ export function SessionPane({
        * With it, the panel region below is the only child that can give (the
        * composer is `shrink-0`, the activity rows stop at their own
        * min-content), so squeeze lands there and turns into scroll. */}
-      <div className="mx-auto flex min-h-0 w-full max-w-[var(--transcript-width)] flex-col">
+      <div className={`mx-auto flex min-h-0 w-full max-w-[var(--transcript-width)] flex-col${newChatActive ? ' new-chat-desk' : ''}`}>
       {/* Everything docked that can grow without limit — the question card, the
        * permission stack, notices, and the waiting-prompt rows — scrolls here
        * instead of pushing the composer off screen. Empty when nothing is
@@ -2369,7 +2248,7 @@ export function SessionPane({
       {activityRunning && askQuestion === null ? (
         <div
           className={activityEntrance.active ? 'animate-arrive' : undefined}
-          ref={activityEntrance.ref}
+          ref={trackActivity}
           onAnimationEnd={activityEntrance.onAnimationEnd}
         >
           {activeConnection.restingUntil ? (
@@ -2417,7 +2296,25 @@ export function SessionPane({
        *
        * Paste is handled here rather than on the field itself so the guard that
        * keeps this form's key handling composer-only covers it too. */}
+      {newChatActive ? (
+        <NewChatHero
+          managedChat={isManagedChat}
+          cwd={activeDescriptor?.cwd ?? null}
+          workspaceName={projects?.find(project => project.cwd === activeDescriptor?.cwd)?.name}
+          branch={branchSwitchTarget ?? branch}
+          branchPending={workspaceSwitchPending || branchSwitchTarget !== null}
+          onFocusBranchChat={workspaceSwitchPending ? undefined : onFocusBranchChat}
+          onListBranches={onSwitchBranch && !workspaceSwitchPending ? listBranches : undefined}
+          onSwitchBranch={onSwitchBranch && !workspaceSwitchPending ? branchName => {
+            if (preparingImage || pickingFile) return Promise.resolve('Wait for the attachment to finish before switching branches.')
+            return onSwitchBranch(branchName)
+          } : undefined}
+          onUnsetWorkspace={activeDescriptor?.canMoveBack && !activeDescriptor.moving ? moveBack : undefined}
+          sandboxed={sandboxed}
+        />
+      ) : null}
       <form
+        ref={writerRef}
         aria-keyshortcuts="ArrowUp ArrowDown"
         aria-label="Composer"
         aria-busy={workspaceSwitchPending}
@@ -2425,7 +2322,7 @@ export function SessionPane({
         // `shrink-0`: the one child of the dock that never gives. A multi-line
         // draft would otherwise be squeezed back toward a single line before
         // the panel scroller above had finished giving up its own height.
-        className="flex shrink-0 flex-col"
+        className={`flex shrink-0 flex-col${newChatActive ? ' new-chat-writer' : ''}`}
         onKeyDown={onComposerKeyDown}
         onPaste={handlePaste}
         onSubmit={event => {
@@ -2453,20 +2350,16 @@ export function SessionPane({
             toast('Wait for the image to finish attaching.', { tone: 'info' })
             return
           }
-          // Send-message motion — predicted from the SAME gate
-          // `planSessionSubmit` uses (`composerGate.engineInputEnabled ||
-          // composerGate.turnPending`), before the submit call rather than
-          // after: a refused submit never retires the draft (the `catch` in
-          // `App.submitSession`), so nothing here plays without a real clear
-          // behind it, except the rare SYNCHRONOUS bridge throw — caught by
-          // the `prompt`-non-empty safety net above rather than threading a
-          // result back through `submit`.
-          if (composerGate.engineInputEnabled || composerGate.turnPending) {
+          if (newChatActive && activeSessionId && composerGate.engineInputEnabled &&
+            prompt.trim() && !prompt.trimStart().startsWith('/')) {
+            setNewChatSend({
+              sessionId: activeSessionId,
+              text: expandPasteRefs(prompt, Object.fromEntries(pastes.map(paste => [paste.id, paste]))).trim(),
+              capture: captureNewChatSend(sessionPaneRef.current, writerRef.current, composerRef.current?.element ?? null),
+            })
+          } else if (!newChatActive && (composerGate.engineInputEnabled || composerGate.turnPending)) {
+            newChatMotionRef.current?.cancel()
             beginSendMotion()
-          } else if (composerGate.connectPending && pendingSubmit === null) {
-            // Behavior 3's own carve-out: a held cold-spawn send still needs
-            // the Welcome screen to exit once its row eventually lands.
-            beginHeldSendMotion()
           }
           // CC-16 — a submit is intent too. Focus/pointer-down normally fired
           // the spawn already (`claimLazyRestore` makes a repeat a no-op), but
@@ -2549,7 +2442,7 @@ export function SessionPane({
          * (Chat.jsx:1395 `padding: '0 4px 11px'`); the operator chose 0 on
          * 2026-08-02 to close the idle composer's dead band. A parity sweep
          * should not restore it without asking. */}
-        <div className="peer relative flex items-end gap-[14px] px-1">
+        <div ref={inputRowRef} className="peer relative flex items-end gap-[14px] px-1">
           <div ref={fieldWrapRef} className="relative min-w-0 flex-1">
             <SlashCommandPicker
               open={slashOpen}
@@ -2565,23 +2458,12 @@ export function SessionPane({
               activeIndex={mentionIndex}
               onPick={pickMention}
             />
-            {/* Send-message motion (behaviors 1 + 3): the pre-clear draft,
-             * held at its exact former position while the field is already
-             * empty. `composerGhostLifting` plays the ordinary fade+rise;
-             * while false (the Welcome wait), it just sits there until the
-             * flight or the fallback takes it. */}
             {composerGhost ? (
               <div
                 ref={composerGhostRef}
                 aria-hidden
-                className={`composer-ghost whitespace-pre-wrap break-words py-1.5 text-[15px] font-medium leading-normal text-text-primary${
-                  composerGhostLifting ? ' animate-composer-lift' : ''
-                }`}
-                onAnimationEnd={() => {
-                  if (composerGhostLifting) setComposerGhost(null)
-                }}
-                // A static clone of the field's own DOM at capture time
-                // (`captureComposerGhost`), never externally-sourced HTML.
+                className="composer-ghost animate-composer-lift whitespace-pre-wrap break-words py-1.5 text-[15px] font-medium leading-normal text-text-primary"
+                onAnimationEnd={() => setComposerGhost(null)}
                 dangerouslySetInnerHTML={{ __html: composerGhost.html }}
               />
             ) : null}
@@ -2612,6 +2494,7 @@ export function SessionPane({
               onDroppedFileUnavailable={() => setTransportErrorFromImage(DROPPED_FILE_UNAVAILABLE)}
               onPointerDown={engagePreviewPane}
               onValueChange={(next, restoredPastes) => {
+                newChatMotionRef.current?.cancel()
                 // A genuine keystroke abandons any active ↑/↓ recall cursor
                 // (parity with the prototype resetting historyIdx on input) and
                 // prunes pastes whose token was actually deleted (reason 'edit').
@@ -2711,6 +2594,7 @@ export function SessionPane({
         {/* Focus rule (Chat.jsx:1428): a hairline that lights to an accent
          * gradient while the input has focus. */}
         <div
+          ref={separatorRef}
           aria-hidden
           className="h-0.5 rounded-sm bg-white/[0.08] transition-colors peer-focus-within:bg-gradient-to-r peer-focus-within:from-accent peer-focus-within:to-accent/[0.12]"
         />
@@ -2719,6 +2603,7 @@ export function SessionPane({
          * model override · permission MODE · —— · active account · context donut.
          * Real data only — see `ComposerActionsBar` for the per-chip backing. */}
         <ComposerActionsBar
+          newChat={newChatActive}
           inert={workspaceSwitchPending}
           workspaceBranch={workspaceBranch}
           attachDisabled={
@@ -2764,6 +2649,11 @@ export function SessionPane({
           onFocusComposer={() => composerRef.current?.focus()}
         />
       </form>
+      {newChatActive && isManagedChat && newChatWorkspaces && onSelectNewChatWorkspace ? (
+        <NewChatWorkspaces workspaces={newChatWorkspaces} onSelect={workspace => {
+          if (!workspaceSwitchPending) onSelectNewChatWorkspace(workspace)
+        }} />
+      ) : null}
       </div>
 
       {/* Raw-SDKMessage inspector — a developer tool, NOT part of the Chat.jsx
@@ -2998,6 +2888,8 @@ export function ConnectionRecovery({
 }
 
 type SessionPaneProps = {
+  newChatWorkspaces?: readonly NewChatWorkspace[]
+  onSelectNewChatWorkspace?: (workspace: NewChatWorkspace) => void
   projects?: readonly DesktopProject[]
   /**
    * This session's Codex leases (the P4-32b read seam), forwarded to the

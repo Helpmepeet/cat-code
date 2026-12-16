@@ -3672,7 +3672,7 @@ test('renders indented user text exactly as submitted instead of normalizing it 
   })
 
   expect(html).toContain('whitespace-pre-wrap break-words')
-  expect(html).toContain('data-user-bubble="true" class="conversation-prose')
+  expect(html).toContain('data-user-bubble="s:m:0:user-indented" class="conversation-prose')
   expect(html).toContain('def findFirstOccurrence(nums, target):\n    l = 0\n\twhile l &lt; r:\n        return m  ')
 })
 

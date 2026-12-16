@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION } from '../../shared/protocol.js'
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
-import { act, createElement } from 'react'
+import { act, createElement, useState, type ComponentProps } from 'react'
 import type { SDKMessage } from '@cat-code/engine/session-events'
 import type { RunControlsSnapshot } from '../../shared/protocol.js'
 import type { ServerFrame } from '../../shared/protocol.js'
@@ -19,24 +19,19 @@ import { createTranscriptState, projectServerFrame } from './transcriptProjector
 
 let harness: DomTestHarness
 let scrollIntoView: typeof HTMLElement.prototype.scrollIntoView
-let elementAnimate: typeof HTMLElement.prototype.animate
+let elementAnimate: typeof Element.prototype.animate
 
 beforeAll(async () => {
   harness = await createDomTestHarness()
   scrollIntoView = HTMLElement.prototype.scrollIntoView
   HTMLElement.prototype.scrollIntoView = () => {}
-  // happy-dom has no Web Animations API; the Welcome flight (behavior 3)
-  // drives one directly (it bypasses CSS), so it needs a stand-in here. The
-  // promise resolves on a real timer, not immediately, so a test can observe
-  // the flight mid-air rather than always racing straight to its landing.
-  elementAnimate = HTMLElement.prototype.animate
-  HTMLElement.prototype.animate = function (): Animation {
-    return {
-      finished: new Promise(resolve => setTimeout(resolve, 30)),
-      cancel() {},
-      finish() {},
-    } as unknown as Animation
-  }
+  // happy-dom has no Web Animations API. Leave the timeline in flight until
+  // the pane cleans it up; assertions can then examine the paint snapshot.
+  elementAnimate = Element.prototype.animate
+  Element.prototype.animate = () => ({
+    finished: new Promise(() => {}),
+    cancel() {},
+  }) as unknown as Animation
 })
 
 afterEach(async () => {
@@ -45,7 +40,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   HTMLElement.prototype.scrollIntoView = scrollIntoView
-  HTMLElement.prototype.animate = elementAnimate
+  Element.prototype.animate = elementAnimate
   await harness.teardown()
 })
 
@@ -528,55 +523,146 @@ test('turn start slides the pinned transcript when the activity dock shrinks its
   expect(column.classList.contains('is-sliding')).toBe(false)
 })
 
-test('the Welcome flight lands on the echoed bubble and hides it until then; a held first send falls back to the plain lift and still exits Welcome', async () => {
-  const empty = createTranscriptState()
-  const tree = await harness.mount(sendPane({ activeConnection: READY, transcript: empty }))
-  expect(tree.container.textContent).toContain('Welcome back')
-  await act(async () => { composerForm(tree)?.requestSubmit() })
-  // The draft stays visible (the ghost, statically) rather than lifting away.
-  expect(sendGhost(tree)).not.toBeNull()
-  expect(sendGhost(tree)?.classList.contains('animate-composer-lift')).toBe(false)
+const EMPTY_FIRST_SEND = projectServerFrame(createTranscriptState(), readyFrame)
+const FIRST_PROMPT = 'a fresh message'
+function FirstSendFixture({ accepted = true, ...overrides }: Partial<ComponentProps<typeof SessionPane>> & { accepted?: boolean }) {
+  const [draft, setDraft] = useState(FIRST_PROMPT)
+  return createElement(SessionPane, {
+    ...idleSessionPaneProps(),
+    activeConnection: READY,
+    transcript: EMPTY_FIRST_SEND,
+    prompt: draft,
+    submit: event => {
+      event.preventDefault()
+      if (accepted) setDraft('')
+    },
+    ...overrides,
+  })
+}
 
-  let withRow = projectServerFrame(empty, readyFrame)
-  withRow = projectServerFrame(withRow, messageFrame(userText('first-u', 'a fresh message')))
-  await tree.render(sendPane({ activeConnection: READY, transcript: withRow }))
-  // Portaled to `document.body` (behavior 3's own spec: the transcript
-  // scroller's overflow would otherwise clip its trip up from the composer).
-  expect(harness.document.body.querySelector('.send-flight')).not.toBeNull()
-  expect(tree.container.querySelector('[data-user-bubble]')?.classList.contains('invisible')).toBe(true)
-  expect(tree.container.textContent).toContain('Welcome back')
-  await tree.unmount()
+async function withNewChatLayout(run: () => Promise<void>) {
+  const getRect = HTMLElement.prototype.getBoundingClientRect
+  // Happy DOM does not lay out content. Hand the same geometry shim to the
+  // pre-submit source and the post-commit refs, including newly mounted rows.
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    const y = this.hasAttribute('data-user-bubble') ? 24 : this.classList.contains('new-chat-hero') ? 80 : 280
+    return { x: 30, y, left: 30, top: y, width: 560, height: 160, right: 590, bottom: y + 160, toJSON() {} }
+  }
+  try { await run() } finally { HTMLElement.prototype.getBoundingClientRect = getRect }
+}
 
-  // Held (cold-spawn Queued path): never draws a flight — the plain lift
-  // instead, and Welcome still exits once the parked prompt's row lands.
-  const held = await harness.mount(sendPane({
-    activeConnection: CONNECTING, transcript: empty, pendingSubmit: null,
-  }))
-  await act(async () => { composerForm(held)?.requestSubmit() })
-  expect(harness.document.body.querySelector('.send-flight')).toBeNull()
-  expect(sendGhost(held)?.classList.contains('animate-composer-lift')).toBe(true)
-  let heldRow = projectServerFrame(empty, readyFrame)
-  heldRow = projectServerFrame(heldRow, messageFrame(userText('held-u', 'a fresh message')))
-  await held.render(sendPane({ activeConnection: READY, transcript: heldRow }))
-  expect(harness.document.body.querySelector('.send-flight')).toBeNull()
-  expect(held.container.querySelector('[data-user-bubble]')?.classList.contains('invisible'))
-    .not.toBe(true)
+const departure = (tree: { container: HTMLElement }) => tree.container.querySelector('.new-chat-motion-overlay')
+const flight = (tree: { container: HTMLElement }) => tree.container.querySelector('.new-chat-motion-bubble')
+
+test('first send starts immediately and flies only the matching live bubble, without replacing the composer', async () => {
+  await withNewChatLayout(async () => {
+    const tree = await harness.mount(createElement(FirstSendFixture))
+    const form = composerForm(tree)
+    const field = form?.querySelector('[data-composer-input]')
+    expect(tree.container.querySelector('main.new-chat-active .new-chat-desk .new-chat-hero + form.new-chat-writer')).toBe(form)
+    await act(async () => form?.requestSubmit())
+    expect(departure(tree)).not.toBeNull()
+    expect(departure(tree)?.getAttribute('aria-hidden')).toBe('true')
+    expect(flight(tree)).toBeNull()
+    expect(tree.container.querySelector('[data-user-bubble]')).toBeNull()
+    expect(tree.container.querySelector('main.new-chat-active')).toBeNull()
+    expect(composerForm(tree)).toBe(form)
+    expect(form?.querySelector('[data-composer-input]')).toBe(field)
+
+    // The first render can contain the prompt and a following assistant row.
+    let echoed = withUserRow(EMPTY_FIRST_SEND, 'first-u', FIRST_PROMPT)
+    echoed = projectServerFrame(echoed, messageFrame(assistantText('first-a', 'Reply')))
+    await tree.render(createElement(FirstSendFixture, { transcript: echoed }))
+    expect(flight(tree)?.textContent).toBe(FIRST_PROMPT)
+    const bubble = tree.container.querySelector('.session-transcript-region [data-user-bubble]')
+    expect(bubble?.textContent).toBe(FIRST_PROMPT)
+    expect(tree.container.querySelector('.session-transcript-region')?.textContent).toContain('Reply')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 680)) })
+    expect(departure(tree)).toBeNull()
+    expect(tree.container.querySelector('[data-user-bubble]')).toBe(bubble)
+    expect(composerForm(tree)).toBe(form)
+  })
 })
 
-test('a first send falls back to the lift after a brief echo wait', async () => {
-  const empty = createTranscriptState()
-  const tree = await harness.mount(sendPane({ activeConnection: READY, transcript: empty }))
-  await act(async () => { composerForm(tree)?.requestSubmit() })
-  expect(sendGhost(tree)?.classList.contains('animate-composer-lift')).toBe(false)
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 330))
+test('an echoed bubble whose geometry settles after the parent commit still flies', async () => {
+  await withNewChatLayout(async () => {
+    const tree = await harness.mount(createElement(FirstSendFixture))
+    await act(async () => composerForm(tree)?.requestSubmit())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 195)) })
+    const getRect = HTMLElement.prototype.getBoundingClientRect
+    let measurable = false
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const rect = getRect.call(this)
+      return this.hasAttribute('data-user-bubble') && !measurable
+        ? { ...rect, width: 0, height: 0 } : rect
+    }
+    try {
+      await tree.render(createElement(FirstSendFixture, {
+        transcript: withUserRow(EMPTY_FIRST_SEND, 'late-layout', FIRST_PROMPT),
+      }))
+      expect(flight(tree)).toBeNull()
+      await act(async () => {
+        measurable = true
+        const scroller = tree.container.querySelector('.session-transcript-scroll')
+        scroller?.append(harness.document.createElement('span'))
+        await harness.nextFrame()
+      })
+      expect(flight(tree)?.textContent).toBe(FIRST_PROMPT)
+    } finally { HTMLElement.prototype.getBoundingClientRect = getRect }
   })
-  expect(sendGhost(tree)?.classList.contains('animate-composer-lift')).toBe(true)
+})
 
-  let withRow = projectServerFrame(empty, readyFrame)
-  withRow = projectServerFrame(withRow, messageFrame(userText('late-u', 'a fresh message')))
-  await tree.render(sendPane({ activeConnection: READY, transcript: withRow }))
-  expect(harness.document.body.querySelector('.send-flight')).toBeNull()
-  expect(tree.container.querySelector('[data-user-bubble]')?.classList.contains('invisible'))
-    .not.toBe(true)
+test('cold queued, refused, reduced-motion, and unknown-geometry sends do not animate an invented row', async () => {
+  await withNewChatLayout(async () => {
+    const held = await harness.mount(createElement(FirstSendFixture, { activeConnection: CONNECTING }))
+    await act(async () => composerForm(held)?.requestSubmit())
+    await held.render(createElement(FirstSendFixture, {
+      activeConnection: CONNECTING,
+      pendingSubmit: { text: FIRST_PROMPT, showQueuedRow: true },
+    }))
+    expect(departure(held)).toBeNull()
+    expect(held.container.textContent).toContain('Sends when the session is ready.')
+    await held.unmount()
+
+    const refused = await harness.mount(createElement(FirstSendFixture, { accepted: false }))
+    await act(async () => composerForm(refused)?.requestSubmit())
+    expect(departure(refused)).toBeNull()
+    expect(refused.container.querySelector('.new-chat-writer [data-composer-input]')?.textContent).toBe(FIRST_PROMPT)
+    await refused.unmount()
+
+    await withReducedMotion(async () => {
+      const reduced = await harness.mount(createElement(FirstSendFixture))
+      await act(async () => composerForm(reduced)?.requestSubmit())
+      await reduced.render(createElement(FirstSendFixture, { transcript: withUserRow(EMPTY_FIRST_SEND, 'reduced', FIRST_PROMPT) }))
+      expect(departure(reduced)).toBeNull()
+      expect(reduced.container.querySelector('.session-transcript-region [data-user-bubble]')).not.toBeNull()
+      await reduced.unmount()
+    })
+  })
+  const fallback = await harness.mount(createElement(FirstSendFixture))
+  await act(async () => composerForm(fallback)?.requestSubmit())
+  expect(departure(fallback)).toBeNull()
+  expect(fallback.container.querySelector('main.new-chat-active')).toBeNull()
+})
+
+test('a delayed or unrelated echo does not replay the flight; pane switching cancels the departure', async () => {
+  await withNewChatLayout(async () => {
+    const delayed = await harness.mount(createElement(FirstSendFixture))
+    await act(async () => composerForm(delayed)?.requestSubmit())
+    expect(departure(delayed)).not.toBeNull()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)) })
+    await delayed.render(createElement(FirstSendFixture, { transcript: withUserRow(EMPTY_FIRST_SEND, 'late', FIRST_PROMPT) }))
+    expect(flight(delayed)).toBeNull()
+    expect(delayed.container.querySelector('.session-transcript-region [data-user-bubble]')?.textContent).toBe(FIRST_PROMPT)
+    await delayed.unmount()
+
+    const unrelated = await harness.mount(createElement(FirstSendFixture))
+    await act(async () => composerForm(unrelated)?.requestSubmit())
+    await unrelated.render(createElement(FirstSendFixture, { transcript: withUserRow(EMPTY_FIRST_SEND, 'other', 'Unrelated message') }))
+    expect(flight(unrelated)).toBeNull()
+    expect(departure(unrelated)).not.toBeNull()
+    await unrelated.render(createElement(FirstSendFixture, { activeSessionId: 'session-2', prompt: 'Other draft' }))
+    expect(departure(unrelated)).toBeNull()
+    expect(unrelated.container.querySelector('.new-chat-writer [data-composer-input]')?.textContent).toBe('Other draft')
+  })
 })

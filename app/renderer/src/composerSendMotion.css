@@ -1,0 +1,64 @@
+.new-chat-motion-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.new-chat-motion-layer,
+.new-chat-motion-skin,
+.new-chat-motion-trail {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.new-chat-motion-layer > :not(.new-chat-motion-layer) {
+  position: relative !important;
+  inset: auto !important;
+  margin: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.new-chat-motion-hero .new-chat-illustration {
+  overflow: visible;
+}
+
+.new-chat-motion-draft {
+  overflow: hidden;
+}
+
+.new-chat-motion-bubble > [data-user-bubble] {
+  max-width: none;
+  transform-origin: 0 0;
+}
+
+.new-chat-motion-trail {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke-linecap: round;
+  z-index: 1;
+}
+
+.new-chat-motion-trail mask path {
+  stroke: white;
+  stroke-width: 6;
+  stroke-dasharray: 330 1000;
+}
+
+.new-chat-motion-trail > path {
+  stroke: #e88baf;
+  stroke-width: 1.7;
+  stroke-dasharray: 3 6;
+}
+
+.new-chat-motion-plane {
+  z-index: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .new-chat-motion-overlay { display: none; }
+}

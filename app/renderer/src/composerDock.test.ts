@@ -32,7 +32,7 @@ const SOURCE = readFileSync(new URL('./SessionPane.tsx', import.meta.url), 'utf8
  * `min-h-0` would separate them, but that is one of the things this file
  * asserts, and a locator built from the assertion cannot fail.
  */
-const DOCK = /<div className="(mx-auto [^"]*max-w-\[var\(--transcript-width\)\][^"]*)">/g
+const DOCK = /<div className=(?:"|\{`)(mx-auto [^"`$]*max-w-\[var\(--transcript-width\)\][^"`$]*)/g
 
 /** The scrolling panel region inside the dock. */
 const PANELS = '<div className="min-h-0 overflow-y-auto">'
@@ -74,7 +74,7 @@ test('the dock yields instead of clipping, and the composer never gives', () => 
   // The squeeze has to land somewhere. The composer is the one child excluded
   // from absorbing it.
   const composerForm = SOURCE.slice(SOURCE.indexOf('aria-label="Composer"'))
-  const composerClasses = composerForm.match(/className="([^"]*)"/)?.[1] ?? ''
+  const composerClasses = composerForm.match(/className=(?:"|\{`)([^"`$]*)/)?.[1] ?? ''
   expect(composerClasses).toContain('shrink-0')
 })
 
@@ -112,14 +112,11 @@ test('every docked surface that can grow without limit sits inside the scroller'
   expect(activityAt).toBeLessThan(composerAt)
 })
 
-test('queued messages and the send flight keep the landed bubble reading metrics', () => {
-  const flight = /className="([^"]*\bsend-flight\b[^"]*)"/.exec(SOURCE)?.[1]
+test('queued messages keep the landed bubble reading metrics', () => {
   const queued = SOURCE.slice(SOURCE.indexOf('function QueuedRow('))
     .match(/className="([^"]*)"/)?.[1]
-  for (const classes of [flight, queued]) {
-    expect(classes).toBeDefined()
-    expect(classes).toContain('conversation-prose')
-    expect(classes).not.toContain('text-sm')
-    expect(classes).not.toContain('leading-relaxed')
-  }
+  expect(queued).toBeDefined()
+  expect(queued).toContain('conversation-prose')
+  expect(queued).not.toContain('text-sm')
+  expect(queued).not.toContain('leading-relaxed')
 })

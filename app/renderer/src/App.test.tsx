@@ -771,12 +771,10 @@ test('P4-24: the active session pane renders the multi-line composer + transcrip
   expect(html).not.toContain('Raw SDKMessage events')
   expect(html).not.toContain('<details')
   expect(html).not.toContain('<pre')
-  // P4-24 kept NO debug cwd HEADER on the pane. With an empty transcript the pane
-  // now renders the in-session WelcomeScreen (Chat.jsx:1272 renders the same
-  // WelcomeScreen when `isEmpty`), whose read-only Project column surfaces the
-  // session's fixed cwd as context (HC1 — not an interactive picker). That
-  // Welcome is the sole cwd surface here, not a debug header.
-  expect(html).toContain('Welcome back')
+  // The first-turn hero owns workspace context without adding a debug header.
+  expect(html).toContain('new-chat-active')
+  expect(html).toContain('new-chat-hero')
+  expect(html).not.toContain('Welcome back')
   expect(html).toContain('/tmp/project')
   // P4-24: the composer is borderless (Chat.jsx:1407) with a pink send-ARROW
   // icon button, not a bordered box with a labelled "Send" button. The field
@@ -2526,11 +2524,12 @@ function liveRunControls(
   }
 }
 
-test('a live pane with no turns yet names the selected model and sizes the donut to it', () => {
-  const paneFor = (controls: RunControlsSnapshot) =>
+test('the composer names the selected model and only hides zero usage on New chat', () => {
+  const paneFor = (controls: RunControlsSnapshot, inputEnabled = true) =>
     renderToStaticMarkup(
       <SessionPane
         {...idleSessionPaneProps()}
+        activeConnection={{ status: 'ready', inputEnabled }}
         model={controls.model.current}
         runControls={controls}
         onSetModel={() => {}}
@@ -2540,13 +2539,14 @@ test('a live pane with no turns yet names the selected model and sizes the donut
   const opus = paneFor(liveRunControls('claude-opus-5', 'Opus 5', 1_000_000))
   expect(opus).toContain('Model: Opus 5')
   expect(opus).not.toContain('claude-opus-5')
-  expect(opus).toContain(
+  expect(opus).not.toContain('Context: 0 /')
+  expect(paneFor(liveRunControls('claude-opus-5', 'Opus 5', 1_000_000), false)).toContain(
     `Context: 0 / ${(1_000_000).toLocaleString()} tokens (0% used)`,
   )
 
   // Switching model re-broadcasts the snapshot, and the donut has to follow it:
   // the reported symptom was 200k for every model, unchanged by any selection.
-  const terra = paneFor(liveRunControls('gpt-5.6-terra', 'GPT-5.6 Terra', 372_000))
+  const terra = paneFor(liveRunControls('gpt-5.6-terra', 'GPT-5.6 Terra', 372_000), false)
   expect(terra).toContain('Model: GPT-5.6 Terra')
   expect(terra).toContain(
     `Context: 0 / ${(372_000).toLocaleString()} tokens (0% used)`,

@@ -395,7 +395,7 @@ export const TranscriptView = memo(function TranscriptView({
   initialScrollRowKey,
   revealAgent = null,
   revealRow = null,
-  welcomeExiting = false,
+  showEmptyWelcome = true,
   projects,
   contextTransitions = EMPTY_CONTEXT_TRANSITIONS,
   workspaceMove: workspaceMoveInput = null,
@@ -469,9 +469,8 @@ export const TranscriptView = memo(function TranscriptView({
   initialScrollRowKey?: string | null
   revealAgent?: AgentRevealRequest | null
   revealRow?: { key: string; sequence: number } | null
-  /** Send-message motion (behavior 3): keep `WelcomeScreen` mounted, exiting,
-   * for one more render after `state` already has this session's first row. */
-  welcomeExiting?: boolean
+  /** SessionPane owns the desktop New chat surface; standalone views keep Welcome. */
+  showEmptyWelcome?: boolean
   projects?: readonly DesktopProject[]
   contextTransitions?: SessionDescriptor['contextTransitions']
   workspaceMove?: WorkspaceMoveDisplay | null
@@ -521,7 +520,7 @@ export const TranscriptView = memo(function TranscriptView({
       revealAgent={revealAgent}
       revealRow={revealRow}
       columnRef={columnRef}
-      welcomeExiting={welcomeExiting}
+      showEmptyWelcome={showEmptyWelcome}
       projects={projects}
       contextTransitions={contextTransitions}
       workspaceMove={readWorkspaceMoveDisplay(workspaceMoveInput)}
@@ -655,7 +654,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   initialScrollRowKey = null,
   revealAgent = null,
   revealRow = null,
-  welcomeExiting = false,
+  showEmptyWelcome = true,
   projects,
   contextTransitions = EMPTY_CONTEXT_TRANSITIONS,
   workspaceMove: workspaceMoveInput = null,
@@ -701,7 +700,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   initialScrollRowKey?: string | null
   revealAgent?: AgentRevealRequest | null
   revealRow?: { key: string; sequence: number } | null
-  welcomeExiting?: boolean
+  showEmptyWelcome?: boolean
   projects?: readonly DesktopProject[]
   contextTransitions?: SessionDescriptor['contextTransitions']
   workspaceMove?: WorkspaceMoveDisplay | null
@@ -943,7 +942,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   const revealEntryKey = entryKeys[revealIndex] ?? null
 
   let content: ReactNode
-  if (rows.length === 0 && pollWaitStartedAt === null) {
+  if (rows.length === 0 && pollWaitStartedAt === null && (restorePhase !== null || showEmptyWelcome)) {
     // IS-C (M5) — a restore in flight must never read as an empty pane / hang.
     // The no-cache `connecting` path and a cached preview that distilled to zero
     // rows (truncation-only edge) both render the restore skeleton instead of
@@ -978,6 +977,8 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
           </div>
         </>
       )
+  } else if (entries.length === 0 && preparingScripts.length === 0 && !compacting && pollWaitStartedAt === null) {
+    content = null
   } else {
     // D2/§3 DelegateGroup: coalesce co-spawned parallel agents into ONE grouped
     // card at read time — a pure derivation over the already-nested rows, never a
@@ -1033,40 +1034,6 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
           {compacting ? <CompactingSeam /> : null}
         </>}
       />
-    )
-    // Send-message motion (behavior 3): the row above already committed —
-    // `content` is the rows column, in its final place — so `WelcomeScreen`
-    // renders AFTER it in DOM order (never before: `readTranscriptRowGeometry`
-    // reads the scroller's first element child as the row list) and exits on
-    // top via `animate-welcome-exit`, out of flow.
-    //
-    // ALWAYS a two-slot fragment, even when the second slot is null: switching
-    // between a bare element and a fragment on the render where `welcomeExiting`
-    // turns true would change the rows column's position in the tree (a single
-    // child becoming a fragment's first child), which React reconciles as an
-    // unmount + remount of that whole column — replaying every row's entrance
-    // and losing the imperative `invisible` the flight just set on the landed
-    // bubble. A stable two-slot shape keeps the column's identity untouched.
-    content = (
-      <>
-        {content}
-        {welcomeExiting ? (
-          <WelcomeScreen
-            variant="session"
-            exiting
-            cwd={cwd}
-            managedChat={managedChat}
-            branch={branch}
-            onListBranches={onListBranches}
-            onSwitchBranch={onSwitchBranch}
-            onFocusBranchChat={onFocusBranchChat}
-            branchPending={branchPending}
-            sandboxed={sandboxed}
-            accounts={accounts}
-            accountsUsagePending={accountsUsagePending}
-          />
-        ) : null}
-      </>
     )
   }
 
@@ -5871,7 +5838,7 @@ function UserBubble({
   )
   const bubble = (
     <div
-      data-user-bubble
+      data-user-bubble={sourceId}
       className="conversation-prose max-w-[82%] break-words rounded-2xl rounded-br border border-accent/20 bg-accent/10 px-4 py-2.5"
     >
       <BoundedMarkdown

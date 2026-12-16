@@ -1,43 +1,10 @@
-/**
- * Send-message motion helpers (docs/design-html/2026-09-28-send-message-motion.html):
- * the composer lift (every immediate send), the in-chat column slide (a fresh
- * user row landing live, pinned to bottom), and the Welcome→bubble flight (the
- * first send in an empty chat). Pure/imperative DOM helpers live here, not in
- * `SessionPane.tsx` or `ComposerInput.tsx`, because both are `.tsx` files
- * reserved for components.
- */
+/** Composer lift and the in-chat slide on a live bottom-pinned transcript. */
 
 import { observePaneScroll } from './markdownScrollCoordinator.js'
 
 /** Mirrors `--motion-fast` (theme.css): how long the placeholder stays hidden
  * after the field clears before it fades in with the existing `animate-arrive`. */
 export const COMPOSER_LIFT_HOLD_MS = 120
-
-/** Mirrors `--motion-value` (theme.css): the Welcome→bubble flight duration,
- * driven by the Web Animations API rather than a CSS class (see `playFlight`). */
-export const WELCOME_FLIGHT_MS = 400
-
-/** Long enough for `.animate-welcome-exit` (`--motion-panel`, 200ms) to finish
- * before `SessionPane` unmounts the exiting `WelcomeScreen` — the same
- * `animationend`-is-not-guaranteed buffer `entranceLatch.ts` uses. Only the
- * fallback (no-flight) exit needs this: the flight's own, longer WAAPI
- * duration already outlasts the CSS exit it runs alongside. */
-export const WELCOME_EXIT_FALLBACK_MS = 260
-
-/**
- * How long to wait for the engine's echo before an empty chat's first send
- * falls back to the plain composer lift instead of holding the draft in place.
- *
- * `AppSessionController.submit` emits `turn.status(active:true)` synchronously
- * BEFORE calling into the engine's turn (`src/app-runtime/AppSessionController.ts`
- * lines 201 vs. 221-234), so `generating` is already true by the time any
- * message — the echo included — can arrive. The echo itself still waits on the
- * engine's own `processUserInput` (`src/QueryEngine.ts` submitMessage), a real
- * async step (attachment/command handling) with no fixed bound and no network
- * call for a plain-text prompt. Keep the visual hold brief; a late echo uses
- * the plain lift rather than leaving the draft motionless.
- */
-export const WELCOME_FLIGHT_ECHO_TIMEOUT_MS = 300
 
 /** Whether the OS/app motion preference is reduced. Web Animations API motion
  * bypasses CSS entirely, so this must be checked wherever this module drives
@@ -64,7 +31,7 @@ export type ComposerGhostSnapshot = {
 
 /**
  * Captures the composer field's current text at its exact pre-clear position,
- * for the lift (behavior 1) and Welcome flight (behavior 3). Null when there is
+ * for the composer lift. Null when there is
  * nothing to show (an image-only send, or the field failed to resolve).
  */
 export function captureComposerGhost(
@@ -80,56 +47,6 @@ export function captureComposerGhost(
     topPx: fieldRect.top - wrapRect.top,
     widthPx: fieldRect.width,
   }
-}
-
-export type FlightTransform = {
-  originXPx: number
-  originYPx: number
-  scale: number
-}
-
-/**
- * The draft-to-bubble flight transform (mock `flyFromComposer`). The draft
- * renders at 15px with 6px of top padding (`ComposerInput`'s field:
- * `py-1.5 text-[15px]`); the landed bubble text renders at 14px inside a 1px
- * border plus `px-4 py-2.5` padding (`UserBubble`). Scaling by 15/14 and
- * offsetting by that padding difference keeps the WORDS aligned through the
- * flight, not just the two boxes.
- */
-export function computeFlightTransform(
-  fromRect: { top: number; left: number },
-  toRect: { top: number; left: number },
-): FlightTransform {
-  const k = 15 / 14
-  return {
-    originXPx: fromRect.left - k * 17 - toRect.left,
-    originYPx: fromRect.top + 6 - k * 11 - toRect.top,
-    scale: k,
-  }
-}
-
-/**
- * Plays the Welcome→bubble flight on `flightEl` (a fixed-position clone of the
- * landed bubble, already sized/positioned at the DESTINATION rect). Resolves
- * once the animation finishes or is cancelled.
- */
-export function playFlight(
-  flightEl: HTMLElement,
-  transform: FlightTransform,
-  settledBackground: string,
-  settledBorderColor: string,
-): Animation {
-  return flightEl.animate(
-    [
-      {
-        transform: `translate(${transform.originXPx}px, ${transform.originYPx}px) scale(${transform.scale})`,
-        backgroundColor: 'transparent',
-        borderColor: 'transparent',
-      },
-      { transform: 'none', backgroundColor: settledBackground, borderColor: settledBorderColor },
-    ],
-    { duration: WELCOME_FLIGHT_MS, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-  )
 }
 
 /**
