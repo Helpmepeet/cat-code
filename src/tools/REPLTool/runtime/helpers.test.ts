@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { createRuntime } from './index'
 import type { JsonValue, RuntimeCell, RuntimeRequest } from './protocol'
 
-function harness(respond: (request: RuntimeRequest) => JsonValue) {
+function harness(respond: (request: RuntimeRequest, signal: AbortSignal) => JsonValue | Promise<JsonValue>) {
   const runtime = createRuntime()
   const requests: RuntimeRequest[] = []
   const output: JsonValue[] = []
@@ -10,16 +10,17 @@ function harness(respond: (request: RuntimeRequest) => JsonValue) {
     requests,
     output,
     dispose: () => runtime.dispose(),
-    run: (cellId: string, source: string, grants: Pick<RuntimeCell, 'hasBash' | 'hasRead' | 'hasEdit'> = {}) =>
-      runtime.run({
+    reserve: runtime.reserve,
+    run: (cellId: string, source: string, grants: Pick<RuntimeCell, 'hasBash' | 'hasRead' | 'hasEdit'> = {},
+      signal = new AbortController().signal) => runtime.run({
         cellId,
         source,
-        signal: new AbortController().signal,
+        signal,
         ...grants,
         onOutput: event => { output.push(event.value) },
-        dispatch: async request => {
+        dispatch: async (request, signal) => {
           requests.push(request)
-          return respond(request)
+          return respond(request, signal)
         },
       }),
   }
@@ -39,6 +40,114 @@ test('sh.text reuses the eager Bash call and accepts empty command output', asyn
   } finally {
     h.dispose()
   }
+})
+
+test('shell tags accept synchronous batch options and flush in order before an explicit tool call', async () => {
+  const h = harness(request => request.kind === 'tool' ? 'barrier' : {
+    isError: true, exitCode: 2, stdout: '', stderr: 'fixture failure', whole: false,
+  })
+  try {
+    expect(await h.run('batch', [
+      'const args = ["first"];',
+      'const jobs = [$`probe ${args}`, sh`probe second`];',
+      'args[0] = "wrong";',
+      'const env = { PROBE: "original" };',
+      'const options = jobs.map((job, i) => job.cwd("/fixture/" + i).env(env).nothrow());',
+      'env.PROBE = "wrong";',
+      'const marker = tools.call("barrier");',
+      'try { jobs[1].cwd("/too-late"); } catch (error) { output(error.message); }',
+      'const last = $("probe last").cwd("/fixture/last").nothrow();',
+      'const [a, b, c, d] = await Promise.all([...options, marker, last]);',
+      'output([a.exitCode, b.isError, c, d.exitCode]);',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([expect.stringContaining('before awaiting'), [2, true, 'barrier', 2]])
+    expect(h.requests.map(({ kind, line, payload }) => ({ kind, line, payload }))).toEqual([
+      { kind: 'shell', line: 2, payload: { dollar: true, literals: ['probe ', ''], values: [['first']], cwd: '/fixture/0', env: { PROBE: 'original' } } },
+      { kind: 'shell', line: 2, payload: { literals: ['probe second'], values: [], cwd: '/fixture/1', env: { PROBE: 'original' } } },
+      { kind: 'tool', line: 7, payload: 'barrier' },
+      { kind: 'shell', line: 9, payload: { dollar: true, command: 'probe last', cwd: '/fixture/last' } },
+    ])
+  } finally { h.dispose() }
+})
+
+test('unawaited shell tags start eagerly across a microtask and can overlap', async () => {
+  const first = Promise.withResolvers<JsonValue>()
+  const ok = { exitCode: 0, stdout: 'probe', whole: true }
+  const h = harness(request => {
+    const { command } = request.payload as { command: string }
+    if (command === 'first') return first.promise
+    first.resolve(ok)
+    return ok
+  })
+  try {
+    expect(await h.run('eager', [
+      'const first = $("first");',
+      'const second = $("second");',
+      'first.cwd("/fixture/one");',
+      'second.cwd("/fixture/two");',
+      'await 0;',
+      'try { second.env({ LATE: "yes" }); } catch (error) { output(error.message); }',
+      'return "without awaiting the commands";',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([expect.stringContaining('before awaiting')])
+    expect(h.requests.map(({ payload }) => payload)).toEqual([
+      { dollar: true, command: 'first', cwd: '/fixture/one' },
+      { dollar: true, command: 'second', cwd: '/fixture/two' },
+    ])
+  } finally { h.dispose() }
+})
+
+test('a failed synchronous shell batch does not submit pending commands or replay them', async () => {
+  const h = harness(() => ({ exitCode: 0, stdout: 'fresh', whole: true }))
+  try {
+    expect(await h.run('failed', '$("never first"); $("never second"); throw Error("fixture failed");', { hasBash: true }))
+      .toMatchObject({ status: 'error', error: expect.stringContaining('fixture failed') })
+    expect(h.requests).toHaveLength(0)
+    expect(await h.run('fresh', 'output(await $("fresh").text())', { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual(['fresh'])
+    expect(h.requests.map(({ payload }) => payload)).toEqual([{ dollar: true, command: 'fresh', readFull: true }])
+  } finally { h.dispose() }
+})
+
+test('cancelling a dispatched shell batch aborts both children without replaying them', async () => {
+  const bothStarted = Promise.withResolvers<void>()
+  const keeperStarted = Promise.withResolvers<void>()
+  const finishKeeper = Promise.withResolvers<JsonValue>()
+  const signals: AbortSignal[] = []
+  const h = harness((request, signal) => {
+    if (request.cellId === 'fresh') return { exitCode: 0, stdout: 'fresh', whole: true }
+    if (request.cellId === 'keeper') {
+      keeperStarted.resolve()
+      return finishKeeper.promise
+    }
+    signals.push(signal)
+    if (signals.length === 2) bothStarted.resolve()
+    return new Promise<JsonValue>(resolve => {
+      signal.addEventListener('abort', () => resolve({ exitCode: null }), { once: true })
+    })
+  })
+  const controller = new AbortController()
+  try {
+    const done = h.run('cancelled', 'const jobs = [$("first"), $("second")]; await Promise.all(jobs); $("never");',
+      { hasBash: true }, controller.signal)
+    await bothStarted.promise
+    const keeperSource = 'output(await tools.call("keep"));'
+    const keeperSignal = new AbortController().signal
+    const release = await h.reserve('keeper', keeperSource, keeperSignal)
+    expect(release).toBeDefined()
+    const keeper = h.run('keeper', keeperSource, {}, keeperSignal)
+    release?.()
+    await keeperStarted.promise
+    controller.abort()
+    expect(await done).toMatchObject({ status: 'cancelled', retained: true })
+    expect(signals.every(signal => signal.aborted)).toBe(true)
+    finishKeeper.resolve('kept')
+    expect(await keeper).toMatchObject({ status: 'ok' })
+    expect(await h.run('fresh', 'output(await $("fresh").text())', { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual(['kept', 'fresh'])
+    expect(h.requests.filter(({ kind }) => kind === 'shell').map(({ payload }) => (payload as { command: string }).command))
+      .toEqual(['first', 'second', 'fresh'])
+  } finally { controller.abort(); h.dispose() }
 })
 
 test('only the automatic display of an unchanged dollar result folds its derived output', async () => {

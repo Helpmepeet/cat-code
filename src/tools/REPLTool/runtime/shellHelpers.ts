@@ -1,6 +1,6 @@
 // Runs inside the isolate. Capture values and source location at the tag.
-// Defer dispatch for one microtask to collect chained options. A subsequent
-// tool invocation flushes the previous tag first, preserving submission order.
+// Defer dispatch for one microtask to collect synchronous shell options.
+// A direct bridge invocation submits older pending tags first.
 export const shellHelpers = String.raw`
     const shellParse = JSON.parse, shellSplit = String.prototype.split;
     const shellReplace = String.prototype.replaceAll;
@@ -23,7 +23,28 @@ export const shellHelpers = String.raw`
       return true;
     };
     let pendingShell;
-    const flushShell = () => { if (pendingShell) pendingShell(); };
+    const enqueueShell = start => {
+      const entry = { __proto__: null, start, next: undefined };
+      if (pendingShell) {
+        pendingShell.tail.next = entry;
+        pendingShell.tail = entry;
+      } else pendingShell = { __proto__: null, head: entry, tail: entry };
+      return entry;
+    };
+    // Each eager job submits through its own tag. Explicit calls submit the whole queue.
+    const flushShell = through => {
+      while (pendingShell) {
+        const entry = pendingShell.head;
+        if (entry.next) pendingShell.head = entry.next;
+        else pendingShell = undefined;
+        entry.next = undefined;
+        entry.start();
+        if (entry === through) break;
+      }
+    };
+    const checkShellOptions = started => {
+      if (started) throw new TypeErrorType('Shell options are fixed. Set them before awaiting or calling another tool.');
+    };
     const shellEscape = value => {
       if (typeof value !== 'string') throw new TypeErrorType('$.escape expects a string.');
       return "'" + apply(shellReplace, value, ["'", "'\\''"]) + "'";
@@ -55,7 +76,6 @@ export const shellHelpers = String.raw`
     // fields must not alter a future command or its success classification.
     const shellSnapshot = value => validate(value, false, [], 0, 'value', true);
     const shell = (dollar, strings, values) => {
-      flushShell();
       const stack = new ErrorType().stack;
       let request, problem, started = false, reader = false, throwing = dollar, allowFailureText = false;
       let response, exact, delivered, unavailable, whole, savedReader, reading;
@@ -73,19 +93,16 @@ export const shellHelpers = String.raw`
         problem = dollar ? 'Use a shell template with arguments or $(command, timeoutMs?). Do not interpolate null or undefined.'
           : 'Use sh as a tagged template with strings, finite numbers, or nonempty arrays of those values.';
       }
-      const start = () => {
-        if (started) return;
+      const entry = enqueueShell(() => {
         started = true;
-        pendingShell = undefined;
         if (problem) return;
         if (reader && dollar) request.readFull = true;
-        try { response = call('shell', request, stack); childOf(result, response); }
+        try { response = call('shell', request, stack, true); childOf(result, response); }
         catch (error) { problem = shellErrorText(error); }
-      };
-      pendingShell = start;
+      });
       const result = watch((async () => {
         await 0;
-        start();
+        if (!started) flushShell(entry);
         let receipt;
         if (!problem) {
           try { receipt = await response; }
@@ -160,7 +177,7 @@ export const shellHelpers = String.raw`
         })(), result));
       }});
       const option = (key, value) => {
-        if (started) throw new TypeErrorType('Set shell options before awaiting the command.');
+        checkShellOptions(started);
         if (!problem) {
           try {
             const snapshot = shellSnapshot(value);
@@ -174,7 +191,7 @@ export const shellHelpers = String.raw`
         return result;
       };
       const setThrows = on => {
-        if (started) throw new TypeErrorType('Set shell options before awaiting the command.');
+        checkShellOptions(started);
         if (typeof on !== 'boolean') {
           problem = '.throws() expects a boolean.';
           invalidInput();

@@ -699,10 +699,13 @@ async function initialize(l: RuntimeLimits) {
     };
     delete globalThis.__bridge;
     let selected, selectedStack, serializingImplicit = false;
-    const call = (kind, value, stack) => {
+    const call = (kind, value, stack, fromShellQueue = false) => {
       if (serializingImplicit) throw new ErrorType('Tool and output calls are not available while selecting an implicit result');
       const display = kind === 'selected' || kind === 'console';
-      if (!display) { checkSelection(); flushShell(); }
+      if (!display) {
+        checkSelection();
+        if (!fromShellQueue) flushShell();
+      }
       let text;
       try { validate(value, display); text = stringify(value); } catch (error) {
         if (!display) invalidInput();
