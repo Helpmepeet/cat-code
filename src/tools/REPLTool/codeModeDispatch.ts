@@ -61,7 +61,10 @@ function mediaMetadata(tool: Tool, output: unknown) {
   if (tool !== FileReadTool) return undefined
   const read = output as ReadOutput | undefined
   switch (read?.type) {
-    case 'image': return { type: read.type, file: { type: read.file.type, originalSize: read.file.originalSize, dimensions: read.file.dimensions } }
+    case 'image': {
+      const { type, originalSize, dimensions } = read.file
+      return { type: read.type, file: { type, originalSize, ...(dimensions === undefined ? {} : { dimensions }) } }
+    }
     case 'pdf': return { type: read.type, file: { filePath: read.file.filePath, originalSize: read.file.originalSize } }
     case 'parts': return { type: read.type, file: { filePath: read.file.filePath, originalSize: read.file.originalSize, count: read.file.count } }
   }
