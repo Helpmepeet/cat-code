@@ -1,4 +1,6 @@
 export type DesktopProject = { id: string; name: string; cwd: string; createdAt: number }
+/** Display paths are never sent back as authority for a manual workspace move. */
+export type KnownWorkspace = { kind: 'project' | 'session' | 'history'; id: string }
 export type ProjectFolder = { cwd: string; name: string; trustRoot: string }
 export type CreateProjectInput = { draftId: string; name: string; trustFolder: boolean }
 export type PickProjectResult = { kind: 'selected'; folder: ProjectFolder } | { kind: 'cancelled' } | { kind: 'error'; error: string }

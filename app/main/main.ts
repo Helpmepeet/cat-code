@@ -44,6 +44,7 @@ import { ProjectCreationController } from './projectCreation.js'
 import { registerProjectIpc } from './projectIpc.js'
 import type { DesktopProject } from '../shared/projects.js'
 import { runSessionRelocationWorker } from './sessionRelocationRunner.js'
+import { resolveNewChatWorkspace } from './newChatWorkspace.js'
 import { parseMoveSessionCommand } from '../shared/sessionRelocationWorker.js'
 import { FileProjectRoutingStore } from './projectRoutingStore.js'
 import { ProjectRoutingController } from './projectRoutingController.js'
@@ -3928,14 +3929,30 @@ function registerHostControlPlane(): void {
     return host.createManagedChat()
   })
 
-  ipcMain.handle(CH_HOST_MOVE_SESSION, async (_e, input: unknown): Promise<HostResult<SessionDescriptor>> => {
+  ipcMain.handle(CH_HOST_MOVE_SESSION, async (event, ...args: unknown[]): Promise<HostResult<SessionDescriptor>> => {
     if (!host) return noHost<SessionDescriptor>()
-    const command = parseMoveSessionCommand(input)
+    const command = isMainWindowSender(event) && event.senderFrame === mainWindow?.webContents.mainFrame && args.length === 1
+      ? parseMoveSessionCommand(args[0]) : null
     if (!command) return { ok: false, error: { code: 'invalid_cwd', message: 'Invalid move request' } }
     if (workspaceJump?.isReserved(command.appSessionId)) return { ok: false, error: { code: 'invalid_cwd', message: 'Wait for the workspace change to settle.' } }
+    let cwd: string | null | undefined
+    if ('workspace' in command) {
+      try {
+        cwd = resolveNewChatWorkspace(command.workspace, {
+          project: id => projectStore.get(id),
+          session: getListedSession,
+          history: id => readSessionsCatalogCache(defaultRegistryDir())?.entries.find(row => row.sessionId === id),
+          validate: validateCwd,
+        })
+      } catch (error) {
+        logLegacyDiagnostic(`[projects] workspace lookup failed: ${errText(error)}`, 'projects', 'host')
+      }
+      if (!cwd) return { ok: false, error: { code: 'invalid_cwd', message: 'This workspace is unavailable. Choose another project.' } }
+    } else {
+      cwd = command.cwdToken === null ? null : cwdTokens.consume(command.cwdToken)
+      if (cwd === undefined) return { ok: false, error: { code: 'invalid_cwd', message: 'Choose the project folder again' } }
+    }
     projectRouting?.cancel(command.appSessionId)
-    const cwd = command.cwdToken === null ? null : cwdTokens.consume(command.cwdToken)
-    if (cwd === undefined) return { ok: false, error: { code: 'invalid_cwd', message: 'Choose the project folder again' } }
     try {
       const result = await host.moveSession(command.appSessionId, cwd)
       return result

@@ -30,7 +30,7 @@ import type { DeliveryAcknowledgement } from '../shared/deliveryTrace.js'
 import type { ProjectRouteCommand, ProjectRouteSnapshot, RoutingStorageHealth } from '../shared/projectRouting.js'
 import type { TurnRetryResult } from '../shared/notificationNavigation.js'
 import { CH_HOST_ROUTING_STORAGE_HEALTH, CH_HOST_REVALIDATE_ROUTING_STORAGE, CH_HOST_INSPECT_ROUTING_STORAGE } from '../shared/ipcChannels.js'
-import type { DesktopProject, ProjectFolderResult, CreateProjectInput, CreateProjectResult } from '../shared/projects.js'
+import type { DesktopProject, KnownWorkspace, ProjectFolderResult, CreateProjectInput, CreateProjectResult } from '../shared/projects.js'
 import {
   CH_PROJECTS_LIST, CH_PROJECT_DRAFT_BEGIN, CH_PROJECT_FOLDER_PICK,
   CH_PROJECT_CREATE, CH_PROJECT_DRAFT_CANCEL, CH_PROJECT_SESSION_CREATE,
@@ -840,9 +840,12 @@ const bridge: CatCodeBridge & NotificationVisibilityBridge = {
     sendGuard.assertAllowed({ createManagedChat: true })
     return ipcRenderer.invoke(CH_HOST_CREATE_MANAGED) as Promise<HostResult<SessionDescriptor>>
   },
-  moveSession(appSessionId: SessionId, cwdToken: string | null): Promise<HostResult<SessionDescriptor>> {
-    sendGuard.assertAllowed({ appSessionId, cwdToken })
-    return ipcRenderer.invoke(CH_HOST_MOVE_SESSION, { appSessionId, cwdToken }) as Promise<HostResult<SessionDescriptor>>
+  moveSession(appSessionId: SessionId, destination: string | null | KnownWorkspace): Promise<HostResult<SessionDescriptor>> {
+    const command = destination !== null && typeof destination === 'object'
+      ? { appSessionId, workspace: destination }
+      : { appSessionId, cwdToken: destination }
+    sendGuard.assertAllowed(command)
+    return ipcRenderer.invoke(CH_HOST_MOVE_SESSION, command) as Promise<HostResult<SessionDescriptor>>
   },
   readProjectRoutes(): Promise<ProjectRouteSnapshot[]> {
     sendGuard.assertAllowed({ readProjectRoutes: true })

@@ -4463,8 +4463,8 @@ export type CatCodeBridge = {
   createSession(input: CreateSessionInput): Promise<HostResult<SessionDescriptor>>
   /** Create a new host-owned managed chat without a renderer-supplied path. */
   createManagedChat(): Promise<HostResult<SessionDescriptor>>
-  /** Manual move: a native picker token, or null for Move back. */
-  moveSession(appSessionId: SessionId, cwdToken: string | null): Promise<HostResult<SessionDescriptor>>
+  /** Manual move: a native picker token, a known workspace ID, or null for Move back. */
+  moveSession(appSessionId: SessionId, destination: string | null | import('./projects.js').KnownWorkspace): Promise<HostResult<SessionDescriptor>>
   readProjectRoutes(): Promise<ProjectRouteSnapshot[]>
   readRoutingStorageHealth(): Promise<RoutingStorageHealth>
   inspectRoutingStorage(): Promise<HostResult<void>>
