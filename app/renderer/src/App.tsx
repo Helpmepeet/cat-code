@@ -4896,7 +4896,7 @@ export function App() {
         />
         </SessionWorkMarksContext.Provider>
 
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
         {/* Sidebar rail (P3-5b): the full roster (live ∪ restorable) + the
          * restore-offer, alongside the TabBar's live ∪ preview view. */}
         <SessionWorkMarksContext.Provider value={sessionWorkMarks}>

@@ -4,29 +4,37 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SidePaneShell } from './SidePaneShell.js'
+import { Sidebar } from './Sidebar.js'
 import { TabBar } from './TabBar.js'
 import { layoutBrowser, runLayoutBrowser } from './layoutBrowser.testSupport.js'
 
 const noop = () => {}
 
-test.skipIf(!layoutBrowser)('revealed tabs cover chat without shifting it or covering the side pane', () => {
+test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay outside the right pane', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'workspace-tab-reveal-'))
   try {
     const markup = renderToStaticMarkup(
       <SidePaneShell>
         <TabBar overlay tabs={[]} fullscreenMedia={null}
           onSelect={noop} onClose={noop} onRestart={noop} onNewTab={noop} />
-        <div data-window-panel><button id="chat-control">Chat control</button><input id="focus-origin" /></div>
+        <div className="relative flex min-h-0 flex-1">
+          <Sidebar rows={[]} activeSessionId={null} activeView="chat" storage={null} menuActive
+            onSelectView={noop} onSelectLive={noop} onRestore={noop} onOpenHistory={noop} />
+          <div data-window-panel><button id="chat-control">Chat control</button></div>
+        </div>
       </SidePaneShell>,
     )
     const css = readFileSync(new URL('./sidePaneShell.css', import.meta.url), 'utf8')
     const file = join(scratch, 'workspace-tabs.html')
     writeFileSync(file, `<!doctype html><style>
       body { margin:0; }
-      .h-10 { height:40px; }
+      .h-10 { height:40px; } .w-12 { width:48px; } .sidebar-expanded { width:290px; }
+      .flex { display:flex; } .flex-1 { flex:1; } .relative { position:relative; }
+      .items-center { align-items:center; } .justify-between { justify-content:space-between; }
+      .flex-col { flex-direction:column; } .shrink-0 { flex-shrink:0; } .z-10 { z-index:10; }
       [data-window-panel] { flex:1; }
       #sidebar { width:360px; height:40px; }
-      #chat-control { margin:24px 0 0 112px; }
+      #chat-control { margin:24px 0 0 272px; }
       :root { --fullscreen-notch-left:46vw; --fullscreen-notch-top:45px; }
       ${css}
     </style>${markup}<pre id="result"></pre><script>
@@ -36,6 +44,14 @@ test.skipIf(!layoutBrowser)('revealed tabs cover chat without shifting it or cov
       const bar = document.querySelector('[data-workspace-tab-bar]');
       const chat = document.querySelector('[data-window-panel]');
       const control = document.querySelector('#chat-control');
+      const rail = document.querySelector('aside[aria-label="Primary"]');
+      const railHeader = rail.firstElementChild;
+      const collapse = rail.querySelector('[aria-label="Collapse sidebar"]');
+      const nativeWell = reveal.querySelector('.workspace-tab-drag-well');
+      const atCenter = element => {
+        const rect = element.getBoundingClientRect();
+        return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      };
       const sidebar = document.createElement('button');
       sidebar.id = 'sidebar';
       sidebar.textContent = 'Close sidebar';
@@ -48,6 +64,10 @@ test.skipIf(!layoutBrowser)('revealed tabs cover chat without shifting it or cov
       const paint = () => ({
         opacity: Number(getComputedStyle(bar).opacity),
         chatTop: chat.getBoundingClientRect().top,
+        railTop: rail.getBoundingClientRect().top,
+        railHeaderStart: railHeader.firstElementChild.getBoundingClientRect().left,
+        collapseClickable: collapse.contains(atCenter(collapse)),
+        nativeWellOnTop: document.elementFromPoint(25, 20) === nativeWell,
         controlTop: control.getBoundingClientRect().top,
         barBottom: bar.getBoundingClientRect().bottom,
         barRight: bar.getBoundingClientRect().right,
@@ -56,19 +76,22 @@ test.skipIf(!layoutBrowser)('revealed tabs cover chat without shifting it or cov
         sidebarClickable: document.elementFromPoint(sidebar.getBoundingClientRect().left + 10, sidebar.getBoundingClientRect().top + 10) === sidebar,
       });
       const hidden = paint();
-      const hit = document.elementFromPoint(115, 9) === reveal;
-      const pastTrigger = document.elementFromPoint(118, 28) === control;
-      const well = getComputedStyle(reveal.querySelector('.workspace-tab-drag-well')).display;
-      // Seed focus from a text input, which is focus-visible in Chromium even
-      // when the headless window starts without keyboard modality.
-      document.querySelector('#focus-origin').focus({preventScroll:true});
-      bar.querySelector('button').focus({preventScroll:true, focusVisible:true});
+      const hit = document.elementFromPoint(325, 9) === reveal;
+      const pastTrigger = document.elementFromPoint(323, 28) === control;
+      const well = getComputedStyle(nativeWell).display;
+      nativeWell.remove();
+      const withoutNativeWell = paint();
+      reveal.append(nativeWell);
+      // A text input matches :focus-visible without a native key event.
+      const focusProbe = bar.appendChild(document.createElement('input'));
+      focusProbe.focus({preventScroll:true});
       settle();
-      const keyboard = { focusVisible: bar.querySelector('button').matches(':focus-visible'), opacity: paint().opacity };
-      bar.querySelector('button').blur();
+      const keyboard = { focusVisible: focusProbe.matches(':focus-visible'), opacity: paint().opacity };
+      focusProbe.remove();
       reveal.dataset.actionsOpen = '';
       settle();
       const open = paint();
+      const tabAboveRail = bar.contains(document.elementFromPoint(125, 20));
       sidebar.remove();
       const unsplit = { barRight: paint().barRight, mainRight: main.getBoundingClientRect().right };
       chat.append(sidebar);
@@ -79,23 +102,32 @@ test.skipIf(!layoutBrowser)('revealed tabs cover chat without shifting it or cov
       document.documentElement.dataset.macFullscreenNotch = '';
       settle();
       const notched = paint();
-      document.querySelector('#result').textContent = JSON.stringify({ hidden, hit, pastTrigger, well, keyboard, open, unsplit, stacked, notched });
+      delete document.documentElement.dataset.macFullscreenNotch;
+      delete reveal.dataset.overlay;
+      settle();
+      const inFlow = paint();
+      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, open, tabAboveRail, unsplit, stacked, notched, inFlow });
     </script>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1200)
     const output = run.stdout.match(new RegExp('<pre id="result">(.*?)</pre>'))?.[1]
     expect(output, run.diagnostics).toBeDefined()
     const result = JSON.parse(output!)
-    expect(result.hidden).toMatchObject({ opacity: 0, chatTop: 0, barBottom: 0, sidebarTop: 0, sidebarClickable: true })
+    expect(result.hidden).toMatchObject({ opacity: 0, chatTop: 0, railTop: 0, collapseClickable: true, nativeWellOnTop: true, barBottom: 0, sidebarTop: 0, sidebarClickable: true })
+    expect(result.hidden.railHeaderStart).toBeGreaterThanOrEqual(84)
+    expect(result.withoutNativeWell).toMatchObject({ railTop: 0, collapseClickable: true })
+    expect(result.withoutNativeWell.railHeaderStart).toBeLessThan(84)
     expect(result.hit).toBe(true)
     expect(result.pastTrigger).toBe(true)
     expect(result.well).toBe('block')
     expect(result.keyboard).toEqual({ focusVisible: true, opacity: 1 })
-    expect(result.open).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 0, sidebarTop: 0, sidebarClickable: true })
+    expect(result.open).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 0, railTop: 0, nativeWellOnTop: true, sidebarTop: 0, sidebarClickable: true })
+    expect(result.tabAboveRail).toBe(true)
     expect(result.open.controlTop).toBe(result.hidden.controlTop)
     expect(result.open.barRight).toBe(result.open.sidebarLeft)
     expect(result.unsplit.barRight).toBe(result.unsplit.mainRight)
-    expect(result.stacked).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40 })
-    expect(result.notched).toMatchObject({ opacity: 1, barBottom: 45, chatTop: 45, sidebarTop: 45 })
+    expect(result.stacked).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, railTop: 40, collapseClickable: true })
+    expect(result.notched).toMatchObject({ opacity: 1, barBottom: 45, chatTop: 45, railTop: 45, sidebarTop: 45, collapseClickable: true })
+    expect(result.inFlow).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, railTop: 40, collapseClickable: true })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

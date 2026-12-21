@@ -848,7 +848,7 @@ export const Sidebar = memo(function Sidebar({
   return (
     <>
       {/* Spacer reserves the collapsed rail's 48px footprint in the flex flow;
-       * the rail itself floats (fixed) and expands OVER the content on hover. */}
+       * the rail follows the content row and expands over it on hover. */}
       <div className="w-12 shrink-0" aria-hidden="true" />
 
       <aside
@@ -889,11 +889,7 @@ export const Sidebar = memo(function Sidebar({
          * (`theme.css`). */
         data-window-overlay
         className={
-          /* `top-10`, not `inset-y-0`: the tab bar is the window's title bar now
-           * (`App.tsx`), and the traffic lights macOS draws into it are painted
-           * ABOVE the page. An expanded rail reaching y=0 would slide under
-           * them, putting three OS buttons on top of its own header. */
-          'fixed bottom-0 left-0 top-10 z-50 flex flex-col overflow-hidden border-r transition-[width,box-shadow] duration-200 ease-out ' +
+          'workspace-sidebar flex flex-col overflow-hidden border-r transition-[width,box-shadow] duration-200 ease-out ' +
           /* Collapsed, the rail is the tab bar's ground with no edge of its own
            * (`theme.css` `--shell-chrome`); the border stays, transparent, so the
            * 48px footprint does not change. Expanded, it floats over the panel
@@ -910,7 +906,7 @@ export const Sidebar = memo(function Sidebar({
          * focus capture expands the rail before it paints. */}
         <div
           className={
-            'relative flex h-10 shrink-0 items-center ' +
+            'workspace-sidebar-header relative flex h-10 shrink-0 items-center ' +
             (open ? 'justify-between pl-3.5 pr-2.5' : 'justify-center')
           }
         >

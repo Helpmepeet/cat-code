@@ -600,8 +600,8 @@ function renderSidebar(
   )
 }
 
-// The rail is `fixed`, so a permanent `w-12` spacer div reserves its width in
-// flow and is present in BOTH states. Assert on the <aside>'s own width, which
+// The rail is out of flow, so a permanent `w-12` spacer div reserves its width
+// in flow and is present in BOTH states. Assert on the <aside>'s own width, which
 // trails the shared transition classes.
 const ASIDE_COLLAPSED = 'ease-out w-12'
 const ASIDE_EXPANDED = 'ease-out sidebar-expanded'
@@ -1075,12 +1075,4 @@ test('the mark is the WHOLE treatment: no destination other than Accounts carrie
   expect(healthy).not.toContain('aria-label="Accounts,')
   // Unmarked, the resting strip's icon button is named by the plain label.
   expect(healthy).toContain('aria-label="Accounts"')
-})
-
-test('the rail starts below the tab bar so the traffic lights are never covered', () => {
-  // macOS draws the lights on top of the page. A rail reaching y=0 would expand
-  // under them and put three OS buttons over its own header row.
-  const html = renderSidebar()
-  expect(html).toContain('top-10')
-  expect(html).not.toContain('inset-y-0')
 })

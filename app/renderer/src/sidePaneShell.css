@@ -2,25 +2,29 @@
 .side-pane-shell-main { position:relative; display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
 .workspace-tab-reveal { flex:none; }
 .workspace-tab-drag-well { display:none; }
+.workspace-sidebar { position:absolute; inset:0 auto 0 0; z-index:50; }
 
 /* A portaled pane is outside the main column. Keep in-flow chrome for a pane
  * stacked inside it and where the camera notch dictates the title-bar height. */
 html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab-reveal[data-overlay]):not(:has(.subagent-shared-slot:not([hidden]))) {
+  --native-well:0px;
   & [data-window-panel] { border-top-left-radius:0; border-top-right-radius:0; }
 
+  &:has(> .workspace-tab-reveal > .workspace-tab-drag-well) {
+    --native-well:84px;
+    & .sidebar-expanded > .workspace-sidebar-header { padding-inline-start:var(--native-well); }
+  }
+
   & > .workspace-tab-reveal {
-    --native-well: 0px;
     position:absolute;
     inset:0 0 auto;
-    z-index:40;
     pointer-events:none;
 
-    &:has(> .workspace-tab-drag-well) { --native-well:84px; }
-
-    /* The hit strip has no paint and leaves sheet controls below it alone. */
+    /* The hidden hit strip stays behind the drawer so its header is clickable. */
     &::before {
       content:'';
       position:absolute;
+      z-index:40;
       inset:0 0 auto var(--native-well);
       height:18px;
       pointer-events:auto;
@@ -30,7 +34,7 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
     & > .workspace-tab-drag-well {
       display:block;
       position:absolute;
-      z-index:11;
+      z-index:52;
       inset:0 auto 0 0;
       width:var(--native-well);
       pointer-events:auto;
@@ -49,6 +53,8 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
     &:is(:hover, :has(:focus-visible), [data-actions-open]) {
       &::before { height:100%; }
       & > [data-workspace-tab-bar] {
+        /* A revealed tab must remain reachable with the sidebar pinned. */
+        z-index:51;
         pointer-events:auto;
         opacity:1;
         transform:translateY(0);
