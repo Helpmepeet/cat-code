@@ -127,7 +127,7 @@ function lowerAsyncAssignments(source: string, ast: AnyNode): string {
     const inPattern = (edit: Edit) => edit.start >= left.start && edit.end <= left.end
     const moved = children.filter(inPattern)
     const remaining = children.filter(edit => !inPattern(edit))
-    const start = { start: left.start, end: left.end, text: `const ${temp}` }
+    const start = { start: left.start, end: left.end, text: `const ${temp} ` }
     const assign = { start: body.start, end: body.start, text: `{(${render(left.start, left.end, moved)}=${temp});` }
     const end = { start: body.end, end: body.end, text: '}' }
     edits.push({ start: node.start, end: node.end, text: render(node.start, node.end, [start, assign, ...remaining, end]) })
@@ -310,7 +310,7 @@ function trackNotebookWrites(source: string): string {
           const at = operatorBetween(left.end, node.right.start, node.operator) + node.operator.length - 1
           insert(at, ' ' + enterAndAssign + left.name)
         } else {
-          insert(node.start, enterAndAssign)
+          insert(node.start, ' ' + enterAndAssign)
         }
         close = '))'
       } else if (targets.length) {
@@ -325,7 +325,7 @@ function trackNotebookWrites(source: string): string {
             const at = operatorBetween(left.end, node.right.start, 'in')
             edits.push({ at, end: at + 2, text: 'of' })
           }
-          insert(node.right.start, `__cmWrites.iterations(${keys},[${names}],(`)
+          insert(node.right.start, ` __cmWrites.iterations(${keys},[${names}],(`)
           afterChildren.push({ at: node.right.end, text: '))' })
         } else if (!loop) {
           insert(node.start, `(__cmWrites.enter(${names}),`)

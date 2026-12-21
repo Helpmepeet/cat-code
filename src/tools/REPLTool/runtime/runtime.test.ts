@@ -33,6 +33,9 @@ test.each([
   ['for-await operand', 'const result = []; for await (const n of[1, 2]) result.push(n); return result', [1, 2]],
   ['comment and parentheses', 'return/*kept*/({ok:await([true])})', { ok: [true] }],
   ['sync return and newline ASI', 'function sync(){return[1]} async function asi(){return\n[2]} return [sync(), (await asi()) === undefined]', [[1], true]],
+  ['compact notebook write after keyword', 'let a = 1; function inc(){return++a} function set(){return(a)=5} const first = inc(), second = set(); void++a; let thrown; try { throw++a } catch (e) { thrown = e } let matched = 0; switch (8) { case++a: matched = a } return [first, second, thrown, matched]', [2, 5, 7, 8]],
+  ['compact for-of and for-in destructuring', 'let a = 0; const seen = []; for ([a] of[[1], [2]]) seen.push(a); for ([a] in{x:1}) seen.push(a); return seen', [1, 2, 'x']],
+  ['compact for-await destructuring', 'let a = 0; const seen = []; for await ([a]of[[1], [2]]) seen.push(a); for await ({a}of[{a:3}]) seen.push(a); return seen', [1, 2, 3]],
 ])('preserves JavaScript token boundaries: %s', async (_label, source, expected) => {
   const h = harness()
   try {
