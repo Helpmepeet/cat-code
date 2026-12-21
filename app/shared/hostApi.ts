@@ -442,7 +442,8 @@ export type SettingsWriteReadResult =
  */
 export type HostEvent =
   | { type: 'notification-open'; appSessionId: SessionId; accounts: boolean }
-  | { type: 'session-added'; session: SessionDescriptor }
+  // `newPeer` is live creation only, never a restore or part of a roster snapshot.
+  | { type: 'session-added'; session: SessionDescriptor; newPeer?: true }
   | { type: 'session-status'; session: SessionDescriptor }
   | { type: 'session-removed'; appSessionId: SessionId }
   | { type: 'sessions-catalog'; catalog: SessionsCatalogSnapshot }

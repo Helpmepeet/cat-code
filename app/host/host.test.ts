@@ -5082,6 +5082,30 @@ test('close during a branch checkout does not spawn replacement work after the s
   expect((await h.host.closeSession(source)).ok).toBe(true)
 })
 
+test('only fresh peer creation marks the live session-added event', async () => {
+  const h = makeHost()
+  const creator = await h.host.createSession({ cwd: h.cwd })
+  if (!creator.ok) throw new Error(creator.error.message)
+  const peer = await h.host.createSessionInWorkspace(creator.value.appSessionId, { createdBy: creator.value.appSessionId })
+  if (!peer.ok) throw new Error(peer.error.message)
+  const peerId = peer.value.appSessionId
+  const latestAdd = (id: SessionId) => h.events.filter(event =>
+    event.type === 'session-added' && event.session.appSessionId === id,
+  ).at(-1)
+  expect(latestAdd(creator.value.appSessionId)).not.toHaveProperty('newPeer')
+  expect(latestAdd(peerId)).toMatchObject({ newPeer: true, session: { createdBy: creator.value.appSessionId } })
+
+  const engineId = 'engine-new-peer-event'
+  h.supervisor.emitReady(peerId, engineId)
+  await settle(() => h.registry.findSession(peerId)?.engineSessionId === engineId)
+  writeTranscript(h.storageDir, engineId)
+  expect((await h.host.closeSession(peerId)).ok).toBe(true)
+  const reopened = await h.host.restoreSession(peerId, { openedByPeer: true })
+  expect(reopened).toMatchObject({ ok: true, value: { appSessionId: peerId, createdBy: creator.value.appSessionId } })
+  expect(latestAdd(peerId)).toMatchObject({ type: 'session-added', session: { appSessionId: peerId } })
+  expect(latestAdd(peerId)).not.toHaveProperty('newPeer')
+})
+
 test('peerOpenedAt: stamped by a peer create and each peer wake, untouched by a hand restore', async () => {
   const h = makeHost()
   const repId = randomUUID()

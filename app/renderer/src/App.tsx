@@ -1063,12 +1063,14 @@ export function App() {
     createTabNavigation,
   )
   const activeView = selectedPage(tabNavigation)
-  const [showTabPeek, setShowTabPeek] = useState(false)
+  const [tabPeek, setTabPeek] = useState<true | SessionId | null>(null)
+  const pendingPeerTabs = useRef(new Map<SessionId, SessionId>())
+  const peerCreatorOnScreen = useRef<SessionId | null>(null)
   const tabPeekTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const peekWorkspaceTabs = useCallback(() => {
+  const peekWorkspaceTabs = useCallback((peerId?: SessionId) => {
     clearTimeout(tabPeekTimer.current)
-    setShowTabPeek(true)
-    tabPeekTimer.current = setTimeout(() => setShowTabPeek(false), 1600)
+    setTabPeek(peerId ?? true)
+    tabPeekTimer.current = setTimeout(() => setTabPeek(null), 1600)
   }, [])
   useEffect(() => () => clearTimeout(tabPeekTimer.current), [])
   const usageActivatedRef = useRef(false)
@@ -1685,6 +1687,10 @@ export function App() {
         dispatchPendingQuestions({ type: 'session-removed', sessionId: event.appSessionId })
         forgetQuestionDrafts(event.appSessionId)
         preloadReservedBytesRef.current.delete(event.appSessionId)
+      }
+      if (event.type === 'session-added' && event.newPeer && event.session.createdBy &&
+        event.session.createdBy === peerCreatorOnScreen.current) {
+        pendingPeerTabs.current.set(event.session.appSessionId, event.session.createdBy)
       }
       dispatchShell({ type: 'event', event })
     })
@@ -4772,11 +4778,28 @@ export function App() {
 
   // Use the committed pane, not the requested tab: shownSession can lag while
   // the selected session loads. Startup gates replace or cover that transcript.
-  useNotificationVisibility(
-    activeView === 'chat' && activeSessionId && shownPane &&
-      !showTrustGate && !showFirstRunOAuthSurface && !adoptOrphanOAuth && !showAddAccountOAuthSurface
-      ? shownPane.sessionId : null,
-  )
+  const visibleSessionId = activeView === 'chat' && activeSessionId && shownPane &&
+    !showTrustGate && !showFirstRunOAuthSurface && !adoptOrphanOAuth && !showAddAccountOAuthSurface
+    ? shownPane.sessionId : null
+  useNotificationVisibility(visibleSessionId)
+
+  const peerPeekCreator = hostSnapshotReady && visibleSessionId === selectedNavigationSessionId
+    ? visibleSessionId : null
+  useLayoutEffect(() => {
+    peerCreatorOnScreen.current = peerPeekCreator
+    if (pendingPeerTabs.current.size === 0) return
+    let newestPeer: SessionId | undefined
+    for (const [peerId, creator] of pendingPeerTabs.current) {
+      if (creator !== peerPeekCreator || !paneSessionIds.includes(peerId)) {
+        pendingPeerTabs.current.delete(peerId)
+      } else if (openTabSessionIds.has(peerId)) {
+        pendingPeerTabs.current.delete(peerId)
+        newestPeer = peerId
+      }
+    }
+    // The roster may arrive before mixed tab navigation has added the tab.
+    if (newestPeer !== undefined) peekWorkspaceTabs(newestPeer)
+  }, [peerPeekCreator, paneSessionIds, openTabSessionIds, peekWorkspaceTabs])
 
   // Reset flow-local framing once the first-run surface should no longer show and
   // its progress has cleared (e.g. an account was added out of band), so a later
@@ -4905,7 +4928,8 @@ export function App() {
           onSelect={selectTab}
           {...tabBarActions}
           actionsOpen={sessionActionsTarget?.origin === 'tab'}
-          peek={showTabPeek}
+          peek={tabPeek !== null}
+          peerPeekSessionId={typeof tabPeek === 'string' ? tabPeek : undefined}
           overlay={activeView === 'chat' && !!shownPane && !showTrustGate && !showFirstRunOAuthSurface}
           onRestart={restartTab}
         />

@@ -70,6 +70,7 @@ export const TabBar = memo(function TabBar({
   onOpenActions,
   actionsOpen = false,
   peek = false,
+  peerPeekSessionId,
   overlay = false,
   fullscreenMedia,
 }: {
@@ -98,6 +99,7 @@ export const TabBar = memo(function TabBar({
   ) => void
   actionsOpen?: boolean
   peek?: boolean
+  peerPeekSessionId?: SessionId
   overlay?: boolean
   /** Injectable only so a test can drive the fullscreen subscription
    * (`windowChrome.ts`); the app never passes it. */
@@ -155,6 +157,9 @@ export const TabBar = memo(function TabBar({
     selected !== null && targetKey(entryTarget(tab)) === targetKey(selected),
   )
   const tabbableIndex = activeIndex >= 0 ? activeIndex : 0
+  const peerPeekIndex = peerPeekSessionId === undefined ? -1 : entries.findIndex(entry =>
+    entry.kind === 'session' && entry.model.descriptor.appSessionId === peerPeekSessionId,
+  )
 
   useLayoutEffect(() => {
     committedTabIds.current = new Set(entries.map(entry => targetKey(entryTarget(entry))))
@@ -171,6 +176,25 @@ export const TabBar = memo(function TabBar({
         : 'smooth',
     })
   }, [activeIndex, selected, macFullscreen])
+
+  useLayoutEffect(() => {
+    const tab = tabRefs.current[peerPeekIndex]
+    const scroller = tab?.parentElement
+    if (!tab || !scroller || actionsOpen || scroller.matches(':hover') ||
+      scroller.contains(document.activeElement)) return
+    // Pan only the strip, and never move tabs under an ongoing interaction.
+    const bounds = tab.getBoundingClientRect()
+    const viewport = scroller.getBoundingClientRect()
+    const left = bounds.left < viewport.left ? bounds.left - viewport.left
+      : Math.max(0, bounds.right - viewport.right)
+    if (left === 0) return
+    scroller.scrollBy?.({
+      left,
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+    })
+  }, [actionsOpen, peerPeekIndex, peerPeekSessionId])
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
     if (event.target !== event.currentTarget) return

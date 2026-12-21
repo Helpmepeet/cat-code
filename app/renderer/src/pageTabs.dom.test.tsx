@@ -64,7 +64,7 @@ async function mountApp(sessions: SessionDescriptor[] = [], strict = false) {
   }
   window.catcode = bridge as CatCodeBridge
   const tree = await harness.mount(strict ? <StrictMode><App /></StrictMode> : <App />)
-  const host = async (event: HostEvent) => { await act(async () => { hostListener(event) }) }
+  const host = async (...events: HostEvent[]) => { await act(async () => { for (const event of events) hostListener(event) }) }
   const frames = async (...frames: ServerFrame[]) => { await act(async () => { frameListener(frames) }) }
   await host({ type: 'accounts-pool', pool: { accounts: [], signedOutProfiles: [], activeAccountId: null, readyCount: 0, poolCount: 0, initialized: true, anthropicAccounts: [], anthropicActiveAccountId: null, anthropicReadyCount: 0, anthropicPoolCount: 0, anthropicInitialized: true, anthropicRouteAvailable: true } })
   await frames(...sessions.filter(s => !s.restorable && s.status === 'ready').map(s => ready(s.appSessionId)))
@@ -206,6 +206,64 @@ test('all sidebar pages share a unique strip and closing pages returns to the ch
   expect(app.tabs()).toHaveLength(1)
   expect(app.tree.container.querySelector('[aria-label="Prompt"]')).not.toBeNull()
   expect(app.lifecycle).toEqual(['create'])
+})
+
+test('new peers from the visible chat share one peek and pan to the latest tab without taking focus', async () => {
+  const app = await mountApp([sessionDescriptor('a')])
+  const prompt = app.tree.container.querySelector<HTMLElement>('[aria-label="Prompt"]')!
+  await act(async () => { prompt.focus() })
+  const first = sessionDescriptor('first-peer', { createdBy: 'a', peerOpenedAt: 100 })
+  const latest = sessionDescriptor('latest-peer', { createdBy: 'a', peerOpenedAt: 101 })
+  // A status frame can introduce the tab before the creation event arrives.
+  await app.host({ type: 'session-status', session: first })
+  expect(app.tree.container.querySelector('.workspace-tab-reveal')?.hasAttribute('data-peek')).toBe(false)
+
+  const scrollBy = HTMLElement.prototype.scrollBy
+  const getRect = HTMLElement.prototype.getBoundingClientRect
+  const pans: number[] = []
+  HTMLElement.prototype.scrollBy = function (options?: ScrollToOptions | number) {
+    if (typeof options === 'object' && options.left !== undefined) pans.push(options.left)
+  }
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.getAttribute('aria-label')?.startsWith('Session latest-peer,')) return new window.DOMRect(170, 0, 100, 40)
+    if (this.parentElement?.hasAttribute('data-workspace-tab-bar') && this.classList.contains('overflow-x-auto')) {
+      return new window.DOMRect(0, 0, 200, 40)
+    }
+    return getRect.call(this)
+  }
+  try {
+    await app.host(
+      { type: 'session-added', session: first, newPeer: true },
+      { type: 'session-added', session: latest, newPeer: true },
+    )
+    expect(app.tree.container.querySelector('.workspace-tab-reveal')?.hasAttribute('data-peek')).toBe(true)
+    expect(app.tabs().filter(tab => tab.getAttribute('aria-label')?.includes('not opened yet'))).toHaveLength(2)
+    expect(pans).toEqual([70])
+    expect(app.selected()).toEqual(['Session a, live'])
+    expect(document.activeElement).toBe(prompt)
+  } finally {
+    HTMLElement.prototype.scrollBy = scrollBy
+    HTMLElement.prototype.getBoundingClientRect = getRect
+  }
+})
+
+test('peer tabs from startup, background chats, and wakes do not initiate a peek', async () => {
+  const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b'),
+    sessionDescriptor('old-peer', { createdBy: 'a', peerOpenedAt: 100 })])
+  const peek = () => app.tree.container.querySelector('.workspace-tab-reveal')?.hasAttribute('data-peek')
+  expect(peek()).toBe(false)
+  await app.host({ type: 'session-added', newPeer: true,
+    session: sessionDescriptor('background-peer', { createdBy: 'b', peerOpenedAt: 101 }) })
+  expect(peek()).toBe(false)
+  await app.host({ type: 'session-added',
+    session: sessionDescriptor('woken-peer', { createdBy: 'a', peerOpenedAt: 102 }) })
+  expect(peek()).toBe(false)
+  await app.click('Settings')
+  await app.host({ type: 'session-added', newPeer: true,
+    session: sessionDescriptor('covered-peer', { createdBy: 'a', peerOpenedAt: 103 }) })
+  expect(peek()).toBe(false)
+  await app.click('Session a, live')
+  expect(peek()).toBe(false)
 })
 
 test('tab shortcuts briefly reveal the strip without opening the sidebar', async () => {

@@ -1186,7 +1186,13 @@ export class Host implements HostApi {
       // Unreachable in practice (we just upserted the row) — typed, not thrown.
       return hostError('spawn_failed', 'session vanished immediately after spawn')
     }
-    if (!this.hiddenMoveWarmups.has(appSessionId)) this.emit({ type: 'session-added', session: descriptor })
+    if (!this.hiddenMoveWarmups.has(appSessionId)) {
+      this.emit({
+        type: 'session-added',
+        session: descriptor,
+        ...(!existingRow && input.createdBy !== undefined ? { newPeer: true } : {}),
+      })
+    }
     return { ok: true, value: descriptor }
   }
 
