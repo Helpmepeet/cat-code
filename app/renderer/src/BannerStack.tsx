@@ -74,7 +74,7 @@ export function BannerStack({
 }) {
   if (banners.length === 0) return null
   return (
-    <div className="shrink-0" role="region" aria-label="Notices">
+    <div className="shrink-0" data-banner-stack role="region" aria-label="Notices">
       {banners.map(banner => (
         <BannerRow
           key={banner.id}

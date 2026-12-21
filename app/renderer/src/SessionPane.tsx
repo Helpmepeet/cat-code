@@ -1808,6 +1808,13 @@ export function SessionPane({
     }
   }
 
+  const connectionRecoveryAllowed = !(newChatActive && manualWorkspaceMoving)
+  const managedFolderMissing = isManagedChat && managedFolderState === 'missing'
+  const managedFolderError = isManagedChat && typeof managedFolderState === 'object'
+  const hasTopRecovery = managedFolderMissing || managedFolderError || (
+    connectionRecoveryAllowed && activeSessionId !== null && connectionTone(activeConnection.status) === 'danger'
+  )
+
   return (
     /* Wrapped without re-indenting the pane below, the same way the composer
      * dock's own column wrapper is. */
@@ -1831,19 +1838,20 @@ export function SessionPane({
       running={generating} stopped={activeConnection.userStopped} onStop={stopTurn} runKey={turnStartedAt === null ? null : String(turnStartedAt)}
       outputRows={revealHidden ? selectNestedTranscriptRows(transcript, activeSessionId, true) : nestedRows}>
     <main ref={sessionPaneRef} data-pending-question-owner={activeSessionId ?? undefined}
+      data-chat-recovery={hasTopRecovery || undefined}
       className={`session-pane relative flex min-h-0 flex-1 flex-col gap-4 overflow-hidden pb-8${newChatActive ? ' new-chat-active' : ''}`}>
       {/* No chat header row: the prototype's ChatView has none (the session
        * title lives in the TabBar; the title + actions overflow menu is the
        * P4-6b `SessionActionsMenu`, a separate surface). The cwd/status debug
        * line and the "Copy for LLM" dev button are dropped — Copy-for-LLM stays
        * reachable via its keyboard shortcut. */}
-      {!(newChatActive && manualWorkspaceMoving) ? (
+      {connectionRecoveryAllowed ? (
         <ConnectionRecovery
           connection={activeConnection}
           sessionId={activeSessionId}
         />
       ) : null}
-      {isManagedChat && managedFolderState === 'missing' ? (
+      {managedFolderMissing ? (
         <div className="flex flex-wrap items-center gap-3 rounded-md border border-tone-warn/30 bg-tone-warn/[0.06] px-3 py-2 text-[12px] text-text-muted">
           <span className="min-w-0 flex-1">
             This chat’s files are missing. Recreating an empty folder will not
@@ -1859,7 +1867,7 @@ export function SessionPane({
           </button>
         </div>
       ) : null}
-      {isManagedChat && typeof managedFolderState === 'object' ? (
+      {managedFolderError ? (
         <div role="status" className="flex items-center gap-3 text-[12px] text-tone-danger">
           <span>{managedFolderState.error}</span>
           <button

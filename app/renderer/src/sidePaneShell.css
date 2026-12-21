@@ -4,9 +4,13 @@
 .workspace-tab-drag-well { display:none; }
 .workspace-sidebar { position:absolute; inset:0 auto 0 0; z-index:50; transition-duration:var(--sidebar-slide-time, 200ms); }
 
-/* A portaled pane is outside the main column. Keep in-flow chrome for a pane
- * stacked inside it and where the camera notch dictates the title-bar height. */
-html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab-reveal[data-overlay]):not(:has(.subagent-shared-slot:not([hidden]))) {
+/* Stacked panes, the camera notch, and top-edge recovery controls need
+ * a separate tab row. A portaled pane stays outside the overlay. */
+html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab-reveal[data-overlay]):not(:has(
+  .subagent-shared-slot:not([hidden]),
+  .routing-storage-recovery,
+  [data-window-panel] :is([data-window-chrome], [data-banner-stack], [data-chat-recovery])
+)) {
   --native-well:0px;
   --tab-rail-edge:0px;
   --sidebar-slide-time:200ms;
@@ -26,13 +30,12 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
     inset:0 0 auto;
     pointer-events:none;
 
-    /* The hidden hit strip stays behind the drawer so its header is clickable. */
+    /* The whole tab row is a target, even while its tabs are hidden. */
     &::before {
       content:'';
       position:absolute;
       z-index:40;
-      inset:0 0 auto var(--native-well);
-      height:18px;
+      inset:0 0 0 var(--native-well);
       pointer-events:auto;
       -webkit-app-region:no-drag;
     }
@@ -65,7 +68,6 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
 
   &:has(.workspace-sidebar.sidebar-expanded:is(:hover, :focus-within)) > .workspace-tab-reveal,
   & > .workspace-tab-reveal:is(:hover, :has(:focus-visible), [data-actions-open], [data-peek]) {
-    &::before { height:100%; }
     & > [data-workspace-tab-bar] {
       z-index:40;
       pointer-events:auto;

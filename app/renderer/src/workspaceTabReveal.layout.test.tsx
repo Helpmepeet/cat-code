@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { BannerStack } from './BannerStack.js'
 import { SidePaneShell } from './SidePaneShell.js'
 import { Sidebar } from './Sidebar.js'
 import { TabBar } from './TabBar.js'
@@ -24,6 +25,9 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
         </div>
       </SidePaneShell>,
     )
+    const notice = renderToStaticMarkup(<BannerStack
+      banners={[{ id: 'retry', title: 'Could not stop the chat', tone: 'danger', actions: [{ key: 'retry', label: 'Retry' }] }]}
+      onAction={noop} />)
     const css = readFileSync(new URL('./sidePaneShell.css', import.meta.url), 'utf8')
     const file = join(scratch, 'workspace-tabs.html')
     writeFileSync(file, `<!doctype html><style>
@@ -34,10 +38,11 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       .flex-col { flex-direction:column; } .shrink-0 { flex-shrink:0; } .z-10 { z-index:10; }
       [data-window-panel] { flex:1; }
       #sidebar { width:360px; height:40px; }
-      #chat-control { margin:24px 0 0 272px; }
+      #chat-control { margin:44px 0 0 272px; }
       :root { --fullscreen-notch-left:46vw; --fullscreen-notch-top:45px; }
       ${css}
-    </style>${markup}<pre id="result"></pre><script>
+    </style>${markup}<template id="top-notice">${notice}</template><pre id="result"></pre><script>
+      window.addEventListener('load', () => {
       const main = document.querySelector('.side-pane-shell-main');
       main.style.setProperty('--sidebar-expanded-width', '290px');
       const host = document.querySelector('.side-pane-shell-host');
@@ -79,8 +84,8 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
         sidebarClickable: document.elementFromPoint(sidebar.getBoundingClientRect().left + 10, sidebar.getBoundingClientRect().top + 10) === sidebar,
       });
       const hidden = paint();
-      const hit = document.elementFromPoint(325, 9) === reveal;
-      const pastTrigger = document.elementFromPoint(323, 28) === control;
+      const hit = document.elementFromPoint(325, 38) === reveal;
+      const pastTrigger = document.elementFromPoint(323, 48) === control;
       const well = getComputedStyle(nativeWell).display;
       nativeWell.remove();
       const withoutNativeWell = paint();
@@ -90,6 +95,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       focusProbe.focus({preventScroll:true});
       settle();
       const keyboard = { focusVisible: focusProbe.matches(':focus-visible'), opacity: paint().opacity };
+      const focusDiagnostics = { documentFocused: document.hasFocus(), inputFocused: document.activeElement === focusProbe };
       focusProbe.remove();
       collapse.focus({preventScroll:true});
       settle();
@@ -127,7 +133,12 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       rail.classList.add('w-12');
       settle();
       const collapsed = paint();
-      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, browsing, pinnedIdle, peek, afterPeek, open, tabBesideRail, unsplit, stacked, notched, inFlow, collapsed });
+      chat.prepend(document.querySelector('#top-notice').content.cloneNode(true));
+      const retry = chat.querySelector('button');
+      settle();
+      const notice = { ...paint(), retryClickable: retry.contains(atCenter(retry)) };
+      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, browsing, pinnedIdle, peek, afterPeek, open, tabBesideRail, unsplit, stacked, notched, inFlow, collapsed, notice, focusDiagnostics });
+      });
     </script>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1200)
     const output = run.stdout.match(new RegExp('<pre id="result">(.*?)</pre>'))?.[1]
@@ -140,7 +151,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(result.hit).toBe(true)
     expect(result.pastTrigger).toBe(true)
     expect(result.well).toBe('block')
-    expect(result.keyboard).toEqual({ focusVisible: true, opacity: 1 })
+    expect(result.keyboard, JSON.stringify(result.focusDiagnostics)).toEqual({ focusVisible: true, opacity: 1 })
     expect(result.browsing).toMatchObject({ opacity: 1, collapseClickable: true })
     expect(result.pinnedIdle.opacity).toBe(0)
     expect(result.peek).toMatchObject({ opacity: 1, chatTop: 0, collapseClickable: true })
@@ -155,6 +166,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(result.stacked).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, railTop: 40, collapseClickable: true })
     expect(result.notched).toMatchObject({ opacity: 1, barBottom: 45, chatTop: 45, railTop: 45, sidebarTop: 45, collapseClickable: true })
     expect(result.inFlow).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, railTop: 40, collapseClickable: true })
+    expect(result.notice).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, retryClickable: true })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
