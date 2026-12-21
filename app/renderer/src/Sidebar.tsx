@@ -491,8 +491,10 @@ export const Sidebar = memo(function Sidebar({
       '--sidebar-expanded-width',
       `${sidebarWidth}px`,
     )
-    // App-wide safety notices must remain readable beside the overlay rail.
-    asideRef.current?.parentElement?.style.setProperty('--sidebar-expanded-width', `${sidebarWidth}px`)
+    // The tab strip and app-wide notices both need to clear the open drawer.
+    const aside = asideRef.current
+    const shell = aside?.closest<HTMLElement>('.side-pane-shell-main') ?? aside?.parentElement
+    shell?.style.setProperty('--sidebar-expanded-width', `${sidebarWidth}px`)
   }, [sidebarWidth])
 
   /**
@@ -888,6 +890,7 @@ export const Sidebar = memo(function Sidebar({
          * glass has to blur what is behind it, not just thin it
          * (`theme.css`). */
         data-window-overlay
+        data-sidebar-resizing={resizing || undefined}
         className={
           'workspace-sidebar flex flex-col overflow-hidden border-r transition-[width,box-shadow] duration-200 ease-out ' +
           /* Collapsed, the rail is the tab bar's ground with no edge of its own

@@ -28,7 +28,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     const file = join(scratch, 'workspace-tabs.html')
     writeFileSync(file, `<!doctype html><style>
       body { margin:0; }
-      .h-10 { height:40px; } .w-12 { width:48px; } .sidebar-expanded { width:290px; }
+      .h-10 { height:40px; } .w-12 { width:48px; } .sidebar-expanded { width:var(--sidebar-expanded-width); }
       .flex { display:flex; } .flex-1 { flex:1; } .relative { position:relative; }
       .items-center { align-items:center; } .justify-between { justify-content:space-between; }
       .flex-col { flex-direction:column; } .shrink-0 { flex-shrink:0; } .z-10 { z-index:10; }
@@ -39,6 +39,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       ${css}
     </style>${markup}<pre id="result"></pre><script>
       const main = document.querySelector('.side-pane-shell-main');
+      main.style.setProperty('--sidebar-expanded-width', '290px');
       const host = document.querySelector('.side-pane-shell-host');
       const reveal = document.querySelector('.workspace-tab-reveal');
       const bar = document.querySelector('[data-workspace-tab-bar]');
@@ -70,7 +71,9 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
         nativeWellOnTop: document.elementFromPoint(25, 20) === nativeWell,
         controlTop: control.getBoundingClientRect().top,
         barBottom: bar.getBoundingClientRect().bottom,
+        barLeft: bar.getBoundingClientRect().left,
         barRight: bar.getBoundingClientRect().right,
+        railRight: rail.getBoundingClientRect().right,
         sidebarLeft: sidebar.getBoundingClientRect().left,
         sidebarTop: sidebar.getBoundingClientRect().top,
         sidebarClickable: document.elementFromPoint(sidebar.getBoundingClientRect().left + 10, sidebar.getBoundingClientRect().top + 10) === sidebar,
@@ -88,10 +91,22 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       settle();
       const keyboard = { focusVisible: focusProbe.matches(':focus-visible'), opacity: paint().opacity };
       focusProbe.remove();
+      collapse.focus({preventScroll:true});
+      settle();
+      const browsing = paint();
+      collapse.blur();
+      settle();
+      const pinnedIdle = paint();
+      reveal.dataset.peek = '';
+      settle();
+      const peek = paint();
+      delete reveal.dataset.peek;
+      settle();
+      const afterPeek = paint();
       reveal.dataset.actionsOpen = '';
       settle();
       const open = paint();
-      const tabAboveRail = bar.contains(document.elementFromPoint(125, 20));
+      const tabBesideRail = bar.contains(document.elementFromPoint(open.railRight + 5, 20));
       sidebar.remove();
       const unsplit = { barRight: paint().barRight, mainRight: main.getBoundingClientRect().right };
       chat.append(sidebar);
@@ -106,7 +121,13 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       delete reveal.dataset.overlay;
       settle();
       const inFlow = paint();
-      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, open, tabAboveRail, unsplit, stacked, notched, inFlow });
+      reveal.dataset.overlay = '';
+      reveal.dataset.peek = '';
+      rail.classList.remove('sidebar-expanded');
+      rail.classList.add('w-12');
+      settle();
+      const collapsed = paint();
+      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, browsing, pinnedIdle, peek, afterPeek, open, tabBesideRail, unsplit, stacked, notched, inFlow, collapsed });
     </script>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1200)
     const output = run.stdout.match(new RegExp('<pre id="result">(.*?)</pre>'))?.[1]
@@ -120,8 +141,14 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(result.pastTrigger).toBe(true)
     expect(result.well).toBe('block')
     expect(result.keyboard).toEqual({ focusVisible: true, opacity: 1 })
-    expect(result.open).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 0, railTop: 0, nativeWellOnTop: true, sidebarTop: 0, sidebarClickable: true })
-    expect(result.tabAboveRail).toBe(true)
+    expect(result.browsing).toMatchObject({ opacity: 1, collapseClickable: true })
+    expect(result.pinnedIdle.opacity).toBe(0)
+    expect(result.peek).toMatchObject({ opacity: 1, chatTop: 0, collapseClickable: true })
+    expect(result.afterPeek.opacity).toBe(0)
+    expect(result.open).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 0, railTop: 0, nativeWellOnTop: true, collapseClickable: true, sidebarTop: 0, sidebarClickable: true })
+    expect(result.open.barLeft).toBe(result.open.railRight)
+    expect(result.tabBesideRail).toBe(true)
+    expect(result.collapsed).toMatchObject({ barLeft: 0, barBottom: 40, nativeWellOnTop: true, railTop: 0 })
     expect(result.open.controlTop).toBe(result.hidden.controlTop)
     expect(result.open.barRight).toBe(result.open.sidebarLeft)
     expect(result.unsplit.barRight).toBe(result.unsplit.mainRight)

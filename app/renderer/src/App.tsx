@@ -1063,6 +1063,14 @@ export function App() {
     createTabNavigation,
   )
   const activeView = selectedPage(tabNavigation)
+  const [showTabPeek, setShowTabPeek] = useState(false)
+  const tabPeekTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const peekWorkspaceTabs = useCallback(() => {
+    clearTimeout(tabPeekTimer.current)
+    setShowTabPeek(true)
+    tabPeekTimer.current = setTimeout(() => setShowTabPeek(false), 1600)
+  }, [])
+  useEffect(() => () => clearTimeout(tabPeekTimer.current), [])
   const usageActivatedRef = useRef(false)
   const selectedNavigationSessionId = selectedSessionId(tabNavigation)
   const tabNavigationRef = useRef(tabNavigation)
@@ -2003,7 +2011,7 @@ export function App() {
     }
   }, [hostSnapshotReady, queueTranscriptPreload])
 
-  const focusCreatedSession = useCallback((sessionId: SessionId, claim: number) => {
+  const focusCreatedSession = useCallback((sessionId: SessionId, claim: number, peek = false) => {
     captureBeforePaneSwitch(() => applyForegroundSelectionIfCurrent(
       foregroundSelectionClaimRef.current,
       claim,
@@ -2017,9 +2025,10 @@ export function App() {
         setActiveSessionId(sessionId)
         supersedeForegroundSelection(foregroundSelectionClaimRef.current)
         dispatchTabNavigation({ type: 'select', target: { kind: 'session', sessionId } })
+        if (peek) peekWorkspaceTabs()
       },
     ))
-  }, [captureBeforePaneSwitch])
+  }, [captureBeforePaneSwitch, peekWorkspaceTabs])
 
   type FreshSessionOutcome =
     | { status: 'created'; sessionId: SessionId }
@@ -2073,13 +2082,13 @@ export function App() {
     if (result.status === 'created') focusCreatedSession(result.sessionId, selectionClaim)
   }, [createFreshSession, focusCreatedSession])
 
-  const newManagedChat = useCallback(async () => {
+  const newManagedChat = useCallback(async (peek = false) => {
     if (newManagedChatInFlightRef.current) return
     newManagedChatInFlightRef.current = true
     const selectionClaim = claimForegroundSelection(foregroundSelectionClaimRef.current)
     try {
       const result = await createFreshSession({ kind: 'managed' })
-      if (result.status === 'created') focusCreatedSession(result.sessionId, selectionClaim)
+      if (result.status === 'created') focusCreatedSession(result.sessionId, selectionClaim, peek)
     } catch (error) {
       setShellError(errorMessage(error))
     } finally {
@@ -2105,13 +2114,13 @@ export function App() {
   }, [createFreshSession, focusCreatedSession])
 
   /** Start without a project; workspace selection happens through workspace jump. */
-  const newChat = useCallback(async () => {
+  const newChat = useCallback(async (peek = false) => {
     if (newChatInFlightRef.current) return
     newChatInFlightRef.current = true
 
     try {
       if (activeSessionIdRef.current) await captureFilePaneScroll(activeSessionIdRef.current)
-      await newManagedChat()
+      await newManagedChat(peek)
     } finally {
       newChatInFlightRef.current = false
     }
@@ -2134,7 +2143,7 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [shell, connection, permissions, activeSessionId])
 
-  const selectTab = useCallback((sessionId: SessionId) => {
+  const selectTab = useCallback((sessionId: SessionId, peek = false) => {
     captureBeforePaneSwitch(() => {
       const descriptor = shellRef.current.byId[sessionId]
       if (descriptor) deliberatelyReopen(descriptor)
@@ -2148,8 +2157,9 @@ export function App() {
       })
       setShownSessionId(sessionId)
       setActiveSessionId(sessionId)
+      if (peek) peekWorkspaceTabs()
     })
-  }, [deliberatelyReopen, captureBeforePaneSwitch])
+  }, [deliberatelyReopen, captureBeforePaneSwitch, peekWorkspaceTabs])
 
   // Accounts page actions always manage defaults, never the focused chat.
   const sendAccountVerb = useCallback(
@@ -2920,7 +2930,7 @@ export function App() {
     [],
   )
 
-  const closeTab = useCallback(async (sessionId: SessionId) => {
+  const closeTab = useCallback(async (sessionId: SessionId, peek = false) => {
     const selectedTarget = tabNavigationRef.current.selected
     if (selectedTarget?.kind === 'session' && selectedTarget.sessionId === sessionId) {
       supersedeForegroundSelection(foregroundSelectionClaimRef.current)
@@ -2939,6 +2949,7 @@ export function App() {
       if (lazyRestoreClaimsRef.current.has(sessionId)) cancelledRestoresRef.current.add(sessionId)
       if (getFilePaneSession(sessionId).open) await captureFilePaneScroll(sessionId)
       navigateAfterClosedSession(sessionId, openOrder)
+      if (peek) peekWorkspaceTabs()
       // Unsent queued input returns to the session's draft for deliberate review.
       releasePendingSubmit(sessionId)
       // Sent input is not unsent by closing. Late answers must not recreate it.
@@ -2974,7 +2985,7 @@ export function App() {
         return false
       }
     })
-  }, [navigateAfterClosedSession, releasePendingSubmit, updateDismissals, requestStopAttempt, settleStopAttempt])
+  }, [navigateAfterClosedSession, releasePendingSubmit, updateDismissals, requestStopAttempt, settleStopAttempt, peekWorkspaceTabs])
 
   const archiveSession = (row: MergedSessionRow) => {
     const archivedAt = Date.now()
@@ -3914,28 +3925,31 @@ export function App() {
       if (event.key === 't' || event.key === 'T') {
         // New tabs share the project-aware action with the sidebar and palette.
         event.preventDefault()
-        void newChat()
+        void newChat(true)
         return
       }
       if (event.key === 'w' || event.key === 'W') {
         const selected = tabNavigationRef.current.selected
         if (!selected) return
         event.preventDefault()
-        if (selected.kind === 'session') void closeTab(selected.sessionId)
-        else closePage(selected.page)
+        if (selected.kind === 'session') void closeTab(selected.sessionId, true)
+        else {
+          closePage(selected.page)
+          peekWorkspaceTabs()
+        }
         return
       }
       if (event.key >= '1' && event.key <= '9') {
         const target = tabBarEntries[Number(event.key) - 1]
         if (!target) return
         event.preventDefault()
-        if (target.kind === 'session') selectTab(target.model.descriptor.appSessionId)
+        if (target.kind === 'session') selectTab(target.model.descriptor.appSessionId, true)
         else openPage(target.page)
       }
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [newChat, closeTab, closePage, openPage, selectTab, tabBarEntries, activeView, paletteOpen, activeSessionId, transcript, toast])
+  }, [newChat, closeTab, closePage, openPage, selectTab, tabBarEntries, activeView, paletteOpen, activeSessionId, transcript, toast, peekWorkspaceTabs])
 
   function copyForLlm(sessionId: SessionId): void {
     const text = buildDebugExport(
@@ -4813,13 +4827,14 @@ export function App() {
       else openPage(target.page)
     },
     onClose: (sessionId: SessionId) => { void closeTab(sessionId) },
+    onNewTab: () => { void newChat() },
     onCloseTarget: (target: Parameters<NonNullable<ComponentProps<typeof TabBar>['onCloseTarget']>>[0]) => {
       if (target.kind === 'session') void closeTab(target.sessionId)
       else closePage(target.page)
     },
     onOpenActions: (sessionId: SessionId, anchor: SessionActionsAnchor) =>
       setSessionActionsTarget({ sessionId, anchor, origin: 'tab' }),
-  }), [selectTab, openPage, closeTab, closePage])
+  }), [selectTab, openPage, closeTab, closePage, newChat])
   const sidebarActions = useMemo(() => ({
     onUnarchiveSession: (row: MergedSessionRow) =>
       setArchivedSessions(current => reduceSessionUnarchived(current, row)),
@@ -4890,9 +4905,9 @@ export function App() {
           onSelect={selectTab}
           {...tabBarActions}
           actionsOpen={sessionActionsTarget?.origin === 'tab'}
+          peek={showTabPeek}
           overlay={activeView === 'chat' && !!shownPane && !showTrustGate && !showFirstRunOAuthSurface}
           onRestart={restartTab}
-          onNewTab={newChat}
         />
         </SessionWorkMarksContext.Provider>
 

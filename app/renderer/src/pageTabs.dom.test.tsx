@@ -208,6 +208,38 @@ test('all sidebar pages share a unique strip and closing pages returns to the ch
   expect(app.lifecycle).toEqual(['create'])
 })
 
+test('tab shortcuts briefly reveal the strip without opening the sidebar', async () => {
+  const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')])
+  const peek = () => app.tree.container.querySelector('.workspace-tab-reveal[data-overlay]')?.hasAttribute('data-peek')
+  expect(peek()).toBe(false)
+  await app.key('9')
+  expect(peek()).toBe(false)
+  await app.key('2')
+  expect(app.selected()).toEqual(['Session b, live'])
+  expect(peek()).toBe(true)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1650)) })
+  expect(peek()).toBe(false)
+  await app.key('w')
+  expect(app.selected()).toEqual(['Session a, live'])
+  expect(app.lifecycle).toEqual(['close:b'])
+  expect(peek()).toBe(true)
+  expect(app.tree.container.querySelector('.workspace-sidebar.sidebar-expanded')).toBeNull()
+})
+
+test('Cmd T reveals a created tab but does not reveal on a failed creation', async () => {
+  const app = await mountApp([sessionDescriptor('a')])
+  const peek = () => app.tree.container.querySelector('.workspace-tab-reveal')?.hasAttribute('data-peek')
+  const create = window.catcode.createManagedChat
+  window.catcode.createManagedChat = async () => ({ ok: false, error: { code: 'spawn_failed', message: 'Test creation refused' } })
+  await app.key('t')
+  expect(app.selected()).toEqual(['Session a, live'])
+  expect(peek()).toBe(false)
+  window.catcode.createManagedChat = create
+  await app.key('t')
+  expect(app.selected()).toEqual(['Session created, live'])
+  expect(peek()).toBe(true)
+})
+
 test('Settings owns Cmd K for search without opening the shell command palette', async () => {
   const app = await mountApp()
   await app.click('Settings')

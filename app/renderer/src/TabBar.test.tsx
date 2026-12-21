@@ -409,5 +409,5 @@ test('a fullscreen window gets no well, because macOS has hidden the lights', ()
   )
 
   expect(html).not.toContain('w-[84px]')
-  expect(html).toContain('<div class="w-0 shrink-0" aria-hidden="true">')
+  expect(html).toMatch(/<div class="w-0 shrink-0"[^>]*aria-hidden="true">/)
 })

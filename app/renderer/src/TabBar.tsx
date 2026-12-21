@@ -69,6 +69,7 @@ export const TabBar = memo(function TabBar({
   onNewTab,
   onOpenActions,
   actionsOpen = false,
+  peek = false,
   overlay = false,
   fullscreenMedia,
 }: {
@@ -96,6 +97,7 @@ export const TabBar = memo(function TabBar({
     anchor: SessionActionsAnchor,
   ) => void
   actionsOpen?: boolean
+  peek?: boolean
   overlay?: boolean
   /** Injectable only so a test can drive the fullscreen subscription
    * (`windowChrome.ts`); the app never passes it. */
@@ -229,6 +231,7 @@ export const TabBar = memo(function TabBar({
        * no-ops in this Tailwind setup (CLAUDE.md). */}
       <div
         className={reserveWell && !macFullscreen ? 'w-[84px] shrink-0' : 'w-0 shrink-0'}
+        data-workspace-tab-well
         aria-hidden="true"
       />
 
@@ -305,7 +308,7 @@ export const TabBar = memo(function TabBar({
 
   return (
     <div className="workspace-tab-reveal" data-overlay={overlay || undefined}
-      data-actions-open={actionsOpen || undefined}>
+      data-actions-open={actionsOpen || undefined} data-peek={peek || undefined}>
       {strip}
       {reserveWell && !macFullscreen ? <div className="workspace-tab-drag-well" aria-hidden="true" /> : null}
     </div>
