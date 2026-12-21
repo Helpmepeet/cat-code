@@ -6,7 +6,7 @@ import type { Message } from '../../types/message.js'
 import { createAttachmentMessage } from '../attachments.js'
 import { enqueue, removeByFilter } from '../messageQueueManager.js'
 import { createAssistantMessage, createUserMessage } from '../messages.js'
-import { readContextualAuthority, workerAssignment } from './contextualAuthority.js'
+import { captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
 import { buildContextualReview } from './contextualReviewer.js'
 import { capturePriorAssistantContext } from './priorAssistantContext.js'
 
@@ -146,6 +146,29 @@ test('a worker still binds launch-time selected prose, the linked proposal, the 
   expect(readWorker().stopped).toBe(false)
   parent.abortController.abort('user-stop')
   expect(readWorker().stopped).toBe(true)
+})
+
+test('synchronous parent binding ignores narration emitted before worker setup finishes', () => {
+  const { parent, parentMessages } = linkedWorkerAuthority()
+  const parentBinding = captureContextualWorkerParent(parent)
+  expect(parentBinding.anchorHadSelection).toBe(false)
+
+  const lateNarration = createAssistantMessage({ content: 'I launched a background worker.' })
+  lateNarration.message.model = 'claude-sonnet-5-5'
+  parentMessages.push(lateNarration)
+
+  const worker = {
+    ...parent, messages: [], getCurrentAutoModeMessages: undefined,
+    agentId: asAgentId('worker-id'), abortController: new AbortController(),
+    contextualWorkerAssignment: workerAssignment(parent, [], 'Handle the marker.', undefined, parentBinding),
+  }
+  const before = readContextualAuthority(worker)
+  expect(before.assignment?.parent?.some(entry => entry.id === lateNarration.uuid)).toBe(false)
+
+  // Even if the post-launch narration is later discarded on stream fallback, the
+  // worker's bound authority snapshot remains stable.
+  lateNarration.discardedStreamMessageId = 'stream-fallback'
+  expect(readContextualAuthority(worker)).toEqual(before)
 })
 
 test('the reviewer uses the submission identity before, during and after queue drain', () => {

@@ -48,6 +48,7 @@ import { getParentSessionId } from '../../utils/teammate.js'
 import { reconstructForSubagentResume } from '../../utils/toolResultStorage.js'
 import { pathInAllowedWorkingPath } from '../../utils/permissions/filesystem.js'
 import { getDenyRuleForAgent, getDenyRuleForTool } from '../../utils/permissions/permissions.js'
+import { captureContextualWorkerParent } from '../../utils/permissions/contextualAuthority.js'
 import { runAsyncAgentLifecycle } from './agentToolUtils.js'
 import {
   acquireAgentLifecycleOwnership,
@@ -141,6 +142,9 @@ async function resumeAgentBackgroundLocked(
   onLifecycleStarted: (lifecycle: Promise<void>) => void,
 ): Promise<ResumeAgentResult> {
   const startTime = Date.now()
+  // Capture parent anchor and launch-time selection synchronously before any
+  // resume I/O or async return lets the parent emit later narration.
+  const contextualParentBinding = captureContextualWorkerParent(toolUseContext)
   const appState = toolUseContext.getAppState()
   // In-process teammates get a no-op setAppState; setAppStateForTasks
   // reaches the root store so task registration/progress/kill stay visible.
@@ -390,6 +394,7 @@ async function resumeAgentBackgroundLocked(
     agentName: meta?.agentName,
     contentReplacementState: resumedReplacementState,
     sessionStateTracking,
+    contextualParentBinding,
   }
 
   // Fresh-read root state right before committing this resume's side

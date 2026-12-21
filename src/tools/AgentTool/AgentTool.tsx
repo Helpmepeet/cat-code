@@ -43,6 +43,7 @@ import { verifyBorrowedWorktree } from '../../utils/borrowedWorktree.js';
 import { permissionModeSchema } from '../../utils/permissions/PermissionMode.js';
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js';
 import { filterDeniedAgents, getDenyRuleForAgent } from '../../utils/permissions/permissions.js';
+import { captureContextualWorkerParent } from '../../utils/permissions/contextualAuthority.js';
 import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js';
 import { appendSubagentSpawned, appendSubagentTerminal, getAgentTranscriptPath, getTranscriptPath, listAgentMetadataForSession } from '../../utils/sessionStorage.js';
 import { sleep } from '../../utils/sleep.js';
@@ -714,6 +715,9 @@ export const AgentTool = buildTool({
     cwd
   }: AgentToolInput, toolUseContext, canUseTool, assistantMessage, onProgress?) {
     const startTime = Date.now();
+    // Capture parent anchor and launch-time selection synchronously before any
+    // startup await or async launch return lets the parent emit later narration.
+    const contextualParentBinding = captureContextualWorkerParent(toolUseContext);
     const scriptLaunch = Boolean(assistantMessage?.isVirtual && assistantMessage.codeMode);
     const model = isCoordinatorMode() ? undefined : modelParam;
     // Same rule as model above: the coordinator prompt tells it workers need
@@ -1243,6 +1247,7 @@ export const AgentTool = buildTool({
       description,
       agentName,
       sessionStateTracking,
+      contextualParentBinding,
       };
     } catch (error) {
       if (!registeredAgentName) {
