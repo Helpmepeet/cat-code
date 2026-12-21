@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'next-response' | 'protected-path' | 'auto-read-race' | 'auto-read-foreground' | 'auto-read-overlap') {
+async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'separate-cells-instructions' | 'next-response' | 'protected-path' | 'auto-read-race' | 'auto-read-foreground' | 'auto-read-overlap') {
   const autoRead = scenario.startsWith('auto-read-')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
   const workspace = join(root, 'workspace')
@@ -36,7 +36,7 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
     if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe(scenario === 'active-failure' ? 'failed' : 'completed')
     if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
     const other = transcript.find((message: any) => message.toolUseResult?.cellId === 'second-cell')?.toolUseResult
-    if (scenario === 'separate-cells' || scenario === 'next-response') {
+    if (scenario === 'separate-cells' || scenario === 'separate-cells-instructions' || scenario === 'next-response') {
       expect(await readFile(join(workspace, 'created.txt'), 'utf8')).toBe('second-marker\n')
     }
     return { result, trace, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, other, pollOffered, readInstruction, readAdmissions }
@@ -171,3 +171,14 @@ test.each(['separate-cells', 'next-response'] as const)(
     expect(other.changedFiles.map((change: any) => change.path.split('/').at(-1))).toEqual(['created.txt'])
   }, 30_000,
 )
+
+test('a second Script drains another cell’s active read when preflight discovers nested instructions', async () => {
+  const { trace, result, other, requests, readInstruction } = await runScenario('separate-cells-instructions')
+  expect(trace).toEqual(['start:one.txt', 'end:one.txt', 'start:two.txt', 'end:two.txt', 'write'])
+  expect(result.cellId).toBe('cell')
+  expect(other).toMatchObject({ cellId: 'second-cell', status: 'completed', generation: result.generation })
+  expect(other.calls.map(({ name, status, started }: any) => [name, status, started])).toEqual([
+    ['Read', 'completed', true], ['Write', 'completed', true],
+  ])
+  expect(JSON.stringify(requests[1])).toContain(readInstruction)
+}, 30_000)

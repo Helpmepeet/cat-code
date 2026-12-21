@@ -236,6 +236,8 @@ export type ToolUseContext = {
   preventCodeModeCwdChanges?: () => boolean
   /** Live eligibility for sharing an already-authorized Script read lane. */
   isCodeModeConcurrentRead?: () => boolean
+  /** Drain any cell-local active Script reads before crossing an exclusive boundary. */
+  drainCodeModeReads?: () => Promise<void> | undefined
   /** The Script owner can deliver good PDF pages alongside separate page errors. */
   onCodeModePDFPages?: (filePath: string, pages: import('./utils/pdf.js').PDFPageImageOutcome[]) => void
   /** Ask the current transcript owner to save a stopped sibling while a Script waits. */
@@ -347,6 +349,7 @@ export type ToolUseContext = {
     toolName: string,
     input: Record<string, unknown>,
     executionContext: ToolUseContext,
+    waitForExclusive?: () => Promise<void> | undefined,
   ) => void | Promise<void>
   /** Session-owned late receipts and admission fence for interrupted foreground effects. */
   interruptedToolRun?: import('./services/tools/interruptedToolRun.js').InterruptedToolRun

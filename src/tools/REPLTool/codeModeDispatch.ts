@@ -527,7 +527,8 @@ export class CodeModeDispatch {
           ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: !!shellHelper,
           codeModeWaitForShellTimeout: !!shellHelper && shellHelper.dollar,
           preventCodeModeCwdChanges: () => concurrentRead || (!!shellHelper && shellHelper.scopedCwd),
-          isCodeModeConcurrentRead: () => concurrentRead,
+          isCodeModeConcurrentRead: () => concurrentRead || Boolean(preparedRead),
+          drainCodeModeReads: () => this.activeReads.size ? Promise.all(this.activeReads).then(() => {}) : undefined,
           onCodeModePDFPages: tool === FileReadTool ? (filePath, pages) => { pdfPages = { filePath, pages } } : undefined,
           onHumanPermissionWait: waiting => {
             if (waiting) this.waitingCalls.add(call)
@@ -545,6 +546,7 @@ export class CodeModeDispatch {
             }
             this.context.onToolExecutionStart?.()
             concurrentRead = !!preparedRead && canOverlapCodeModeRead(this.context, name, preparedRead)
+            if (!concurrentRead) preparedRead = undefined
             if (this.activeReads.size && !concurrentRead) {
               throw new Error('Read overlap eligibility changed before execution. Retry the read.')
             }
@@ -556,8 +558,27 @@ export class CodeModeDispatch {
               releaseReadLane()
             }
           },
-          onToolFinalInput: async (id, finalName, finalInput, executionContext) => {
+          onToolFinalInput: async (id, finalName, finalInput, executionContext, waitForExclusive) => {
             if (id !== toolUseId) return
+            const drain = async () => {
+              let drained = false
+              if (this.activeReads.size) {
+                drained = true
+                await Promise.all(this.activeReads)
+              }
+              const exclusive = waitForExclusive?.()
+              if (exclusive) {
+                drained = true
+                await exclusive
+              }
+              if (this.activeReads.size) {
+                drained = true
+                await Promise.all(this.activeReads)
+              }
+              if (drained && !executionContext.abortController.signal.aborted) {
+                this.assertCurrentPrincipal(name, dispatchedPrincipal)
+              }
+            }
             const current = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (shellHelper && current !== BashTool) throw new RuntimeRequestError('sh requires a granted Bash tool')
             checkFileHelperTool(current)
@@ -567,10 +588,9 @@ export class CodeModeDispatch {
                 (typeof finalInput.file_path !== 'string' || expandPath(finalInput.file_path) !== requestedFilePath)) {
               throw new RuntimeRequestError('Read input changed to a different path before execution.')
             }
-            if (this.activeReads.size &&
-                (!canOverlap || current !== tool || !canOverlapCodeModeRead(executionContext, finalName, finalInput))) {
-              await Promise.all(this.activeReads)
-              this.assertCurrentPrincipal(name, dispatchedPrincipal)
+            if (!canOverlap || current !== tool || !canOverlapCodeModeRead(executionContext, finalName, finalInput)) {
+              await drain()
+              if (executionContext.abortController.signal.aborted) return
             }
             call.name = finalName
             const finalDisplayInput = fileInputForTranscript(current, finalInput, childCwd)
@@ -578,15 +598,18 @@ export class CodeModeDispatch {
             const qualifiedPath = current.getPath?.(finalInput)
             const instructions = !current.isMcp && !current.mcpInfo || qualifiedPath
               ? await discoverCodeModeInstructions(executionContext, finalName, finalInput, qualifiedPath) : []
-            if (instructions.length && this.activeReads.size) await Promise.all(this.activeReads)
+            if (instructions.length) {
+              await drain()
+              if (executionContext.abortController.signal.aborted) return
+            }
             await this.following(instructions)
             const finalTool = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (canOverlap && !instructions.length && finalTool === tool && canOverlapCodeModeRead(executionContext, finalName, finalInput)) {
               preparedRead = finalInput
-            } else if (this.activeReads.size) {
-              // Preflight awaited; a hook or pending instruction can have appeared.
-              await Promise.all(this.activeReads)
-              this.assertCurrentPrincipal(name, dispatchedPrincipal)
+            } else {
+              preparedRead = undefined
+              // Preflight awaited; a hook, instruction, or cross-cell reader can have appeared.
+              await drain()
             }
           },
         },

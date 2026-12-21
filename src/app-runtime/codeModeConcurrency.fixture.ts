@@ -7,7 +7,8 @@ const mode = process.env.CODE_MODE_TEST_SCENARIO
 const detached = mode === 'detached'
 const activeFailure = mode === 'active-failure'
 const protectedPath = mode === 'protected-path'
-const separate = mode === 'separate-cells' || mode === 'next-response'
+const separateInstructions = mode === 'separate-cells-instructions'
+const separate = mode === 'separate-cells' || mode === 'next-response' || separateInstructions
 const autoRead = mode?.startsWith('auto-read-')
 const holdBeforeBookkeeping = mode === 'auto-read-overlap'
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
@@ -26,7 +27,7 @@ await writeFile('test/retry policy.test.ts', 'retryPolicy()\n')
 const instruction = 'SHELL-SEARCH-NESTED-INSTRUCTION: Keep the wording exact.'
 const unrelatedInstruction = 'THE-SEARCH-PATTERN-IS-NOT-A-PATH'
 const readInstruction = 'NATIVE-READ-NESTED-INSTRUCTION: Keep the wording exact.'
-if (autoRead && !holdBeforeBookkeeping) await writeFile('test/CLAUDE.md', readInstruction)
+if ((autoRead && !holdBeforeBookkeeping) || separateInstructions) await writeFile('test/CLAUDE.md', readInstruction)
 if (mode === 'instructions') {
   await writeFile('src/CLAUDE.md', instruction)
   await mkdir('function retryPolicy(')
@@ -152,7 +153,7 @@ mock.module('../services/api/client.js', () => ({
       yield { type: 'content_block_start', index: 0, content_block: hasCall ? { type: 'tool_use', id: worker ? 'worker-cell' : secondRequest ? 'second-cell' : 'cell', name, input: {} } : { type: 'text', text: '' } }
       yield { type: 'content_block_delta', index: 0, delta: hasCall ? { type: 'input_json_delta', partial_json: JSON.stringify(input) } : { type: 'text_delta', text: 'Finished.' } }
       yield { type: 'content_block_stop', index: 0 }
-      if (mode === 'separate-cells' && index === 0) {
+      if ((mode === 'separate-cells' || separateInstructions) && index === 0) {
         yield { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'second-cell', name, input: {} } }
         yield { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(secondCell) } }
         yield { type: 'content_block_stop', index: 1 }
@@ -189,13 +190,19 @@ if (mode === 'read' || workerMode || separate) {
     const label = args[0].file_path.split('/').at(-1)
     trace.push(`start:${label}`)
     if (++active === 2) entered.resolve()
-    const timer = setTimeout(() => entered.reject(new Error('Read calls did not overlap')), 3000)
+    const timer = separateInstructions ? undefined : setTimeout(() => entered.reject(new Error('Read calls did not overlap')), 3000)
     try {
-      await entered.promise
-      if (separate && label === 'one.txt') await Bun.sleep(120)
+      if (separateInstructions) {
+        // Hold the first cell's read long enough for the second cell to reach
+        // onToolFinalInput and discover test/CLAUDE.md while one.txt is active.
+        if (label === 'one.txt') await Bun.sleep(200)
+      } else {
+        await entered.promise
+        if (separate && label === 'one.txt') await Bun.sleep(120)
+      }
       return await read(...args)
     } finally {
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
       active--
       trace.push(`end:${label}`)
     }

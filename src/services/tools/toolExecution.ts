@@ -1116,25 +1116,28 @@ async function checkPermissionsAndCallTool(
   let stopReason: string | undefined
   let hookPermissionResult: PermissionResult | undefined
   const preToolHookInfos: StopHookInfo[] = []
+  async function drainExclusiveCodeModeSlot(): Promise<MessageUpdateLazy[] | undefined> {
+    const exclusive = slot?.waitForExclusive()
+    if (!exclusive) return undefined
+    await exclusive
+    if (toolUseContext.abortController.signal.aborted) {
+      const content = createToolResultStopMessage(toolUseID)
+      content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
+      return [{ message: createUserMessage({
+        content: [content], toolUseResult: CANCEL_MESSAGE, toolResultStatus: 'cancelled',
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
+      }) }]
+    }
+    const refusal = toolPreparationRefusal(toolUseContext, tool, toolUseID, assistantMessage)
+    return refusal ? [refusal] : undefined
+  }
   if (slot && assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead &&
       !canOverlapCodeModeRead(toolUseContext, tool.name, processedInput)) {
     // Validation may yield while an earlier read publishes an instruction
     // trigger. Finish preparation in the same slot, but drain readers before
     // any hooks or permission checks run under the now-exclusive path.
-    const exclusive = slot.waitForExclusive()
-    if (exclusive) {
-      await exclusive
-      if (toolUseContext.abortController.signal.aborted) {
-        const content = createToolResultStopMessage(toolUseID)
-        content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
-        return [{ message: createUserMessage({
-          content: [content], toolUseResult: CANCEL_MESSAGE, toolResultStatus: 'cancelled',
-          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
-        }) }]
-      }
-      const refusal = toolPreparationRefusal(toolUseContext, tool, toolUseID, assistantMessage)
-      if (refusal) return [refusal]
-    }
+    const stopped = await drainExclusiveCodeModeSlot()
+    if (stopped) return stopped
   }
   const preToolHookStart = Date.now()
   for await (const result of runPreToolUseHooks(
@@ -1345,6 +1348,14 @@ async function checkPermissionsAndCallTool(
   }
 
   processedInput = freezeCanonicalToolInput(processedInput)
+
+  if (slot && assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead &&
+      !canOverlapCodeModeRead(toolUseContext, tool.name, processedInput)) {
+    // Hooks or final input validation can yield while an earlier read publishes
+    // an instruction trigger or hooks alter input. Drain before live authorization.
+    const stopped = await drainExclusiveCodeModeSlot()
+    if (stopped) return [...resultingMessages, ...stopped]
+  }
 
   startToolSpan(tool.name)
   startToolBlockedOnUserSpan()
@@ -1866,7 +1877,19 @@ async function checkPermissionsAndCallTool(
     if (toolUseContext.onToolFinalInput || (writeTarget && !writeTarget.pathnameLimited)) {
       const permissionPolicyIsCurrent = captureCodeModePermissionPolicy(toolUseContext)
       if (toolUseContext.onToolFinalInput) {
-        await toolUseContext.onToolFinalInput(toolUseID, tool.name, callInput, executionContext)
+        await toolUseContext.onToolFinalInput(toolUseID, tool.name, callInput, executionContext, () => slot?.waitForExclusive())
+      }
+      // Re-check overlap right after preflight awaits: a concurrent reader may
+      // have published a trigger on the resume turn, or preflight may have
+      // cleared overlap eligibility while readers remain active.
+      if (assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead &&
+          (!toolUseContext.isCodeModeConcurrentRead() || !canOverlapCodeModeRead(executionContext, tool.name, callInput))) {
+        const drainLocal = toolUseContext.drainCodeModeReads?.()
+        if (drainLocal) await drainLocal
+        const exclusive = slot?.waitForExclusive()
+        if (exclusive) await exclusive
+        const drainRemaining = toolUseContext.drainCodeModeReads?.()
+        if (drainRemaining) await drainRemaining
       }
       if (writeTarget && !writeTarget.pathnameLimited) {
         const instructions: Attachment[] = []
@@ -1889,6 +1912,12 @@ async function checkPermissionsAndCallTool(
       }
       const fence = toolUseContext.getCodeModeDispatchFence?.()
       if (fence) throw new Error(fence)
+      const refusal = toolPreparationRefusal(toolUseContext, tool, toolUseID, assistantMessage)
+      if (refusal) {
+        recordExecutionEnd('cancelled')
+        endToolSpan()
+        return [...resultingMessages, refusal]
+      }
       assertLidWorkAdmission()
       if (!permissionPolicyIsCurrent()) {
         throw new Error('Tool permissions changed during preparation. Review the current permissions and try again.')
