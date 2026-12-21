@@ -5,6 +5,8 @@ import { CH_LOCALHOST_PREVIEW_PREPARE, CH_LOCALHOST_PREVIEW_NAVIGATE, CH_PREVIEW
 import { CH_FILE_PREVIEW_DOCUMENT_READ, CH_FILE_PREVIEW_PREPARE, CH_FILE_PREVIEW_REFRESH, CH_FILE_PREVIEW_COMMIT, CH_FILE_PREVIEW_RELEASE, CH_FILE_PREVIEW_EVENT, CH_FILE_PREVIEW_SCROLL_READ, CH_FILE_PREVIEW_SCROLL_RESTORE, CH_FILE_PREVIEW_APPLICATIONS, CH_FILE_PREVIEW_APPLICATION_CHOOSE } from '../shared/ipcChannels.js'
 import { CH_LID_READ, CH_LID_COMMAND, CH_LID_CHANGED } from '../shared/ipcChannels.js'
 import type { LidModeView } from '../shared/lidClosed.js'
+import type { MacFullscreenLayout } from '../shared/fullscreenLayout.js'
+import { CH_EXIT_MAC_FULLSCREEN, CH_MAC_FULLSCREEN_LAYOUT } from '../shared/ipcChannels.js'
 /**
  * Electron preload — the default-deny IPC allowlist bridge (SECURITY-MINIMUM
  * §2 R1, §3 "Preload surface").
@@ -286,7 +288,22 @@ ipcRenderer.on(CH_DELIVERY_HEALTH_PROBE, () => {
   }
 })
 
+let macFullscreenLayout: MacFullscreenLayout | null = null
+ipcRenderer.on(CH_MAC_FULLSCREEN_LAYOUT, (_event, layout: MacFullscreenLayout | null) => {
+  macFullscreenLayout = layout
+})
+
 const bridge: CatCodeBridge & NotificationVisibilityBridge = {
+  onMacFullscreenLayout(listener) {
+    const handle = (_event: unknown, layout: MacFullscreenLayout | null) => listener(layout)
+    ipcRenderer.on(CH_MAC_FULLSCREEN_LAYOUT, handle)
+    listener(macFullscreenLayout)
+    return () => { ipcRenderer.removeListener(CH_MAC_FULLSCREEN_LAYOUT, handle) }
+  },
+  exitMacFullscreen() {
+    sendGuard.assertAllowed({})
+    ipcRenderer.send(CH_EXIT_MAC_FULLSCREEN)
+  },
   lidClosed: {
     read: () => ipcRenderer.invoke(CH_LID_READ),
     command: command => ipcRenderer.invoke(CH_LID_COMMAND, command),

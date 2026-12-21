@@ -4131,6 +4131,8 @@ export type OpenWorkspaceFileTarget =
 export type SaveDiagnosticsResult = 'saved' | 'cancelled' | 'failed'
 
 export type CatCodeBridge = {
+  onMacFullscreenLayout?(listener: (layout: import('./fullscreenLayout.js').MacFullscreenLayout | null) => void): () => void
+  exitMacFullscreen?(): void
   browserPaneSnapshot(): Promise<BrowserPaneSnapshot[]>
   onBrowserPane(callback: (event: BrowserPaneEvent) => void): () => void
   browserPaneCommand(input: BrowserPaneCommand): Promise<BrowserPaneCommandResult>

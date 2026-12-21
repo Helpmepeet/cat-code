@@ -376,6 +376,8 @@ async function runProductionHardeningSmoke(
       // Glass mode is a fixed main-only preference sender. Its bounded boolean
       // preserves a solid native background during renderer paint gaps when off.
       'setGlassMode',
+      'onMacFullscreenLayout',
+      'exitMacFullscreen',
       'getNotificationPreferences',
       'setNotificationPreferences',
       'retryTurn',

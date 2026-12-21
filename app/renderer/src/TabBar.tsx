@@ -10,7 +10,7 @@
 
 import {
   memo,
-  useContext, useLayoutEffect, useRef,
+  useContext, useLayoutEffect, useRef, useState,
   type AnimationEventHandler, type KeyboardEvent,
 } from 'react'
 import { useEntranceLatch } from './entranceLatch.js'
@@ -29,6 +29,7 @@ import type { TabVisualState } from './tabStatus.js'
 import { SESSION_WORK_MARK_LABEL, SessionWorkMarksContext } from './sessionWorkState.js'
 import { WorkMarkGlyph } from './SessionWorkMarkGlyph.js'
 import { ActionBranchIcon } from './SessionActionIcons.js'
+import type { MacFullscreenLayout } from '../../shared/fullscreenLayout.js'
 import {
   useTrafficLightWell,
   type FullscreenMediaQuery,
@@ -114,6 +115,22 @@ export const TabBar = memo(function TabBar({
   // macOS hides the traffic lights in fullscreen, and the well is dead chrome
   // once they are gone.
   const reserveWell = useTrafficLightWell(fullscreenMedia)
+  const [macFullscreen, setMacFullscreen] = useState<MacFullscreenLayout | null>(null)
+  useLayoutEffect(() => window.catcode?.onMacFullscreenLayout?.(setMacFullscreen), [])
+  useLayoutEffect(() => {
+    if (macFullscreen?.leftSafeWidth == null) return
+    const root = document.documentElement
+    const { leftSafeWidth, notchTop, displayWidth } = macFullscreen
+    root.dataset.macFullscreenNotch = ''
+    // Viewport ratios keep the safe area aligned when renderer zoom changes.
+    root.style.setProperty('--fullscreen-notch-left', `${leftSafeWidth / displayWidth * 100}vw`)
+    root.style.setProperty('--fullscreen-notch-top', `${notchTop / displayWidth * 100}vw`)
+    return () => {
+      delete root.dataset.macFullscreenNotch
+      root.style.removeProperty('--fullscreen-notch-left')
+      root.style.removeProperty('--fullscreen-notch-top')
+    }
+  }, [macFullscreen])
   // Roving-tabindex focus targets — one entry per tab, so arrow keys can move
   // DOM focus to the neighbouring tab.
   const tabRefs = useRef<Array<HTMLDivElement | null>>([])
@@ -147,7 +164,7 @@ export const TabBar = memo(function TabBar({
         ? 'instant'
         : 'smooth',
     })
-  }, [activeIndex, selected])
+  }, [activeIndex, selected, macFullscreen])
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
     if (event.target !== event.currentTarget) return
@@ -199,6 +216,7 @@ export const TabBar = memo(function TabBar({
        * grounds nine floating menus that must stay opaque over the
        * transcript. */
       data-window-chrome
+      data-workspace-tab-bar
       role="tablist"
       aria-label="Workspace tabs"
     >
@@ -210,9 +228,20 @@ export const TabBar = memo(function TabBar({
        * interpolated width: an arbitrary-value class built at runtime silently
        * no-ops in this Tailwind setup (CLAUDE.md). */}
       <div
-        className={reserveWell ? 'w-[84px] shrink-0' : 'w-0 shrink-0'}
+        className={reserveWell && !macFullscreen ? 'w-[84px] shrink-0' : 'w-0 shrink-0'}
         aria-hidden="true"
       />
+
+      {macFullscreen ? (
+        <button
+          type="button"
+          onClick={() => window.catcode.exitMacFullscreen?.()}
+          title="Exit fullscreen (Control + Command + F)"
+          className="shrink-0 px-3 text-xs text-text-muted hover:text-text-primary [-webkit-app-region:no-drag]"
+        >
+          Exit fullscreen
+        </button>
+      ) : null}
 
       {/* `-mb-px pb-px` extends the scroller one pixel past the bar. The active
        * tab's cover shadow paints that row over the content panel's top border

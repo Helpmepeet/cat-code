@@ -1,25 +1,7 @@
 /**
- * Whether the tab bar still has to hold the traffic-light well open.
- *
- * macOS hides the lights in fullscreen and re-reveals them on a drop-down
- * overlay when the pointer reaches the top edge, so the 84px the bar reserves
- * for them (`TabBar.tsx`) is dead chrome for as long as the window stays
- * fullscreen.
- *
- * `display-mode` is a renderer-local media feature, and that is the whole reason
- * this is worth doing: main never has to tell the renderer anything, so there is
- * no new preload channel and no new inbound frame kind to validate
- * (SECURITY-MINIMUM). The alternative — main observing `enter-full-screen` and
- * pushing it down — would cost both for a purely cosmetic gap.
- *
- * It fails CLOSED to "reserve the well": no `matchMedia`, a query this Chromium
- * will not answer, or a fullscreen mode it does not report as `display-mode`
- * all leave the bar exactly as it renders today. The worst case is the gap we
- * already have, never a well that collapses under the lights.
- *
- * `media` is injectable on the same terms as `ColorSchemeProvider`'s, and with
- * the same blind spot: a test that injects it never exercises the real query,
- * and the real query is the half only a live window can answer.
+ * Whether the tab bar should leave room for the traffic lights when Chromium
+ * reports fullscreen. macOS simple fullscreen is reported separately by main
+ * because it resizes the window without setting Chromium's display mode.
  */
 
 import { useEffect, useState } from 'react'

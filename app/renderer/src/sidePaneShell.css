@@ -2,6 +2,20 @@
 .side-pane-shell-main { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
 .side-pane-shell-host { display:flex; flex:none; min-width:0; min-height:0; }
 .side-pane-shell-host:empty { display:none; }
+
+/* The tab scroller stays on the left of the camera. A side pane can span the
+ * middle of the display, so its header starts below the tab row in this mode. */
+html[data-mac-fullscreen-notch] {
+  --fullscreen-tab-height: max(2.5rem, var(--fullscreen-notch-top));
+}
+html[data-mac-fullscreen-notch] [data-workspace-tab-bar] {
+  width: min(100%, var(--fullscreen-notch-left));
+  height: var(--fullscreen-tab-height);
+}
+html[data-mac-fullscreen-notch] .side-pane-shell-host {
+  margin-top: var(--fullscreen-tab-height);
+}
+
 .side-pane-shell-host > .subagent-shared-slot { max-width:max(360px, calc(var(--side-pane-layout-width, 100vw) - 440px)); }
 /* Only the empty title-bar surface drags; controls and selectable addresses do not. */
 .subagent-shared-slot :is(.file-pane-header,.computer-pane-header,.subagent-side-header,.tool-output-header) { font:13px/1.4 var(--font-sans); -webkit-app-region:drag; }

@@ -21,6 +21,8 @@ import { parseInlineCommandPayload } from './inlineCommandPayload.js'
 import { LidClosedMode, lidHelperInstalled } from './lidClosedMode.js'
 import { lidClosedMenu } from './lidClosedMenu.js'
 import { installComposerEditMenu } from './composerEditMenu.js'
+import { installMacFullscreen } from './macFullscreen.js'
+import { CH_EXIT_MAC_FULLSCREEN } from '../shared/ipcChannels.js'
 import { LidNativeClient, inspectLidHardware, installLidHelper, lidHelperCurrent } from './lidClosedNative.js'
 import { LidWorkObserver, type LidWorkSession } from './lidWorkObserver.js'
 import { LidTrace } from './lidTrace.js'
@@ -1993,6 +1995,7 @@ function createWindow(): void {
       ? {
           titleBarStyle: 'hiddenInset' as const,
           trafficLightPosition: { x: 12, y: 14 },
+          simpleFullscreen: true,
           vibrancy: WINDOW_VIBRANCY,
           visualEffectState: 'active' as const,
           backgroundColor: glassEnabled ? '#00000000' : '#09090b',
@@ -2018,6 +2021,7 @@ function createWindow(): void {
       ),
     },
   })
+  if (process.platform === 'darwin') installMacFullscreen(window)
   const healthProbe = () => {
     const event = rendererHealth.probe()
     // Annotation only: the monitor's escalation logic never sees this.
@@ -2249,6 +2253,7 @@ function createWindow(): void {
   window.on('close', () => {
     cancelWindowBoundsSave()
     persistWindowBounds()
+    if (process.platform === 'darwin' && window.isSimpleFullScreen()) window.setSimpleFullScreen(false)
   })
 
   // Drop the reference the moment the window is gone. Without this, `deliver`
@@ -3333,6 +3338,12 @@ function registerIpcHandlers(): void {
     if (!isMainWindowSender(event) || typeof enabled !== 'boolean') return
     writeGlassPreference(app.getPath('userData'), enabled)
     applyGlassWindowBackground(mainWindow, enabled)
+  })
+  ipcMain.on(CH_EXIT_MAC_FULLSCREEN, (event, ...args: unknown[]) => {
+    const window = mainWindow
+    if (process.platform !== 'darwin' || args.length !== 0 || !isMainWindowSender(event) ||
+        !window || event.senderFrame !== window.webContents.mainFrame || !window.isSimpleFullScreen()) return
+    window.setSimpleFullScreen(false)
   })
   registerNotificationPreferenceIpc<IpcMainInvokeEvent>({
     handle: (channel, listener) => ipcMain.handle(channel, listener),

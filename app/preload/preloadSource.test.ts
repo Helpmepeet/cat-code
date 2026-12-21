@@ -158,11 +158,12 @@ test('every fixed renderer-to-main sender passes through the shared IPC guard', 
   expect(source).toContain(
     "setAppearance(scheme: 'system' | 'light' | 'dark'): void",
   )
-  // Glass mode is the other window-only, fixed sender. It carries a boolean
+  // Glass mode is a window-only, fixed sender. It carries a boolean
   // preference and main persists it so renderer-free paint gaps retain an opaque
   // background when glass is off.
   expect(channels).toContain("export const CH_SET_GLASS_MODE = 'catcode:set-glass-mode'")
   expect(source).toContain('setGlassMode(enabled: boolean): void')
+  expect(source).toContain('ipcRenderer.send(CH_EXIT_MAC_FULLSCREEN)')
   // PEER-SESSIONS §6 — the user's "don't let peers reopen this session" decision.
   // Fixed channel like the rest; it carries an existing session id and a boolean
   // and reaches no engine, and main re-validates both arguments.
@@ -172,7 +173,7 @@ test('every fixed renderer-to-main sender passes through the shared IPC guard', 
   expect(source).toContain('setPeerWakeBlocked(')
   expect(channels).toContain("export const CH_NOTIFICATION_VISIBILITY = 'catcode:notification-visibility'")
   expect(source).toContain('reportNotificationVisibility(value: NotificationVisibility): void')
-  expect(source.match(/sendGuard\.assertAllowed/g)).toHaveLength(104)
+  expect(source.match(/sendGuard\.assertAllowed/g)).toHaveLength(105)
   expect(channels).toContain("export const CH_HOST_EXTERNAL_APP_ICON = 'catcode:host:external-app-icon'")
   expect(source).toContain('ipcRenderer.invoke(CH_HOST_EXTERNAL_APP_ICON, request)')
   expect(channels).toContain("export const CH_QUESTION_VERB = 'catcode:question-verb'")
@@ -223,7 +224,8 @@ test('preload and main ride one shared channel list, not two hand-copied ones', 
   const notificationIpc = readFileSync(new URL('../main/notificationPreferenceIpc.ts', import.meta.url), 'utf8')
   const notificationVisibilityIpc = readFileSync(new URL('../main/notificationVisibility.ts', import.meta.url), 'utf8')
   const projectIpc = readFileSync(new URL('../main/projectIpc.ts', import.meta.url), 'utf8')
-  const main = mainEntry + notificationIpc + notificationVisibilityIpc + projectIpc
+  const fullscreen = readFileSync(new URL('../main/macFullscreen.ts', import.meta.url), 'utf8')
+  const main = mainEntry + notificationIpc + notificationVisibilityIpc + projectIpc + fullscreen
   expect(mainEntry).toContain('registerNotificationPreferenceIpc<IpcMainInvokeEvent>({')
   expect(mainEntry).toContain('registerNotificationRetryIpc<IpcMainInvokeEvent>({')
   expect(mainEntry).toContain('registerNotificationRetryBlockedIpc<IpcMainEvent>({')
@@ -231,7 +233,7 @@ test('preload and main ride one shared channel list, not two hand-copied ones', 
   const names = [...channels.matchAll(/^export const (CH_[A-Z_0-9]+) = '/gm)].map(
     match => match[1],
   )
-  expect(names.length).toBe(112)
+  expect(names.length).toBe(114)
 
   for (const source of [preload, main]) {
     expect(source).toContain("} from '../shared/ipcChannels.js'")
