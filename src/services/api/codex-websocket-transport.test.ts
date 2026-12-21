@@ -1342,6 +1342,29 @@ describe('streamTurnViaWebSocket', () => {
 
   // ── Connection limit ────────────────────────────────────────────────────
 
+  test('a stale response ID after tool output must not resend the turn', async () => {
+    installFakeWs()
+    await ensureWebSocketSession(CONV_ID, AUTH)
+    const input = [{ role: 'user', content: 'first' }]
+    fakeWs.responses = [completedEvent()]
+    await collectEvents(streamTurnViaWebSocket(CONV_ID, { input }, AUTH, 1))
+    const error = { type: 'error', error: { message: 'Previous response not found' } }
+    fakeWs.responses = [
+      { type: 'response.output_item.added', item: { type: 'custom_tool_call', call_id: 'a' } },
+      error,
+    ]
+    const send = fakeWs.send.bind(fakeWs)
+    fakeWs.send = data => {
+      send(data)
+      fakeWs.responses = [completedEvent('unexpected_retry')]
+    }
+    await expect(collectEvents(streamTurnViaWebSocket(
+      CONV_ID, { input: [...input, { role: 'user', content: 'next' }] }, AUTH, 2,
+    ))).rejects.toThrow('Previous response not found')
+    expect(fakeWs.getSent()).toHaveLength(2)
+    expect(fakeWs.readyState).toBe(FakeWebSocket.CLOSED)
+  })
+
   test('reconnects and retries when server hits 60-min connection limit', async () => {
     const fakeSessions: FakeWebSocket[] = []
 
@@ -1365,6 +1388,8 @@ describe('streamTurnViaWebSocket', () => {
       ws1['sent'].push(data)
       attempt++
       Promise.resolve().then(() => {
+        ws1.deliver({ type: 'response.created' })
+        ws1.deliver({ type: 'response.in_progress' })
         ws1.deliverError({ code: 'websocket_connection_limit_reached', message: 'Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.' })
       })
     }

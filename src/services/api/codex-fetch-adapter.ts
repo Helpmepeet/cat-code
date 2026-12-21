@@ -2947,9 +2947,10 @@ async function processCodexEvents(
         closeAllOpenReasoningBlocks()
         break stream_loop
       }
+      // Hosted work can start before the first visible text or result.
       const canFallbackToHttp =
         !usingHttpFallback &&
-        !emittedVisibleOutput &&
+        !emittedVisibleOutput && !hadHostedWebSearch &&
         !!httpFallback &&
         isRecoverableCodexStreamError(normalizedError)
       // Every post-visible failure blocks replay, whichever transport carried
@@ -2959,7 +2960,7 @@ async function processCodexEvents(
       // non-streaming fallback — a replay of a request whose output the user
       // had already read, and whose surfaced tool call could run twice.
       const replaySkippedAfterVisibleOutput =
-        sawUserVisibleOutput && !isCodexStreamAbortError(normalizedError)
+        (sawUserVisibleOutput || hadHostedWebSearch) && !isCodexStreamAbortError(normalizedError)
 
       if (canFallbackToHttp) {
         logForDebugging(
@@ -3524,13 +3525,19 @@ function codexEventBeginsVisibleOutput(event: Record<string, unknown>): boolean 
     return typeof event.delta === 'string' && event.delta.length > 0
   }
 
-  if (eventType === 'response.reasoning_summary_part.added') {
+  if (
+    eventType === 'response.reasoning_summary_part.added' ||
+    eventType === 'response.web_search_call.in_progress' ||
+    eventType === 'response.web_search_call.searching' ||
+    eventType === 'response.web_search_call.completed'
+  ) {
     return true
   }
 
   if (eventType === 'response.output_item.added') {
     const item = isRecord(event.item) ? event.item : undefined
-    return item?.type === 'function_call' || item?.type === 'custom_tool_call'
+    return item?.type === 'function_call' || item?.type === 'custom_tool_call' ||
+      item?.type === 'web_search_call'
   }
 
   // Terminal text counts as visible output now that it is recovered. Without

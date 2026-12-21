@@ -87,6 +87,17 @@ const WS_BETA_HEADER = 'responses_websockets=2026-02-06'
 const IDLE_TIMEOUT_MS =
   parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || '', 10) || 90_000
 
+// Only status frames can safely share an adapter with a replacement response.
+// In particular, an empty tool header already opens a downstream content block.
+const RETRY_SAFE_EVENTS = new Set([
+  'codex.rate_limits',
+  'codex.response.metadata',
+  'response.metadata',
+  'response.created',
+  'response.queued',
+  'response.in_progress',
+])
+
 // Server-side 60-minute WS connection limit.
 const WS_CONNECTION_LIMIT_CODE = 'websocket_connection_limit_reached'
 const WS_OPEN = 1
@@ -1615,6 +1626,7 @@ async function* _streamTurnAttempt(
   // Diagnostic state for close/error reporting. Captured in handler closures so
   // that a mid-stream close can surface enough context for postmortem analysis
   // (see docs/reports/2026-04-30-session-10c4f510-review-impl-subagent-runtime-investigation.md).
+  let canRetryTurn = true
   let eventCount = 0
   let lastEventType: string | null = null
   let lastEventAtMs: number | null = null
@@ -1644,11 +1656,11 @@ async function* _streamTurnAttempt(
       const msg = typeof err?.message === 'string' ? err.message : String(parsed)
 
       if (code === WS_CONNECTION_LIMIT_CODE) {
-        // 60-min server limit reached. Clear and reconnect on retry so the
-        // next attempt opens a fresh connection (matching real client behaviour
-        // of ApiError::Retryable which triggers reconnect + retry).
+        // After output, let the adapter seal partial text and refuse tool replay.
+        failStream(canRetryTurn
+          ? new ConnectionLimitError()
+          : new CodexWebSocketClosedBeforeCompletedError(undefined, code))
         clearWebSocketSession(conversationId)
-        enqueue({ error: new ConnectionLimitError() })
         return
       }
 
@@ -1664,7 +1676,7 @@ async function* _streamTurnAttempt(
         return
       }
 
-      if (msg.includes('not found') && session.lastResponseId) {
+      if (canRetryTurn && msg.includes('not found') && session.lastResponseId) {
         // The server no longer has the chained response ID (TTL expiry or
         // server restart). Reset so the retry sends a full input[].
         // Emit a detectable marker so promptCacheBreakDetection can label this
@@ -1723,6 +1735,8 @@ async function* _streamTurnAttempt(
       }
     }
 
+    // An error can arrive while earlier output is still queued, before yield.
+    canRetryTurn &&= typeof parsed.type === 'string' && RETRY_SAFE_EVENTS.has(parsed.type)
     enqueue({ event: parsed })
   }
 

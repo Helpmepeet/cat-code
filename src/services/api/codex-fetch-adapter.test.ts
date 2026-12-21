@@ -3533,6 +3533,72 @@ describe('codex-fetch-adapter', () => {
     expect(isCodexPartialStreamReplaySkippedError(error)).toBe(false)
   })
 
+  test.each(['partial', 'parseable', 'finished', 'text', 'search'])(
+    'connection limit after %s output does not replay the request or finish an open call',
+    async phase => {
+      resetCodexCacheContext()
+      const conversationId = 'conv_limit_' + phase
+      const originalFetch = globalThis.fetch
+      let httpAttempts = 0
+      globalThis.fetch = withFetchPreconnect(async () => {
+        httpAttempts++
+        throw new Error('unexpected HTTP replay')
+      })
+      const item = { type: 'function_call', name: 'REPL', call_id: 'first', arguments: '' }
+      const args = phase === 'partial' ? '{"code":"' : '{"code":"return 1","description":"probe"}'
+      const events: FakeWsBatchItem[] = []
+      if (phase === 'search') {
+        events.push({ type: 'response.web_search_call.in_progress' })
+      } else if (phase === 'text') {
+        events.push({ type: 'response.output_text.delta', delta: 'already shown' })
+      } else {
+        events.push(
+          { type: 'response.output_item.added', output_index: 0, item },
+          { type: 'response.function_call_arguments.delta', output_index: 0, delta: args },
+        )
+        if (phase === 'finished') {
+          events.push({ type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: args } })
+        }
+      }
+      events.push({ type: 'error', error: { code: 'websocket_connection_limit_reached' } })
+      let sockets = 0
+      _setWebSocketFactoryForTest(() => {
+        const ws = new FakeWebSocket()
+        ws.responseBatches = [sockets++ === 0 ? events : [completedWsResponse()]]
+        queueMicrotask(() => ws.triggerOpen())
+        return ws as never
+      })
+      try {
+        const response = await createCodexFetch(createAccessToken('acct_limit'), conversationId)(
+          'https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            body: JSON.stringify({
+              stream: true, model: 'claude-sonnet-4-6',
+              _openaiInstructionAssembly: { instructions: 'Test', inputMessages: [{ role: 'user', content: 'start' }] },
+            }),
+          },
+        )
+        const { sse, error } = await readSseUntilError(response)
+        expect(sockets).toBe(1)
+        expect(httpAttempts).toBe(0)
+        const open = phase === 'partial' || phase === 'parseable'
+        expect(partialStreamFailureOf(error)).toMatchObject({
+          openClientToolCalls: open ? 1 : 0,
+          hadClientToolCall: open || phase === 'finished',
+          hadHostedWebSearch: phase === 'search',
+          automaticContinuationEligible: phase === 'text',
+        })
+        if (open) expect(sse).not.toContain('content_block_stop')
+        if (phase === 'text') expect(sse).toContain('already shown')
+      } finally {
+        globalThis.fetch = originalFetch
+        _setWebSocketFactoryForTest(null)
+        clearWebSocketSession(conversationId)
+        resetCodexCacheContext()
+      }
+    },
+  )
+
   test('createCodexFetch request abort closes an active websocket turn', async () => {
     resetCodexCacheContext()
     const conversationId = 'conv_request_abort'
