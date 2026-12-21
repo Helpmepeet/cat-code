@@ -171,6 +171,7 @@ import { hasEmbeddedSearchTools } from './embeddedTools.js'
 import { formatFileSize } from './format.js'
 import { validateImagesForAPI } from './imageValidation.js'
 import { safeParseJSON } from './json.js'
+import { parseCodexFunctionInput } from './codexToolInput.js'
 import { logError, logMCPDebug } from './log.js'
 import { normalizeLegacyToolName } from './permissions/permissionRuleParser.js'
 import {
@@ -2877,8 +2878,8 @@ export function mergeUserContentBlocks(
   return [...a.slice(0, -1), smooshed, ...toolResults]
 }
 
-// Keep replay input object-shaped without allowing a truncated argument stream
-// to dispatch as an intentional empty call when Claude reaches its output limit.
+// Keep replay input object-shaped without dispatching malformed arguments as
+// an intentional empty call.
 export const MALFORMED_TOOL_INPUT = Object.freeze({})
 
 // Sometimes the API returns empty messages (eg. "\n\n"). We need to filter these out,
@@ -2910,8 +2911,9 @@ export function normalizeContentFromAPI(
         // TODO: This needs patching as recursive fields can still be stringified
         let normalizedInput: unknown
         if (typeof contentBlock.input === 'string') {
-          const tool = findToolByName(tools, contentBlock.name)
-          const parsed = safeParseJSON(contentBlock.input)
+          const parsed = provider === 'openai' && !isFilePatchToolName(contentBlock.name)
+            ? parseCodexFunctionInput(contentBlock.input)
+            : safeParseJSON(contentBlock.input)
           if (parsed === null && contentBlock.input.length > 0) {
             if (isFilePatchToolName(contentBlock.name)) {
               normalizedInput = { input: contentBlock.input }
@@ -2926,7 +2928,7 @@ export function normalizeContentFromAPI(
                   { level: 'warn' },
                 )
               }
-              if (provider && provider !== 'openai') {
+              if (provider) {
                 return { ...contentBlock, input: MALFORMED_TOOL_INPUT }
               }
               normalizedInput = {}

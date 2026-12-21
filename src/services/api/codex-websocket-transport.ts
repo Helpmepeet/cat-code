@@ -441,6 +441,14 @@ async function acquireConversationTurn(
   }
 }
 
+// Set by the adapter while the terminal event is yielded. Its rejected calls
+// cannot be reproduced in the client's next input history.
+const unchainableTerminalEvents = new WeakSet<Record<string, unknown>>()
+
+export function omitCodexResponseContinuation(event: Record<string, unknown>): void {
+  unchainableTerminalEvents.add(event)
+}
+
 export function clearWebSocketSession(conversationId: string): void {
   sessionOpenVersions.set(
     conversationId,
@@ -1955,12 +1963,12 @@ async function* _streamTurnAttempt(
           const hasOutputConfiguration = completedOutputItems.some(item => item.type === 'configuration_update') ||
             (Array.isArray(response?.output) &&
               response.output.some(item => item?.type === 'configuration_update'))
-          if (retiredAfterStream || hasOutputConfiguration) {
+          if (retiredAfterStream || hasOutputConfiguration || unchainableTerminalEvents.has(event)) {
             session.phase = 'idle'
             discardSession(
               conversationId,
               session,
-              `[codex-ws] continuation discarded for ${conversationId.slice(0, 8)}: ${hasOutputConfiguration ? 'output configuration item' : 'retired stream'}`,
+              `[codex-ws] continuation discarded for ${conversationId.slice(0, 8)}: ${hasOutputConfiguration ? 'output configuration item' : retiredAfterStream ? 'retired stream' : 'unreconciled tool calls'}`,
             )
           } else if (responseId) {
             session.lastResponseId = responseId

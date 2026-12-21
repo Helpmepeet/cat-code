@@ -11,7 +11,11 @@ type Scenario = 'continue' | 'limit' | 'streamed-tool' | 'terminal-tool' |
   'tool-namespaces' | 'unknown-namespace' | 'reasoning-effort' | 'initial-persistent-effort' |
   'persistent-build' | 'persistent-background' | 'persistent-stop' | 'persistent-pause' | 'persistent-stale' |
   'persistent-fallback' | 'persistent-http-404' | 'persistent-scheduled' | 'persistent-goal' | 'persistent-extra' |
-  'persistent-disabled' | 'persistent-env' | 'persistent-raw'
+  'persistent-disabled' | 'persistent-env' | 'persistent-raw' |
+  'malformed-json' | 'malformed-shape' | 'malformed-parseable' | 'malformed-arguments-done' | 'malformed-twice' |
+  'malformed-empty' | 'malformed-mixed' | 'malformed-conflicting-final' | 'malformed-terminal-output' |
+  'malformed-hosted' | 'malformed-transport-cut' | 'malformed-incomplete-status' |
+  'malformed-recovers-action' | 'malformed-custom-patch'
 type Evidence = {
   requests: Array<{
     transport: Transport
@@ -27,6 +31,7 @@ type Evidence = {
   }>
   result: { type: string; is_error: boolean; result?: string; stop_reason?: string }
   wroteFile: boolean
+  patchResult?: string | null
   assistantText?: string[]
   effects?: string
   clockStatus: Array<{ until: number | null; unavailableReason?: string }>
@@ -219,6 +224,77 @@ for (const transport of ['http', 'websocket'] as const) {
 
 const inputContains = (request: Evidence['requests'][number], text: string) =>
   JSON.stringify(request.body.input).includes(text)
+
+for (const transport of ['http', 'websocket'] as const) {
+  for (const scenario of ['malformed-json', 'malformed-shape', 'malformed-parseable', 'malformed-arguments-done', 'malformed-incomplete-status'] as const) {
+    test(`Codex corrects ${scenario} once without calling the tool over ${transport}`, async () => {
+      const { requests, calls, result } = await capture(transport, scenario)
+      expect(requests.map(request => request.transport)).toEqual([transport, transport])
+      expect(requests[1]!.body.previous_response_id).toBeUndefined()
+      expect(inputContains(requests[1]!, 'No call from that response was run.')).toBe(true)
+      expect(requests[1]!.body.input.some(item => item.call_id === 'action-call')).toBe(false)
+      expect(calls).toEqual([])
+      expect(result).toMatchObject({ is_error: false, result: 'The second part is ready.' })
+    }, 20_000)
+  }
+
+  test(`Codex surfaces an error after a failed tool-call correction over ${transport}`, async () => {
+    const { requests, calls, result, assistantText } = await capture(transport, 'malformed-twice')
+    expect(requests.map(request => request.transport)).toEqual([transport, transport])
+    expect(calls).toEqual([])
+    expect(result).toMatchObject({ is_error: true })
+    expect(assistantText?.join(' ')).toContain('after one correction attempt')
+  }, 20_000)
+
+  for (const scenario of ['malformed-empty', 'malformed-mixed', 'malformed-conflicting-final', 'malformed-terminal-output'] as const) {
+    test(`Codex dispatches only the authoritative valid tool call in ${scenario} over ${transport}`, async () => {
+      const { requests, calls, result } = await capture(transport, scenario)
+      expect(requests.map(request => request.transport)).toEqual([transport, transport])
+      expect(calls).toEqual([scenario === 'malformed-conflicting-final' ? 'terminal' : 'empty arguments'])
+      expect(requests[1]!.body.input).toContainEqual(expect.objectContaining({
+        type: 'function_call_output', call_id: 'action-call',
+      }))
+      expect(inputContains(requests[1]!, 'No call from that response was run.')).toBe(false)
+      if (scenario === 'malformed-mixed') {
+        expect(requests[1]!.body.previous_response_id).toBeUndefined()
+        expect(requests[1]!.body.input.some(item => item.call_id === 'bad-call')).toBe(false)
+        expect(inputContains(requests[1]!, 'Do not repeat calls that already ran.')).toBe(true)
+      }
+      expect(result).toMatchObject({ is_error: false })
+    }, 20_000)
+  }
+
+  test(`Codex runs a new valid call issued in the correction over ${transport}`, async () => {
+    const { requests, calls, result } = await capture(transport, 'malformed-recovers-action')
+    expect(requests.map(request => request.transport)).toEqual([transport, transport, transport])
+    expect(calls).toEqual(['corrected'])
+    expect(inputContains(requests[1]!, 'No call from that response was run.')).toBe(true)
+    expect(requests[2]!.body.input).toContainEqual(expect.objectContaining({
+      type: 'function_call_output', call_id: 'correction-call',
+    }))
+    expect(result).toMatchObject({ is_error: false })
+  }, 20_000)
+
+  test(`Codex dispatches authoritative raw patch input byte-for-byte over ${transport}`, async () => {
+    const { requests, result, patchResult } = await capture(transport, 'malformed-custom-patch')
+    expect(requests.map(request => request.transport)).toEqual([transport, transport])
+    expect(patchResult).toBe('created by the raw patch\n')
+    expect(requests[1]!.body.input).toContainEqual(expect.objectContaining({
+      type: 'custom_tool_call', call_id: 'patch-call',
+      input: '*** Begin Patch\n*** Add File: unexpected-write.txt\n+created by the raw patch\n*** End Patch',
+    }))
+    expect(result).toMatchObject({ is_error: false })
+  }, 20_000)
+
+  for (const scenario of ['malformed-hosted', 'malformed-transport-cut'] as const) {
+    test(`Codex does not recover ${scenario} over ${transport}`, async () => {
+      const { requests, calls, result } = await capture(transport, scenario)
+      expect(requests.map(request => request.transport)).toEqual([transport])
+      expect(calls).toEqual([])
+      expect(result).toMatchObject({ is_error: true })
+    }, 20_000)
+  }
+}
 
 for (const transport of ['http', 'websocket'] as const) {
   test(`Persistent build task reads the clock, rests, and receives steering over ${transport}`, async () => {

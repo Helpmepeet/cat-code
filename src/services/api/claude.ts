@@ -2839,7 +2839,9 @@ async function* queryModel(
                   if (requestProvider === 'openai' && contentBlock.type === 'tool_use' && 'codexToolIdentity' in delta) {
                     applyCodexToolIdentity(contentBlock, delta)
                   }
-                  contentBlock.input += delta.partial_json
+                  contentBlock.input = requestProvider === 'openai' && contentBlock.type === 'tool_use' &&
+                    'codexReplaceToolInput' in delta && delta.codexReplaceToolInput === true
+                    ? delta.partial_json : contentBlock.input + delta.partial_json
                   break
                 case 'text_delta':
                   if (contentBlock.type !== 'text') {

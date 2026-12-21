@@ -49,6 +49,7 @@ import {
   registerStaleResponseIdCallback,
   registerSendPathLogger,
   registerOutputItemCanonicalizer,
+  omitCodexResponseContinuation,
   CodexWebSocketClosedBeforeCompletedError,
   CodexWebSocketIdleTimeoutError,
   CodexWebSocketServerError,
@@ -83,6 +84,7 @@ import { getAllBaseTools } from '../../tools.js'
 import { isFilePatchToolName } from '../../tools/FilePatchTool/constants.js'
 import { findToolByName } from '../../Tool.js'
 import { safeParseJSON } from '../../utils/json.js'
+import { parseCodexFunctionInput } from '../../utils/codexToolInput.js'
 import {
   applyCodexToolIdentity,
   CODEX_DEFAULT_TOOL_NAMESPACE,
@@ -1862,9 +1864,11 @@ function getReasoningSummaryDetail(): 'auto' | 'concise' | 'detailed' | 'none' {
 
 interface OpenToolCallBlock {
   callId: string
+  kind: 'function_call' | 'custom_tool_call'
   name: string
-  namespace?: string
+  namespace?: unknown
   args: string
+  finalArgs?: string
   index: number
   itemId?: string
   outputIndex?: number
@@ -1918,6 +1922,7 @@ type AnthropicSseMaterializedMessage = {
   content: AnthropicContentBlock[]
   model: string
   stop_reason: string | null
+  codex_tool_call_issue?: 'rejected' | 'after_hosted_work'
   stop_sequence: string | null
   usage: {
     input_tokens: number
@@ -2122,6 +2127,7 @@ async function processCodexEvents(
   let hadToolCalls = false
   let hadHostedWebSearch = false
   let hadUnpairedToolEvents = false
+  let rejectedToolCall = false
   let providerRequestedContinuation = false
   let outputLimitError: CodexResponseIncompleteError | undefined
   const reviewDiagnostics = transportContext?.reviewDiagnostics
@@ -2254,15 +2260,16 @@ async function processCodexEvents(
     return true
   }
 
-  let syntheticToolCallCounter = 0
   const openToolCallBlocks = new Map<string, OpenToolCallBlock>()
-  const closedToolCallIds = new Set<string>()
+  const terminalToolCallIds = new Set<string>()
   const toolCallIdsByItemId = new Map<string, string>()
   const toolCallIdsByOutputIndex = new Map<number, string>()
 
+  const toolCallsRejected = () => rejectedToolCall || hadUnpairedToolEvents || openToolCallBlocks.size > 0 ||
+    (hadToolCalls && terminalToolCallIds.size === 0)
+
   const readString = (value: unknown): string | undefined =>
     typeof value === 'string' && value.length > 0 ? value : undefined
-
   const readNumber = (value: unknown): number | undefined =>
     typeof value === 'number' ? value : undefined
 
@@ -2270,95 +2277,66 @@ async function processCodexEvents(
     event: Record<string, unknown>,
     item?: Record<string, unknown>,
   ): OpenToolCallBlock | undefined => {
-    const directCallId =
-      readString(event.call_id) ||
-      readString(event.item_call_id) ||
-      readString(item?.call_id)
-    if (directCallId && openToolCallBlocks.has(directCallId)) {
-      return openToolCallBlocks.get(directCallId)
-    }
-
-    const itemId = readString(event.item_id) || readString(item?.id)
-    if (itemId) {
-      const mappedCallId = toolCallIdsByItemId.get(itemId)
-      if (mappedCallId) {
-        return openToolCallBlocks.get(mappedCallId)
-      }
-    }
-
-    const outputIndex =
-      readNumber(event.output_index) ?? readNumber(item?.output_index)
-    if (outputIndex !== undefined) {
-      const mappedCallId = toolCallIdsByOutputIndex.get(outputIndex)
-      if (mappedCallId) {
-        return openToolCallBlocks.get(mappedCallId)
-      }
-    }
-
-    if (item && directCallId) return undefined
-    if (openToolCallBlocks.size === 1) {
-      return openToolCallBlocks.values().next().value
-    }
-
-    return undefined
-  }
-
-  const closeOpenToolCall = (toolCall: OpenToolCallBlock) => {
-    closeToolCallBlock(controller, encoder, toolCall.index)
-    openToolCallBlocks.delete(toolCall.callId)
-    closedToolCallIds.add(toolCall.callId)
-    if (toolCall.itemId) toolCallIdsByItemId.delete(toolCall.itemId)
-    if (toolCall.outputIndex !== undefined) toolCallIdsByOutputIndex.delete(toolCall.outputIndex)
+    const directCallId = readString(item?.call_id) ?? readString(event.call_id) ?? readString(event.item_call_id)
+    const itemId = readString(item?.id) ?? readString(event.item_id)
+    const outputIndex = readNumber(event.output_index) ?? readNumber(item?.output_index)
+    const itemCallId = itemId && toolCallIdsByItemId.get(itemId)
+    const indexedCallId = outputIndex !== undefined ? toolCallIdsByOutputIndex.get(outputIndex) : undefined
+    const callId = directCallId ?? itemCallId ?? indexedCallId
+    if ((itemCallId && itemCallId !== callId) || (indexedCallId && indexedCallId !== callId)) return
+    const call = callId ? openToolCallBlocks.get(callId) : undefined
+    if (!call || (itemId && call.itemId && itemId !== call.itemId) ||
+        (outputIndex !== undefined && call.outputIndex !== undefined && outputIndex !== call.outputIndex)) return
+    return call
   }
 
   const appendToolArguments = (
     toolCall: OpenToolCallBlock,
     partialJSON: string,
     identity?: { name: string; codexNamespace: string | null },
+    replace = false,
   ) => {
-    if (!partialJSON && !identity) return
-    toolCall.args += partialJSON
-    noteVisibleOutput()
-    controller.enqueue(encoder.encode(formatSSE('content_block_delta', JSON.stringify({
+    if (!partialJSON && !identity && !replace) return
+    toolCall.args = replace ? partialJSON : toolCall.args + partialJSON
+    enqueueSse('content_block_delta', {
       type: 'content_block_delta',
       index: toolCall.index,
-      delta: { type: 'input_json_delta', partial_json: partialJSON, ...(identity && { codexToolIdentity: identity }) },
-    }))))
+      delta: {
+        type: 'input_json_delta', partial_json: partialJSON,
+        ...(identity && { codexToolIdentity: identity }),
+        ...(replace && { codexReplaceToolInput: true }),
+      },
+    }, { visible: true })
   }
 
   const startToolCall = (
     item: Record<string, unknown>,
     event: Record<string, unknown>,
   ): OpenToolCallBlock | undefined => {
-    const callId = readString(item.call_id) ||
-      `toolu_synthetic_${Date.now()}_${syntheticToolCallCounter++}`
-    if (openToolCallBlocks.has(callId) || closedToolCallIds.has(callId)) return
-    if (item.namespace != null && typeof item.namespace !== 'string') {
-      throw new Error('Codex tool call has an invalid namespace')
-    }
-    closeAllOpenReasoningBlocks()
-    if (currentTextBlockStarted) emittedVisibleOutput = true
-    closeOpenTextBlock()
-
+    hadToolCalls = true
+    noteVisibleOutput()
+    const callId = readString(item.call_id)
+    if (!callId || openToolCallBlocks.has(callId) || terminalToolCallIds.has(callId)) return
     const outputIndex = readNumber(event.output_index)
     const itemId = readString(item.id)
-    const isCustom = item.type === 'custom_tool_call'
-    const namespace = typeof item.namespace === 'string' ? item.namespace : undefined
+    if ((itemId && toolCallIdsByItemId.has(itemId)) ||
+        (outputIndex !== undefined && toolCallIdsByOutputIndex.has(outputIndex))) {
+      rejectedToolCall = true
+      return
+    }
+    const kind = item.type === 'custom_tool_call' ? 'custom_tool_call' : 'function_call'
+    closeAllOpenReasoningBlocks()
+    closeOpenTextBlock()
+
+    const namespace = item.namespace
     const toolCall: OpenToolCallBlock = {
-      callId,
-      name: readString(item.name) || '',
-      namespace,
-      args: '',
-      index: contentBlockIndex++,
-      itemId,
-      outputIndex,
+      callId, kind, name: readString(item.name) ?? '', namespace,
+      args: '', index: contentBlockIndex++, itemId, outputIndex,
     }
     openToolCallBlocks.set(callId, toolCall)
     if (itemId) toolCallIdsByItemId.set(itemId, callId)
     if (outputIndex !== undefined) toolCallIdsByOutputIndex.set(outputIndex, callId)
-    hadToolCalls = true
-    noteVisibleOutput()
-    controller.enqueue(encoder.encode(formatSSE('content_block_start', JSON.stringify({
+    enqueueSse('content_block_start', {
       type: 'content_block_start',
       index: toolCall.index,
       content_block: {
@@ -2366,10 +2344,44 @@ async function processCodexEvents(
         id: callId,
         name: codexToolDispatchName(toolCall.name, namespace),
         ...(namespace === CODEX_DEFAULT_TOOL_NAMESPACE && { codexNamespace: namespace }),
-        input: isCustom ? '' : {},
+        input: kind === 'custom_tool_call' ? '' : {},
       },
-    }))))
+    })
     return toolCall
+  }
+
+  const completeToolCall = (item: Record<string, unknown>, event: Record<string, unknown>) => {
+    hadToolCalls = true
+    const open = resolveOpenToolCall(event, item)
+    const callId = readString(item.call_id) ?? open?.callId
+    if (callId && terminalToolCallIds.has(callId)) return
+    const name = readString(item.name) ?? open?.name
+    const namespace = item.namespace ?? open?.namespace
+    const rawArgs = item.type === 'custom_tool_call' ? item.input : item.arguments
+    const finalArgs = typeof rawArgs === 'string' ? rawArgs : rawArgs === undefined ? open?.finalArgs : undefined
+    // The item and its payload both need a terminal source. Syntactically valid
+    // deltas (including {}) are not evidence the provider finished the call.
+    if (!callId || !name || (namespace != null && typeof namespace !== 'string') ||
+        (item.status != null && item.status !== 'completed') ||
+        (open ? open.kind !== item.type : openToolCallBlocks.has(callId)) ||
+        finalArgs === undefined ||
+        (!(item.type === 'custom_tool_call' && isFilePatchToolName(codexToolDispatchName(name, namespace))) &&
+          parseCodexFunctionInput(finalArgs) === null)) {
+      rejectedToolCall = true
+      noteVisibleOutput()
+      return
+    }
+    const call = open ?? startToolCall(item, event)
+    if (!call) return
+    const identity = name !== call.name || namespace !== call.namespace
+      ? { name: codexToolDispatchName(name, namespace),
+          codexNamespace: namespace === CODEX_DEFAULT_TOOL_NAMESPACE ? namespace : null }
+      : undefined
+    const matches = finalArgs.startsWith(call.args)
+    appendToolArguments(call, matches ? finalArgs.slice(call.args.length) : finalArgs, identity, !matches)
+    enqueueSse('content_block_stop', { type: 'content_block_stop', index: call.index })
+    openToolCallBlocks.delete(call.callId)
+    terminalToolCallIds.add(call.callId)
   }
 
   // ── Reasoning block state ────────────────────────────────────────────
@@ -2705,33 +2717,28 @@ async function processCodexEvents(
               eventType === 'response.function_call_arguments.delta' ||
               eventType === 'response.custom_tool_call_input.delta'
             ) {
-              const argDelta = event.delta as string
               const toolCall = resolveOpenToolCall(event)
-              if (!toolCall) hadUnpairedToolEvents = true
-              if (typeof argDelta === 'string' && toolCall) {
-                appendToolArguments(toolCall, argDelta)
+              const kind = eventType === 'response.function_call_arguments.delta' ? 'function_call' : 'custom_tool_call'
+              if (toolCall?.kind === kind && typeof event.delta === 'string') {
+                appendToolArguments(toolCall, event.delta)
+              } else {
+                hadUnpairedToolEvents = true
+                noteVisibleOutput()
               }
             }
 
-            // Tool call arguments complete
             else if (
               eventType === 'response.function_call_arguments.done' ||
               eventType === 'response.custom_tool_call_input.done'
             ) {
               const toolCall = resolveOpenToolCall(event)
-              if (!toolCall) hadUnpairedToolEvents = true
-              if (toolCall) {
-                const finalArgs =
-                  (event.arguments as string) ||
-                  (event.input as string) ||
-                  toolCall.args
-                if (
-                  finalArgs.startsWith(toolCall.args) &&
-                  finalArgs.length > toolCall.args.length
-                ) {
-                  appendToolArguments(toolCall, finalArgs.slice(toolCall.args.length))
-                }
-                toolCall.args = finalArgs
+              const kind = eventType === 'response.function_call_arguments.done' ? 'function_call' : 'custom_tool_call'
+              const args = kind === 'function_call' ? event.arguments : event.input
+              if (toolCall?.kind === kind && typeof args === 'string') {
+                toolCall.finalArgs = args
+              } else {
+                hadUnpairedToolEvents = true
+                noteVisibleOutput()
               }
             }
 
@@ -2742,33 +2749,7 @@ async function processCodexEvents(
                 item?.type === 'function_call' ||
                 item?.type === 'custom_tool_call'
               ) {
-                if (typeof item.call_id === 'string' && closedToolCallIds.has(item.call_id)) continue
-                const toolCall = resolveOpenToolCall(event, item) ??
-                  (item.type === 'function_call' && typeof item.namespace === 'string'
-                    ? startToolCall(item, event)
-                    : undefined)
-                if (toolCall) {
-                  if (item.namespace != null && typeof item.namespace !== 'string') {
-                    throw new Error('Codex tool call has an invalid namespace')
-                  }
-                  const name = readString(item.name) ?? toolCall.name
-                  const namespace = typeof item.namespace === 'string' ? item.namespace : toolCall.namespace
-                  // The terminal item can carry identity and arguments that were
-                  // omitted from earlier events. Reconcile before dispatch.
-                  const identity = name !== toolCall.name || namespace !== toolCall.namespace
-                    ? { name: codexToolDispatchName(name, namespace),
-                        codexNamespace: namespace === CODEX_DEFAULT_TOOL_NAMESPACE ? namespace : null }
-                    : undefined
-                  const finalArgs = readString(item.type === 'function_call' ? item.arguments : item.input)
-                  appendToolArguments(
-                    toolCall,
-                    finalArgs?.startsWith(toolCall.args) ? finalArgs.slice(toolCall.args.length) : '',
-                    identity,
-                  )
-                  closeOpenToolCall(toolCall)
-                } else {
-                  hadUnpairedToolEvents = true
-                }
+                completeToolCall(item, event)
               } else if (item?.type === 'web_search_call') {
                 closeAllOpenReasoningBlocks()
                 if (currentTextBlockStarted) noteVisibleOutput()
@@ -2902,6 +2883,20 @@ async function processCodexEvents(
               const response = event.response as Record<string, unknown>
               updateUsage(response?.usage as Record<string, unknown> | undefined)
               providerRequestedContinuation = response?.end_turn === false
+              if (Array.isArray(response?.output)) {
+                for (const [outputIndex, item] of response.output.entries()) {
+                  if (item?.type === 'web_search_call') hadHostedWebSearch = true
+                  if (item?.type !== 'function_call' && item?.type !== 'custom_tool_call') continue
+                  if (!terminalToolCallIds.has(item.call_id)) {
+                    completeToolCall(item, { output_index: outputIndex })
+                    // The WS baseline records item.done events, not these terminal-only items.
+                    omitCodexResponseContinuation(event)
+                  }
+                }
+              }
+              if (toolCallsRejected()) {
+                omitCodexResponseContinuation(event)
+              }
               completedAtMs = eventObservedAtMs
               if (reviewDiagnostics) reviewDiagnostics.phase = 'completed'
             }
@@ -3029,12 +3024,13 @@ async function processCodexEvents(
           transport: classification.transport,
           cause: classification.cause,
           sealedPartialText: sealedPartialTextDelivered,
-          hadClientToolCall: hadToolCalls,
+          hadClientToolCall: hadToolCalls || hadUnpairedToolEvents,
           openClientToolCalls: openToolCallBlocks.size,
           hadHostedWebSearch,
           automaticContinuationEligible:
             classification.transient &&
             !hadToolCalls &&
+            !hadUnpairedToolEvents &&
             openToolCallBlocks.size === 0 &&
             !hadHostedWebSearch &&
             // A text block we could not confirm delivery of is lost text; a
@@ -3087,11 +3083,8 @@ async function processCodexEvents(
     }
   }
 
-  // Close any remaining open blocks
   closeOpenTextBlock()
-  for (const toolCall of openToolCallBlocks.values()) {
-    closeToolCallBlock(controller, encoder, toolCall.index)
-  }
+  const rejectedToolCalls = toolCallsRejected()
 
   if (completedAtMs !== null && !outputLimitError && canReportOutputLimit) {
     requestCacheMetadata?.commitReasoningEffort?.()
@@ -3103,28 +3096,14 @@ async function processCodexEvents(
     inputTokens,
     cachedInputTokens,
     outputLimitError ? 'max_tokens'
-      : hadToolCalls ? 'tool_use'
+      : hadToolCalls || hadUnpairedToolEvents ? 'tool_use'
       : providerRequestedContinuation ? 'pause_turn'
       : 'end_turn',
     requestCacheMetadata,
     outputLimitError && requestCacheMetadata?.compactOutputRecovery ? transport : undefined,
+    rejectedToolCalls ? hadHostedWebSearch ? 'after_hosted_work' : 'rejected' : undefined,
   )
   recordStreamSurface({ completed: !outputLimitError, errorName: outputLimitError?.name })
-}
-
-function closeToolCallBlock(
-  controller: ReadableStreamDefaultController,
-  encoder: TextEncoder,
-  index: number,
-) {
-  controller.enqueue(
-    encoder.encode(
-      formatSSE('content_block_stop', JSON.stringify({
-        type: 'content_block_stop',
-        index,
-      })),
-    ),
-  )
 }
 
 function readWebSearchAction(
@@ -3373,6 +3352,7 @@ function materializeAnthropicMessageFromSse(
   let message: AnthropicSseMaterializedMessage | null = null
   const content: AnthropicContentBlock[] = []
   const inputJsonDeltasByIndex = new Map<number, string>()
+  const stoppedBlocks = new Set<number>()
 
   for (const { data } of parseAnthropicSseBlocks(sseBody)) {
     const type = data.type
@@ -3427,15 +3407,20 @@ function materializeAnthropicMessageFromSse(
       ) {
         if (block.type === 'tool_use') applyCodexToolIdentity(block, delta)
         if (typeof block.input === 'string') {
-          block.input = `${block.input}${delta.partial_json}`
+          block.input = delta.codexReplaceToolInput === true ? delta.partial_json : block.input + delta.partial_json
         } else {
           inputJsonDeltasByIndex.set(
             index,
-            `${inputJsonDeltasByIndex.get(index) ?? ''}${delta.partial_json}`,
+            delta.codexReplaceToolInput === true ? delta.partial_json : (inputJsonDeltasByIndex.get(index) ?? '') + delta.partial_json,
           )
         }
       }
+    } else if (type === 'content_block_stop' && typeof data.index === 'number') {
+      stoppedBlocks.add(data.index)
     } else if (type === 'message_delta' && message) {
+      if (data.codex_tool_call_issue === 'rejected' || data.codex_tool_call_issue === 'after_hosted_work') {
+        message.codex_tool_call_issue = data.codex_tool_call_issue
+      }
       const delta = data.delta as Record<string, unknown> | undefined
       if (typeof delta?.stop_reason === 'string') {
         message.stop_reason = delta.stop_reason
@@ -3461,28 +3446,22 @@ function materializeAnthropicMessageFromSse(
     }
   }
 
-  if (!message || !message.id || (message.content.length === 0 && message.stop_reason !== 'pause_turn')) {
-    throw new Error(
-      'Codex non-streaming fallback produced an empty or invalid assistant message',
-    )
+  if (!message || !message.id) {
+    throw new Error('Codex non-streaming fallback produced an empty or invalid assistant message')
   }
 
-  message.content = message.content.filter(Boolean)
-  for (const [index, inputJson] of inputJsonDeltasByIndex) {
-    if (inputJson.length === 0) continue
-    const block = message.content[index]
-    if (!block || typeof block.input === 'string') continue
-    try {
-      const parsed = JSON.parse(inputJson)
-      block.input =
-        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-          ? parsed
-          : {}
-    } catch {
-      throw new Error(
-        'Codex non-streaming fallback produced invalid tool input JSON',
-      )
+  message.content = content.filter((block, index) => {
+    if (!block || (block.type === 'tool_use' && !stoppedBlocks.has(index))) return false
+    const inputJson = inputJsonDeltasByIndex.get(index)
+    if (inputJson !== undefined) {
+      const input = parseCodexFunctionInput(inputJson)
+      if (input === null) throw new Error('Codex non-streaming fallback produced invalid tool input JSON')
+      block.input = input
     }
+    return true
+  })
+  if (message.content.length === 0 && message.stop_reason !== 'pause_turn' && message.stop_reason !== 'tool_use') {
+    throw new Error('Codex non-streaming fallback produced an empty or invalid assistant message')
   }
   return message
 }
@@ -3631,6 +3610,7 @@ function finishStream(
   stopReason: 'max_tokens' | 'tool_use' | 'pause_turn' | 'end_turn',
   requestCacheMetadata?: CodexRequestCacheMetadata,
   compactOutputLimitTransport?: CodexStreamTransport,
+  toolCallIssue?: AnthropicSseMaterializedMessage['codex_tool_call_issue'],
 ) {
   if (inputTokens > 0) {
     const cacheRatio = cachedInputTokens / inputTokens
@@ -3684,6 +3664,7 @@ function finishStream(
           type: 'message_delta',
           delta: { stop_reason: stopReason, stop_sequence: null },
           ...(compactOutputLimitTransport && { codex_output_limit_transport: compactOutputLimitTransport }),
+          ...(toolCallIssue && { codex_tool_call_issue: toolCallIssue }),
           usage: {
             output_tokens: outputTokens,
             input_tokens: uncachedInputTokens,

@@ -657,6 +657,7 @@ async function* queryLoop(
   // for the same tool name. Resets when a clean turn occurs. Used to break the
   // silent retry loop when a model hallucinates a tool it cannot call.
   const unknownToolConsecutiveCounts = new Map<string, number>()
+  let attemptedCodexMalformedToolRecovery = false
 
   // task_budget.remaining tracking across compaction boundaries. Undefined
   // until first compact fires — while context is uncompacted the server can
@@ -1122,6 +1123,7 @@ async function* queryLoop(
     let needsFollowUp = false
     let providerStopReason: AssistantMessage['message']['stop_reason'] | undefined
     let providerCompletedResponse = false
+    let codexToolCallIssue: unknown
 
     queryCheckpoint('query_setup_start')
     const streamingAdmission = config.gates.streamingToolExecution ? 'legacy' : 'independent_reads'
@@ -1486,6 +1488,7 @@ async function* queryLoop(
               needsFollowUp = false
               providerStopReason = undefined
               providerCompletedResponse = false
+              codexToolCallIssue = undefined
               interruptedProviderToolStream = false
               withheldProviderToolStreamError = undefined
               pendingProviderOutputLimit = undefined
@@ -1603,8 +1606,10 @@ async function* queryLoop(
             if (streamEvent?.type === 'message_start') {
               providerStopReason = null
               providerCompletedResponse = false
+              codexToolCallIssue = undefined
             } else if (streamEvent?.type === 'message_delta' && streamEvent.delta.stop_reason) {
               providerStopReason = streamEvent.delta.stop_reason
+              codexToolCallIssue = (streamEvent as typeof streamEvent & { codex_tool_call_issue?: unknown }).codex_tool_call_issue
             } else if (streamEvent?.type === 'message_stop') {
               providerCompletedResponse = true
             }
@@ -1777,6 +1782,7 @@ async function* queryLoop(
             needsFollowUp = false
             providerStopReason = undefined
             providerCompletedResponse = false
+            codexToolCallIssue = undefined
             interruptedProviderToolStream = false
             withheldProviderToolStreamError = undefined
             pendingProviderOutputLimit = undefined
@@ -2045,7 +2051,19 @@ async function* queryLoop(
       return { reason: 'completed' }
     }
 
+    const lastProviderMessage = assistantMessages.at(-1)?.message
+    const completedCodexToolResponse = currentProvider === 'openai' && !interruptedProviderToolStream &&
+      (providerStopReason === undefined
+        ? lastProviderMessage?.stop_reason === 'tool_use'
+        : providerCompletedResponse && providerStopReason === 'tool_use')
+    if (completedCodexToolResponse && providerStopReason === undefined) {
+      codexToolCallIssue = (lastProviderMessage as typeof lastProviderMessage & {
+        codex_tool_call_issue?: unknown
+      }).codex_tool_call_issue
+    }
+
     if (compactPreparation && providerCompletedResponse &&
+        (!completedCodexToolResponse || needsFollowUp) &&
         (providerStopReason === 'end_turn' || providerStopReason === 'tool_use') &&
         currentModel === compactionToolUseContext.options.mainLoopModel &&
         currentProvider === compactionToolUseContext.options.mainLoopProvider &&
@@ -2084,6 +2102,37 @@ async function* queryLoop(
 
     if (!needsFollowUp) {
       const lastMessage = assistantMessages.at(-1)
+
+      if (completedCodexToolResponse) {
+        const hostedWork = codexToolCallIssue === 'after_hosted_work' || assistantMessages.some(message =>
+          message.message.content.some(block => block.type === 'server_tool_use' || block.type === 'web_search_tool_result'))
+        if (querySource !== 'compact' && !attemptedCodexMalformedToolRecovery && !hostedWork) {
+          attemptedCodexMalformedToolRecovery = true
+          logEvent('tengu_codex_malformed_tool_use_retry', {})
+          state = {
+            ...state,
+            messages: [...messagesForQuery, ...assistantMessages, createUserMessage({
+              content: 'Your last response did not contain a complete, valid tool call. No call from that response was run. If a tool is still needed, issue a complete call with valid arguments. Otherwise, continue without a tool. Do not repeat any earlier work whose results are already in the conversation.',
+              isMeta: true,
+            })],
+            toolUseContext,
+            autoCompactTracking: tracking,
+            pendingToolUseSummary: undefined,
+            workerAnswerPrefix: continuedWorkerAnswer(),
+          }
+          continue
+        }
+        const error = new Error(hostedWork
+          ? 'Codex returned an incomplete or malformed tool call after starting a hosted tool. The response was not retried.'
+          : querySource === 'compact'
+            ? 'Codex returned an incomplete or malformed tool call while summarizing the conversation.'
+            : 'Codex did not produce a complete, valid tool call after one correction attempt.')
+        logError(error)
+        const failure = createAssistantAPIErrorMessage({ content: error.message })
+        yield failure
+        void executeStopFailureHooks(failure, toolUseContext)
+        return { reason: 'model_error', error }
+      }
 
       // Prompt-too-long recovery: the streaming loop withheld the error
       // (see withheldByCollapse / withheldByReactive above). Try collapse
@@ -3142,6 +3191,12 @@ async function* queryLoop(
     }
 
     queryCheckpoint('query_recursive_call')
+    if (completedCodexToolResponse && (codexToolCallIssue === 'rejected' || codexToolCallIssue === 'after_hosted_work')) {
+      toolResults.push(createUserMessage({
+        content: 'Some tool-call data was incomplete or malformed. Continue from the results you received. Do not repeat calls that already ran.',
+        isMeta: true,
+      }))
+    }
     const next: State = {
       messages: [...messagesForQuery, ...assistantMessages, ...toolResults],
       toolUseContext: toolUseContextWithQueryTracking,

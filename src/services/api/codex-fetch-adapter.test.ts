@@ -2078,6 +2078,44 @@ describe('codex-fetch-adapter', () => {
     }
   })
 
+  test('non-streaming HTTP drops both malformed and unsealed calls without dropping a later completed call', async () => {
+    const originalFetch = globalThis.fetch
+    const makeCall = (id: string) => ({ type: 'function_call', id, call_id: id, name: 'Poll' })
+    const partial = makeCall('unsealed')
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: partial },
+      { type: 'response.function_call_arguments.delta', item_id: partial.id, delta: '{}' },
+      { type: 'response.output_item.done', output_index: 1, item: { ...makeCall('invalid'), arguments: '[]' } },
+      { type: 'response.output_item.done', output_index: 2, item: { ...makeCall('valid'), arguments: '' } },
+      { type: 'response.completed', response: { id: 'resp_nonstream_mixed_tools' } },
+    ]
+    globalThis.fetch = withFetchPreconnect(async () => new Response(events.map(event =>
+      `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+    try {
+      const conversationId = 'conv_nonstream_mixed_tools'
+      _markStickyHttpFallbackForTest(conversationId, 'test')
+      const response = await createCodexFetch(createAccessToken('acct_nonstream_mixed_tools'), conversationId)(
+        'https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          body: JSON.stringify({
+            stream: false, model: 'claude-sonnet-4-6',
+            _openaiInstructionAssembly: { instructions: 'Test', inputMessages: [{ role: 'user', content: 'start' }] },
+          }),
+        },
+      )
+      expect(await response.json()).toMatchObject({
+        content: [{ type: 'tool_use', id: 'valid', name: 'Poll', input: {} }],
+        stop_reason: 'tool_use',
+        codex_tool_call_issue: 'rejected',
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+      resetCodexCacheContext()
+    }
+  })
+
   test('createCodexFetch returns JSON for non-streaming text-only HTTP responses', async () => {
     const accessToken = createAccessToken('acct_test_nonstream_text')
     const originalFetch = globalThis.fetch

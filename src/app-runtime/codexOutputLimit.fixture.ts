@@ -11,6 +11,7 @@ if (!root || process.cwd() !== join(root, 'workspace') ||
 const [transport, scenario] = process.argv.slice(2)
 const persistentFixture = scenario?.startsWith('persistent-') === true
 const effortFixture = persistentFixture || scenario === 'reasoning-effort' || scenario === 'initial-persistent-effort'
+const malformedFixture = scenario?.startsWith('malformed-') === true
 const namespaceFixture = scenario === 'tool-namespaces' || scenario === 'unknown-namespace'
 const model = effortFixture ? 'gpt-6.3-astra' : 'gpt-6.2-sol'
 const accountId = 'output-limit-fixture'
@@ -89,6 +90,64 @@ function respondWithEndTurn(index: number) {
 function respond(requestTransport: string, body: Record<string, unknown>) {
   const index = requests.length
   requests.push({ transport: requestTransport, body })
+  if (malformedFixture) {
+    if (index === 1 && scenario === 'malformed-recovers-action') {
+      return [
+        { type: 'response.output_item.done', item: {
+          type: 'function_call', id: 'correction-item', call_id: 'correction-call', name: 'RecordAction',
+          arguments: '{"label":"corrected"}',
+        } },
+        { type: 'response.completed', response: { id: 'corrected-response' } },
+      ]
+    }
+    if (index > 0 && scenario !== 'malformed-twice') return respondWithEndTurn(index)
+    if (scenario === 'malformed-custom-patch') {
+      const input = '*** Begin Patch\n*** Add File: unexpected-write.txt\n+created by the raw patch\n*** End Patch'
+      return [
+        { type: 'response.output_item.added', item: {
+          type: 'custom_tool_call', id: 'patch-item', call_id: 'patch-call', name: 'apply_patch', input: '',
+        } },
+        { type: 'response.custom_tool_call_input.delta', item_id: 'patch-item', delta: input.slice(0, 20) },
+        { type: 'response.custom_tool_call_input.done', item_id: 'patch-item', input },
+        { type: 'response.output_item.done', item: {
+          type: 'custom_tool_call', id: 'patch-item', call_id: 'patch-call', name: 'apply_patch',
+        } },
+        { type: 'response.completed', response: { id: 'raw-patch-response' } },
+      ]
+    }
+    const call = { type: 'function_call', id: 'action-item', call_id: 'action-call', name: 'RecordAction' }
+    const args = ['malformed-json', 'malformed-twice', 'malformed-hosted', 'malformed-recovers-action'].includes(scenario!) ? '{"broken":'
+      : scenario === 'malformed-shape' ? 'null' : '{}'
+    const events: Array<Record<string, unknown>> = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: call.id, delta: args },
+    ]
+    if (scenario === 'malformed-arguments-done') {
+      events.push({ type: 'response.function_call_arguments.done', item_id: call.id, arguments: args })
+    }
+    if (!['malformed-parseable', 'malformed-arguments-done', 'malformed-terminal-output', 'malformed-transport-cut'].includes(scenario!)) {
+      const arguments_ = scenario === 'malformed-conflicting-final' ? '{"label":"terminal"}'
+        : scenario === 'malformed-empty' ? '' : args
+      events.push({ type: 'response.output_item.done', output_index: 0, item: {
+        ...call, arguments: arguments_, ...(scenario === 'malformed-incomplete-status' && { status: 'incomplete' }),
+      } })
+    }
+    if (scenario === 'malformed-mixed') {
+      events.push({ type: 'response.output_item.done', output_index: 1, item: {
+        ...call, id: 'bad-item', call_id: 'bad-call', arguments: '{"broken":',
+      } })
+    }
+    if (scenario === 'malformed-hosted') events.push({ type: 'response.web_search_call.in_progress' })
+    if (scenario === 'malformed-transport-cut') {
+      if (requestTransport === 'websocket') events.push({ type: 'error', error: { code: 'websocket_connection_limit_reached' } })
+      return events
+    }
+    events.push({ type: 'response.completed', response: {
+      id: `malformed-response-${index}`,
+      ...(scenario === 'malformed-terminal-output' && { output: [{ ...call, status: 'completed', arguments: args }] }),
+    } })
+    return events
+  }
   if (namespaceFixture) {
     if (index > 0) return respondWithEndTurn(index)
     const calls = scenario === 'unknown-namespace' ? [['unknown', 'Unknown']] : [
@@ -301,7 +360,22 @@ const namespaceTestTools = ['clock', 'calendar', 'unapproved', 'flat'].map(names
   mapToolResultToToolResultBlockParam(data, tool_use_id) { return { type: 'tool_result', tool_use_id, content: String(data) } },
   renderToolUseMessage() { return null },
 }))
-const tools = backgroundFixture ? [
+const recordAction = buildTool({
+  name: 'RecordAction',
+  maxResultSizeChars: 1000,
+  inputSchema: z.object({ label: z.string().optional() }),
+  async description() { return 'Record an action in the fixture.' },
+  async prompt() { return 'Record an action in the fixture.' },
+  async call({ label }) {
+    const data = label ?? 'empty arguments'
+    calls.push(data)
+    return { data }
+  },
+  mapToolResultToToolResultBlockParam(data, tool_use_id) { return { type: 'tool_result', tool_use_id, content: String(data) } },
+  renderToolUseMessage() { return null },
+})
+const tools = scenario === 'malformed-custom-patch' ? [(await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool]
+  : malformedFixture ? [recordAction] : backgroundFixture ? [
   (await import('../tools/REPLTool/REPLTool.js')).REPLTool,
   (await import('../tools/BashTool/BashTool.js')).BashTool,
 ] : namespaceFixture ? namespaceTestTools
@@ -372,7 +446,10 @@ try {
   }
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
     requests, clockStatus, rejectedContinuation, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(), calls, recordedCalls,
-    ...(explicitContinuation && {
+    ...(scenario === 'malformed-custom-patch' && {
+      patchResult: await Bun.file(toolTarget).exists() ? await readFile(toolTarget, 'utf8') : null,
+    }),
+    ...((explicitContinuation || malformedFixture) && {
       assistantText: frames.flatMap(frame => frame.type === 'assistant'
         ? frame.message.content.flatMap(block =>
           block && typeof block === 'object' && 'type' in block && block.type === 'text' &&
