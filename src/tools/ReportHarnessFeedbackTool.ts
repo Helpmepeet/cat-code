@@ -10,7 +10,7 @@ import { getPathsForPermissionCheck } from '../utils/fsOperations.js'
 import { lazySchema } from '../utils/lazySchema.js'
 import { matchingRuleForInput } from '../utils/permissions/filesystem.js'
 
-const description = 'Append one short, sanitized Markdown report of a suspected Cat Code bug to the local harness feedback inbox.'
+const description = 'Append a short, sanitized Markdown report about a suspected Cat Code bug encountered during assigned work. Do not file findings from code reads, audits, or targeted probes alone.'
 const inputSchema = lazySchema(() => z.strictObject({
   entry: z.string().trim().min(1).max(4_000).describe('The Markdown report. Omit credentials and full transcripts.'),
 }))
