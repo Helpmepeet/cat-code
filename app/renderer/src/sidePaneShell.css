@@ -12,6 +12,8 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
   [data-window-panel] :is([data-window-chrome], [data-banner-stack], [data-chat-recovery])
 )) {
   --native-well:0px;
+  /* The hover target occupies this row even when the strip is hidden. */
+  --overlay-tab-height:2.5rem;
   /* The collapsed w-12 rail still occupies space without a native well. */
   --tab-rail-edge:3rem;
   --sidebar-slide-time:200ms;
@@ -52,6 +54,7 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
     }
 
     & > [data-workspace-tab-bar] {
+      height:var(--overlay-tab-height);
       margin-inline-start:var(--tab-rail-edge);
       opacity:0;
       transform:translateY(-100%);

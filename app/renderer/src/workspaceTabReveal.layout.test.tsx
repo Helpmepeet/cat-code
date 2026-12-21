@@ -6,12 +6,13 @@ import { join } from 'node:path'
 import { BannerStack } from './BannerStack.js'
 import { SidePaneShell } from './SidePaneShell.js'
 import { Sidebar } from './Sidebar.js'
+import { SubagentDock } from './SubagentDock.js'
 import { TabBar } from './TabBar.js'
 import { layoutBrowser, runLayoutBrowser } from './layoutBrowser.testSupport.js'
 
 const noop = () => {}
 
-test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay outside the right pane', () => {
+test.skipIf(!layoutBrowser)('hover tabs preserve access to the chat dock, sidebar and right pane', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'workspace-tab-reveal-'))
   try {
     const markup = renderToStaticMarkup(
@@ -21,14 +22,27 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
         <div className="relative flex min-h-0 flex-1">
           <Sidebar rows={[]} activeSessionId={null} activeView="chat" storage={null} menuActive
             onSelectView={noop} onSelectLive={noop} onRestore={noop} onOpenHistory={noop} />
-          <div data-window-panel><button id="chat-control">Chat control</button></div>
+          <div className="flex" data-window-panel>
+            <div className="subagent-workspace">
+              <div className="subagent-workspace-layout">
+                <div className="subagent-parent">
+                  <SubagentDock state={{ active: [], finished: [], chipFaces: [], nextUpdateAt: null }}
+                    collapsed onCollapsedChange={noop} onClearFinished={noop} onOpenWorker={noop} onOpenWorkers={noop}
+                    views={[{ kind: 'browser', label: 'Browser', detail: 'Local preview' }]} />
+                  <div><button id="chat-control">Chat control</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </SidePaneShell>,
     )
     const notice = renderToStaticMarkup(<BannerStack
       banners={[{ id: 'retry', title: 'Could not stop the chat', tone: 'danger', actions: [{ key: 'retry', label: 'Retry' }] }]}
       onAction={noop} />)
-    const css = readFileSync(new URL('./sidePaneShell.css', import.meta.url), 'utf8')
+    const css = (name: string) => readFileSync(new URL(`./${name}.css`, import.meta.url), 'utf8')
+    const theme = css('theme')
+    const dockBase = theme.slice(theme.indexOf('.subagent-dock {'), theme.indexOf('@keyframes subagent-resume-wash'))
     const file = join(scratch, 'workspace-tabs.html')
     writeFileSync(file, `<!doctype html><style>
       body { margin:0; }
@@ -41,7 +55,8 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       #sidebar { width:360px; height:40px; }
       #chat-control { margin:44px 0 0 272px; }
       :root { --fullscreen-notch-left:46vw; --fullscreen-notch-top:45px; }
-      ${css}
+      ${['subagentSidePanel', 'subagentDock', 'sidePaneShell'].map(css).join('\n')}
+      ${dockBase}
     </style>${markup}<template id="top-notice">${notice}</template><pre id="result"></pre><script>
       window.addEventListener('load', () => {
       const main = document.querySelector('.side-pane-shell-main');
@@ -51,6 +66,8 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       const bar = document.querySelector('[data-workspace-tab-bar]');
       const chat = document.querySelector('[data-window-panel]');
       const control = document.querySelector('#chat-control');
+      const dock = document.querySelector('.subagent-dock');
+      const expandDock = dock.querySelector('[aria-label="Show all"]');
       const rail = document.querySelector('aside[aria-label="Primary"]');
       const railHeader = rail.firstElementChild;
       const collapse = rail.querySelector('[aria-label="Collapse sidebar"]');
@@ -76,6 +93,8 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
         collapseClickable: collapse.contains(atCenter(collapse)),
         nativeWellOnTop: document.elementFromPoint(25, 20) === nativeWell,
         controlTop: control.getBoundingClientRect().top,
+        dockClickable: expandDock.contains(atCenter(expandDock)),
+        dockTopInChat: dock.getBoundingClientRect().top - chat.getBoundingClientRect().top,
         barBottom: bar.getBoundingClientRect().bottom,
         barLeft: bar.getBoundingClientRect().left,
         barRight: bar.getBoundingClientRect().right,
@@ -155,6 +174,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(output, run.diagnostics).toBeDefined()
     const result = JSON.parse(output!)
     expect(result.hidden).toMatchObject({ opacity: 0, chatTop: 0, railTop: 0, collapseClickable: true, nativeWellOnTop: true, barBottom: 0, sidebarTop: 0, sidebarClickable: true })
+    expect(result.hidden.dockClickable).toBe(true)
     expect(result.hidden.railHeaderStart).toBeGreaterThanOrEqual(84)
     expect(result.withoutNativeWell).toMatchObject({ railTop: 0, collapseClickable: true })
     expect(result.withoutNativeWell.railHeaderStart).toBeLessThan(84)
@@ -167,6 +187,8 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(result.peek).toMatchObject({ opacity: 1, chatTop: 0, collapseClickable: true })
     expect(result.afterPeek.opacity).toBe(0)
     expect(result.open).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 0, railTop: 0, nativeWellOnTop: true, collapseClickable: true, sidebarTop: 0, sidebarClickable: true })
+    expect(result.open.dockClickable).toBe(true)
+    expect(result.open.dockTopInChat).toBeGreaterThanOrEqual(result.open.barBottom)
     expect(result.open.barLeft).toBe(result.open.railRight)
     expect(result.tabBesideRail).toBe(true)
     expect(result.fullscreen).toMatchObject({ railTop: 0, railRight: 48, barBottom: 40, exitLeftClickable: true })
@@ -179,6 +201,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(result.stacked).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, railTop: 40, collapseClickable: true })
     expect(result.notched).toMatchObject({ opacity: 1, barBottom: 45, chatTop: 45, railTop: 45, sidebarTop: 45, collapseClickable: true })
     expect(result.inFlow).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, railTop: 40, collapseClickable: true })
+    expect(result.inFlow.dockTopInChat).toBe(12)
     expect(result.notice).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 40, retryClickable: true })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
