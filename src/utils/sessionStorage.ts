@@ -41,6 +41,7 @@ import { builtInCommandNames } from '../commands.js'
 import { COMMAND_NAME_TAG, TICK_TAG } from '../constants/xml.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import { isBoundedCodeModeReceiptAttachment } from '../services/compact/codeModeReceipts.js'
+import type { CodexArgumentStats } from '../services/api/codexArgumentDiagnostics.js'
 import * as sessionIngress from '../services/api/sessionIngress.js'
 import {
   type AgentId,
@@ -831,6 +832,15 @@ export function recordCodexSendPath(entry: {
   appendSystemDiagnostic('codex_send_path', entry)
 }
 
+// A stream that never terminates has no codex_stream_surface record.
+export function recordCodexArgumentCheckpoint(entry: CodexArgumentStats & {
+  model: string
+  conversation_id_prefix: string | null
+  elapsed_ms: number
+}): void {
+  appendSystemDiagnostic('codex_argument_checkpoint', entry)
+}
+
 /**
  * Append a codex_stream_surface diagnostic entry to the current session JSONL.
  * Records raw Codex event timing at the adapter boundary so transport latency,
@@ -859,6 +869,7 @@ export function recordCodexStreamSurface(entry: {
   output_tokens?: number
   raw_event_count: number
   raw_event_types: Record<string, number>
+  argument_stats?: CodexArgumentStats
   had_visible_output: boolean
   had_tool_calls: boolean
   completed: boolean

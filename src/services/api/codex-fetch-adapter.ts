@@ -30,6 +30,7 @@ import { removePrivateTempFile, writePrivateTempFile } from '../../utils/private
 import { logForDebugging, RECOVERED_TERMINAL_TEXT_PREFIX } from '../../utils/debug.js'
 import { logEvent } from '../analytics/index.js'
 import { getCurrentCodexLease } from './codexAccountLeaseManager.js'
+import { CodexArgumentDiagnostics } from './codexArgumentDiagnostics.js'
 import {
   CodexCredentialUseError,
   startCodexCredentialSend,
@@ -67,6 +68,7 @@ import {
   prepareCodexReasoningEffort,
 } from './codexReasoningEffortHistory.js'
 import {
+  recordCodexArgumentCheckpoint,
   recordCodexRequestStart,
   recordCodexSendPath,
   recordCodexStreamSurface,
@@ -2124,6 +2126,14 @@ async function processCodexEvents(
   let completedAtMs: number | null = null
   let rawEventCount = 0
   const rawEventTypes: Record<string, number> = {}
+  const argumentDiagnostics = new CodexArgumentDiagnostics(stats => {
+    recordCodexArgumentCheckpoint({
+      model: codexModel,
+      conversation_id_prefix: requestCacheMetadata?.conversationId.slice(0, 8) ?? null,
+      elapsed_ms: Date.now() - streamStartedAtMs,
+      ...stats,
+    })
+  })
   let hadToolCalls = false
   let hadHostedWebSearch = false
   let hadUnpairedToolEvents = false
@@ -2198,6 +2208,7 @@ async function processCodexEvents(
       output_tokens: outputTokens || undefined,
       raw_event_count: rawEventCount,
       raw_event_types: rawEventTypes,
+      argument_stats: argumentDiagnostics.summary(),
       had_visible_output: emittedVisibleOutput,
       had_tool_calls: hadToolCalls,
       completed: options.completed,
@@ -2721,6 +2732,7 @@ async function processCodexEvents(
               const kind = eventType === 'response.function_call_arguments.delta' ? 'function_call' : 'custom_tool_call'
               if (toolCall?.kind === kind && typeof event.delta === 'string') {
                 appendToolArguments(toolCall, event.delta)
+                argumentDiagnostics.observe(toolCall.args)
               } else {
                 hadUnpairedToolEvents = true
                 noteVisibleOutput()
