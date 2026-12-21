@@ -55,7 +55,7 @@ import {
 } from './historyProjection.js'
 import { initializeSidecarRuntime } from './initializeRuntime.js'
 import { initializeDesktopShellEnvironment } from './packagedEnvironment.js'
-import { hasDesktopShellLocale, installDesktopShellLocale } from '../../src/utils/shell/characterLocale.js'
+import { getDesktopShellLocale, installDesktopShellLocale } from '../../src/utils/shell/characterLocale.js'
 import { readSessionAccountSelection, restoreSessionAccountSelection } from './sessionAccountBootstrap.js'
 import { blockSessionAccountRoute, getSessionAccountRouteBlock } from '../../src/services/api/sessionAccountRouting.js'
 import { buildAccountDiagnosticMessage } from '../../src/services/api/accountDiagnostics.js'
@@ -316,7 +316,7 @@ async function main(): Promise<void> {
         }
       : null,
   )
-  if (!hasDesktopShellLocale()) installDesktopShellLocale(await initializeDesktopShellEnvironment(process.env))
+  if (!getDesktopShellLocale()) installDesktopShellLocale(await initializeDesktopShellEnvironment(process.env))
   const operational = createSidecarOperationalLogger({ appSessionId: args.sessionId })
   const timing = createWorkspaceJumpTiming(input => operational.write(input))
   const timingIdentity: WorkspaceJumpTimingIdentity = { appSessionId: args.sessionId, generation: args.generation,

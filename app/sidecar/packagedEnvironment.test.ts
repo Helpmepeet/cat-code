@@ -115,20 +115,33 @@ describe('packaged sidecar environment', () => {
       writeFileSync(join(home, '.zshrc'), 'unset LANG LC_ALL LC_CTYPE\n')
       writeFileSync(join(home, '.zlogout'), 'printf "shell logout message\n"\n')
       const fresh = makeEnv()
-      const defaults = await initializeDesktopShellEnvironment(fresh)
+      const { startup, fallback } = await initializeDesktopShellEnvironment(fresh)
       expect(fresh.LANG).toBeUndefined()
-      expect(cut({ ...fresh, ...defaults })).toEqual(Buffer.from('ก\n'))
-      expect(cut({ ...fresh, ...defaults, LANG: 'C' })).toEqual(Buffer.from([0xe0, 0x0a]))
+      expect(startup).toEqual({})
+      expect(cut({ ...fresh, ...fallback })).toEqual(Buffer.from('ก\n'))
+      expect(cut({ ...fresh, ...fallback, LANG: 'C' })).toEqual(Buffer.from([0xe0, 0x0a]))
 
       writeFileSync(join(home, '.zshrc'), 'unset LANG LC_ALL\nexport LC_CTYPE=C\nexport OTHER_SETTING=not-imported\n')
       const configured = makeEnv()
       const selected = await initializeDesktopShellEnvironment(configured, execPath)
-      expect(selected).toEqual({ LC_CTYPE: 'C' })
-      expect(cut({ ...configured, ...selected })).toEqual(Buffer.from([0xe0, 0x0a]))
+      expect(selected.startup).toEqual({ LC_CTYPE: 'C' })
+      expect(cut({ ...configured, ...selected.startup })).toEqual(Buffer.from([0xe0, 0x0a]))
 
       const inherited = { ...makeEnv(), LC_ALL: 'en_US.UTF-8' }
-      expect(await initializeDesktopShellEnvironment(inherited, execPath)).toEqual({})
-      expect(cut(inherited)).toEqual(Buffer.from('ก\n'))
+      writeFileSync(join(home, '.zshrc'), 'unset LANG\nexport LC_CTYPE=C\n')
+      const lowerPriority = await initializeDesktopShellEnvironment(inherited, execPath)
+      expect(lowerPriority.startup).toEqual({ LC_CTYPE: 'C' })
+      expect(cut({ ...inherited, ...lowerPriority.startup })).toEqual(Buffer.from('ก\n'))
+
+      writeFileSync(join(home, '.zshrc'), 'true\n')
+      writeFileSync(join(home, '.zshenv'), 'export LC_ALL=C\n')
+      const hasLang = { ...makeEnv(), LANG: 'en_US.UTF-8' }
+      const withProfile = await initializeDesktopShellEnvironment(hasLang)
+      expect(withProfile.startup).toEqual({ LC_ALL: 'C' })
+      expect(cut({ ...hasLang, ...withProfile.startup })).toEqual(Buffer.from([0xe0, 0x0a]))
+
+      writeFileSync(join(home, '.zshrc'), "export LC_ALL='en_US.UTF-8 '\n")
+      expect((await initializeDesktopShellEnvironment(makeEnv(), execPath)).startup?.LC_ALL).toBe('en_US.UTF-8 ')
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

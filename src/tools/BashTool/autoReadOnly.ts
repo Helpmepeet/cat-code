@@ -6,7 +6,7 @@ import type { VerifiedTerminalSearch } from '../../utils/bash/exitAttribution.js
 import { bundledRipgrepPath, verifiedBundledRipgrepPath } from '../../utils/bundledRipgrep.js'
 import { getCwd } from '../../utils/cwd.js'
 import { getSessionEnvVars } from '../../utils/sessionEnvVars.js'
-import { characterLocale, desktopShellLocaleFallback } from '../../utils/shell/characterLocale.js'
+import { CHARACTER_LOCALE_KEYS, canVerifyDesktopShellLocale, characterLocale, desktopShellLocaleOverrides } from '../../utils/shell/characterLocale.js'
 import { getPathsForPermissionCheck } from '../../utils/fsOperations.js'
 import { findGitRoot } from '../../utils/git.js'
 import type { ContextualAutoAttempt } from '../../utils/permissions/contextualAuthorization.js'
@@ -365,12 +365,12 @@ function listSearchFiles(binary: string, args: string[], cwd: string, timeout: n
 function resolveVerifiedReadEnv(): Readonly<NodeJS.ProcessEnv> | undefined {
   if (process.platform !== 'darwin') return VERIFIED_SHELL_READ_ENV
   const session = getSessionEnvVars()
-  const requestedLocale = {
-    LC_ALL: session.get('LC_ALL') ?? process.env.LC_ALL,
-    LC_CTYPE: session.get('LC_CTYPE') ?? process.env.LC_CTYPE,
-    LANG: session.get('LANG') ?? process.env.LANG,
+  const explicit: NodeJS.ProcessEnv = {}
+  for (const key of CHARACTER_LOCALE_KEYS) {
+    if (session.has(key)) explicit[key] = session.get(key)
   }
-  const localeEnv = { ...requestedLocale, ...desktopShellLocaleFallback(requestedLocale) }
+  if (!canVerifyDesktopShellLocale(explicit)) return
+  const localeEnv = { ...process.env, ...desktopShellLocaleOverrides(process.env, explicit) }
   const locale = characterLocale(localeEnv)
   if (!locale || locale === 'C' || locale === 'POSIX') return VERIFIED_SHELL_READ_ENV
   // Only a system locale name may cross into the isolated environment.

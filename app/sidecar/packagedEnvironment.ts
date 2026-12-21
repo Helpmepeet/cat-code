@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { CHARACTER_LOCALE_KEYS, MACOS_LEGACY_UTF8_LOCALE, MACOS_UTF8_LOCALE, characterLocale } from '../../src/utils/shell/characterLocale.js'
+import { CHARACTER_LOCALE_KEYS, MACOS_LEGACY_UTF8_LOCALE, MACOS_UTF8_LOCALE, type DesktopShellLocale } from '../../src/utils/shell/characterLocale.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -86,7 +86,7 @@ async function readShellStartupEnvironment(
     if (capturedPath && !capturedPath.includes('\n')) captured.PATH = capturedPath
     CHARACTER_LOCALE_KEYS.forEach((key, index) => {
       const value = locales[index]
-      if (value && /^[A-Za-z0-9_.@-]+$/.test(value)) captured[key] = value
+      if (value) captured[key] = value
     })
     return captured
   } catch {
@@ -98,29 +98,28 @@ export async function initializeDesktopShellEnvironment(
   env: NodeJS.ProcessEnv,
   packagedExecPath?: string,
   useDesktopLocale = true,
-): Promise<NodeJS.ProcessEnv> {
-  const needsLocale = useDesktopLocale && process.platform === 'darwin' && !characterLocale(env)
-  if (!packagedExecPath && !needsLocale) return {}
+): Promise<DesktopShellLocale> {
+  const needsLocale = useDesktopLocale && process.platform === 'darwin'
+  if (!packagedExecPath && !needsLocale) return { startup: {}, fallback: {} }
   const path = packagedExecPath ? appendPackagedBinToPath(packagedExecPath, env.PATH) : env.PATH
   const captured = await readShellStartupEnvironment(env, path)
   if (packagedExecPath) env.PATH = appendPackagedBinToPath(packagedExecPath, captured?.PATH ?? path)
-  const defaults: NodeJS.ProcessEnv = {}
-  if (!needsLocale) return defaults
-  if (captured && characterLocale(captured)) {
+  if (!needsLocale) return { startup: {}, fallback: {} }
+  const startup: NodeJS.ProcessEnv | null = captured ? {} : null
+  if (startup && captured) {
     for (const key of CHARACTER_LOCALE_KEYS) {
-      if (captured[key]) defaults[key] = captured[key]
-    }
-  } else {
-    // LANG lets a later command override the default with any locale key.
-    // Older macOS releases lack C.UTF-8; keep their other categories at C
-    // unless the operator supplied a setting for that category.
-    const hasNeutralUtf8 = existsSync('/usr/share/locale/C.UTF-8/LC_CTYPE')
-    defaults.LANG = hasNeutralUtf8 ? MACOS_UTF8_LOCALE : MACOS_LEGACY_UTF8_LOCALE
-    if (!hasNeutralUtf8) {
-      for (const key of ['LC_COLLATE', 'LC_MESSAGES', 'LC_MONETARY', 'LC_NUMERIC', 'LC_TIME']) {
-        if (!env[key]) defaults[key] = 'C'
-      }
+      if (captured[key] !== (env[key] || undefined)) startup[key] = captured[key]
     }
   }
-  return defaults
+  // LANG lets a later command override the default with any locale key.
+  // Older macOS releases lack C.UTF-8; keep their other categories at C
+  // unless the operator supplied a setting for that category.
+  const hasNeutralUtf8 = existsSync('/usr/share/locale/C.UTF-8/LC_CTYPE')
+  const fallback: NodeJS.ProcessEnv = { LANG: hasNeutralUtf8 ? MACOS_UTF8_LOCALE : MACOS_LEGACY_UTF8_LOCALE }
+  if (!hasNeutralUtf8) {
+    for (const key of ['LC_COLLATE', 'LC_MESSAGES', 'LC_MONETARY', 'LC_NUMERIC', 'LC_TIME']) {
+      fallback[key] = 'C'
+    }
+  }
+  return { startup, fallback }
 }

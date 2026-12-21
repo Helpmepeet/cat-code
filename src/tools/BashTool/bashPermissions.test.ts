@@ -20,6 +20,7 @@ import {
 import * as actualParser from '../../utils/bash/parser.js'
 import { bashToolHasPermission } from './bashPermissions.js'
 import { deleteSessionEnvVar, getSessionEnvVars, setSessionEnvVar } from '../../utils/sessionEnvVars.js'
+import { getDesktopShellLocale, installDesktopShellLocale } from '../../utils/shell/characterLocale.js'
 import { bindAutoReadExecution, consumeAutoReadExecution, proveAutoReadOnly } from './autoReadOnly.js'
 import { BashTool } from './BashTool.js'
 import { checkReadOnlyConstraints } from './readOnlyValidation.js'
@@ -89,6 +90,8 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
     const previousOriginalCwd = getOriginalCwd()
     const keys = ['LANG', 'LC_ALL', 'LC_CTYPE']
     const previous = keys.map(key => getSessionEnvVars().get(key))
+    const previousEnv = keys.map(key => process.env[key])
+    const previousDesktopLocale = getDesktopShellLocale()
     const command = 'cat ./{one,two} | cut -c1'
     const attempt = { mode: 'experimental', id: 'locale-read', recordAllowedOutsideRead() {} } as NonNullable<ToolUseContext['contextualAutoAttempt']>
     const context = { ...toolUseContext([], [], [], 'auto'), toolUseId: attempt.id, contextualAutoAttempt: attempt }
@@ -122,8 +125,23 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
 
       setSessionEnvVar('LC_ALL', 'unsupported_catcode_fixture')
       expect(prove()).toBeUndefined()
+
+      keys.forEach(key => { deleteSessionEnvVar(key); delete process.env[key] })
+      process.env.LANG = 'en_US.UTF-8'
+      installDesktopShellLocale({ startup: { LC_ALL: 'C' }, fallback: { LANG: 'en_US.UTF-8' } })
+      expect(runVerified()).toEqual(Buffer.from([0xe0, 0x0a, 0xe0, 0x0a]))
+      setSessionEnvVar('LC_ALL', 'en_US.UTF-8')
+      expect(prove()).toBeUndefined()
+      deleteSessionEnvVar('LC_ALL')
+      delete process.env.LANG
+      installDesktopShellLocale({ startup: { LC_ALL: 'en_US.UTF-8 ' }, fallback: { LANG: 'en_US.UTF-8' } })
+      expect(prove()).toBeUndefined()
     } finally {
+      installDesktopShellLocale(previousDesktopLocale)
       keys.forEach((key, index) => {
+        const envValue = previousEnv[index]
+        if (envValue === undefined) delete process.env[key]
+        else process.env[key] = envValue
         const value = previous[index]
         if (value === undefined) deleteSessionEnvVar(key)
         else setSessionEnvVar(key, value)

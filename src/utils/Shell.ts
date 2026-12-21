@@ -37,7 +37,7 @@ import { getPlatform } from './platform.js'
 import { SandboxManager } from './sandbox/sandbox-adapter.js'
 import { invalidateSessionEnvCache } from './sessionEnvironment.js'
 import { createBashShellProvider } from './shell/bashProvider.js'
-import { desktopShellLocaleFallback } from './shell/characterLocale.js'
+import { desktopShellLocaleOverrides } from './shell/characterLocale.js'
 import { getCachedPowerShellPath } from './shell/powershellDetection.js'
 import { createPowerShellProvider } from './shell/powershellProvider.js'
 import type { ShellProvider, ShellType } from './shell/shellProvider.js'
@@ -411,7 +411,7 @@ export async function exec(
   const childEnv = workerScoped && !verifiedRead ? applyWorkerEnvAllowlist(composedEnv) : composedEnv
   try {
     const childProcess = spawn(spawnBinary, shellArgs, {
-      env: verifiedRead ? childEnv : { ...childEnv, ...desktopShellLocaleFallback(childEnv) },
+      env: verifiedRead ? childEnv : { ...childEnv, ...desktopShellLocaleOverrides(childEnv, envOverrides) },
       cwd,
       stdio: usePipeMode
         ? [options?.stdin ?? 'pipe', 'pipe', 'pipe']
