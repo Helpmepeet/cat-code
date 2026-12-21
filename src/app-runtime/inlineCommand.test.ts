@@ -20,7 +20,7 @@ async function fixture(input: Record<string, unknown>) {
       env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root, CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
         ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: input.provider === 'codex' ? '1' : '0',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
-        ...(input.autoOrigin ? { CLAUDE_CODE_AUTO_MODE_MODEL: 'claude-sonnet-4-5' } : {}),
+        ...(input.autoOrigin ? { CLAUDE_CODE_AUTO_MODE_MODEL: 'claude-sonnet-4-5', CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'legacy' } : {}),
         ...(input.timeout ? { BASH_DEFAULT_TIMEOUT_MS: String(input.timeout) } : {}),
         INLINE_TEST_ROOT: root, INLINE_TEST_INPUT: JSON.stringify(input) },
     })

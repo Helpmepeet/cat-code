@@ -14,6 +14,7 @@ async function fixture(scenario: string) {
       env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
         CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
         ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0', CLAUDE_CODE_AUTO_MODE_MODEL: 'gpt-6-luna',
+        CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'legacy',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', AUTO_HISTORY_TEST_ROOT: root, AUTO_HISTORY_TEST_SCENARIO: scenario },
     })
     const timer = setTimeout(() => child.kill(), 25_000)

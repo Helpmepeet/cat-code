@@ -18,6 +18,7 @@ test('Auto reviews complete Edit removals, additions and replace-all for pending
       env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin', HOME: root, TMPDIR: root,
         CLAUDE_CONFIG_DIR: join(root, 'config'), XDG_CONFIG_HOME: join(root, 'config'),
         ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0', CLAUDE_CODE_AUTO_MODE_MODEL: 'claude-sonnet-4-5',
+        CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'legacy',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
         EDIT_EVIDENCE_TEST_ROOT: root, EDIT_EVIDENCE_TEST_INPUT: JSON.stringify(edits) },
     })

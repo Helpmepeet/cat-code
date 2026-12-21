@@ -18,6 +18,7 @@ let round = 0
 // filesystem capabilities, Auto permission checks, and classifier assembly run.
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
+  getCompactAccount: () => undefined,
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: any) => {
     if (!body.stream) {

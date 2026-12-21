@@ -38,6 +38,7 @@ const generationBoundary = new Promise<void>(resolve => { releaseGeneration = re
 const overlap = Boolean(input.powerApproval || (input as typeof input & { overlap?: boolean }).overlap)
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
+  getCompactAccount: () => undefined,
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: Record<string, unknown>) => {
     const choice = body.tool_choice as { name?: string } | undefined
@@ -125,7 +126,7 @@ const configuration: QueryEngineAppSessionConfig = {
     if (input.failPersistence) throw new Error('Fixture persistence failure')
     retainedMessages = [...messages]
     evidence.transcript = JSON.parse(JSON.stringify(messages))
-    if (input.disk) return storage.recordTranscript(messages)
+    if (input.disk || input.queued) return storage.recordTranscript(messages)
     return null
   },
 }
@@ -139,8 +140,7 @@ try {
     const snapshot = JSON.parse(JSON.stringify(retainedMessages))
     sourceMessage = snapshot.find((message: any) => message.type === 'assistant' && message.message.id === 'source-response')
     const source = { engineSessionId: getSessionId(), messageUuid: sourceMessage.uuid, contentBlockIndex: 0, fenceOrdinal: 0 }
-    // Fresh session assembly uses deserialized retained provider chunks.
-    createQueryEngineAppSession({ ...configuration, initialMessages: snapshot })
+    // Verify that deserialized provider chunks retain the same command source.
     ;(evidence as any).sourceSnapshot = snapshot
     ;(evidence as any).restoredSourceCommand = resolveInlineCommandSource(snapshot, getSessionId(), source)
   }

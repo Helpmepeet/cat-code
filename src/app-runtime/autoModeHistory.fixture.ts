@@ -26,6 +26,7 @@ const modelHistory: boolean[] = []
 let round = 0
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
+  getCompactAccount: () => undefined,
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: any) => {
     if (!body.stream) {
