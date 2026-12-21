@@ -4880,12 +4880,7 @@ export function App() {
             }}
           />
         ) : null}
-        {/* The window's top row, and the app's title bar: `hiddenInset`
-         * (`main.ts` `createWindow`) removes the OS strip, so the tab bar spans
-         * the full width at y=0 and reserves the well the traffic lights are
-         * drawn into. It sits ABOVE the rail rather than beside it for that
-         * reason alone — the lights own the top-left corner, which the rail
-         * cannot yield while it is also a full-height column. */}
+        {/* Keep the tabs in the main column so the side pane keeps its own header. */}
         <SessionWorkMarksContext.Provider value={sessionWorkMarks}>
         <TabBar
           tabs={tabs}
@@ -4894,6 +4889,8 @@ export function App() {
           rosterReady={hostSnapshotReady}
           onSelect={selectTab}
           {...tabBarActions}
+          actionsOpen={sessionActionsTarget?.origin === 'tab'}
+          overlay={activeView === 'chat' && !!shownPane && !showTrustGate && !showFirstRunOAuthSurface}
           onRestart={restartTab}
           onNewTab={newChat}
         />
@@ -4938,8 +4935,7 @@ export function App() {
 
         {/* `shell-frame` insets the panel from the window's right and bottom
          * edges; `shell-panel` is the surface every page and session renders in
-         * (`theme.css`). The lid notice stays inside it so the active tab joins
-         * the panel's top edge whether or not the notice is showing. */}
+         * (`theme.css`). */}
         <div className="lid-frame shell-frame flex min-h-0 min-w-0 flex-1" data-window-frame>
         <div className="lid-content shell-panel relative flex min-h-0 min-w-0 flex-1 flex-col" data-window-panel>
           <LidClosedNotice />

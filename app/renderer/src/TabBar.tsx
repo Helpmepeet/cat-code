@@ -68,6 +68,8 @@ export const TabBar = memo(function TabBar({
   onRestart,
   onNewTab,
   onOpenActions,
+  actionsOpen = false,
+  overlay = false,
   fullscreenMedia,
 }: {
   tabs: TabModel[]
@@ -93,6 +95,8 @@ export const TabBar = memo(function TabBar({
     sessionId: SessionId,
     anchor: SessionActionsAnchor,
   ) => void
+  actionsOpen?: boolean
+  overlay?: boolean
   /** Injectable only so a test can drive the fullscreen subscription
    * (`windowChrome.ts`); the app never passes it. */
   fullscreenMedia?: FullscreenMediaQuery | null
@@ -202,14 +206,10 @@ export const TabBar = memo(function TabBar({
     }
   }
 
-  return (
+  const strip = (
     <div
-      /* `drag` makes this row the window's title bar: with `hiddenInset`
-       * (`main.ts` `createWindow`) the OS strip is gone, so without a drag
-       * region the window cannot be moved or zoomed by its top edge at all.
-       * It is set HERE and cleared per control below, because the draggable
-       * area is everything the controls do not cover — the well and the gap
-       * after the last tab. */
+      /* The in-flow strip doubles as the title bar. In overlay mode the
+       * wrapper keeps the traffic-light well draggable even when hidden. */
       className="relative z-10 flex h-10 shrink-0 items-stretch bg-shell-chrome [-webkit-app-region:drag]"
       /* Flow chrome, so glass thins it (`theme.css`). The marker is on the
        * element rather than on `bg-shell-chrome`, because that token also
@@ -300,6 +300,14 @@ export const TabBar = memo(function TabBar({
           +
         </button>
       </div>
+    </div>
+  )
+
+  return (
+    <div className="workspace-tab-reveal" data-overlay={overlay || undefined}
+      data-actions-open={actionsOpen || undefined}>
+      {strip}
+      {reserveWell && !macFullscreen ? <div className="workspace-tab-drag-well" aria-hidden="true" /> : null}
     </div>
   )
 })

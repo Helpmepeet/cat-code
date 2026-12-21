@@ -1,5 +1,67 @@
 .side-pane-shell { display:flex; width:100%; height:100vh; min-width:0; overflow:hidden; }
-.side-pane-shell-main { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
+.side-pane-shell-main { position:relative; display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
+.workspace-tab-reveal { flex:none; }
+.workspace-tab-drag-well { display:none; }
+
+/* A portaled pane is outside the main column. Keep in-flow chrome for a pane
+ * stacked inside it and where the camera notch dictates the title-bar height. */
+html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab-reveal[data-overlay]):not(:has(.subagent-shared-slot:not([hidden]))) {
+  & [data-window-panel] { border-top-left-radius:0; border-top-right-radius:0; }
+
+  & > .workspace-tab-reveal {
+    --native-well: 0px;
+    position:absolute;
+    inset:0 0 auto;
+    z-index:40;
+    pointer-events:none;
+
+    &:has(> .workspace-tab-drag-well) { --native-well:84px; }
+
+    /* The hit strip has no paint and leaves sheet controls below it alone. */
+    &::before {
+      content:'';
+      position:absolute;
+      inset:0 0 auto var(--native-well);
+      height:18px;
+      pointer-events:auto;
+      -webkit-app-region:no-drag;
+    }
+
+    & > .workspace-tab-drag-well {
+      display:block;
+      position:absolute;
+      z-index:11;
+      inset:0 auto 0 0;
+      width:var(--native-well);
+      pointer-events:auto;
+      -webkit-app-region:drag;
+    }
+
+    & > [data-workspace-tab-bar] {
+      opacity:0;
+      transform:translateY(-100%);
+      transition:transform 160ms ease-in, opacity 130ms ease-in;
+      /* A translucent title bar can't keep labels legible over messages. */
+      background:var(--shell-chrome);
+      -webkit-app-region:no-drag;
+    }
+
+    &:is(:hover, :has(:focus-visible), [data-actions-open]) {
+      &::before { height:100%; }
+      & > [data-workspace-tab-bar] {
+        pointer-events:auto;
+        opacity:1;
+        transform:translateY(0);
+        transition:transform 180ms cubic-bezier(.16, 1, .3, 1), opacity 140ms ease-out;
+      }
+    }
+
+    &:has(:focus-visible) > [data-workspace-tab-bar] { transition:none; }
+    @media (prefers-reduced-motion:reduce) {
+      & > [data-workspace-tab-bar] { transition:none !important; }
+    }
+  }
+}
 .side-pane-shell-host { display:flex; flex:none; min-width:0; min-height:0; }
 .side-pane-shell-host:empty { display:none; }
 
