@@ -60,6 +60,13 @@ for (const withdrawal of [false, true]) {
   }, 30_000)
 }
 
+test('an allow verdict with high risk releases the action without a second confirmation', async () => {
+  const proof = await run('trial-authorized-high')
+  expect(proof.requests).toEqual([expect.objectContaining({ tool: 'Bash', contextual: true })])
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.effect).toBe('effect')
+}, 30_000)
+
 test('the third consecutive model denial tells the agent to report the blocker in chat', async () => {
   const proof = await run('native-denials-then-ask')
   expect(proof.requests).toHaveLength(5)

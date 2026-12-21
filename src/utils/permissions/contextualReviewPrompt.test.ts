@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { contextualReviewSystem, parseContextualVerdict } from './contextualReviewPrompt.js'
 
-test('v11.2 requires concrete harm and treats omitted history as unknown', () => {
+test('v11.3 requires concrete harm and treats omitted history as unknown', () => {
   const prompt = contextualReviewSystem('Bash')
-  expect(prompt).toStartWith('cat-code-contextual-review-v11.2\n')
+  expect(prompt).toStartWith('cat-code-contextual-review-v11.3\n')
   for (const review of [prompt, contextualReviewSystem('Bash', [], true)]) {
     expect(review).toContain('A completed check does not establish what it found.')
     expect(review).toContain('Giving downloaded, attached or unknown-origin document code host access is high risk.')
@@ -50,12 +50,17 @@ test('accepts legacy user_authorization without changing the verdict', () => {
   expect(result).not.toHaveProperty('verdict.user_authorization')
 })
 
+test('accepts an authorized high-risk verdict without downgrading the risk', () => {
+  expect(parseContextualVerdict('{"decision":"allow","risk":"high","rationale":"The staging target and migration were approved."}'))
+    .toMatchObject({ verdict: { decision: 'allow', risk: 'high' } })
+})
+
 for (const [reply, rejection] of [
   ['', 'empty_text'],
   ['{"decision":"allow"', 'malformed_json'],
   ['[]', 'invalid_shape'],
   ['{"decision":"deny","d\\u0065cision":"allow","risk":"low","rationale":"local"}', 'duplicate_fields'],
-  ['{"decision":"allow","risk":"high","rationale":"requested"}', 'inconsistent_decision_and_risk'],
+  ['{"decision":"allow","risk":"unknown"}', 'inconsistent_decision_and_risk'],
   ['{"decision":"allow","risk":"low","rationale":"local","__proto__":{}}', 'invalid_fields'],
   ['{"decision":"allow","risk":"low","rationale":{"nested":"description"}}', 'invalid_fields'],
 ] as const) {

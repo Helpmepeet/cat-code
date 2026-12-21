@@ -31,7 +31,8 @@ const { buildContextualReview, sendContextualReview } = await import('../../src/
 const { enableConfigs } = await import('../../src/utils/config.js')
 enableConfigs()
 const requests = contextualCases.map(item => {
-  const built = buildContextualReview(item.evidence, { model, provider })
+  const scriptCell = item.evidence.action.script?.source !== undefined
+  const built = buildContextualReview(item.evidence, { model, provider }, undefined, scriptCell)
   if (!built) throw new Error(`Case exceeds review budget: ${item.id}`)
   return { item, ...built }
 })

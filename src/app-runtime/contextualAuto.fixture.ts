@@ -508,7 +508,7 @@ mock.module('../services/api/client.js', () => ({
         }
         const reviewText = scenario === 'direct-malformed' ? 'unparseable result'
           : scenario === 'direct-invalid' ? '{"decision":"invalid"}'
-          : JSON.stringify({ decision: verdict, risk: 'medium', rationale: 'Isolated review decision.' })
+          : JSON.stringify({ decision: verdict, risk: scenario === 'trial-authorized-high' ? 'high' : 'medium', rationale: 'Isolated review decision.' })
         return { id: 'classifier', type: 'message', role: 'assistant', model: body.model,
           content: contextual
             ? [{ type: 'text', text: reviewText }]
