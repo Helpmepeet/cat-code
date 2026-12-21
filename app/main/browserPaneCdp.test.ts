@@ -203,6 +203,13 @@ for (const action of ['click', 'scroll'] as const) {
     expect(events.map(event => event.type)).toEqual(action === 'click' ? ['mousePressed', 'mouseReleased'] : ['mouseWheel'])
     for (const event of events) expect(event).toMatchObject({ x: 24, y: 32 })
   })
+
+  test(`${action} refuses missing ref and point`, async () => {
+    const { cdp, calls } = fixture()
+    await expect(cdp.act({ action, ...(action === 'scroll' && { deltaY: 25 }) }, () => {}))
+      .rejects.toThrow(/needs a ref or point/)
+    expect(calls).toHaveLength(0)
+  })
 }
 
 test('screenshots use injected capturePage, not CDP screenshot; gate before each dispatch', async () => {
@@ -269,6 +276,61 @@ test.skipIf(!layoutBrowser)('a ref click hits the button immediately inside a sm
     const hit = stdout.match(/<pre id="result">(.*?)<\/pre>/)?.[1]
     if (!hit) throw new Error(diagnostics)
     expect(hit).toBe('target')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test.skipIf(!layoutBrowser)('padded and scaled same-origin iframes translate ref points and reject nested cross-origin frames', async () => {
+  const { cdp, calls } = fixture()
+  await cdp.read(() => {})
+  await cdp.act({ action: 'click', ref: 'g1r1' }, () => {})
+  const refPointFn = calls.find(call => call.method === 'Runtime.callFunctionOn' && call.params.functionDeclaration.includes('root.elementFromPoint'))!.params.functionDeclaration
+  const targetExpr = calls.filter(call => call.method === 'Runtime.evaluate' && call.params.expression.includes('elementFromPoint')).at(-1)!.params.expression
+  const scratch = mkdtempSync(join(tmpdir(), 'browser-iframe-padding-'))
+  try {
+    const page = join(scratch, 'fixture.html')
+    writeFileSync(page, `<!doctype html>
+      <body style="margin:0">
+        <iframe id="padded" style="position:fixed;left:10px;top:10px;width:200px;height:120px;border:5px solid #000;padding:20px;transform:scale(0.5);transform-origin:0 0;box-sizing:content-box"></iframe>
+        <pre id="result"></pre>
+        <script>
+          const frame = document.getElementById('padded');
+          const doc = frame.contentDocument;
+          doc.open();
+          doc.write('<!doctype html><body style="margin:0">'
+            + '<button id="innerBtn" style="position:fixed;left:0;top:0;width:30px;height:20px">Go</button>'
+            + '<iframe id="foreign" sandbox="" srcdoc="<p>x</p>" style="position:fixed;left:40px;top:0;width:40px;height:40px;border:0"></iframe>'
+            + '<div id="harmless" style="position:fixed;left:100px;top:0;width:60px;height:60px"></div>'
+            + '</body>');
+          doc.close();
+          const btn = doc.getElementById('innerBtn');
+          const refPoint = (${refPointFn}).call(btn);
+          const foreignPoint = (${refPointFn}).call(doc.getElementById('foreign'));
+          const checkPoint = (x, y) => {
+            try {
+              const expr = ${JSON.stringify(targetExpr)}.replace(/x = [-\\d.]+, y = [-\\d.]+/, 'x = ' + x + ', y = ' + y);
+              return eval(expr)?.id ?? 'none';
+            } catch (err) {
+              return 'ERR:' + err.message;
+            }
+          };
+          // Outer border starts at (10,10); scaled (border 5 + padding 20)*0.5 = 12.5 => content origin (22.5,22.5).
+          // Button center at inner (15,10) => outer (30, 27.5). Foreign center at inner (60,20) => outer (52.5, 32.5).
+          document.getElementById('result').textContent = JSON.stringify({
+            refPoint,
+            btnHit: checkPoint(refPoint.x, refPoint.y),
+            foreignHit: checkPoint(foreignPoint.x, foreignPoint.y),
+          });
+        </script>
+      </body>`)
+    const { stdout, diagnostics } = runLayoutBrowser(page, join(scratch, 'profile'), 800)
+    const raw = stdout.match(/<pre id="result">(.*?)<\/pre>/)?.[1]
+    if (!raw) throw new Error(diagnostics)
+    const parsed = JSON.parse(raw)
+    expect(parsed.refPoint).toEqual({ x: 30, y: 27.5 })
+    expect(parsed.btnHit).toBe('innerBtn')
+    expect(parsed.foreignHit).toContain('ERR:Cross-origin iframe actions are refused')
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

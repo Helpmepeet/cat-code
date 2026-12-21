@@ -126,4 +126,7 @@ test('closed browser argument schemas reject unknown fields and invalid shapes',
   }
   expect(() => parseBrowserArgs('browser.read', { extra: true })).toThrow()
   expect(() => parseBrowserArgs('browser.act', { action: 'click', x: Infinity, y: 2 })).toThrow()
+  expect(() => parseBrowserArgs('browser.act', { action: 'click' })).toThrow('Click needs a ref or point')
+  expect(() => parseBrowserArgs('browser.act', { action: 'hover' })).toThrow('Hover needs a ref or point')
+  expect(() => parseBrowserArgs('browser.act', { action: 'scroll', deltaY: 25 })).toThrow('Scroll needs a ref or point')
 })

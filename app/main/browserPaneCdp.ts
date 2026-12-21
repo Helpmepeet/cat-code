@@ -49,7 +49,14 @@ const TARGET_DETAILS = `function() {
     try { if (!e.contentDocument || e.contentWindow.location.origin !== w.top.location.origin) crossOrigin = true; } catch { crossOrigin = true; }
   }
   const r = e.getBoundingClientRect(); let x = r.left + r.width / 2, y = r.top + r.height / 2;
-  try { while (w !== w.top) { const f = w.frameElement, b = f.getBoundingClientRect(); x += b.left + f.clientLeft; y += b.top + f.clientTop; w = w.parent; } } catch { crossOrigin = true; }
+  try { while (w !== w.top) {
+    const f = w.frameElement, b = f.getBoundingClientRect(), ow = f.ownerDocument.defaultView;
+    const s = ow?.getComputedStyle?.(f);
+    const bl = parseFloat(s?.borderLeftWidth) || f.clientLeft || 0, bt = parseFloat(s?.borderTopWidth) || f.clientTop || 0;
+    const pl = parseFloat(s?.paddingLeft) || 0, pt = parseFloat(s?.paddingTop) || 0;
+    const sx = f.offsetWidth > 0 ? b.width / f.offsetWidth : 1, sy = f.offsetHeight > 0 ? b.height / f.offsetHeight : 1;
+    x = b.left + (bl + pl + x) * sx; y = b.top + (bt + pt + y) * sy; w = w.parent;
+  } } catch { crossOrigin = true; }
   return { crossOrigin, password: e.tagName === 'INPUT' && e.type === 'password', x, y,
     tag: e.tagName, role: e.getAttribute('role') || (e.tagName === 'INPUT' ? 'textbox' : e.tagName.toLowerCase()),
     name: (e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.innerText || e.getAttribute('placeholder') || '').slice(0, 200) };
@@ -68,8 +75,13 @@ const REF_POINT = `function() {
     if (w === w.top) return { x, y };
     const frame = w.frameElement;
     if (!frame) return null;
-    const bounds = frame.getBoundingClientRect();
-    x += bounds.left + frame.clientLeft; y += bounds.top + frame.clientTop;
+    const bounds = frame.getBoundingClientRect(), ow = frame.ownerDocument.defaultView;
+    const style = ow?.getComputedStyle?.(frame);
+    const bl = parseFloat(style?.borderLeftWidth) || frame.clientLeft || 0, bt = parseFloat(style?.borderTopWidth) || frame.clientTop || 0;
+    const pl = parseFloat(style?.paddingLeft) || 0, pt = parseFloat(style?.paddingTop) || 0;
+    const sx = frame.offsetWidth > 0 ? bounds.width / frame.offsetWidth : 1, sy = frame.offsetHeight > 0 ? bounds.height / frame.offsetHeight : 1;
+    if (!(sx > 0) || !(sy > 0)) return null;
+    x = bounds.left + (bl + pl + x) * sx; y = bounds.top + (bt + pt + y) * sy;
     element = frame; w = w.parent;
   }
   return null;
@@ -85,8 +97,16 @@ function targetExpression(input: BrowserActInput): string {
       if (e.tagName !== 'IFRAME' && e.tagName !== 'FRAME') return e;
       try {
         if (!e.contentDocument || e.contentWindow.location.origin !== window.location.origin) throw new Error('Cross-origin iframe actions are refused');
-        const r = e.getBoundingClientRect(); x -= r.left + e.clientLeft; y -= r.top + e.clientTop; d = e.contentDocument;
-      } catch { throw new Error('Cross-origin iframe actions are refused'); }
+        const r = e.getBoundingClientRect(), ow = e.ownerDocument.defaultView, s = ow?.getComputedStyle?.(e);
+        const bl = parseFloat(s?.borderLeftWidth) || e.clientLeft || 0, bt = parseFloat(s?.borderTopWidth) || e.clientTop || 0;
+        const pl = parseFloat(s?.paddingLeft) || 0, pt = parseFloat(s?.paddingTop) || 0;
+        const sx = e.offsetWidth > 0 ? r.width / e.offsetWidth : 1, sy = e.offsetHeight > 0 ? r.height / e.offsetHeight : 1;
+        if (!(sx > 0) || !(sy > 0)) throw new Error('No target element');
+        x = (x - r.left) / sx - (bl + pl); y = (y - r.top) / sy - (bt + pt); d = e.contentDocument;
+      } catch (err) {
+        if (err instanceof Error && err.message === 'No target element') throw err;
+        throw new Error('Cross-origin iframe actions are refused');
+      }
     }
     throw new Error('Target frame nesting is too deep');
   })()`
@@ -284,6 +304,10 @@ export class BrowserPaneCdp {
     return { objectId, details }
   }
   private validate(input: BrowserActInput): void {
+    if ((input.action === 'click' || input.action === 'hover' || input.action === 'scroll') &&
+        input.ref === undefined && (input.x === undefined || input.y === undefined)) {
+      throw new Error(`${input.action[0]!.toUpperCase()}${input.action.slice(1)} needs a ref or point`)
+    }
     if (input.action === 'key' && !Object.hasOwn(KEYS, input.key ?? '')) throw new Error('This browser key is not allowed')
     if ((input.text?.length ?? 0) > 16_000 || (input.value?.length ?? 0) > 4_000) throw new Error('Browser input is too long')
     if (input.action === 'scroll' && input.deltaX === undefined && input.deltaY === undefined) throw new Error('Scroll needs a delta')

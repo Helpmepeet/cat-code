@@ -37,7 +37,9 @@ function act(value: unknown): BrowserActInput {
   for (const k of ['ref', 'text', 'key', 'value']) if (v[k] !== undefined && typeof v[k] !== 'string') throw new Error('Invalid action string')
   for (const k of ['x', 'y', 'deltaX', 'deltaY']) if (v[k] !== undefined && (typeof v[k] !== 'number' || !Number.isFinite(v[k]))) throw new Error('Invalid action number')
   if ((v.x === undefined) !== (v.y === undefined) || (v.ref !== undefined && v.x !== undefined)) throw new Error('Invalid action target')
-  if (v.action === 'hover' && v.ref === undefined && v.x === undefined) throw new Error('Hover needs a ref or point')
+  if ((v.action === 'click' || v.action === 'hover' || v.action === 'scroll') && v.ref === undefined && v.x === undefined) {
+    throw new Error(`${v.action[0]!.toUpperCase()}${v.action.slice(1)} needs a ref or point`)
+  }
   if (v.action === 'type' && typeof v.text !== 'string' || v.action === 'key' && typeof v.key !== 'string' || v.action === 'select' && typeof v.value !== 'string') throw new Error('Missing action value')
   return v as BrowserActInput
 }
