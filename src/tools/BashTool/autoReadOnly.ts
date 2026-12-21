@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process'
-import { lstatSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { ToolPermissionContext, ToolUseContext } from '../../Tool.js'
 import type { VerifiedTerminalSearch } from '../../utils/bash/exitAttribution.js'
 import { bundledRipgrepPath, verifiedBundledRipgrepPath } from '../../utils/bundledRipgrep.js'
 import { getCwd } from '../../utils/cwd.js'
+import { getSessionEnvVars } from '../../utils/sessionEnvVars.js'
+import { characterLocale, desktopShellLocaleFallback } from '../../utils/shell/characterLocale.js'
 import { getPathsForPermissionCheck } from '../../utils/fsOperations.js'
 import { findGitRoot } from '../../utils/git.js'
 import type { ContextualAutoAttempt } from '../../utils/permissions/contextualAuthorization.js'
@@ -319,7 +321,7 @@ function sourceBunExecutable(): string | undefined {
 
 const SAFE_LOCAL_GIT_KEY = /^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|safecrlf|eol|quotepath|trustctime|checkstat)|remote\..+\.(?:url|fetch|pushurl)|branch\..+\.(?:remote|merge|pushremote|rebase)|user\.(?:name|email))$/i
 
-function gitWorkspace(binary: string, cwd: string, policy: ToolPermissionContext): string | undefined {
+function gitWorkspace(binary: string, cwd: string, policy: ToolPermissionContext, env: Readonly<NodeJS.ProcessEnv>): string | undefined {
   const root = findGitRoot(cwd)
   if (!root || !pathInAllowedWorkingPath(root, policy)) return
   const path = join(root, '.git')
@@ -332,7 +334,7 @@ function gitWorkspace(binary: string, cwd: string, policy: ToolPermissionContext
     if (['commondir', 'config.worktree', 'objects/info/alternates', 'objects/info/http-alternates']
       .some(name => lstatSync(join(path, name), { throwIfNoEntry: false }))) return
     const result = spawnSync(binary, ['config', '--file', config, '--no-includes', '--null', '--list'], {
-      cwd: '/', env: VERIFIED_SHELL_READ_ENV, encoding: 'utf8', maxBuffer: 64 * 1024, timeout: 500,
+      cwd: '/', env, encoding: 'utf8', maxBuffer: 64 * 1024, timeout: 500,
     })
     if (result.error || result.status !== 0 || !result.stdout.endsWith('\0')) return
     for (const entry of result.stdout.slice(0, -1).split('\0')) {
@@ -346,18 +348,38 @@ function gitWorkspace(binary: string, cwd: string, policy: ToolPermissionContext
   } catch { /* Unverified repository layout or configuration requires ordinary review. */ }
 }
 
-function listSearchFiles(binary: string, args: string[], cwd: string, timeout: number): string[] | undefined {
+function listSearchFiles(binary: string, args: string[], cwd: string, timeout: number, env: Readonly<NodeJS.ProcessEnv>): string[] | undefined {
   if (timeout <= 0) return
   // Use the same binary and ignore flags as execution. The pattern and all
   // content-search options stay out of this metadata-only invocation.
   const result = spawnSync(binary, ['--no-config', '--files', '--null', ...args], {
-    cwd, env: VERIFIED_SHELL_READ_ENV, maxBuffer: 1024 * 1024, timeout, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, env, maxBuffer: 1024 * 1024, timeout, stdio: ['ignore', 'pipe', 'pipe'],
   })
   if (result.error || result.stderr.length || (result.status !== 0 && result.status !== 1)) return
   const output = new TextDecoder('utf-8', { fatal: true }).decode(result.stdout)
   if (!output) return []
   if (!output.endsWith('\0')) return
   return output.slice(0, -1).split('\0')
+}
+
+function resolveVerifiedReadEnv(): Readonly<NodeJS.ProcessEnv> | undefined {
+  if (process.platform !== 'darwin') return VERIFIED_SHELL_READ_ENV
+  const session = getSessionEnvVars()
+  const requestedLocale = {
+    LC_ALL: session.get('LC_ALL') ?? process.env.LC_ALL,
+    LC_CTYPE: session.get('LC_CTYPE') ?? process.env.LC_CTYPE,
+    LANG: session.get('LANG') ?? process.env.LANG,
+  }
+  const localeEnv = { ...requestedLocale, ...desktopShellLocaleFallback(requestedLocale) }
+  const locale = characterLocale(localeEnv)
+  if (!locale || locale === 'C' || locale === 'POSIX') return VERIFIED_SHELL_READ_ENV
+  // Only a system locale name may cross into the isolated environment.
+  // Darwin accepts bare UTF-8 for LC_CTYPE, but not as the whole locale.
+  if (locale === 'UTF-8' && (localeEnv.LC_ALL || !localeEnv.LC_CTYPE)) return
+  if (/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$/.test(locale) &&
+      existsSync(join('/usr/share/locale', locale, 'LC_CTYPE'))) {
+    return Object.freeze({ ...VERIFIED_SHELL_READ_ENV, LC_CTYPE: locale })
+  }
 }
 
 export function proveAutoReadOnly(
@@ -371,6 +393,8 @@ export function proveAutoReadOnly(
   const hasBlockingRule = (candidate: string) => matchesBlockingRule(candidate, policy)
   const segments = splitLiteralCommands(command)
   if (!segments || hasBlockingRule(command)) return
+  const env = resolveVerifiedReadEnv()
+  if (!env) return
   const cwd = getCwd()
   const operands = new Set<string>()
   const searches: { binary: string; selection: string[]; paths: string[] }[] = []
@@ -395,7 +419,7 @@ export function proveAutoReadOnly(
       }
     }
     if (read.git) {
-      gitRoot ??= gitWorkspace(binary, cwd, policy)
+      gitRoot ??= gitWorkspace(binary, cwd, policy, env)
       if (!gitRoot) return
       operands.add(gitRoot)
     }
@@ -460,7 +484,7 @@ export function proveAutoReadOnly(
       // Explicit regular-file operands have already passed their read checks.
       // Enumeration is only needed when a search can visit additional paths.
       if (paths.every(path => regularFiles.has(resolve(cwd, path)))) continue
-      const files = listSearchFiles(binary, [...selection, '--', ...paths], cwd, scanDeadline - Date.now())
+      const files = listSearchFiles(binary, [...selection, '--', ...paths], cwd, scanDeadline - Date.now(), env)
       if (!files || files.length > 4_096) { unproven = true; break }
       for (const path of files) {
         if (checked.size >= 4_096) { unproven = true; break }
@@ -472,7 +496,7 @@ export function proveAutoReadOnly(
   }
   if (blocked) return { decision: blocked }
   if (unproven) return
-  const execution = { command: compiled.join(' '), cwd, terminalSearch }
+  const execution = { command: compiled.join(' '), cwd, env, terminalSearch }
   const decisionReason = { type: 'other' as const, reason: AUTO_READ_REASON }
   if (attempt) approvals.set(decisionReason, { attempt, command, execution, matchesBlockingRule })
   return { decision: { behavior: 'allow', decisionReason }, execution }
@@ -494,7 +518,8 @@ export function bindAutoReadExecution(
     throw new Error('The verified read no longer matches the current shell input or workspace. Retry the command.')
   }
   const proof = proveAutoReadOnly(input.command, policy, approved.matchesBlockingRule)
-  if (proof?.execution?.command !== approved.execution.command) {
+  if (proof?.execution?.command !== approved.execution.command ||
+      proof.execution.env.LC_CTYPE !== approved.execution.env.LC_CTYPE) {
     throw new Error('The verified read no longer matches the current shell input or workspace. Retry the command.')
   }
   executions.set(context, approved.execution)

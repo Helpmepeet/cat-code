@@ -22,6 +22,7 @@ async function withFixture(
   source: string,
   prepare: (workspace: string, config: string) => Promise<void>,
   check: (cell: ShellCell, audit: ShellAudit[], workspace: string) => Promise<void>,
+  options: { desktopLocale?: boolean } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-shell-text-')))
   const workspace = join(root, 'workspace')
@@ -38,6 +39,7 @@ async function withFixture(
         ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential', CLAUDE_CODE_USE_OPENAI: '0',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
         CODE_MODE_SHELL_TEST_ROOT: root, CODE_MODE_SHELL_TEST_SOURCE: source,
+        ...(options.desktopLocale && { CODE_MODE_SHELL_TEST_DESKTOP_LOCALE: '1' }),
       },
     })
     const timer = setTimeout(() => child.kill(), FIXTURE_TIMEOUT_MS)
@@ -56,6 +58,19 @@ async function withFixture(
     await rm(root, { recursive: true, force: true })
   }
 }
+
+test.skipIf(process.platform !== 'darwin')('desktop Script shell commands default to UTF-8 without overriding a command locale', async () => {
+  await withFixture(`
+    const normal = $\`/usr/bin/cut -c1 thai.txt\`;
+    const explicit = $\`/usr/bin/cut -c1 thai.txt | /usr/bin/xxd -p\`.env({ LANG: 'C' });
+    output([await normal.text(), await explicit.text()]);
+  `, async workspace => {
+    await writeFile(join(workspace, 'thai.txt'), 'กขค\n')
+  }, async cell => {
+    expect(cell.status).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual(['ก\n', 'e00a\n'])
+  }, { desktopLocale: true })
+}, TEST_TIMEOUT_MS)
 
 test('sh.text preserves exact merged text, search no-match, and one call per tag', async () => {
   const command = sh("printf '\\n before \\n'; printf 'warning\\n' >&2; printf 'after'; printf x >> runs.txt")

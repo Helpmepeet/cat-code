@@ -20,7 +20,8 @@
 
 import { join } from 'node:path'
 import { setPackagedRipgrepPath } from '../../src/utils/bundledRipgrep.js'
-import { appendPackagedBinToPath, packagedBinPath, resolvePackagedSidecarPath } from './packagedEnvironment.js'
+import { installDesktopShellLocale } from '../../src/utils/shell/characterLocale.js'
+import { appendPackagedBinToPath, initializeDesktopShellEnvironment, packagedBinPath } from './packagedEnvironment.js'
 
 const MODES = {
   session: () => import('./index.js'),
@@ -64,7 +65,8 @@ setPackagedRipgrepPath(join(packagedBinPath(process.execPath), 'rg'))
 if (requested === 'workspace-listing' || requested === 'relocation') {
   process.env.PATH = appendPackagedBinToPath(process.execPath, process.env.PATH)
 } else if (requested !== 'preview-document') {
-  process.env.PATH = await resolvePackagedSidecarPath(process.execPath, process.env)
+  const locale = await initializeDesktopShellEnvironment(process.env, process.execPath, requested === 'session')
+  if (requested === 'session') installDesktopShellLocale(locale)
 }
 
 // Normalize argv to the shape the entry modules already see under `bun run`.

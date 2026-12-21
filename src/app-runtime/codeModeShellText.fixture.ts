@@ -2,11 +2,16 @@ import { mock } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { initializeDesktopShellEnvironment } from '../../app/sidecar/packagedEnvironment.js'
+import { installDesktopShellLocale } from '../utils/shell/characterLocale.js'
 
 const root = process.env.CODE_MODE_SHELL_TEST_ROOT
 const code = process.env.CODE_MODE_SHELL_TEST_SOURCE
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace') || !code) {
   throw new Error('Isolated Script shell fixture required')
+}
+if (process.env.CODE_MODE_SHELL_TEST_DESKTOP_LOCALE === '1') {
+  installDesktopShellLocale(await initializeDesktopShellEnvironment(process.env))
 }
 const cells = code.split('\n// fixture-next-cell\n')
 function refuseNetwork(): never { throw new Error('Network forbidden') }

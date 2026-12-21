@@ -37,6 +37,7 @@ import { getPlatform } from './platform.js'
 import { SandboxManager } from './sandbox/sandbox-adapter.js'
 import { invalidateSessionEnvCache } from './sessionEnvironment.js'
 import { createBashShellProvider } from './shell/bashProvider.js'
+import { desktopShellLocaleFallback } from './shell/characterLocale.js'
 import { getCachedPowerShellPath } from './shell/powershellDetection.js'
 import { createPowerShellProvider } from './shell/powershellProvider.js'
 import type { ShellProvider, ShellType } from './shell/shellProvider.js'
@@ -57,6 +58,7 @@ export type ShellConfig = {
 export type VerifiedShellRead = {
   readonly command: string
   readonly cwd: string
+  readonly env: Readonly<NodeJS.ProcessEnv>
   readonly terminalSearch?: VerifiedTerminalSearch
 }
 export const VERIFIED_SHELL_READ_ENV = Object.freeze({
@@ -382,7 +384,7 @@ export async function exec(
   // vars set via /env and would put arbitrary names back after the filter ran.
   // The verified argv plan cannot share a login profile, aliases, BASH_ENV,
   // exported functions, dynamic loader options, or application CLI config.
-  const composedEnv: NodeJS.ProcessEnv = verifiedRead ? VERIFIED_SHELL_READ_ENV : {
+  const composedEnv: NodeJS.ProcessEnv = verifiedRead ? verifiedRead.env : {
     ...subprocessEnv(),
     SHELL: shellType === 'bash' ? binShell : undefined,
     GIT_EDITOR: 'true',
@@ -406,9 +408,10 @@ export async function exec(
     return createAbortedCommand()
   }
 
+  const childEnv = workerScoped && !verifiedRead ? applyWorkerEnvAllowlist(composedEnv) : composedEnv
   try {
     const childProcess = spawn(spawnBinary, shellArgs, {
-      env: workerScoped && !verifiedRead ? applyWorkerEnvAllowlist(composedEnv) : composedEnv,
+      env: verifiedRead ? childEnv : { ...childEnv, ...desktopShellLocaleFallback(childEnv) },
       cwd,
       stdio: usePipeMode
         ? [options?.stdin ?? 'pipe', 'pipe', 'pipe']

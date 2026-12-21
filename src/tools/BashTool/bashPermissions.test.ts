@@ -19,7 +19,8 @@ import {
 } from '../../utils/bash/bashParser.js'
 import * as actualParser from '../../utils/bash/parser.js'
 import { bashToolHasPermission } from './bashPermissions.js'
-import { bindAutoReadExecution } from './autoReadOnly.js'
+import { deleteSessionEnvVar, getSessionEnvVars, setSessionEnvVar } from '../../utils/sessionEnvVars.js'
+import { bindAutoReadExecution, consumeAutoReadExecution, proveAutoReadOnly } from './autoReadOnly.js'
 import { BashTool } from './BashTool.js'
 import { checkReadOnlyConstraints } from './readOnlyValidation.js'
 
@@ -82,6 +83,57 @@ async function decide(command: string, allowRules: string[] = []) {
 }
 
 if (feature('TRANSCRIPT_CLASSIFIER')) {
+  test.skipIf(process.platform !== 'darwin')('verified reads honor the effective character locale and recheck it before release', () => {
+    const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'cat-auto-locale-')))
+    const previousCwd = getCwdState()
+    const previousOriginalCwd = getOriginalCwd()
+    const keys = ['LANG', 'LC_ALL', 'LC_CTYPE']
+    const previous = keys.map(key => getSessionEnvVars().get(key))
+    const command = 'cat ./{one,two} | cut -c1'
+    const attempt = { mode: 'experimental', id: 'locale-read', recordAllowedOutsideRead() {} } as NonNullable<ToolUseContext['contextualAutoAttempt']>
+    const context = { ...toolUseContext([], [], [], 'auto'), toolUseId: attempt.id, contextualAutoAttempt: attempt }
+    const policy = context.getAppState().toolPermissionContext
+    const prove = () => proveAutoReadOnly(command, policy, () => false, attempt)
+    const runVerified = () => {
+      const proof = prove()
+      if (!proof?.execution) throw new Error('Expected a verified read')
+      bindAutoReadExecution(proof.decision, { command }, context, attempt)
+      const read = consumeAutoReadExecution(context)
+      if (!read) throw new Error('Verified read was not bound')
+      const result = Bun.spawnSync(['/bin/bash', '--noprofile', '--norc', '-c', read.command], { cwd: read.cwd, env: read.env })
+      expect(result.exitCode).toBe(0)
+      return Buffer.from(result.stdout)
+    }
+    try {
+      writeFileSync(join(workspace, 'one'), 'กขค\n')
+      writeFileSync(join(workspace, 'two'), 'ขคก\n')
+      setCwdState(workspace)
+      setOriginalCwd(workspace)
+      setSessionEnvVar('LC_ALL', '')
+      setSessionEnvVar('LC_CTYPE', '')
+      setSessionEnvVar('LANG', 'en_US.UTF-8')
+      expect(runVerified()).toEqual(Buffer.from('ก\nข\n'))
+
+      const pending = prove()
+      if (!pending?.execution) throw new Error('Expected a UTF-8 proof')
+      setSessionEnvVar('LC_ALL', 'C')
+      expect(() => bindAutoReadExecution(pending.decision, { command }, context, attempt)).toThrow('verified read no longer matches')
+      expect(runVerified()).toEqual(Buffer.from([0xe0, 0x0a, 0xe0, 0x0a]))
+
+      setSessionEnvVar('LC_ALL', 'unsupported_catcode_fixture')
+      expect(prove()).toBeUndefined()
+    } finally {
+      keys.forEach((key, index) => {
+        const value = previous[index]
+        if (value === undefined) deleteSessionEnvVar(key)
+        else setSessionEnvVar(key, value)
+      })
+      setCwdState(previousCwd)
+      setOriginalCwd(previousOriginalCwd)
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
   test.each([
     ['deny', 'Bash(cat src/Tool.ts src/context.ts)'],
     ['ask', 'Bash(cat src/Tool.ts src/context.ts)'],

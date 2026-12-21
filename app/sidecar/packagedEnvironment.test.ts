@@ -15,7 +15,7 @@ import { delimiter, join } from 'node:path'
 import {
   packagedBinPath,
   appendPackagedBinToPath,
-  resolvePackagedSidecarPath,
+  initializeDesktopShellEnvironment,
 } from './packagedEnvironment.js'
 
 describe('packaged sidecar environment', () => {
@@ -75,13 +75,15 @@ describe('packaged sidecar environment', () => {
     }
 
     try {
-      const path = await resolvePackagedSidecarPath(execPath, {
+      const env: NodeJS.ProcessEnv = {
         HOME: home,
         ZDOTDIR: zdotdir,
         SHELL: '/bin/zsh',
         PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
         CATCODE_TEST_SECRET: 'must-stay-in-parent',
-      })
+      }
+      await initializeDesktopShellEnvironment(env, execPath)
+      const path = env.PATH!
       expect(path.split(delimiter)[0]).toBe(toolDir)
       expect(path.split(delimiter).at(-1)).toBe(bin)
       expect(path).not.toContain(join(home, 'wrong-rc'))
@@ -98,6 +100,35 @@ describe('packaged sidecar environment', () => {
       expect(result.stdout.trim().split('\n')).toEqual(
         ['bun', 'uv', 'gh', 'pdftoppm'].map(command => join(toolDir, command)),
       )
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.platform !== 'darwin')('desktop startup uses UTF-8 by default and preserves explicit character settings', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'catcode-desktop-locale-'))
+    const makeEnv = (): NodeJS.ProcessEnv => ({ HOME: home, ZDOTDIR: home, SHELL: '/bin/zsh', PATH: '/usr/bin:/bin' })
+    const input = 'กขค\n'
+    const cut = (env: NodeJS.ProcessEnv) => spawnSync('/usr/bin/cut', ['-c1'], { env, input }).stdout
+    try {
+      // System login files can set LANG even with an empty inherited locale.
+      writeFileSync(join(home, '.zshrc'), 'unset LANG LC_ALL LC_CTYPE\n')
+      writeFileSync(join(home, '.zlogout'), 'printf "shell logout message\n"\n')
+      const fresh = makeEnv()
+      const defaults = await initializeDesktopShellEnvironment(fresh)
+      expect(fresh.LANG).toBeUndefined()
+      expect(cut({ ...fresh, ...defaults })).toEqual(Buffer.from('ก\n'))
+      expect(cut({ ...fresh, ...defaults, LANG: 'C' })).toEqual(Buffer.from([0xe0, 0x0a]))
+
+      writeFileSync(join(home, '.zshrc'), 'unset LANG LC_ALL\nexport LC_CTYPE=C\nexport OTHER_SETTING=not-imported\n')
+      const configured = makeEnv()
+      const selected = await initializeDesktopShellEnvironment(configured, execPath)
+      expect(selected).toEqual({ LC_CTYPE: 'C' })
+      expect(cut({ ...configured, ...selected })).toEqual(Buffer.from([0xe0, 0x0a]))
+
+      const inherited = { ...makeEnv(), LC_ALL: 'en_US.UTF-8' }
+      expect(await initializeDesktopShellEnvironment(inherited, execPath)).toEqual({})
+      expect(cut(inherited)).toEqual(Buffer.from('ก\n'))
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
