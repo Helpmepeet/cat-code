@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+
+import * as debug from '../../utils/debug.js'
 
 import {
   _setLockWaitHooksForTest,
@@ -1641,6 +1643,7 @@ describe('streamTurnViaWebSocket', () => {
   test('idle timeout surfaces timeout error instead of a synthetic close error', async () => {
     installFakeWs()
     await ensureWebSocketSession(CONV_ID, AUTH)
+    const log = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
 
     const originalSetTimeout = globalThis.setTimeout
     const originalClearTimeout = globalThis.clearTimeout
@@ -1671,10 +1674,65 @@ describe('streamTurnViaWebSocket', () => {
 
       expect(err).toBeInstanceOf(CodexWebSocketIdleTimeoutError)
       expect((err as Error).message).toBe('idle timeout waiting for websocket')
+      expect(log.mock.calls.map(([line]) => line).filter(line =>
+        line.startsWith(debug.WEBSOCKET_STREAM_INTERRUPTED_PREFIX),
+      )).toEqual([
+        debug.WEBSOCKET_STREAM_INTERRUPTED_PREFIX + ' conv=test-con reason=idle_timeout ' +
+        'frames_received=0 last_frame_at_ms=none last_frame_type=none ' +
+        'events_yielded=0 last_yield_at_ms=none last_yield_type=none',
+      ])
     } finally {
+      log.mockRestore()
       fakeWs.close = originalClose
       globalThis.setTimeout = originalSetTimeout
       globalThis.clearTimeout = originalClearTimeout
+    }
+  })
+
+  test.each([
+    ['response.output_text.done', 'response.output_text.done'],
+    ['private event type\nforged log line', 'other'],
+  ])('logs the queued frame and adapter handoff separately (%s)', async (type, loggedType) => {
+    const socket = installFakeWs()
+    socket.responses = [{ type: 'response.output_text.delta', delta: 'private reply text' }]
+    const abort = new AbortController()
+    const turn = streamTurnViaWebSocket(
+      CONV_ID, { instructions: 'private prompt', input: [] }, AUTH, 0, abort.signal,
+    )
+    const log = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
+    const clock = spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      expect((await turn.next()).value?.type).toBe('response.output_text.delta')
+      expect(log.mock.calls.some(([line]) => line.startsWith(debug.WEBSOCKET_STREAM_INTERRUPTED_PREFIX))).toBe(false)
+      clock.mockReturnValue(1020)
+      socket.deliver({ type, text: 'private terminal text' })
+      abort.abort()
+      await turn.return(undefined)
+      const summaries = log.mock.calls.map(([line]) => line).filter(line =>
+        line.startsWith(debug.WEBSOCKET_STREAM_INTERRUPTED_PREFIX),
+      )
+      expect(summaries).toEqual([
+        debug.WEBSOCKET_STREAM_INTERRUPTED_PREFIX + ' conv=test-con reason=aborted ' +
+        'frames_received=2 last_frame_at_ms=1020 last_frame_type=' + loggedType + ' ' +
+        'events_yielded=1 last_yield_at_ms=1000 last_yield_type=response.output_text.delta',
+      ])
+      expect(socket.readyState).toBe(FakeWebSocket.CLOSED)
+    } finally {
+      await turn.return(undefined)
+      clock.mockRestore()
+      log.mockRestore()
+    }
+  })
+
+  test('does not log an interruption for a completed response', async () => {
+    const socket = installFakeWs()
+    socket.responses = [completedEvent()]
+    const log = spyOn(debug, 'logForDebugging').mockImplementation(() => {})
+    try {
+      await collectEvents(streamTurnViaWebSocket(CONV_ID, { instructions: 'sys', input: [] }, AUTH, 0))
+      expect(log.mock.calls.some(([line]) => line.startsWith(debug.WEBSOCKET_STREAM_INTERRUPTED_PREFIX))).toBe(false)
+    } finally {
+      log.mockRestore()
     }
   })
 

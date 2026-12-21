@@ -14,7 +14,7 @@ import { createHash } from 'crypto'
 import type { IncomingMessage } from 'http'
 import WSNode from 'ws'
 import { isEnvTruthy } from '../../utils/envUtils.js'
-import { logForDebugging, TURN_LOCK_STALL_PREFIX } from '../../utils/debug.js'
+import { logForDebugging, TURN_LOCK_STALL_PREFIX, WEBSOCKET_STREAM_INTERRUPTED_PREFIX } from '../../utils/debug.js'
 import { isCodexAuthErrorCode } from './codexErrorCodes.js'
 import type {
   CodexCredentialHandle,
@@ -86,6 +86,30 @@ const WS_BETA_HEADER = 'responses_websockets=2026-02-06'
 
 const IDLE_TIMEOUT_MS =
   parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || '', 10) || 90_000
+
+// Only protocol literals belong in the default interruption log.
+const STREAM_DIAGNOSTIC_EVENT_TYPES = new Set([
+  'error',
+  'codex.rate_limits',
+  'codex.response.metadata',
+  'response.created',
+  'response.in_progress',
+  'response.output_item.added',
+  'response.output_item.done',
+  'response.output_text.delta',
+  'response.output_text.done',
+  'response.function_call_arguments.delta',
+  'response.function_call_arguments.done',
+  'response.completed',
+  'response.failed',
+  'response.incomplete',
+])
+
+function streamDiagnosticEventType(type: unknown): string {
+  return typeof type === 'string' && STREAM_DIAGNOSTIC_EVENT_TYPES.has(type)
+    ? type
+    : 'other'
+}
 
 // Only status frames can safely share an adapter with a replacement response.
 // In particular, an empty tool header already opens a downstream content block.
@@ -1639,9 +1663,16 @@ async function* _streamTurnAttempt(
   let lastEventType: string | null = null
   let lastEventAtMs: number | null = null
   const streamStartTs = Date.now()
+  let framesReceived = 0
+  let lastFrameAtMs: number | null = null
+  let lastFrameType: unknown
 
   // Attach message handler for this turn only.
   const onMessage = (data: Buffer | string) => {
+    const frameAtMs = Date.now()
+    framesReceived += 1
+    lastFrameAtMs = frameAtMs
+    lastFrameType = undefined
     const text = typeof data === 'string' ? data : data.toString('utf8')
 
     let parsed: Record<string, unknown>
@@ -1651,9 +1682,10 @@ async function* _streamTurnAttempt(
       return
     }
 
+    lastFrameType = parsed.type ?? null
     if (typeof parsed.type === 'string') {
       lastEventType = parsed.type
-      lastEventAtMs = Date.now()
+      lastEventAtMs = frameAtMs
       eventCount += 1
     }
 
@@ -1766,7 +1798,7 @@ async function* _streamTurnAttempt(
   // close is ambiguous (auth rejection, transport failure, or server-side close),
   // so it remains a transport close unless an explicit usage-limit error event
   // was observed.
-  let eventsYielded = false
+  let eventsYieldedCount = 0
   let terminalError: Error | null = null
 
   const failStream = (
@@ -1838,7 +1870,7 @@ async function* _streamTurnAttempt(
     failStream(
       new CodexWebSocketClosedBeforeCompletedError(
         closeCode,
-        eventsYielded ? closeReason : `zero_events:${closeReason}`,
+        eventsYieldedCount > 0 ? closeReason : `zero_events:${closeReason}`,
       ),
     )
   }
@@ -1927,6 +1959,10 @@ async function* _streamTurnAttempt(
   // cannot bleed into the next turn's handler and poison the baseline. onMessage
   // has no response-id correlation, so an open socket is the whole hazard.
   let reachedTerminalDisposition = false
+  let terminalEvent: 'response.completed' | 'response.failed' | 'response.incomplete' | undefined
+  let queuedError: Error | undefined
+  let lastYieldAtMs: number | null = null
+  let lastYieldType: unknown
 
   // Yield events until a terminal response event, error, or close.
   try {
@@ -1935,6 +1971,7 @@ async function* _streamTurnAttempt(
       while (queue.length > 0) {
         const item = queue.shift()!
         if ('error' in item) {
+          queuedError = item.error
           reachedTerminalDisposition = true
           clearIdle()
           throw item.error
@@ -1945,8 +1982,13 @@ async function* _streamTurnAttempt(
           return
         }
         const event = item.event
-        if (firstEventTs === null) firstEventTs = Date.now()
-        eventsYielded = true
+        lastYieldAtMs = Date.now()
+        if (firstEventTs === null) firstEventTs = lastYieldAtMs
+        eventsYieldedCount += 1
+        lastYieldType = event.type
+        if (event.type === 'response.completed' || event.type === 'response.failed' || event.type === 'response.incomplete') {
+          terminalEvent = event.type
+        }
         resetIdle()
         yield event
 
@@ -2070,6 +2112,28 @@ async function* _streamTurnAttempt(
         { level: 'warn' },
       )
       closeSocketPreservingState(conversationId, session)
+    }
+    if (terminalEvent !== 'response.completed') {
+      const error = terminalError ?? queuedError
+      const reason = terminalEvent ?? (
+        error instanceof CodexWebSocketIdleTimeoutError ? 'idle_timeout' :
+        error instanceof CodexWebSocketClosedBeforeCompletedError ? 'socket_closed' :
+        signal?.aborted ? 'aborted' :
+        error ? 'stream_error' : 'consumer_returned'
+      )
+      const frameType = lastFrameAtMs === null ? 'none' :
+        lastFrameType === undefined ? 'unparsed' : streamDiagnosticEventType(lastFrameType)
+      const yieldType = lastYieldAtMs === null ? 'none' : streamDiagnosticEventType(lastYieldType)
+      try {
+        logForDebugging(
+          `${WEBSOCKET_STREAM_INTERRUPTED_PREFIX} conv=${conversationId.slice(0, 8)} reason=${reason} ` +
+          `frames_received=${framesReceived} last_frame_at_ms=${lastFrameAtMs ?? 'none'} last_frame_type=${frameType} ` +
+          `events_yielded=${eventsYieldedCount} last_yield_at_ms=${lastYieldAtMs ?? 'none'} last_yield_type=${yieldType}`,
+          { level: 'warn' },
+        )
+      } catch {
+        // A failed debug write must not replace the stream's outcome.
+      }
     }
   }
 }

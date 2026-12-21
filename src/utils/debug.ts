@@ -114,6 +114,7 @@ export const getDebugFilter = memoize((): DebugFilter | null => {
  * record to ants/debug-mode and every test stays green.
  */
 export const TURN_LOCK_STALL_PREFIX = '[codex-ws] turn_lock_stall'
+export const WEBSOCKET_STREAM_INTERRUPTED_PREFIX = '[codex-ws] stream_interrupted'
 
 /**
  * Exported for the same reason as TURN_LOCK_STALL_PREFIX: the producer composes
@@ -128,6 +129,7 @@ export const RECOVERED_TERMINAL_TEXT_PREFIX = '[codex-fetch] recovered_terminal_
 const ALWAYS_LOG_PREFIXES = [
   '[codex-cache]',
   TURN_LOCK_STALL_PREFIX,
+  WEBSOCKET_STREAM_INTERRUPTED_PREFIX,
   RECOVERED_TERMINAL_TEXT_PREFIX,
 ]
 
