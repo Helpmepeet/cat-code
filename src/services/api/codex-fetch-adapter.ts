@@ -3509,15 +3509,17 @@ function codexEventBeginsVisibleOutput(event: Record<string, unknown>): boolean 
   if (
     eventType === 'response.output_text.delta' ||
     eventType === 'response.reasoning_summary_text.delta' ||
-    eventType === 'response.reasoning_text.delta' ||
-    eventType === 'response.function_call_arguments.delta' ||
-    eventType === 'response.custom_tool_call_input.delta'
+    eventType === 'response.reasoning_text.delta'
   ) {
     return typeof event.delta === 'string' && event.delta.length > 0
   }
 
   if (
     eventType === 'response.reasoning_summary_part.added' ||
+    eventType === 'response.function_call_arguments.delta' ||
+    eventType === 'response.function_call_arguments.done' ||
+    eventType === 'response.custom_tool_call_input.delta' ||
+    eventType === 'response.custom_tool_call_input.done' ||
     eventType === 'response.web_search_call.in_progress' ||
     eventType === 'response.web_search_call.searching' ||
     eventType === 'response.web_search_call.completed'
@@ -3544,8 +3546,10 @@ function codexEventBeginsVisibleOutput(event: Record<string, unknown>): boolean 
 
   if (eventType === 'response.output_item.done') {
     const item = isRecord(event.item) ? event.item : undefined
+    // A tool can arrive without an added item or argument deltas. Expose it
+    // before another read can mistake a later disconnect for no output.
     if (item?.type === 'web_search_call' || item?.type === 'reasoning' ||
-      (item?.type === 'function_call' && typeof item.namespace === 'string')) {
+      item?.type === 'function_call' || item?.type === 'custom_tool_call') {
       return true
     }
     if (item?.type === 'message') {

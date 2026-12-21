@@ -631,6 +631,7 @@ export function submitPreparedAgentMessages(
   runId: string | undefined,
   requestId: string,
   setAppState: SetAppState,
+  submittedAgain?: ReadonlySet<string>,
 ): string[] {
   let submitted: string[] = []
   setAppState(prev => {
@@ -646,7 +647,8 @@ export function submitPreparedAgentMessages(
     submitted = pendingMessages
       .filter(
         message =>
-          (message.status === 'prepared' || (message.status === 'uncertain' && message.retryAfterCut)) &&
+          (message.status === 'prepared' || (message.status === 'uncertain' && message.retryAfterCut) ||
+            (message.status === 'submitted' && submittedAgain?.has(message.id))) &&
           (message.runId === undefined || message.runId === runId),
       )
       .map(message => message.id)

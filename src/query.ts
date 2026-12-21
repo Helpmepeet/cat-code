@@ -658,6 +658,7 @@ async function* queryLoop(
   // silent retry loop when a model hallucinates a tool it cannot call.
   const unknownToolConsecutiveCounts = new Map<string, number>()
   let attemptedCodexMalformedToolRecovery = false
+  let codexCorrectionReceiptIds: Set<string> | undefined
 
   // task_budget.remaining tracking across compaction boundaries. Undefined
   // until first compact fires — while context is uncompacted the server can
@@ -1131,6 +1132,10 @@ async function* queryLoop(
     let interruptedProviderToolStream = false
     let withheldProviderToolStreamError: AssistantMessage | undefined
     let pendingProviderOutputLimit: AssistantMessage | undefined
+    const isCompletedCodexToolResponse = () => currentProvider === 'openai' && !interruptedProviderToolStream &&
+      (providerStopReason === undefined
+        ? assistantMessages.at(-1)?.message.stop_reason === 'tool_use'
+        : providerCompletedResponse && providerStopReason === 'tool_use')
     const baseToolUseContext = toolUseContext
 
     queryCheckpoint('query_setup_end')
@@ -1357,11 +1362,19 @@ async function* queryLoop(
             systemContext,
           })
           if (toolUseContext.agentId && localAgentRequestId && !requestController?.signal.aborted) {
+            // Only rebind receipts whose instruction survived request preparation.
+            const submittedAgain = codexCorrectionReceiptIds && new Set(messagesForQuery.flatMap(message => {
+              if (message.type !== 'attachment') return []
+              const attachment = message.attachment as Attachment
+              return attachment.type === 'queued_command' && attachment.source_uuid &&
+                codexCorrectionReceiptIds?.has(attachment.source_uuid) ? [attachment.source_uuid] : []
+            }))
             submittedLocalAgentMessageIds = submitPreparedAgentMessages(
               toolUseContext.agentId,
               toolUseContext.agentRunId,
               localAgentRequestId,
               toolUseContext.setAppStateForTasks ?? toolUseContext.setAppState,
+              submittedAgain,
             )
           }
 
@@ -1707,6 +1720,7 @@ async function* queryLoop(
             !confirmedLocalAgentMessageIds &&
             completedAssistantMessage &&
             !completedAssistantMessage.isApiErrorMessage &&
+            (!isCompletedCodexToolResponse() || needsFollowUp) &&
             !urgentRequestCut &&
             !didStreamingFallback &&
             !toolUseContext.abortController.signal.aborted
@@ -1724,6 +1738,7 @@ async function* queryLoop(
               submittedLocalAgentMessageIds,
             )
             confirmedLocalAgentMessageIds = true
+            codexCorrectionReceiptIds = undefined
           }
 
           // Yield deferred microcompact boundary message using actual API-reported
@@ -2052,10 +2067,7 @@ async function* queryLoop(
     }
 
     const lastProviderMessage = assistantMessages.at(-1)?.message
-    const completedCodexToolResponse = currentProvider === 'openai' && !interruptedProviderToolStream &&
-      (providerStopReason === undefined
-        ? lastProviderMessage?.stop_reason === 'tool_use'
-        : providerCompletedResponse && providerStopReason === 'tool_use')
+    const completedCodexToolResponse = isCompletedCodexToolResponse()
     if (completedCodexToolResponse && providerStopReason === undefined) {
       codexToolCallIssue = (lastProviderMessage as typeof lastProviderMessage & {
         codex_tool_call_issue?: unknown
@@ -2108,6 +2120,9 @@ async function* queryLoop(
           message.message.content.some(block => block.type === 'server_tool_use' || block.type === 'web_search_tool_result'))
         if (querySource !== 'compact' && !attemptedCodexMalformedToolRecovery && !hostedWork) {
           attemptedCodexMalformedToolRecovery = true
+          if (submittedLocalAgentMessageIds.length > 0 && !confirmedLocalAgentMessageIds) {
+            codexCorrectionReceiptIds = new Set(submittedLocalAgentMessageIds)
+          }
           logEvent('tengu_codex_malformed_tool_use_retry', {})
           state = {
             ...state,
@@ -2128,6 +2143,14 @@ async function* queryLoop(
             ? 'Codex returned an incomplete or malformed tool call while summarizing the conversation.'
             : 'Codex did not produce a complete, valid tool call after one correction attempt.')
         logError(error)
+        if (toolUseContext.agentId) {
+          settleAgentMessagesForTerminal(
+            toolUseContext.agentId,
+            toolUseContext.agentRunId,
+            'The provider did not return a valid response to the instruction.',
+            toolUseContext.setAppStateForTasks ?? toolUseContext.setAppState,
+          )
+        }
         const failure = createAssistantAPIErrorMessage({ content: error.message })
         yield failure
         void executeStopFailureHooks(failure, toolUseContext)

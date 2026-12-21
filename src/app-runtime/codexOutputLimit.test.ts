@@ -15,7 +15,9 @@ type Scenario = 'continue' | 'limit' | 'streamed-tool' | 'terminal-tool' |
   'malformed-json' | 'malformed-shape' | 'malformed-parseable' | 'malformed-arguments-done' | 'malformed-twice' |
   'malformed-empty' | 'malformed-mixed' | 'malformed-conflicting-final' | 'malformed-terminal-output' |
   'malformed-hosted' | 'malformed-transport-cut' | 'malformed-incomplete-status' |
-  'malformed-recovers-action' | 'malformed-custom-patch'
+  'malformed-recovers-action' | 'malformed-custom-patch' |
+  'malformed-terminal-cut' | 'malformed-custom-terminal-cut' | 'malformed-unpaired-cut' |
+  'malformed-worker-recovers' | 'malformed-worker-exhausts'
 type Evidence = {
   requests: Array<{
     transport: Transport
@@ -32,6 +34,8 @@ type Evidence = {
   result: { type: string; is_error: boolean; result?: string; stop_reason?: string }
   wroteFile: boolean
   patchResult?: string | null
+  workerInstruction?: string
+  workerReceiptStates?: string[]
   assistantText?: string[]
   effects?: string
   clockStatus: Array<{ until: number | null; unavailableReason?: string }>
@@ -286,9 +290,25 @@ for (const transport of ['http', 'websocket'] as const) {
     expect(result).toMatchObject({ is_error: false })
   }, 20_000)
 
-  for (const scenario of ['malformed-hosted', 'malformed-transport-cut'] as const) {
+  for (const scenario of ['malformed-worker-recovers', 'malformed-worker-exhausts'] as const) {
+    test(`Codex settles a worker instruction correctly in ${scenario} over ${transport}`, async () => {
+      const { requests, workerInstruction, workerReceiptStates } = await capture(transport, scenario)
+      expect(requests.map(request => request.transport)).toEqual(Array(5).fill(transport))
+      expect(workerInstruction).toBeTruthy()
+      for (const request of requests.slice(2, 4)) {
+        expect(JSON.stringify(request.body.input).split(workerInstruction!)).toHaveLength(2)
+      }
+      expect(inputContains(requests[3]!, 'No call from that response was run.')).toBe(true)
+      expect(workerReceiptStates).toEqual([
+        'pending', 'prepared', 'submitted', scenario === 'malformed-worker-recovers' ? 'delivered' : 'uncertain',
+      ])
+    }, 20_000)
+  }
+
+  for (const scenario of ['malformed-hosted', 'malformed-transport-cut', 'malformed-terminal-cut', 'malformed-custom-terminal-cut', 'malformed-unpaired-cut'] as const) {
     test(`Codex does not recover ${scenario} over ${transport}`, async () => {
-      const { requests, calls, result } = await capture(transport, scenario)
+      const { requests, calls, result, wroteFile } = await capture(transport, scenario)
+      expect(wroteFile).toBe(false)
       expect(requests.map(request => request.transport)).toEqual([transport])
       expect(calls).toEqual([])
       expect(result).toMatchObject({ is_error: true })

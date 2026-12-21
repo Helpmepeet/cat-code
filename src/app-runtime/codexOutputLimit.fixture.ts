@@ -12,6 +12,9 @@ const [transport, scenario] = process.argv.slice(2)
 const persistentFixture = scenario?.startsWith('persistent-') === true
 const effortFixture = persistentFixture || scenario === 'reasoning-effort' || scenario === 'initial-persistent-effort'
 const malformedFixture = scenario?.startsWith('malformed-') === true
+const workerCorrection = scenario?.startsWith('malformed-worker-') === true
+const workerInstruction = 'Keep the isolated worker instruction.'
+const workerReceiptStates: string[] = []
 const namespaceFixture = scenario === 'tool-namespaces' || scenario === 'unknown-namespace'
 const model = effortFixture ? 'gpt-6.3-astra' : 'gpt-6.2-sol'
 const accountId = 'output-limit-fixture'
@@ -90,7 +93,37 @@ function respondWithEndTurn(index: number) {
 function respond(requestTransport: string, body: Record<string, unknown>) {
   const index = requests.length
   requests.push({ transport: requestTransport, body })
+  if (workerCorrection) {
+    if (index === 1) {
+      const worker = Object.values(state.tasks).filter(isLocalAgentTask).find(task => task.status === 'running')
+      if (!worker || !queuePendingMessageIfRunning(worker.id, workerInstruction, setAppState)) {
+        throw new Error('Worker instruction could not be queued')
+      }
+    }
+    if ((index === 3 && scenario === 'malformed-worker-recovers') || index >= 4) return respondWithEndTurn(index)
+    const tool = index === 0 ? { name: 'Agent', arguments: JSON.stringify({
+      description: 'Read a fixture file', subagent_type: 'Explore', prompt: 'Read the local worker fixture.',
+    }) } : index === 1 ? { name: 'Read', arguments: '{"file_path":"worker.txt"}' }
+      : { name: 'Read', arguments: '{"file_path":' }
+    return [
+      { type: 'response.output_item.done', item: {
+        type: 'function_call', call_id: 'worker-call-' + index, ...tool,
+      } },
+      { type: 'response.completed', response: { id: 'worker-correction-' + index } },
+    ]
+  }
   if (malformedFixture) {
+    if (index === 0 && ['malformed-terminal-cut', 'malformed-custom-terminal-cut', 'malformed-unpaired-cut'].includes(scenario!)) {
+      const output = scenario === 'malformed-unpaired-cut'
+        ? { type: 'response.function_call_arguments.done', item_id: 'orphan', arguments: '{}' }
+        : { type: 'response.output_item.done', item: scenario === 'malformed-terminal-cut'
+            ? { type: 'function_call', call_id: 'terminal-call', name: 'RecordAction', arguments: '{}' }
+            : { type: 'custom_tool_call', call_id: 'terminal-patch', name: 'apply_patch',
+                input: '*** Begin Patch\n*** Add File: unexpected-write.txt\n+unexpected effect\n*** End Patch' } }
+      return [output, ...(requestTransport === 'websocket' ? [
+        { type: 'error', error: { code: 'websocket_connection_limit_reached' } },
+      ] : [])]
+    }
     if (index === 1 && scenario === 'malformed-recovers-action') {
       return [
         { type: 'response.output_item.done', item: {
@@ -327,6 +360,7 @@ const { createQueryEngineAppSession } = await import('./createQueryEngineAppSess
 const { codexNamespacedToolName } = await import('../utils/codexToolName.js')
 const { buildTool } = await import('../Tool.js')
 const { z } = await import('zod/v4')
+const { isLocalAgentTask, queuePendingMessageIfRunning } = await import('../tasks/LocalAgentTask/LocalAgentTask.js')
 
 enableConfigs()
 await codexCredentialLifecycle.withTransaction(accountId, { operationKind: 'legacy_bootstrap' },
@@ -345,6 +379,18 @@ let state = { ...initial, toolPermissionContext: {
   ...(namespaceFixture && { alwaysDenyRules: { userSettings: [deniedName] } }),
 } } as typeof initial
 const calls: string[] = []
+const setAppState = (update: (prev: typeof state) => typeof state) => {
+  const prior = state
+  state = update(state)
+  if (!workerCorrection) return
+  for (const worker of Object.values(state.tasks).filter(isLocalAgentTask)) {
+    if (transport === 'http' && !(worker.id in prior.tasks)) {
+      _markStickyHttpFallbackForTest(`${getSessionId()}/${worker.id}`, 'fixture', accountId)
+    }
+    const receipt = worker.pendingMessages?.find(message => message.message === workerInstruction)
+    if (receipt && receipt.status !== workerReceiptStates.at(-1)) workerReceiptStates.push(receipt.status)
+  }
+}
 const namespaceTestTools = ['clock', 'calendar', 'unapproved', 'flat'].map(namespace => buildTool({
   name: namespace === 'flat' ? 'sleep' : codexNamespacedToolName(namespace, 'sleep'),
   maxResultSizeChars: 1000,
@@ -374,7 +420,11 @@ const recordAction = buildTool({
   mapToolResultToToolResultBlockParam(data, tool_use_id) { return { type: 'tool_result', tool_use_id, content: String(data) } },
   renderToolUseMessage() { return null },
 })
-const tools = scenario === 'malformed-custom-patch' ? [(await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool]
+if (workerCorrection) await writeFile('worker.txt', 'Only the worker needs this.')
+const tools = workerCorrection ? [
+  (await import('../tools/AgentTool/AgentTool.js')).AgentTool,
+  (await import('../tools/FileReadTool/FileReadTool.js')).FileReadTool,
+] : scenario === 'malformed-custom-patch' || scenario === 'malformed-custom-terminal-cut' ? [(await import('../tools/FilePatchTool/FilePatchTool.js')).FilePatchTool]
   : malformedFixture ? [recordAction] : backgroundFixture ? [
   (await import('../tools/REPLTool/REPLTool.js')).REPLTool,
   (await import('../tools/BashTool/BashTool.js')).BashTool,
@@ -382,8 +432,9 @@ const tools = scenario === 'malformed-custom-patch' ? [(await import('../tools/F
   : appendTool ? [(await import('../tools/BashTool/BashTool.js')).BashTool]
   : [FileWriteTool]
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), commands: [], agents: [], mcpClients: [], tools,
-  getAppState: () => state, setAppState: update => { state = update(state) },
+  cwd: process.cwd(), commands: [], mcpClients: [], tools,
+  agents: workerCorrection ? [{ ...(await import('../tools/AgentTool/built-in/exploreAgent.js')).EXPLORE_AGENT, model: 'inherit' }] : [],
+  getAppState: () => state, setAppState,
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
   customSystemPrompt: 'Answer the isolated fixture request.',
   thinkingConfig: effortFixture ? { type: 'adaptive' } : { type: 'disabled' },
@@ -446,6 +497,7 @@ try {
   }
   await writeFile(join(root, 'evidence.json'), JSON.stringify({
     requests, clockStatus, rejectedContinuation, result: frames.at(-1), wroteFile: await Bun.file(toolTarget).exists(), calls, recordedCalls,
+    ...(workerCorrection && { workerInstruction, workerReceiptStates }),
     ...(scenario === 'malformed-custom-patch' && {
       patchResult: await Bun.file(toolTarget).exists() ? await readFile(toolTarget, 'utf8') : null,
     }),
