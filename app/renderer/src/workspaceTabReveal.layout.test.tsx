@@ -36,6 +36,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       .flex { display:flex; } .flex-1 { flex:1; } .relative { position:relative; }
       .items-center { align-items:center; } .justify-between { justify-content:space-between; }
       .flex-col { flex-direction:column; } .shrink-0 { flex-shrink:0; } .z-10 { z-index:10; }
+      .overflow-hidden { overflow:hidden; }
       [data-window-panel] { flex:1; }
       #sidebar { width:360px; height:40px; }
       #chat-control { margin:44px 0 0 272px; }
@@ -65,7 +66,7 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       host.append(sidebar);
       const settle = () => {
         getComputedStyle(bar).transform;
-        bar.getAnimations().forEach(animation => animation.finish());
+        [...bar.getAnimations({subtree:true}), ...rail.getAnimations()].forEach(animation => animation.finish());
       };
       const paint = () => ({
         opacity: Number(getComputedStyle(bar).opacity),
@@ -132,12 +133,21 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
       rail.classList.remove('sidebar-expanded');
       rail.classList.add('w-12');
       settle();
-      const collapsed = paint();
+      const collapsed = { ...paint(), tabsStart: bar.querySelector('[data-workspace-tab-well]').getBoundingClientRect().right };
+      // Unnotched fullscreen removes the native well and inserts its Exit button.
+      nativeWell.remove();
+      const exitFullscreen = document.createElement('button');
+      exitFullscreen.textContent = 'Exit fullscreen';
+      bar.querySelector('[data-workspace-tab-well]').after(exitFullscreen);
+      settle();
+      const exitBounds = exitFullscreen.getBoundingClientRect();
+      const fullscreen = { ...paint(), exitStart: exitBounds.left, exitLeftClickable:
+        document.elementFromPoint(exitBounds.left + 4, exitBounds.top + 10) === exitFullscreen };
       chat.prepend(document.querySelector('#top-notice').content.cloneNode(true));
       const retry = chat.querySelector('button');
       settle();
       const notice = { ...paint(), retryClickable: retry.contains(atCenter(retry)) };
-      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, browsing, pinnedIdle, peek, afterPeek, open, tabBesideRail, unsplit, stacked, notched, inFlow, collapsed, notice, focusDiagnostics });
+      document.querySelector('#result').textContent = JSON.stringify({ hidden, withoutNativeWell, hit, pastTrigger, well, keyboard, browsing, pinnedIdle, peek, afterPeek, open, tabBesideRail, unsplit, stacked, notched, inFlow, collapsed, fullscreen, notice, focusDiagnostics });
       });
     </script>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1200)
@@ -159,7 +169,10 @@ test.skipIf(!layoutBrowser)('the sidebar follows chat while revealed tabs stay o
     expect(result.open).toMatchObject({ opacity: 1, barBottom: 40, chatTop: 0, railTop: 0, nativeWellOnTop: true, collapseClickable: true, sidebarTop: 0, sidebarClickable: true })
     expect(result.open.barLeft).toBe(result.open.railRight)
     expect(result.tabBesideRail).toBe(true)
-    expect(result.collapsed).toMatchObject({ barLeft: 0, barBottom: 40, nativeWellOnTop: true, railTop: 0 })
+    expect(result.fullscreen).toMatchObject({ railTop: 0, railRight: 48, barBottom: 40, exitLeftClickable: true })
+    expect(result.fullscreen.exitStart).toBe(result.fullscreen.railRight)
+    expect(result.collapsed).toMatchObject({ barBottom: 40, nativeWellOnTop: true, railTop: 0, tabsStart: 84 })
+    expect(result.collapsed.barLeft).toBe(result.collapsed.railRight)
     expect(result.open.controlTop).toBe(result.hidden.controlTop)
     expect(result.open.barRight).toBe(result.open.sidebarLeft)
     expect(result.unsplit.barRight).toBe(result.unsplit.mainRight)

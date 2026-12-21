@@ -4787,17 +4787,20 @@ export function App() {
     ? visibleSessionId : null
   useLayoutEffect(() => {
     peerCreatorOnScreen.current = peerPeekCreator
-    if (pendingPeerTabs.current.size === 0) return
+    const pending = pendingPeerTabs.current
+    if (pending.size === 0) return
     let newestPeer: SessionId | undefined
-    for (const [peerId, creator] of pendingPeerTabs.current) {
+    for (const [peerId, creator] of pending) {
       if (creator !== peerPeekCreator || !paneSessionIds.includes(peerId)) {
-        pendingPeerTabs.current.delete(peerId)
-      } else if (openTabSessionIds.has(peerId)) {
-        pendingPeerTabs.current.delete(peerId)
-        newestPeer = peerId
+        pending.delete(peerId)
+        continue
       }
+      // Wait for navigation to add the whole batch, even if an earlier peer
+      // already has a tab from a status event.
+      if (!openTabSessionIds.has(peerId)) return
+      newestPeer = peerId
     }
-    // The roster may arrive before mixed tab navigation has added the tab.
+    pending.clear()
     if (newestPeer !== undefined) peekWorkspaceTabs(newestPeer)
   }, [peerPeekCreator, paneSessionIds, openTabSessionIds, peekWorkspaceTabs])
 

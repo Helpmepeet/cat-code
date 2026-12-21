@@ -225,6 +225,7 @@ test('new peers from the visible chat share one peek and pan to the latest tab w
     if (typeof options === 'object' && options.left !== undefined) pans.push(options.left)
   }
   HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.getAttribute('aria-label')?.startsWith('Session first-peer,')) return new window.DOMRect(130, 0, 100, 40)
     if (this.getAttribute('aria-label')?.startsWith('Session latest-peer,')) return new window.DOMRect(170, 0, 100, 40)
     if (this.parentElement?.hasAttribute('data-workspace-tab-bar') && this.classList.contains('overflow-x-auto')) {
       return new window.DOMRect(0, 0, 200, 40)

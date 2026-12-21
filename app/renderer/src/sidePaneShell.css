@@ -12,7 +12,8 @@ html:not([data-mac-fullscreen-notch]) .side-pane-shell-main:has(> .workspace-tab
   [data-window-panel] :is([data-window-chrome], [data-banner-stack], [data-chat-recovery])
 )) {
   --native-well:0px;
-  --tab-rail-edge:0px;
+  /* The collapsed w-12 rail still occupies space without a native well. */
+  --tab-rail-edge:3rem;
   --sidebar-slide-time:200ms;
   --sidebar-slide:var(--sidebar-slide-time) var(--ease-out, ease-out);
   &:has(.workspace-sidebar.sidebar-expanded) { --tab-rail-edge:var(--sidebar-expanded-width, 18rem); }
