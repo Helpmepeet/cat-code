@@ -332,6 +332,8 @@ test('the creation guidance says what to share and makes hearing back a choice',
   expect(prompt).toContain(
     "Convey the user's intent and constraints in your own words",
   )
+  expect(prompt).toContain('The peer gets your brief, not your chat.')
+  expect(prompt).toContain('what the user authorized, what is off limits, and what still needs approval')
   expect(prompt).not.toContain('quoting exact wording')
   expect(prompt).toContain('Leave the approach to it.')
   expect(prompt).not.toContain('the goal, what done looks like, the files in scope')
@@ -387,6 +389,7 @@ test('the prompt argument says what to put in and what to leave out', () => {
   expect(description).toContain(
     "Convey the user's intent and constraints in your own words",
   )
+  expect(description).toContain('what the user authorized, what is off limits, and what still needs approval')
   expect(description).not.toContain('quoting exact wording')
   expect(description).toContain('Leave out what it already has')
   expect(description).toContain('restated rules, verification commands and commit conventions add nothing')

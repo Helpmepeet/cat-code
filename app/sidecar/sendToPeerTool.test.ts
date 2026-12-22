@@ -350,6 +350,8 @@ test('the prompt asks for smart messages without forbidding them, and points pee
   // message" once stood in three places and discouraged the clarifying exchange
   // a peer relationship runs on, so this asks for judgment and sets no limit.
   expect(prompt).toContain("Don't be afraid to send a message")
+  expect(prompt).toContain('If the user changes the scope or permissions, tell affected peers promptly')
+  expect(prompt).toContain('especially if the user withdraws approval')
   expect(prompt).toContain('A smart message prevents the next message')
   expect(prompt).toContain('combine related questions and updates into one')
   expect(prompt).toContain('whether you need a reply')
