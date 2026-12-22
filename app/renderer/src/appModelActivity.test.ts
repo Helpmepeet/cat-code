@@ -278,7 +278,7 @@ test('the composer distinguishes a pending, queued and started Script using sche
   }
   const activity = () => deriveActivity(selectNestedTranscriptRows(state, SESSION))
   expect(activity()).toEqual({ verb: 'Preparing script', target: description, targetIsProse: true })
-  for (const [phase, verb] of [['queued', 'Waiting for another script'], ['executing', 'Running script']] as const) {
+  for (const [phase, verb] of [['queued', 'Queued'], ['executing', 'Running script']] as const) {
     state = projectServerFrame(state, { kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: SESSION,
       event: { type: 'tool.activity', phase, startedAt: 0, toolUseId: id } })
     expect(activity()).toEqual({ verb, target: description, targetIsProse: true })

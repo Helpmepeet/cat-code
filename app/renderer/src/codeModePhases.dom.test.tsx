@@ -92,7 +92,7 @@ test('a detached Script card stays queued across turns until admission', async (
   data.finishTurn()
   data.event({ type: 'turn.status', activeTurn: true })
   const tree = await harness.mount(view(data))
-  expect(label(tree.container)).toBe('Waiting for another script')
+  expect(label(tree.container)).toBe('Queued')
   data.activity('executing')
   await tree.render(view(data))
   expect(label(tree.container)).toBe('Running')

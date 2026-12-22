@@ -153,7 +153,7 @@ export const CodeModeCard = memo(function CodeModeCard({ row, renderChild, rende
     row.status === 'pending' || status === 'blocked' || status === 'unknown' || attention || !!visibleAutoModeReason(scriptReview) || defaults)
   const expanded = headerless || expandedChoice
   const retainScript = useCallback(() => setPicked(true), [setPicked])
-  const statusLabel = status === 'writing' ? 'Writing' : status === 'reviewing' ? 'Reviewing' : status === 'approval' ? 'Waiting for approval' : status === 'waiting' ? (row.activity?.phase === 'queued' ? 'Waiting for another script' : 'Waiting') : status === 'yielded' ? 'Paused' : status === 'unknown' ? 'Outcome unknown'
+  const statusLabel = status === 'writing' ? 'Writing' : status === 'reviewing' ? 'Reviewing' : status === 'approval' ? 'Waiting for approval' : status === 'waiting' ? (row.activity?.phase === 'queued' ? 'Queued' : 'Waiting') : status === 'yielded' ? 'Paused' : status === 'unknown' ? 'Outcome unknown'
     : status === 'blocked' ? 'Blocked' : status === 'cancelled' ? 'Stopped' : status === 'failed' ? 'Script failed'
     : status === 'completed' && failedCalls ? `${failedCalls} ${failedCalls === 1 ? 'call' : 'calls'} failed` : null
   const partial = !!cell?.changedFiles.length && (codeModeStepHasError(status) || status === 'yielded')
