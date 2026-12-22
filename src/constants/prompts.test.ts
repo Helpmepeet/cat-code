@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { currentCodexRelease } from '../utils/model/configs.js'
 import { enhanceSystemPromptWithEnvDetails, getSystemPrompt, LEAN_SYSTEM_PROMPT_ENV } from './prompts.js'
 import {
@@ -10,6 +13,7 @@ import { clearSystemPromptSections } from './systemPromptSections.js'
 import { setManagedSessionPolicy } from '../utils/managedSessionPolicy.js'
 import { initializeToolPermissionContext } from '../utils/permissions/permissionSetup.js'
 import { getSlashCommandToolSkills } from '../commands.js'
+import { transcriptInspectionSkill } from '../skills/bundled/transcriptInspection.js'
 import { getProjectRoot } from '../bootstrap/state.js'
 import { getTools } from '../tools.js'
 import { getWebSearchPrompt } from '../tools/WebSearchTool/prompt.js'
@@ -391,6 +395,46 @@ describe('session transcript guidance scope', () => {
       clearSystemPromptSections()
     }
   }
+
+  test('offers the companion inspector only where it is installed and Bash is available', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'cat-code-transcript-inspector-'))
+    const previousHome = process.env.CLAUDE_CONFIG_DIR
+    const path = join(home, 'tools/session-analysis/scripts/session-inspect.ts')
+    const render = async (names: string[]) => {
+      const tools = names.map(name => ({ name }))
+      if (transcriptInspectionSkill.type !== 'prompt') throw new Error('Expected a prompt skill')
+      const blocks = await transcriptInspectionSkill.getPromptForCommand('', { options: { tools } } as never)
+      return blocks.map(block => block.type === 'text' ? block.text : '').join('')
+    }
+    try {
+      process.env.CLAUDE_CONFIG_DIR = home
+      const rawOnly = await render(['Bash'])
+      expect(rawOnly).not.toContain('### Trace an outcome')
+      expect(rawOnly).toContain('agent-<hash>.meta.json')
+
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, '// The skill must not execute or read this file when rendering.\n')
+      const withInspector = await render(['Bash'])
+      expect(withInspector).toContain('session-inspect.ts" failures ID --scope latest')
+      expect(withInspector).toContain('tools ID --cell L42')
+      expect(withInspector).toContain('cite transcript line numbers')
+      expect(withInspector).toContain('agent-<hash>.meta.json')
+      expect(await render(['Grep'])).not.toContain('### Trace an outcome')
+
+      setManagedSessionPolicy({
+        workingDirectory: home,
+        temporaryDirectory: join(home, 'tmp'),
+        storageRootId: '22222222-2222-4222-8222-222222222222',
+        storageId: '11111111-1111-4111-8111-111111111111',
+      })
+      expect(await render(['Bash'])).not.toContain('### Trace an outcome')
+    } finally {
+      setManagedSessionPolicy(null)
+      if (previousHome === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = previousHome
+      await rm(home, { recursive: true, force: true })
+    }
+  })
 
   test('embedded builds tell the model to search with Bash', async () => {
     const section = await transcriptSection(true)
