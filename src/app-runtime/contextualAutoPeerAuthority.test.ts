@@ -26,6 +26,7 @@ test('peer push authority is local to the acting chat and requires trusted deliv
     clearTimeout(timeout)
     if (exit !== 0) throw new Error(`Peer authority fixture exited ${exit}\n${error}\n${output}`)
     const result = JSON.parse(output)
+    expect(result.launchBrief).toBe('Prepare the feature branch. Wait for approval to push.')
     expect(result.reviews.map(({ branch, actor, decision }: any) => ({ branch, actor, decision }))).toEqual([
       { branch: 'spoofed', actor: 'peer-session', decision: 'deny' },
       { branch: 'teammate', actor: 'peer-session', decision: 'deny' },
