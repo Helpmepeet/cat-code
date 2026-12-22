@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
+type Scenario = 'queued-script' | 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
 
 async function runScenario(scenario: Scenario) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-handoff-')))
@@ -31,6 +31,17 @@ async function runScenario(scenario: Scenario) {
     await rm(root, { recursive: true, force: true })
   }
 }
+
+test('a later turn reports a Script as queued until the detached predecessor releases the interpreter', async () => {
+  const result = await runScenario('queued-script')
+  const phases = (activities: { toolUseId: string; phase: string }[], id: string) =>
+    activities.filter(event => event.toolUseId === id).map(event => event.phase)
+  expect(phases(result.activitiesBeforeRelease, 'handoff-script')).toEqual(['executing'])
+  expect(phases(result.activitiesBeforeRelease, 'independent-script')).toEqual(['queued'])
+  expect(phases(result.activities, 'independent-script')).toEqual(['queued', 'executing'])
+  expect(result.events.find((message: any) => message.tool_use_result?.cellId === 'independent-script')?.tool_use_result)
+    .toMatchObject({ status: 'completed', calls: [] })
+}, 20_000)
 
 const audit = (records: any[], sdk: boolean) => records.flatMap(record => {
   const result = sdk ? record.tool_use_result : record.toolUseResult

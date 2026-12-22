@@ -188,7 +188,10 @@ export function deriveActivity(
       // rather than inventing a format.
       if (row.kind === 'tool-use' && row.status === 'pending') {
         if (row.toolName === 'REPL') return {
-          verb: row.result?.codeMode?.status === 'yielded' ? 'Waiting' : 'Running script',
+          verb: row.activity?.phase === 'queued' ? 'Waiting for another script'
+            : row.result?.codeMode?.status === 'yielded' ? 'Waiting'
+            : row.activity?.phase === 'executing' || row.result?.codeMode?.status === 'running' ? 'Running script'
+            : 'Preparing script',
           target: row.result?.codeMode?.description ?? (typeof row.input.description === 'string' ? row.input.description : null),
           targetIsProse: true,
         }

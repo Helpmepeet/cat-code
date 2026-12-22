@@ -1792,7 +1792,14 @@ export function projectServerFrames(
       continue
     }
     if (frame.kind === 'event' && frame.event.type === 'turn.status' && frame.event.activeTurn) {
-      draft.session.activities = {}
+      // A detached Script can still be waiting for the interpreter across turns.
+      draft.session.activities = Object.fromEntries(Object.entries(draft.session.activities).filter(([id, activity]) => {
+        if (activity.phase !== 'queued') return false
+        const result = draft.session.toolResultsByUseId[id]
+        const cell = result?.codeMode
+        return cell?.status === 'running' && !!cell.taskId && !result.codeModeCompletions?.some(completion =>
+          completion.cellId === cell.cellId && completion.generation === cell.generation && completion.taskId === cell.taskId)
+      }))
       draft.session.awaitingApproval = {}
       draft.session.preparing = {}
       draft.session.lastVisibleChangeAt = Date.now()

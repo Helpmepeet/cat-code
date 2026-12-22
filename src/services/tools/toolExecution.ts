@@ -1937,7 +1937,8 @@ async function checkPermissionsAndCallTool(
     toolUseContext.onToolExecutionStart?.()
     startSessionActivity('tool_exec')
     sessionActivityStarted = true
-    if (!toolUseContext.agentId) recordToolActivity(toolUseID, 'executing')
+    // The Script wrapper can wait for the interpreter after reaching this point.
+    if (!toolUseContext.agentId && !scriptPolicyIsCurrent) recordToolActivity(toolUseID, 'executing')
     if (!assistantMessage.isVirtual && !assistantMessage.codeMode) {
       toolExecutionEvidence = captureToolExecutionEvidence(
         toolUseID, parsedInput.data, callInput, userApprovalFeedback,

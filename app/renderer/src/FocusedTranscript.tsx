@@ -284,7 +284,7 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   const clockCalls = [...(liveHead && !liveDenial ? [liveHead] : []), ...childCalls, ...rollingList]
   return (
     <FocusedCallClock live={live && (Boolean(expandedOutput?.size) || clockCalls.some(call =>
-      call.status === 'pending' && (!!call.activity || !!call.scriptOutput) && !call.preparing && !call.awaitingApproval))}>
+      call.status === 'pending' && (call.activity && call.activity.phase !== 'queued' || !!call.scriptOutput) && !call.preparing && !call.awaitingApproval))}>
     <div className="focused-step">
       <button type="button" className="focused-step-head" data-script-heading={scriptHeading ? '' : undefined} data-open={open ? '' : undefined} data-running={headLine?.verbTone === 'live' && headLine.phase !== 'preparing' ? '' : undefined}
         aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
@@ -348,7 +348,7 @@ function CallMeta({ call, line, reviewStartedAt, scriptFailedCalls = 0 }: {
   call: FocusedCall; line: FocusedCallLine; reviewStartedAt?: number; scriptFailedCalls?: number
 }) {
   const now = useContext(FocusedClockContext)
-  if (line.verbTone === 'fail' || line.phase === 'blocked') return null
+  if (line.verbTone === 'fail' || line.phase === 'blocked' || line.phase === 'queued') return null
   if (line.phase === 'failed') return <span className="focused-meta">Failed</span>
   if (line.phase === 'done' && scriptFailedCalls > 0) {
     return <span className="focused-meta">{scriptFailedCalls} {scriptFailedCalls === 1 ? 'call' : 'calls'} failed</span>

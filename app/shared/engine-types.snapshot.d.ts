@@ -247,7 +247,7 @@ export type AppSessionEvent =
   | {
       type: 'tool.activity'
       toolUseId: string
-      phase: 'reviewing' | 'executing'
+      phase: 'queued' | 'reviewing' | 'executing'
       startedAt: number
       output?: string
       totalLines?: number

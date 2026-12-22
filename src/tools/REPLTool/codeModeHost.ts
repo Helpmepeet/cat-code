@@ -39,7 +39,7 @@ import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import { hasCompactedToolReceiptSource } from '../../utils/sessionStorage.js'
 import { assertCodeModeBackgroundAdmission, sameCodeModeOwner } from '../../tasks/CodeModeTask.js'
 import { allowCodeModePollOutput } from '../../utils/hooks.js'
-import { bindToolActivity } from '../../app-runtime/toolActivity.js'
+import { bindToolActivity, recordToolActivity } from '../../app-runtime/toolActivity.js'
 
 const FOREGROUND_WALL_TIME_MS = 10 * 60_000
 const BACKGROUND_WALL_TIME_MS = 2 * 60 * 60_000
@@ -370,6 +370,7 @@ export class CodeModeHost {
     if (context.abortController.signal.aborted) controller.abort()
     this.controllers.set(cellId, controller)
     this.queued++
+    if (!context.agentId && this.queued > 1 && !controller.signal.aborted) recordToolActivity(cellId, 'queued')
     const turn = Promise.withResolvers<void>()
     const finished = Promise.withResolvers<void>()
     const policy = context.getAppState().toolPermissionContext
@@ -404,6 +405,7 @@ export class CodeModeHost {
           return beforeStart('blocked', 'Script permission changed while this script was queued. Submit it again for a new decision.')
         }
         started = true
+        if (!context.agentId) recordToolActivity(cellId, 'executing')
         onStart?.()
         if (shared && typeof background !== 'boolean') background.releaseTurn = turn.resolve
         const work = this.execute(input, cellId, context, canUseTool, controller, background, principals, finished.promise, mayShare)

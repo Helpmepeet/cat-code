@@ -11,6 +11,7 @@ function refuseNetwork(): never { throw new Error('Network forbidden') }
 globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-handoff-test' } })
 
+const queuedScript = scenario === 'queued-script'
 const live = scenario === 'live-shell' || scenario === 'live-shell-reviewed'
 const earlyLog = scenario === 'overlap-log'
 const nestedBuild = scenario === 'nested-build'
@@ -24,7 +25,7 @@ const permissionWait = scenario === 'auto-permission'
 const holdProviderTerminal = scenario === 'stream-open'
 const expectHandoff = scenario === 'bypass' || scenario === 'auto' || permissionWait || holdProviderTerminal
 const stopAfterHandoff = scenario === 'stop' || cancelOne
-const hasPoll = scenario !== 'no-poll'
+const hasPoll = scenario !== 'no-poll' && !queuedScript
 const requestPoll = hasPoll && scenario !== 'denied-poll' && scenario !== 'direct-tools'
 const marker = 'reviewed-selected-handoff-result'
 const privateText = 'unreviewed-selected-handoff-result'
@@ -46,6 +47,7 @@ const receiptReady = Promise.withResolvers<void>()
 const followUpReady = Promise.withResolvers<void>()
 const secondChild = Promise.withResolvers<void>()
 const taskRegistered = Promise.withResolvers<void>()
+const secondQueued = Promise.withResolvers<void>()
 let pollStartedBeforeTerminal: boolean | undefined
 const requests: { messages: unknown[]; tools: { name: string }[] }[] = []
 mock.module('../services/api/client.js', () => ({
@@ -53,15 +55,17 @@ mock.module('../services/api/client.js', () => ({
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: (typeof requests)[number]) => {
     const index = requests.push({ messages: body.messages, tools: body.tools }) - 1
-    if (index > (resumeSession ? 3 : 1)) throw new Error('Unexpected provider request')
+    if (index > (resumeSession || queuedScript ? 3 : 1)) throw new Error('Unexpected provider request')
     const script = { name: 'REPL', id: 'handoff-script', args: {
       code: source, description: 'Record one isolated effect',
       ...(scenario === 'explicit-foreground' || live ? { run_in_background: false } : {}),
-      ...(scenario === 'overlap-explicit' || resumeSession ? { run_in_background: true } : {}),
+      ...(scenario === 'overlap-explicit' || resumeSession || queuedScript ? { run_in_background: true } : {}),
     } }
     const later = { name: 'REPL', id: 'independent-script', args: {
       code: overlapSpill
         ? 'let later; try { later = (await captured.readRange(0, 4)).text } catch (error) { later = error.message } later'
+        : queuedScript
+        ? '1 + 1'
         : resumeSession
         ? 'await $`printf stale >> effects.txt`'
         : failDelivery
@@ -72,7 +76,7 @@ mock.module('../services/api/client.js', () => ({
       description: 'Use a completed notebook binding',
       ...(cancelOne ? { run_in_background: false } : {}),
     } }
-    const tools = resumeSession ? (index === 0 ? [script] : index === 2 ? [later] : [])
+    const tools = resumeSession || queuedScript ? (index === 0 ? [script] : index === 2 ? [later] : [])
       : index ? [] : [script, ...(overlap ? [later] : []), ...(requestPoll ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
@@ -201,6 +205,7 @@ let taskCountBeforeApproval: number | undefined
 controller.subscribe(event => {
   if (event.type === 'tool.activity') {
     activities.push(event)
+    if (event.toolUseId === 'independent-script' && event.phase === 'queued') secondQueued.resolve()
     if (event.output?.includes('progress from a running build')) liveOutput.resolve()
   }
   if (event.type === 'permission.requested') {
@@ -247,7 +252,7 @@ if (holdProviderTerminal) {
 }
 setAllHookEventsEnabled(true)
 
-const turn = resumeSession
+const turn = resumeSession || queuedScript
   ? controller.submit('Start the background Script.').then(async () => {
       await waitForFile('effects.txt')
       return controller.submit('Use the notebook from a later turn.')
@@ -262,9 +267,13 @@ async function waitForFile(path: string) {
 }
 let requestsBeforeRelease: number | undefined
 let requestsBeforeReviewRelease: number | undefined
+let activitiesBeforeRelease: unknown[] | undefined
 if (slow) {
   await waitForFile('effects.txt')
-  if (live) await Promise.race([liveOutput.promise, Bun.sleep(5000)])
+  if (queuedScript) {
+    await secondQueued.promise
+    activitiesBeforeRelease = [...activities]
+  } else if (live) await Promise.race([liveOutput.promise, Bun.sleep(5000)])
   else if (overlap) {
     // Keep the actual long Bash call pending until another Script returns.
     // The timeout is only a failure escape and the disk assertion detects it.
@@ -302,7 +311,7 @@ await flushSessionStorage()
 const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
-  requests, events, records, activities, taskIds: [...taskIds], permissionRequests,
+  requests, events, records, activities, activitiesBeforeRelease, taskIds: [...taskIds], permissionRequests,
   blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
   marker, privateText, requestsBeforeRelease, requestsBeforeReviewRelease, taskCountBeforeApproval,
   pollStartedBeforeTerminal, pollHookRan: await access('poll-started').then(() => true, () => false),

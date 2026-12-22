@@ -23,7 +23,7 @@ function fixture(sessionId: string) {
       for (const entry of [{ type: 'message_start', message: { id: 'phase-message', role: 'assistant', content: [] } }, { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'script', name: 'REPL', input: {} } }, { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"description":"Inspect phases","code":"await tools.call(' } }]) message({ type: 'stream_event', event: entry })
     },
     submitted(toolUseId = 'script', description = 'Inspect phases') { message({ type: 'assistant', message: { id: toolUseId === 'script' ? 'phase-message' : `phase-message:${toolUseId}`, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'REPL', input: { code, description } }] } }) },
-    activity(phase: 'reviewing' | 'executing', toolUseId = 'script', startedAt = 1000) { event({ type: 'tool.activity', toolUseId, phase, startedAt }) },
+    activity(phase: 'queued' | 'reviewing' | 'executing', toolUseId = 'script', startedAt = 1000) { event({ type: 'tool.activity', toolUseId, phase, startedAt }) },
     review(toolUseId = 'script', outcome: 'reviewing' | 'allowed' = 'reviewing') { event({ type: 'tool.review', toolUseId, attemptId: `phase-review:${toolUseId}`, outcome, startedAt: 1000, ...(outcome === 'allowed' ? { completedAt: 2000 } : {}) }) },
     approval(toolUseId = 'script') { event({ type: 'permission.requested', request: { requestId: `approval-${toolUseId}`, request: { subtype: 'can_use_tool', tool_use_id: toolUseId, tool_name: toolUseId === 'script' ? 'REPL' : 'Read', input: toolUseId === 'script' ? { code } : { file_path: '/repo/a' } } } }) },
     shell(toolUseId: string, generation = 'phase-generation', cellId = 'script') {
@@ -84,6 +84,23 @@ test('Full Script phases follow projected writing, outer review, approval and ac
   expect(selected).toHaveProperty('activity.phase', 'executing')
 })
 
+test('a detached Script card stays queued across turns until admission', async () => {
+  const data = fixture('script-queued-across-turns')
+  data.submitted()
+  data.activity('queued')
+  data.receipt('running', 'task')
+  data.finishTurn()
+  data.event({ type: 'turn.status', activeTurn: true })
+  const tree = await harness.mount(view(data))
+  expect(label(tree.container)).toBe('Waiting for another script')
+  data.activity('executing')
+  await tree.render(view(data))
+  expect(label(tree.container)).toBe('Running')
+  data.receipt('completed', 'task', 'script', true)
+  await tree.render(view(data))
+  expect(label(tree.container)).toBeUndefined()
+})
+
 test('outer and child approvals can pause a running receipt, but terminal host status wins stale phase evidence', async () => {
   const data = fixture('approval-phase-contract')
   data.submitted()
@@ -118,6 +135,11 @@ test('Focused Script uses common writing, reviewing and outer approval phases', 
   const head = () => tree.container.querySelector('.focused-step-text > span:last-child')?.textContent ?? ''
   expect(head()).toContain('Writing script')
   data.submitted()
+  data.activity('queued', 'script', Date.now() - 5000)
+  await tree.render(view(data, 'focused'))
+  expect(head()).toContain('Queued')
+  expect(tree.container.querySelector('.focused-step-head .focused-meta')).toBeNull()
+  data.activity('reviewing')
   data.review()
   await tree.render(view(data, 'focused'))
   expect(head()).toContain('Reviewing')

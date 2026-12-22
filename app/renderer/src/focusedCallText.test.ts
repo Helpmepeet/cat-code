@@ -68,6 +68,17 @@ describe('focused call line', () => {
     const blocked = { type: 'tool.review', toolUseId: 'x', attemptId: 'a', startedAt: 0, outcome: 'blocked' } as const
     expect(focusedCallLine(call('Bash', input, { status: 'error', autoModeReview: blocked }), ctx()).verb).toBe('Blocked')
   })
+  test('an explicitly queued Script does not shimmer, even without other live signals', () => {
+    const input = { description: 'Find the right section' }
+    const queued = { ...executing, phase: 'queued' } as const
+    expect(focusedCallLine(pending('REPL', input, { activity: queued }), ctx())).toMatchObject({
+      phase: 'queued', verb: 'Queued', verbTone: 'queued', target: input.description,
+    })
+    expect(focusedCallLine(pending('REPL', input, { activity: executing }), ctx())).toMatchObject({
+      phase: 'running', verb: 'Running script', verbTone: 'live',
+    })
+    expect(focusedCallPhase(call('REPL', input, { activity: queued, status: 'cancelled' }), false)).toBe('stopped')
+  })
   test('web search names the query', () => {
     expect(words(focusedCallLine(call('WebSearch', { query: 'bun docs' }), ctx()))).toEqual(['Searched the web for', 'bun docs', null])
     expect(focusedCallLine(pending('web_search', { query: 'q' }), ctx()).verb).toBe('Searching the web for')

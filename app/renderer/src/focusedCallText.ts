@@ -89,6 +89,7 @@ export function focusedCallPhase(call: FocusedCall, signalled: boolean): Focused
   // A blocking question reaches the user through the permission queue; it waits on an answer, not an approval.
   if (call.awaitingApproval && call.toolName !== 'AskUserQuestion') return 'approval'
   if (codeModeReviewingChild(call)) return 'reviewing'
+  if (call.activity?.phase === 'queued') return 'queued'
   if (cellStatus === 'running') return 'running'
   if (call.activity?.phase === 'reviewing') return 'reviewing'
   if (call.activity?.phase !== 'executing' && call.autoModeReview?.outcome === 'reviewing') return 'reviewing'

@@ -269,6 +269,24 @@ test('a pending tool with no operator turn ahead of it is not reported', () => {
   expect(deriveActivity(rows)).toEqual({ verb: 'Working', target: null })
 })
 
+test('the composer distinguishes a pending, queued and started Script using scheduler activity', () => {
+  const id = 'script'
+  const description = 'Find the right section'
+  let state = projectServerFrame(createTranscriptState(), ready)
+  for (const message of [userTurn('check the file'), toolCalls([{ id, name: 'REPL', input: { description, code: '1' } }])]) {
+    state = projectServerFrame(state, frame(message))
+  }
+  const activity = () => deriveActivity(selectNestedTranscriptRows(state, SESSION))
+  expect(activity()).toEqual({ verb: 'Preparing script', target: description, targetIsProse: true })
+  for (const [phase, verb] of [['queued', 'Waiting for another script'], ['executing', 'Running script']] as const) {
+    state = projectServerFrame(state, { kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: SESSION,
+      event: { type: 'tool.activity', phase, startedAt: 0, toolUseId: id } })
+    expect(activity()).toEqual({ verb, target: description, targetIsProse: true })
+  }
+  state = projectServerFrame(state, frame(toolResult(id)))
+  expect(activity()).toEqual({ verb: 'Working', target: null })
+})
+
 test('a running compaction reports Compacting, outranking a pending tool', () => {
   // Compaction mints no row while it runs, so the rows say "Working" (or name
   // whatever tool the turn that triggered an auto-compaction left pending).
