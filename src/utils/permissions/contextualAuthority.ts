@@ -1,6 +1,6 @@
 import type { ToolUseContext } from '../../Tool.js'
 import { CROSS_SESSION_MESSAGE_TAG } from '../../constants/xml.js'
-import type { AssistantMessage, Message, MessageOrigin } from '../../types/message.js'
+import type { AssistantMessage, Message, MessageOrigin, UserMessage } from '../../types/message.js'
 import type { Attachment } from '../attachments.js'
 import { SYNTHETIC_MODEL } from '../messages.js'
 import { getCommandQueueSnapshot } from '../messageQueueManager.js'
@@ -9,7 +9,7 @@ import { queuedCommandOrigin } from '../taskNotification.js'
 import { isRelayedOrigin } from '../messageOrigin.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/AskUserQuestionTool/prompt.js'
 import { askUserQuestionAnswerText, positionPermissionDecisionContexts } from './permissionDecisionContext.js'
-import { parsePriorAssistantContext, readAssistantProposal } from './priorAssistantContext.js'
+import { MAX_PROPOSAL_CHARS, parsePriorAssistantContext, readAssistantProposal } from './priorAssistantContext.js'
 import type { ContextualEvidence } from './contextualReviewPrompt.js'
 
 type Conversation = ContextualEvidence['conversation']
@@ -127,6 +127,20 @@ function conversationEvidence(
         { proposal: { id: reply.messageUuid, text: prior.text } }) })
   }
   return evidence
+}
+
+// Keep only the current local reply and its already-verified proposal. These
+// are ordinary retained messages, not new permission records.
+export function activeCompactionProposalPair(messages: readonly Message[]): (AssistantMessage | UserMessage)[] {
+  const latest = conversationEvidence(messages).findLast(row => row.origin === 'operator')
+  if (!latest?.id || !latest.proposal || latest.actor || latest.text.length > MAX_PROPOSAL_CHARS) return []
+  const reply = messages.find(row => row.uuid === latest.id)
+  if (reply?.type !== 'user' || (reply.origin && reply.origin.kind !== 'human') ||
+      (Array.isArray(reply.message.content) && !reply.message.content.every(block => block.type === 'text'))) return []
+  const proposal = messages.find(row => row.uuid === latest.proposal?.id)
+  // Do not retain a tool call without its result just to preserve nearby prose.
+  if (proposal?.type !== 'assistant' || !proposal.message.content.every(block => block.type === 'text')) return []
+  return [proposal, reply]
 }
 
 // Paired engine metadata describes dispatch without retaining tool output.

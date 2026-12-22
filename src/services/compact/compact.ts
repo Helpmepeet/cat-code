@@ -6,6 +6,7 @@ import uniqBy from 'lodash-es/uniqBy.js'
 import { getPostCompactTaskAttachments } from './taskRestoration.js'
 import { compactCodeModeReceipts } from './codeModeReceipts.js'
 import { positionPermissionDecisionContexts } from '../../utils/permissions/permissionDecisionContext.js'
+import { activeCompactionProposalPair } from '../../utils/permissions/contextualAuthority.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const sessionTranscriptModule = feature('KAIROS')
@@ -404,7 +405,28 @@ export async function appendPostCompactRuntimeAttachments(
   messages: Message[] = context.messages,
   stage?: { snapshot?: PostCompactRuntimeSnapshot },
 ): Promise<CompactionResult> {
-  const keptUuids = new Set((result.messagesToKeep ?? []).map(message => message.uuid))
+  const kept = result.messagesToKeep ?? []
+  const keptUuids = new Set(kept.map(message => message.uuid))
+  const boundary = result.boundaryMarker
+  if (feature('AUTO_MODE_CONTEXTUAL_REVIEW') && context.agentId === undefined &&
+      isCompactBoundaryMessage(boundary) && boundary.compactMetadata.trigger === 'auto' &&
+      context.getAppState().toolPermissionContext.mode === 'auto') {
+    const anchor = result.summaryMessages.at(-1)?.uuid
+    const active = getMessagesAfterCompactBoundary(messages)
+    const extra = activeCompactionProposalPair(active).filter(message => !keptUuids.has(message.uuid))
+    if (anchor && extra.length) {
+      const messagesToKeep = [...extra, ...kept]
+      const boundaryMarker = annotateBoundaryWithPreservedSegment(boundary, anchor as UUID, messagesToKeep, active)
+      // Legacy archival display still uses the original contiguous suffix.
+      const segment = boundary.compactMetadata.preservedSegment
+      if (segment) boundaryMarker.compactMetadata.preservedSegment = segment
+      result = { ...result, boundaryMarker, messagesToKeep,
+        ...(result.truePostCompactTokenCount !== undefined && { truePostCompactTokenCount:
+          result.truePostCompactTokenCount + roughTokenCountEstimationForMessages(extra) }),
+      }
+      for (const message of extra) keptUuids.add(message.uuid)
+    }
+  }
   const permissionDecisions = [...positionPermissionDecisionContexts(messages)]
     .filter(([message]) => !keptUuids.has(message.uuid))
     .flatMap(([, records]) => records)

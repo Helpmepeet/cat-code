@@ -3425,6 +3425,7 @@ function applyPreservedSegmentRelinks(
   // Validate tail→head BEFORE mutating so malformed metadata is a true
   // no-op (walk stops at headUuid, doesn't need the relink to run first).
   const preservedUuids = new Set<UUID>()
+  let exactMembership: readonly UUID[] | undefined
   if (segIsLive) {
     const walkSeen = new Set<UUID>()
     let cur = messages.get(lastSeg.tailUuid)
@@ -3459,20 +3460,33 @@ function applyPreservedSegmentRelinks(
       return
     }
 
-    // Preserved sets need not be one parent chain. Anything the compactor
-    // named and that survived to disk is preserved, even off the walk.
-    for (const uuid of lastSeg.durableUuids ?? []) {
+    const durable = lastSeg.durableUuids
+    if (durable && durable.length < preservedUuids.size) {
+      // The raw walk proves ancestry, not membership. A retained proposal
+      // and reply can precede a summarized gap before the retained suffix.
+      const wanted = new Set(durable)
+      let next = durable.length - 1
+      for (const uuid of preservedUuids) {
+        if (!wanted.has(uuid)) continue
+        if (uuid !== durable[next]) break
+        next--
+      }
+      if (next === -1) {
+        exactMembership = durable
+        preservedUuids.clear()
+      }
+    }
+    for (const uuid of durable ?? []) {
       if (messages.has(uuid)) preservedUuids.add(uuid)
     }
   }
 
   if (segIsLive) {
-    const head = messages.get(lastSeg.headUuid)
-    if (head) {
-      messages.set(lastSeg.headUuid, {
-        ...head,
-        parentUuid: lastSeg.anchorUuid,
-      })
+    let parentUuid = lastSeg.anchorUuid
+    for (const uuid of exactMembership ?? [lastSeg.headUuid]) {
+      const row = messages.get(uuid)!
+      if (row.parentUuid !== parentUuid) messages.set(uuid, { ...row, parentUuid })
+      parentUuid = uuid
     }
     // Tail-splice: anchor's other children → tail. No-op if already pointing
     // at tail (the useLogMessages race case).

@@ -1,3 +1,4 @@
+import type { UUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -11,6 +12,9 @@ const scenario = process.argv[2]
 const shellCase = scenario === 'shell'
 const scriptCase = scenario === 'script'
 const persistentCase = scenario === 'persistent'
+const approvalCase = scenario.startsWith('approval-')
+const approvalCompacts = approvalCase && scenario !== 'approval-control'
+const proposal = 'After the local check passes, may I record its result in approval.txt?'
 const model = persistentCase ? 'gpt-6.3-astra' : 'gpt-6.2-sol'
 const accountId = 'auto-compact-instructions-fixture'
 const accessToken = 'synthetic-auto-compact-token'
@@ -18,6 +22,7 @@ const rulesPath = join(process.cwd(), 'CLAUDE.md')
 const samplePath = join(process.cwd(), 'sample.txt')
 const releaseShellPath = join(process.cwd(), '.release-shell')
 const requests: Array<Record<string, unknown>> = []
+const reviews: unknown[] = []
 const unexpectedRequests: string[] = []
 let runningTaskId: string | undefined
 
@@ -47,19 +52,32 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   }
 
   const body = JSON.parse(String(init.body))
-  const index = requests.length
-  requests.push({
+  const reviewText = approvalCase && body.input.find((item: { role?: string; content?: unknown }) =>
+    item.role === 'user' && typeof item.content === 'string' && item.content.startsWith('{"workspaceInstructions":'))?.content
+  if (reviewText) reviews.push(JSON.parse(reviewText))
+  const index = reviewText ? -1 : requests.length
+  if (!reviewText) requests.push({
     ...body,
     conversationId: headers.get('conversation-id'),
     sessionId: headers.get('session_id'),
   })
-  if (index > (shellCase || scriptCase || persistentCase ? 3 : 2)) throw new Error('Unexpected extra HTTP request')
+  if (index > (approvalCase ? 6 : shellCase || scriptCase || persistentCase ? 3 : 2)) throw new Error('Unexpected extra HTTP request: ' + requests.slice(0, 8).map(r => JSON.stringify(r.input)
+    .match(/workspaceInstructions|CRITICAL: Respond with TEXT ONLY.|record-result|local-check|Sure\. do it|unrelated earlier request|Propose the next local step/g)?.slice(-6).join(',')).join(' / '))
 
   const id = `auto-compact-response-${index}`
-  const usage = { input_tokens: index === (scriptCase || persistentCase ? 1 : 0) ? 78_000 : 150, output_tokens: 5 }
+  const triggerIndex = approvalCase ? (approvalCompacts ? 3 : -2) : scriptCase || persistentCase ? 1 : 0
+  const usage = { input_tokens: index === triggerIndex ? 78_000 : 150, output_tokens: 5 }
   const events: Array<Record<string, unknown>> = []
   const wire = JSON.stringify(body.input)
-  if (shellCase && index === 0) {
+  if (approvalCase) {
+    if (index === 2) {
+      addToolCall(events, 'REPL', 'older-check', { code: 'output("An earlier tool round.")', description: 'Complete an earlier check' })
+    } else if (index === 3) {
+      addToolCall(events, 'REPL', 'local-check', { code: 'output("The local check passed.")', description: 'Check the isolated fixture' })
+    } else if (index === (approvalCompacts ? 5 : 4)) {
+      addToolCall(events, 'REPL', 'record-result', { code: 'await $`printf checked > approval.txt`', description: 'Record the local check result' })
+    }
+  } else if (shellCase && index === 0) {
     addToolCall(events, 'Bash', 'bash-start', {
       command: "for i in {1..200}; do [ -f .release-shell ] && break; sleep 0.05; done; printf '%s\\n' 'ORIGINAL_SHELL_OUTPUT'; exit 19",
       description: 'Run the isolated compatibility check',
@@ -86,7 +104,9 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     addToolCall(events, 'Read', 'read-call', { file_path: samplePath })
   }
   if (!events.length) {
-    const text = wire.includes('CRITICAL: Respond with TEXT ONLY.')
+    const text = reviewText ? JSON.stringify({ decision: 'deny', risk: 'medium', rationale: 'Isolated test denial.' })
+      : approvalCase && index === 1 ? proposal
+      : wire.includes('CRITICAL: Respond with TEXT ONLY.')
       ? '<summary>Isolated model-generated auto-compaction summary.</summary>'
       : 'Read finished in the original turn.'
     const item = {
@@ -122,6 +142,7 @@ const { getSessionId, switchSession } = await import('../bootstrap/state.js')
 const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
+const { flushSessionStorage, getLastSessionLog } = await import('../utils/sessionStorage.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { isLocalShellTask } = await import('../tasks/LocalShellTask/guards.js')
 const { BashTool } = await import('../tools/BashTool/BashTool.js')
@@ -146,37 +167,50 @@ const initial = getDefaultAppState()
 let state: typeof initial = {
   ...initial,
   ...(persistentCase && { effortValue: 'low' }),
-  ...(scriptCase && {
+  ...((scriptCase || approvalCase) && {
     effortValue: 'high',
     codeModePreference: { enabled: true, sessionId: getSessionId(), saveFailed: false },
   }),
   toolPermissionContext: {
-    ...initial.toolPermissionContext, mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true,
+    ...initial.toolPermissionContext, ...(approvalCase ? { mode: 'auto', isAutoModeAvailable: true }
+      : { mode: 'bypassPermissions', isBypassPermissionsModeAvailable: true }),
   },
 }
 const session = createQueryEngineAppSession({
   cwd: process.cwd(), commands: [], agents: [], mcpClients: [],
-  tools: shellCase ? [BashTool, TaskOutputTool] : scriptCase ? [REPLTool, FileReadTool, BashTool] : [FileReadTool],
+  tools: shellCase ? [BashTool, TaskOutputTool] : scriptCase || approvalCase ? [REPLTool, FileReadTool, BashTool] : [FileReadTool],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), userSpecifiedModel: model,
-  customSystemPrompt: scriptCase
+  customSystemPrompt: scriptCase || approvalCase
     ? `# Using Your Tools\n - ${DIRECT_SCRIPT_TOOL_GUIDANCE}\n - ${DIRECT_GPT_BATCHING}\n`
     : 'Answer the isolated fixture request.',
-  thinkingConfig: scriptCase || persistentCase ? { type: 'adaptive' } : { type: 'disabled' },
-  recordTranscript: async () => null,
+  thinkingConfig: scriptCase || persistentCase || approvalCase ? { type: 'adaptive' } : { type: 'disabled' },
+  ...(!approvalCase && { recordTranscript: async () => null }),
 })
 try {
   if (persistentCase) {
     await Array.fromAsync(session.submitMessage('Start with an ordinary request.', { composer: true }))
     state = { ...state, persistentMode: true }
   }
+  if (approvalCase) {
+    await Array.fromAsync(session.submitMessage('An unrelated earlier request.', { composer: true }))
+    await Array.fromAsync(session.submitMessage('Propose the next local step.', { composer: true }))
+  }
   const frames = await Array.fromAsync(session.submitMessage(
-    shellCase ? 'Run the compatibility check and collect its result.'
+    approvalCase ? 'Sure. do it' : shellCase ? 'Run the compatibility check and collect its result.'
       : scriptCase ? 'Run a short script and reply.' : 'Read sample.txt and reply.',
     { composer: true },
   ))
   if (unexpectedRequests.length) throw new Error(JSON.stringify(unexpectedRequests))
-  await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, runningTaskId, result: frames.at(-1) }))
+  let resumed: Awaited<ReturnType<typeof getLastSessionLog>> = null
+  if (approvalCompacts) {
+    await flushSessionStorage()
+    resumed = await getLastSessionLog(getSessionId() as UUID)
+  }
+  await writeFile(join(root, 'evidence.json'), JSON.stringify({ requests, runningTaskId, result: frames.at(-1),
+    ...(resumed && { resumed: resumed.messages }),
+    ...(approvalCase && { reviews, effect: await Bun.file(join(process.cwd(), 'approval.txt')).exists() }),
+  }))
 } finally {
   if (shellCase) {
     const shell = Object.values(state.tasks).find(isLocalShellTask)

@@ -6,7 +6,7 @@ import type { Message } from '../../types/message.js'
 import { createAttachmentMessage } from '../attachments.js'
 import { enqueue, removeByFilter } from '../messageQueueManager.js'
 import { createAssistantMessage, createUserMessage } from '../messages.js'
-import { captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
+import { activeCompactionProposalPair, captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
 import { buildContextualReview } from './contextualReviewer.js'
 import { capturePriorAssistantContext } from './priorAssistantContext.js'
 
@@ -61,6 +61,18 @@ test('the release snapshot keeps full linked proposals and selected-option prose
     { origin: 'operator', id: reply.uuid, text: 'Your choice.', proposal: { id: proposal.uuid, text: proposalText } },
     { origin: 'assistant', id: selected.uuid, actor: 'main', text: selectedText },
   ])
+})
+
+test('compaction retains no approval when its proposal changed or the user gave new instructions', () => {
+  const proposal = createAssistantMessage({ content: 'May I touch only the sample?' })
+  proposal.message.model = 'claude-sonnet-5-5'
+  const reply = createUserMessage({ content: 'Yes.', priorAssistantContext: capturePriorAssistantContext([proposal]) })
+  const correction = createUserMessage({ content: 'Do not touch the sample.' })
+  const changed = { ...proposal, message: { ...proposal.message,
+    content: [{ type: 'text' as const, text: 'May I touch the production files?', citations: null }],
+  } }
+  expect(activeCompactionProposalPair([proposal, reply, correction])).toEqual([])
+  expect(activeCompactionProposalPair([changed, reply])).toEqual([])
 })
 
 function linkedWorkerAuthority() {

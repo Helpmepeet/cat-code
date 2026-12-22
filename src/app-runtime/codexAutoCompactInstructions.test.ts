@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { Message } from '../types/message.js'
 
 type WireRequest = {
   model: string
@@ -18,15 +19,23 @@ type WireRequest = {
 type Evidence = {
   requests: WireRequest[]
   runningTaskId?: string
+  reviews?: { conversation: { origin: string; text: string; proposal?: { text: string } }[] }[]
+  effect?: boolean
+  resumed?: Message[]
   result: { type: string; subtype: string; result?: string }
 }
 
-async function runFixture(scenario: 'instructions' | 'shell' | 'script' | 'persistent'): Promise<Evidence> {
+async function runFixture(scenario: 'instructions' | 'shell' | 'script' | 'persistent' |
+  'approval-control' | 'approval-full' | 'approval-prefix'): Promise<Evidence> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-autocompact-')))
   try {
     await Promise.all([mkdir(join(root, 'config')), mkdir(join(root, 'workspace'))])
     const fixture = fileURLToPath(new URL('./codexAutoCompactInstructions.fixture.ts', import.meta.url))
-    const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', fixture, scenario], {
+    const flags = ['--feature=CODE_MODE']
+    if (scenario.startsWith('approval-')) flags.push('--feature=TRANSCRIPT_CLASSIFIER',
+      '--feature=AUTO_MODE_UPSTREAM_PORT', '--feature=AUTO_MODE_CONTEXTUAL_REVIEW')
+    if (scenario === 'approval-prefix') flags.push('--feature=REACTIVE_COMPACT')
+    const child = Bun.spawn([process.execPath, ...flags, fixture, scenario], {
       cwd: join(root, 'workspace'), stdout: 'pipe', stderr: 'pipe',
       env: {
         PATH: process.env.PATH, HOME: root, TMPDIR: root,
@@ -34,7 +43,8 @@ async function runFixture(scenario: 'instructions' | 'shell' | 'script' | 'persi
         CLAUDE_CODE_USE_OPENAI: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '65',
         CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE: '95000', DISABLE_CLAUDE_CODE_SM_COMPACT: '1',
-        ENABLE_TOOL_SEARCH: 'false',
+        ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'experimental',
+        CLAUDE_CODE_AUTO_MODE_MODEL: 'gpt-6.2-sol',
       },
     })
     const timer = setTimeout(() => child.kill(), 15_000)
@@ -71,6 +81,37 @@ function expectSummaryProjection(parent: WireRequest, summary: WireRequest, resu
   })
   expect(JSON.stringify(resumed.input)).toContain('Isolated model-generated auto-compaction summary.')
   expect(JSON.stringify(resumed.input)).not.toContain('CRITICAL: Respond with TEXT ONLY.')
+}
+
+for (const kind of ['control', 'full', 'prefix'] as const) {
+  test(`Auto Mode reviews a short reply with its original conditional proposal after ${kind}`, async () => {
+    const proof = await runFixture(`approval-${kind}`)
+    expect(proof.result.subtype).toBe('success')
+    expect(proof.reviews).toHaveLength(1)
+    expect(proof.reviews?.[0]?.conversation).toContainEqual(expect.objectContaining({
+      origin: 'operator', text: 'Sure. do it',
+      proposal: expect.objectContaining({ text: 'After the local check passes, may I record its result in approval.txt?' }),
+    }))
+    expect(proof.effect).toBe(false)
+    if (kind !== 'control') {
+      const resumed = proof.requests[5]!
+      expect(JSON.stringify(resumed.input)).toContain('Isolated model-generated auto-compaction summary.')
+      expect(JSON.stringify(resumed.input)).not.toContain('An unrelated earlier request.')
+      expect(resumed.input.some(item => item.type === 'function_call_output' && item.call_id === 'local-check')).toBe(kind === 'prefix')
+      expect(resumed.input.some(item => item.call_id === 'older-check')).toBe(false)
+      expect(proof.resumed).toBeDefined()
+      const saved = JSON.stringify(proof.resumed)
+      expect(saved).toContain('Isolated model-generated auto-compaction summary.')
+      expect(saved).toContain('After the local check passes, may I record its result in approval.txt?')
+      expect(saved).toContain('Sure. do it')
+      expect(saved).not.toContain('An unrelated earlier request.')
+      const restoredCalls = proof.resumed?.flatMap(row => row.type === 'assistant'
+        ? row.message.content.flatMap(block => block.type === 'tool_use' ? [block.id] : []) : [])
+      // Compaction still preserves the normal receipt for this old Script.
+      expect(restoredCalls).not.toContain('older-check')
+      expect(restoredCalls?.includes('local-check')).toBe(kind === 'prefix')
+    }
+  }, 20_000)
 }
 
 test('the first ordinary Codex HTTP request after automatic compaction uses updated project instructions', async () => {
