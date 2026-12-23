@@ -5,8 +5,8 @@ import { currentCodexRelease } from '../model/configs.js'
 import { getPromptCache1hEligible, setPromptCache1hEligible } from '../../bootstrap/state.js'
 import * as debug from '../debug.js'
 import { buildSideQueryRequest } from '../sideQuery.js'
-import { CONTEXTUAL_REVIEW_MAX_BYTES, contextualReviewSystem, type ContextualEvidence } from './contextualReviewPrompt.js'
-import { buildContextualReview, sendContextualReview } from './contextualReviewer.js'
+import { CONTEXTUAL_REVIEW_MAX_BYTES, contextualReviewSystem, type ContextualEvidence, type ContextualScriptHistory } from './contextualReviewPrompt.js'
+import { buildContextualReview, parseContextualReviewMessages, sendContextualReview } from './contextualReviewer.js'
 
 type Entry = ContextualEvidence['conversation'][number]
 
@@ -21,46 +21,103 @@ const operator = (id: string, text: string, proposal?: string): Entry => ({
 })
 const latest = operator('latest', 'Leave marker.txt unchanged.', 'Proposed fixture change.')
 
-function packet(conversation: Entry[], assignment?: ContextualEvidence['assignment'], script?: ContextualEvidence['action']['script']) {
-  const built = buildContextualReview({ action: { ...action, script }, assignment, conversation }, profile, [], Boolean(script))
-  if (!built) return undefined
-  const content = String(built.options.messages[0]?.content)
-  expect(Buffer.byteLength(String(built.options.system)) + Buffer.byteLength(content))
-    .toBeLessThanOrEqual(CONTEXTUAL_REVIEW_MAX_BYTES)
-  return JSON.parse(content) as ContextualEvidence & { omittedHistoryEntries: number }
+function totalMessageBytes(
+  messages: NonNullable<ReturnType<typeof buildContextualReview>>['options']['messages'],
+): number {
+  let bytes = Math.max(0, messages.length - 1)
+  for (const message of messages) {
+    const raw = typeof message.content === 'string'
+      ? message.content
+      : message.content
+          .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+          .map(block => block.text)
+          .join('\n')
+    bytes += Buffer.byteLength(raw)
+  }
+  return bytes
 }
 
-test('Claude caches the workspace prefix while Codex keeps its original request bytes', () => {
+function packet(
+  conversation: Entry[],
+  assignment?: ContextualEvidence['assignment'],
+  script?: ContextualEvidence['action']['script'],
+  scriptHistory?: ContextualScriptHistory,
+) {
+  const built = buildContextualReview(
+    { action: { ...action, script }, ...(scriptHistory && { scriptHistory }), assignment, conversation },
+    profile, [], Boolean(script),
+  )
+  if (!built) return undefined
+  expect(Buffer.byteLength(String(built.options.system)) + totalMessageBytes(built.options.messages))
+    .toBeLessThanOrEqual(CONTEXTUAL_REVIEW_MAX_BYTES)
+  return parseContextualReviewMessages(built.options.messages)
+}
+
+test('Claude caches prefix blocks up to cell N-1 while Codex emits immutable prefix messages with action last', () => {
   const workspaceInstructions = 'Keep "quoted" data local.\nCheck café.txt.'
-  const evidence = { workspaceInstructions, conversation: [latest], action }
+  const earlierSources = [
+    { cell: 1, source: 'const a = 1;' },
+    { cell: 2, source: 'const b = 2;' },
+    { cell: 3, source: 'const c = 3;' },
+  ]
+  const earlierCells = [
+    { cell: 1, children: [{ tool: 'Read', line: 1, outcome: 'completed' as const }] },
+  ]
+  const evidence: ContextualEvidence = {
+    workspaceInstructions,
+    conversation: [latest],
+    scriptHistory: { earlierSources, earlierCells },
+    action: { ...action, script: { cellId: 'c4', generation: 'g1', cell: 4, source: 'output(a + b + c);' } },
+  }
   const claude = { model: 'claude-sonnet-5-5', provider: 'firstParty' } as const
   const globals = globalThis as typeof globalThis & { MACRO?: { VERSION: string } }
   globals.MACRO ??= { VERSION: 'review-fixture' }
   const eligibility = getPromptCache1hEligible()
   setPromptCache1hEligible(false)
   const claudeOptions = (() => {
-    try { return buildContextualReview(evidence, claude)!.options }
+    try { return buildContextualReview(evidence, claude, [], true)!.options }
     finally { setPromptCache1hEligible(eligibility) }
   })()
+  expect(claudeOptions.messages).toHaveLength(1)
   const blocks = claudeOptions.messages[0]!.content
-  if (!Array.isArray(blocks) || blocks.length !== 2 ||
-      blocks[0]?.type !== 'text' || blocks[1]?.type !== 'text') {
-    throw new Error('Expected two Claude review text blocks')
+  if (!Array.isArray(blocks) || blocks.length !== 6) {
+    throw new Error(`Expected 6 Claude review text blocks, got ${Array.isArray(blocks) ? blocks.length : typeof blocks}`)
   }
-  const original = JSON.stringify({
-    workspaceInstructions, conversation: [latest], omittedHistoryEntries: 0, action,
+  // Breakpoints on workspace, history, and last two Script history cells (4 total = Anthropic max).
+  expect(blocks.map(b => b.type === 'text' ? b.cache_control?.type : undefined)).toEqual([
+    'ephemeral', 'ephemeral', undefined, 'ephemeral', 'ephemeral', undefined,
+  ])
+  expect(blocks[0]?.type === 'text' && JSON.parse(blocks[0].text)).toEqual({ workspaceInstructions })
+  expect(blocks[5]?.type === 'text' && JSON.parse(blocks[5].text)).toHaveProperty('action.script.cell', 4)
+  expect(parseContextualReviewMessages(claudeOptions.messages)).toMatchObject({
+    workspaceInstructions,
+    conversation: [latest],
+    scriptHistory: { earlierSources, earlierCells },
+    action: { script: { cell: 4, source: 'output(a + b + c);' } },
   })
-  expect(blocks[0].cache_control?.type).toBe('ephemeral')
-  expect(blocks[0].text).toBe(`{"workspaceInstructions":${JSON.stringify(workspaceInstructions)},`)
-  expect(blocks[1].cache_control).toBeUndefined()
-  expect(blocks.map(block => block.type === 'text' ? block.text : '').join('')).toBe(original)
-  const codexOptions = buildContextualReview(evidence, profile)!.options
-  const originalRequest = buildSideQueryRequest({
-    ...profile, system: contextualReviewSystem(action.tool), messages: [{ role: 'user', content: original }],
-    querySource: 'auto_mode', skipSystemPromptPrefix: true, contextualAutoReview: true,
-    max_tokens: codexOptions.max_tokens,
-  }, profile.provider)
-  expect(JSON.stringify(buildSideQueryRequest(codexOptions, profile.provider))).toBe(JSON.stringify(originalRequest))
+
+  // OpenAI emits separate user messages: workspace, history, cell 1, cell 2, cell 3, volatile action.
+  const codexCell4 = buildContextualReview(evidence, profile, [], true)!.options
+  expect(codexCell4.messages).toHaveLength(6)
+  expect(codexCell4.messages.every(m => m.role === 'user' && typeof m.content === 'string')).toBe(true)
+  expect(JSON.parse(String(codexCell4.messages[0]!.content))).toEqual({ workspaceInstructions })
+  expect(JSON.parse(String(codexCell4.messages[2]!.content))).toEqual({
+    scriptHistoryCell: { cell: 1, source: 'const a = 1;', children: earlierCells[0]!.children },
+  })
+  expect(JSON.parse(String(codexCell4.messages[5]!.content))).toHaveProperty('action.script.cell', 4)
+
+  // Adding cell 4 to scriptHistory for cell 5 keeps messages[0..4] byte-identical!
+  const codexCell5 = buildContextualReview({
+    ...evidence,
+    scriptHistory: {
+      earlierSources: [...earlierSources, { cell: 4, source: 'output(a + b + c);' }],
+      earlierCells,
+    },
+    action: { ...action, attempt: 'call-5', script: { cellId: 'c5', generation: 'g1', cell: 5, source: 'output("next");' } },
+  }, profile, [], true)!.options
+  expect(codexCell5.messages).toHaveLength(7)
+  expect(codexCell5.messages.slice(0, 5)).toEqual(codexCell4.messages.slice(0, 5))
+  expect(JSON.parse(String(codexCell5.messages.at(-1)!.content))).toHaveProperty('action.script.cell', 5)
 })
 
 test('the Claude reviewer honors the global prompt caching opt-out', () => {
@@ -142,37 +199,38 @@ test('a worker packet drops a parent anchor when its supporting row ages out', (
   expect(evidence?.omittedHistoryEntries).toBe(2)
 })
 
-test('consecutive reviews share the prefix through all earlier history entries', () => {
+test('consecutive reviews share immutable prefix messages across turns and within a turn', () => {
   const settings = [{ source: 'userSettings', soft_deny: ['Keep private files local.'] }]
   const workspaceInstructions = 'Keep the fixture in the workspace.'
-  const prefix = (attempt: string, conversation: Entry[]) => {
+  const buildMessages = (attempt: string, conversation: Entry[]) => {
     const built = buildContextualReview({ action: { ...action, attempt, input: { command: attempt } },
       workspaceInstructions, conversation }, profile, settings)
     expect(built).toBeDefined()
     const request = buildSideQueryRequest(built!.options, profile.provider)
-    const content = String(request.messages[0]?.content)
-    const workspacePrefix = `{"workspaceInstructions":${JSON.stringify(workspaceInstructions)},`
-    expect(content).toStartWith(workspacePrefix)
     const system = request.system.map(block => block.text).join('\n\n')
     expect(system).toEndWith(JSON.stringify(settings))
-    return system + content
+    return { system, messages: request.messages }
   }
   const previousHistory = [operator('first', 'Inspect the fixture.'), latest]
-  const first = prefix('one', previousHistory)
-  const second = prefix('two', [...previousHistory, operator('next', 'Summarize the result.')])
-  const history = JSON.stringify(previousHistory).slice(0, -1)
-  expect(first).toContain(history + ']')
-  expect(second).toStartWith(first.slice(0, first.indexOf(history) + history.length))
+  const first = buildMessages('one', previousHistory)
+  const sameTurn = buildMessages('two', previousHistory)
+  const nextTurn = buildMessages('three', [...previousHistory, operator('next', 'Summarize the result.')])
+  expect(sameTurn.system).toBe(first.system)
+  // Within a turn, both workspace and conversation messages stay byte-identical.
+  expect(sameTurn.messages.slice(0, 2)).toEqual(first.messages.slice(0, 2))
+  // Across turns, system and workspace messages stay byte-identical.
+  expect(nextTurn.messages[0]).toEqual(first.messages[0])
 })
 
 test('an over-budget Script drops the oldest source and keeps its receipt', () => {
   const earlierSources = [1, 2, 3].map(cell => ({ cell, source: `// cell ${cell}\n` + 'é'.repeat(400_000) }))
   const earlierCells = [{ cell: 1, children: [{ tool: 'Bash', line: 1, outcome: 'completed' as const }] }]
   const source = 'await inspectFixture();'
-  const evidence = packet([latest], undefined, { cellId: 'cell', generation: 'fixture', cell: 4,
-    source, earlierSources, earlierCells })
-  expect(evidence?.action.script).toMatchObject({
-    cell: 4, source, earlierSources: earlierSources.slice(1), earlierSourcesOmitted: 1, earlierCells,
+  const evidence = packet([latest], undefined, { cellId: 'cell', generation: 'fixture', cell: 4, source },
+    { earlierSources, earlierCells })
+  expect(evidence?.action.script).toMatchObject({ cell: 4, source })
+  expect(evidence?.scriptHistory).toEqual({
+    earlierSources: earlierSources.slice(1), earlierSourcesOmitted: 1, earlierCells,
   })
   expect(evidence?.conversation).toEqual([latest])
 })
@@ -182,19 +240,19 @@ test('space freed by an oversized conversation entry can retain Script receipts'
   const history: Entry[] = [first, { origin: 'other', text: 'p'.repeat(2_000_000) }, latest]
   const earlierSources = [{ cell: 1, source: 'const marker = "fixture";' }]
   const earlierCells = [{ cell: 1, children: [{ tool: 'Bash', outcome: 'completed' as const }] }]
-  const evidence = packet(history, undefined, { cellId: 'cell', generation: 'fixture', cell: 2,
-    source: 'output(marker);', earlierSources, earlierCells })
+  const evidence = packet(history, undefined, { cellId: 'cell', generation: 'fixture', cell: 2, source: 'output(marker);' },
+    { earlierSources, earlierCells })
   expect(evidence?.conversation).toEqual([first, latest])
   expect(evidence?.omittedHistoryEntries).toBe(1)
-  expect(evidence?.action.script?.earlierSources).toEqual(earlierSources)
-  expect(evidence?.action.script?.earlierCells).toEqual(earlierCells)
-  expect(evidence?.action.script).not.toHaveProperty('earlierCellsOmitted')
+  expect(evidence?.scriptHistory?.earlierSources).toEqual(earlierSources)
+  expect(evidence?.scriptHistory?.earlierCells).toEqual(earlierCells)
+  expect(evidence?.scriptHistory).not.toHaveProperty('earlierCellsOmitted')
 })
 
 test('an over-budget current source cannot fit even after dropping all earlier cells', () => {
   const source = 'é'.repeat(1_000_000)
-  expect(packet([], undefined, { cellId: 'cell', generation: 'fixture', cell: 2,
-    source, earlierSources: [{ cell: 1, source: 'const value = 1;' }] })).toBeUndefined()
+  expect(packet([], undefined, { cellId: 'cell', generation: 'fixture', cell: 2, source },
+    { earlierSources: [{ cell: 1, source: 'const value = 1;' }] })).toBeUndefined()
 })
 
 test('only the final answer supplies a verdict when Codex tags its text phases', async () => {

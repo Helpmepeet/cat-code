@@ -9,6 +9,7 @@ import type { PermissionAskDecision, PermissionDecision, PermissionDenyDecision 
 import { recordToolReview } from '../../app-runtime/toolActivity.js'
 import { persistAutoModeReview } from '../../app-runtime/autoModeReviewPersistence.js'
 import { SCRIPT_APPROVAL_STOP_REASONS, type AutoModeReview, type ScriptApprovalStopReason } from '../../app-runtime/autoModeReviewContract.js'
+import { REPORT_HARNESS_FEEDBACK_TOOL_NAME } from '../../constants/harnessFeedback.js'
 import { redactSecrets, scanForSecrets } from '../../services/teamMemorySync/secretScanner.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/AskUserQuestionTool/prompt.js'
 import { isFilePatchToolName, FILE_PATCH_TOOL_NAME } from '../../tools/FilePatchTool/constants.js'
@@ -16,6 +17,11 @@ import { NOTEBOOK_EDIT_TOOL_NAME } from '../../tools/NotebookEditTool/constants.
 import { SKILL_TOOL_NAME } from '../../tools/SkillTool/constants.js'
 import type { getSkillGrantsForReview } from '../../tools/SkillTool/SkillTool.js'
 import { getBashExecutionSettings, type BashToolInput } from '../../tools/BashTool/BashTool.js'
+import {
+  areOwnerShellPidsLive,
+  verifyOwnedKillTargets,
+  type OwnedKillTargetVerification,
+} from '../../tools/BashTool/killOwnership.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { codeModeToolPrincipal } from '../../tools/REPLTool/codeModeTools.js'
 import type { ScriptReviewHistory } from '../../tools/REPLTool/scriptReviewHistory.js'
@@ -67,6 +73,7 @@ const toolEffects: Readonly<Record<string, string>> = {
   Agent: 'Launch an agent with the specified assignment and capabilities.',
   CreatePeer: 'Create a new peer and deliver the specified opening assignment.',
   SendToPeer: 'Deliver the specified message to a workspace peer. This can wake that session and start a turn.',
+  [REPORT_HARNESS_FEEDBACK_TOOL_NAME]: 'Append one sanitized Markdown feedback entry (at most 4 KB) to the local ~/.cat-code/harness-feedback.md inbox.',
 }
 
 function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
@@ -79,9 +86,13 @@ function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
   if (!mcp && tool.name === 'Bash') {
     // Descriptions describe the agent's intent. Execution flags are engine data.
     const { description: _description, ...bash } = input as BashToolInput
+    const { sandbox, ...bashExecution } = getBashExecutionSettings(
+      input as BashToolInput, Boolean(context.inlineCommand), !context.agentId,
+      context.codeModeWaitForShellTimeout === true,
+    )
     return { cwd, effect, input: bash, execution: {
-      ...getBashExecutionSettings(input as BashToolInput, Boolean(context.inlineCommand), !context.agentId,
-        context.codeModeWaitForShellTimeout === true),
+      ...bashExecution,
+      bashSandboxEnabled: sandbox,
       sandboxOverrideRequested: input.dangerouslyDisableSandbox === true,
       workLifetime: input.work_lifetime ?? 'finite',
     } }
@@ -113,27 +124,33 @@ function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
 }
 
 function containsCredentialMaterial(value: string): boolean {
-  return /\b(?:sk-(?:ant-|proj-)?[a-z0-9_-]{15,}|gh[pousr]_[a-z0-9]{20,}|eyJ[a-z0-9_-]{15,}\.[a-z0-9_-]{10,}|(?:authorization:\s*bearer|(?:access_token|api[_-]?key|password)(?:\\?["'])?\s*[:=])\s*(?:\\?["'])?[^\s"'\\]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(value) ||
+  return /\b(?:sk-(?:ant-|proj-)?[a-z0-9_-]{15,}|gh[pousr]_[a-z0-9]{20,}|eyJ[a-z0-9_-]{15,}\.[a-z0-9_-]{10,}|(?:authorization:\s*bearer\s+|(?:access[_-]?token|api[_-]?key|password)(?:\\?["'])?\s*[:=]\s*)(?:\\?["'])?[^\s"'\\]{8,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(value) ||
     scanForSecrets(value).length > 0
 }
 
 // Keep surrounding instructions. Leave incomplete private keys for the final
 // payload scan, which blocks a request if redaction could not remove them.
 function redactRecognizedTokens(text: string): string {
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/iu.test(text)) return text
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/iu.test(text)) return text
   return redactSecrets(text)
     .replace(/\b(?:sk-(?:ant-|proj-)?[a-z0-9_-]{15,}|gh[pousr]_[a-z0-9]{20,}|eyJ[a-z0-9_-]{15,}\.[a-z0-9_-]{10,}(?:\.[a-z0-9_-]+)?)/giu, '[…]')
 }
 
 const REVIEW_SECRET = '[…]'
 const credentialField = /^(?:access[_-]?token|api[_-]?key|password)$/iu
-const credentialAssignment = /(\b(?:authorization:\s*bearer\s+|(?:access[_-]?token|api[_-]?key|password)["']?\s*[:=]\s*["']?))[^\s"'\\]{8,}/giu
+const credentialAssignment = /(\b(?:authorization:\s*bearer\s+(?:\\?["'])?|(?:access[_-]?token|api[_-]?key|password)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?))[^\s"'\\]{8,}/giu
+const bareQuotedPemHeader = /(['"`/])-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\1(?!\s*(?:\+|,\s*['"`][A-Za-z0-9+/=]{24,}|[\r\n]+\s*['"`]?[A-Za-z0-9+/=]{24,}))/giu
 
 function redactReviewText(text: string): string {
-  const withoutKeys = text.replace(
-    /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/giu,
-    REVIEW_SECRET,
-  )
+  const withoutKeys = text
+    .replace(
+      /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/giu,
+      REVIEW_SECRET,
+    )
+    // A bare quoted PEM header literal (e.g. a leak-check test asserting output
+    // does not include the header) carries no key bytes unless followed by
+    // concatenation or base64 key material.
+    .replace(bareQuotedPemHeader, '$1' + REVIEW_SECRET + '$1')
   return redactRecognizedTokens(withoutKeys).replace(credentialAssignment, '$1' + REVIEW_SECRET)
     .replaceAll('[REDACTED]', REVIEW_SECRET)
 }
@@ -167,6 +184,7 @@ export type ContextualScriptGrant = {
   readonly cellId: string
   readonly generation: string
   readonly history: ScriptReviewHistory
+  credentialRefusal?: boolean
   releaseRefusal?: string
   releaseExpiry?: { toolUseId: string; reason: string }
   granted?: {
@@ -201,6 +219,9 @@ export async function createContextualAttempt(
   if (!mcp && tool.name === ASK_USER_QUESTION_TOOL_NAME) return undefined
   // Announce checks roster privacy locally, including immediately before posting.
   if (!mcp && tool.name === 'Announce') return undefined
+  // ReportHarnessFeedback enforces main-only, non-plan, file deny/ask rules,
+  // O_NOFOLLOW, regular single-link file, 4 KB cap, and fixed inbox path locally.
+  if (!mcp && tool.name === REPORT_HARNESS_FEEDBACK_TOOL_NAME) return undefined
   const snapshot = structuredClone(input)
   const action = projectAction(tool, snapshot, context)
   const policy: ToolPermissionContext = structuredClone(context.getAppState().toolPermissionContext)
@@ -265,6 +286,8 @@ export async function createContextualAttempt(
   let reviewer: NonNullable<AutoModeReview['reviewer']> = { kind: 'contextual', version: CONTEXTUAL_REVIEW_VERSION }
   let boundProjection: { value: unknown } | undefined
   let reviewedSkillGrants: { value: Awaited<ReturnType<typeof getSkillGrantsForReview>> } | undefined
+  let reviewedKillOwnership: OwnedKillTargetVerification | undefined
+  let killOwnershipInvalidated = false
 
   let localScripts: ReturnType<typeof localScriptsForReview> | undefined
   function readLocalScripts(live: ToolUseContext) {
@@ -289,6 +312,8 @@ export async function createContextualAttempt(
       codeModeToolPrincipal(tool, principalContext) === principal &&
       (!localScripts || isDeepStrictEqual(readLocalScripts(releasedContext), localScripts)) &&
       (!boundProjection || isDeepStrictEqual(currentProjection(), boundProjection.value)) &&
+      !killOwnershipInvalidated &&
+      (!reviewedKillOwnership || areOwnerShellPidsLive(reviewedKillOwnership.ownerShellPids, releasedContext)) &&
       isDeepStrictEqual(projectAction(tool, candidate, releasedContext), action)
   }
 
@@ -376,6 +401,8 @@ export async function createContextualAttempt(
     }
     reviewFailure = undefined
     actionAllowed = false
+    reviewedKillOwnership = undefined
+    killOwnershipInvalidated = false
   }
 
   function coveredByScript(): PermissionDecision | undefined {
@@ -451,6 +478,10 @@ export async function createContextualAttempt(
       reviewedSkillGrants = { value: structuredClone(await getSkillGrantsForReview(snapshot.skill, context)) }
       if (!refreshInstructions()) return scriptChild ? scriptStale() : stale('The assignment or action changed before review.')
     }
+    if (!mcp && tool.name === 'Bash' && typeof snapshot.command === 'string') {
+      reviewedKillOwnership = await verifyOwnedKillTargets(snapshot.command, context)
+      if (!refreshInstructions()) return scriptChild ? scriptStale() : stale('The assignment or action changed before review.')
+    }
     const resolvedAction = currentProjection()
     if (resolvedAction !== undefined) boundProjection = { value: structuredClone(resolvedAction) }
     const source = workspaceInstructionsForReview(context.autoModeInstructionContext)
@@ -464,12 +495,19 @@ export async function createContextualAttempt(
     const runs = recentShellRuns(context.getCurrentAutoModeMessages?.() ?? context.messages, conversation, context.contextualWorkerAssignment?.excluded)
     const scripts = readLocalScripts(context)
     localScripts = scripts.length ? scripts : undefined
+    const scriptReview = scriptGrant?.history.reviewEvidence(scriptGrant.cellId)
+    const { earlierSources, earlierCells, ...currentScript } = scriptReview ?? {}
+    const scriptHistory = earlierSources || earlierCells
+      ? { ...(earlierSources && { earlierSources }), ...(earlierCells && { earlierCells }) }
+      : undefined
     const rawEvidence: ContextualEvidence = {
       ...(toolDescription && { toolDescription }),
       ...(!mcp && tool.name === 'Bash' && typeof input.description === 'string' && { agentStatedPurpose: input.description }),
       ...(runs.length && { recentShellRuns: runs }),
+      ...(scriptHistory && { scriptHistory }),
       action: { ...action, effect, attempt: toolUseId, actor: authority.actor,
         execution: { ...action.execution,
+          ...(reviewedKillOwnership && reviewedKillOwnership.evidence),
           ...(localScripts && { localScripts }),
           ...(reviewedSkillGrants?.value && { skillGrants: reviewedSkillGrants.value }),
           ...(proposedChanges?.length && { proposedChangesFromLastCompleteRead: {
@@ -479,7 +517,7 @@ export async function createContextualAttempt(
           ...(boundProjection && { resolvedAction: boundProjection.value }) },
         tool: tool.name, ...(scriptGrant && { script: {
           cellId: scriptGrant.cellId, generation: scriptGrant.generation,
-          ...scriptGrant.history.reviewEvidence(scriptGrant.cellId),
+          ...currentScript,
         } }) },
       assignment: authority.assignment,
       conversation,
@@ -495,6 +533,12 @@ export async function createContextualAttempt(
       assignment: evidence.assignment && { ...evidence.assignment, parent: history.parent } }
     if (containsCredentialMaterial(JSON.stringify(screened)) ||
         containsCredentialMaterial(JSON.stringify(reviewerInstructions))) {
+      if (scriptGrant && (
+        containsCredentialMaterial(JSON.stringify(evidence.action.script ?? '')) ||
+        containsCredentialMaterial(JSON.stringify(evidence.scriptHistory ?? ''))
+      )) {
+        scriptGrant.credentialRefusal = true
+      }
       return denyReview('Auto Mode could not safely redact credentials from this action. Revise the action or report the blocker in chat.')
     }
     const profile = contextualReviewerProfile(getConfiguredAutoModeModel())
@@ -592,6 +636,17 @@ export async function createContextualAttempt(
       humanAllowed = true
     },
     isCurrent: current,
+    async verifyBeforeRelease(candidate: Input, releasedContext: ToolUseContext): Promise<void> {
+      if (!reviewedKillOwnership) return
+      if (mcp || tool.name !== 'Bash' || typeof candidate.command !== 'string') {
+        killOwnershipInvalidated = true
+        return
+      }
+      const live = await verifyOwnedKillTargets(candidate.command, releasedContext)
+      if (!isDeepStrictEqual(live?.evidence, reviewedKillOwnership.evidence)) {
+        killOwnershipInvalidated = true
+      }
+    },
     release(candidate: Input, releasedContext: ToolUseContext): boolean {
       if (used) return false
       if (scriptGrant?.granted && containsCredentialMaterial(JSON.stringify(redactReviewFields({
@@ -599,6 +654,7 @@ export async function createContextualAttempt(
         resolvedAction: currentProjection(),
       })))) {
         const reason = 'Auto Mode could not safely redact credentials from this Script action. Revise the Script to avoid passing credential material.'
+        scriptGrant.credentialRefusal = true
         scriptGrant.releaseRefusal = reason
         denyReview(reason)
         throw new Error(reason)

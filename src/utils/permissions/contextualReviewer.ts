@@ -15,6 +15,7 @@ import {
   contextualReviewSystem,
   parseContextualVerdict,
   type ContextualEvidence,
+  type ContextualScriptHistory,
   type ContextualVerdict,
   type ContextualVerdictRejection,
 } from './contextualReviewPrompt.js'
@@ -26,7 +27,7 @@ export function contextualReviewerProfile(configuredModel: string) {
 }
 
 type Entry = ContextualEvidence['conversation'][number]
-type ScriptEvidence = NonNullable<ContextualEvidence['action']['script']>
+type ScriptHistory = ContextualScriptHistory
 
 function reviewHistory(entries: ContextualEvidence['conversation'], submissionIds: Map<string, string>) {
   const delivered = new Map<string, Entry>()
@@ -75,18 +76,56 @@ function shortenProposal(row: Entry): Entry {
   return { ...row, proposal: { ...proposal, text: proposal.text.slice(-2_000), truncated: true } }
 }
 
-function fitEarlierScriptCells(script: ScriptEvidence, budget: number): ScriptEvidence {
-  if (Buffer.byteLength(JSON.stringify(script)) <= budget) return script
-  const { earlierSources = [], earlierCells = [], ...current } = script
-  const total = earlierSources.length + earlierCells.length
-  if (!total) return script
+function sectionsByteLength(sections: readonly string[]): number {
+  let bytes = Math.max(0, sections.length - 1)
+  for (const section of sections) bytes += Buffer.byteLength(section)
+  return bytes
+}
 
-  function trim(count: number) {
+function scriptSectionOverhead(sections: readonly string[]): number {
+  return sections.length ? sectionsByteLength(sections) + 1 : 0
+}
+
+function serializeScriptHistorySections(scriptHistory: ScriptHistory | undefined): string[] {
+  if (!scriptHistory) return []
+  const { earlierSources = [], earlierSourcesOmitted, earlierCells = [], earlierCellsOmitted } = scriptHistory
+  const sections: string[] = []
+  if (earlierSourcesOmitted || earlierCellsOmitted) {
+    sections.push(JSON.stringify({
+      scriptHistoryOmitted: {
+        ...(earlierSourcesOmitted && { earlierSourcesOmitted }),
+        ...(earlierCellsOmitted && { earlierCellsOmitted }),
+      },
+    }))
+  }
+  const sourceByCell = new Map(earlierSources.map(entry => [entry.cell, entry.source]))
+  const receiptByCell = new Map(earlierCells.map(entry => [entry.cell, entry.children]))
+  const cells = [...new Set([...sourceByCell.keys(), ...receiptByCell.keys()])].sort((a, b) => a - b)
+  for (const cell of cells) {
+    const source = sourceByCell.get(cell)
+    const children = receiptByCell.get(cell)
+    sections.push(JSON.stringify({
+      scriptHistoryCell: {
+        cell,
+        ...(source !== undefined && { source }),
+        ...(children !== undefined && { children }),
+      },
+    }))
+  }
+  return sections
+}
+
+function fitEarlierScriptHistory(scriptHistory: ScriptHistory, budget: number): ScriptHistory {
+  if (scriptSectionOverhead(serializeScriptHistorySections(scriptHistory)) <= budget) return scriptHistory
+  const { earlierSources = [], earlierCells = [] } = scriptHistory
+  const total = earlierSources.length + earlierCells.length
+  if (!total) return scriptHistory
+
+  function trim(count: number): ScriptHistory {
     // Source goes first. A receipt can still establish what actually ran.
     const sourcesDropped = Math.min(count, earlierSources.length)
     const receiptsDropped = count - sourcesDropped
     return {
-      ...current,
       ...(sourcesDropped < earlierSources.length && { earlierSources: earlierSources.slice(sourcesDropped) }),
       ...(sourcesDropped > 0 && { earlierSourcesOmitted: sourcesDropped }),
       ...(receiptsDropped < earlierCells.length && { earlierCells: earlierCells.slice(receiptsDropped) }),
@@ -98,15 +137,22 @@ function fitEarlierScriptCells(script: ScriptEvidence, budget: number): ScriptEv
   let max = total
   while (min < max) {
     const count = Math.floor((min + max) / 2)
-    if (Buffer.byteLength(JSON.stringify(trim(count))) <= budget) max = count
+    if (scriptSectionOverhead(serializeScriptHistorySections(trim(count))) <= budget) max = count
     else min = count + 1
   }
   return trim(min)
 }
 
+type FittedReviewSections = {
+  workspaceSection: string
+  historySection: string
+  scriptHistorySections: string[]
+  actionSection: string
+}
+
 function fitReviewEvidence(
   evidence: ContextualEvidence, budget: number, history: ReturnType<typeof prepareReviewHistory>,
-): string | undefined {
+): FittedReviewSections | undefined {
   const { workspaceInstructions, assignment, toolDescription, agentStatedPurpose,
     recentShellRuns, priorDecisions } = evidence
   const { submissionIds } = history
@@ -119,14 +165,21 @@ function fitReviewEvidence(
   const anchorBytes = parentAnchor ? Buffer.byteLength(JSON.stringify({ parentAnchor })) - 1 : 0
   const shellRuns = recentShellRuns?.map(run => ({ ...run, afterOperatorId: reviewId(run.afterOperatorId) }))
 
-  function serialize(
+  const workspaceSection = JSON.stringify({ workspaceInstructions: workspaceInstructions ?? '' })
+  const actionSection = JSON.stringify({
+    ...(toolDescription !== undefined && { toolDescription }),
+    ...(agentStatedPurpose !== undefined && { agentStatedPurpose }),
+    ...(shellRuns !== undefined && { recentShellRuns: shellRuns }),
+    ...(priorDecisions !== undefined && { priorDecisions }),
+    action: evidence.action,
+  })
+
+  function serializeHistory(
     parentRows: ContextualEvidence['conversation'],
     rows: ContextualEvidence['conversation'],
     omittedHistoryEntries: number,
-    action: ContextualEvidence['action'],
   ) {
     return JSON.stringify({
-      workspaceInstructions: workspaceInstructions ?? '',
       conversation: rows,
       omittedHistoryEntries,
       assignment: assignment && {
@@ -134,21 +187,29 @@ function fitReviewEvidence(
         parent: assignment.parent && parentRows,
         parentAnchor: parentRows.some(isAnchor) ? parentAnchor : undefined,
       },
-      action, toolDescription, agentStatedPurpose,
-      recentShellRuns: shellRuns, priorDecisions,
     })
   }
 
-  const full = serialize(parent, conversation, 0, evidence.action)
-  const overflow = Buffer.byteLength(full) - budget
-  if (overflow <= 0) return full
+  const fullHistorySection = serializeHistory(parent, conversation, 0)
+  const fullScriptSections = serializeScriptHistorySections(evidence.scriptHistory)
+  const overflow = sectionsByteLength([workspaceSection, fullHistorySection, ...fullScriptSections, actionSection]) - budget
+  if (overflow <= 0) {
+    return {
+      workspaceSection,
+      historySection: fullHistorySection,
+      scriptHistorySections: fullScriptSections,
+      actionSection,
+    }
+  }
 
-  const script = evidence.action.script
-  let action = script ? { ...evidence.action,
-    script: fitEarlierScriptCells(script, Buffer.byteLength(JSON.stringify(script)) - overflow),
-  } : evidence.action
+  let scriptHistory = evidence.scriptHistory
+    ? fitEarlierScriptHistory(evidence.scriptHistory, scriptSectionOverhead(fullScriptSections) - overflow)
+    : undefined
+  let scriptHistorySections = serializeScriptHistorySections(scriptHistory)
   let omitted = entries.length
-  let remaining = budget - Buffer.byteLength(serialize([], [], omitted, action))
+  let remaining = budget - sectionsByteLength([
+    workspaceSection, serializeHistory([], [], omitted), ...scriptHistorySections, actionSection,
+  ])
   if (remaining < 0) return undefined
 
   const retained = new Set<number>()
@@ -179,17 +240,64 @@ function fitReviewEvidence(
   }
 
   // Whole conversation entries may free more space than the overflow required.
-  if (script && action.script && action.script !== script && remaining > 0) {
-    const finalScriptBudget = Buffer.byteLength(JSON.stringify(action.script)) + remaining
-    action = { ...action, script: fitEarlierScriptCells(script, finalScriptBudget) }
+  if (evidence.scriptHistory && scriptHistory !== evidence.scriptHistory && remaining > 0) {
+    const finalScriptBudget = scriptSectionOverhead(scriptHistorySections) + remaining
+    scriptHistory = fitEarlierScriptHistory(evidence.scriptHistory, finalScriptBudget)
+    scriptHistorySections = serializeScriptHistorySections(scriptHistory)
   }
 
-  return serialize(
+  const historySection = serializeHistory(
     parent.filter((_, index) => retained.has(index)),
     conversation.filter((_, index) => retained.has(parent.length + index)),
     omitted,
-    action,
   )
+  if (sectionsByteLength([workspaceSection, historySection, ...scriptHistorySections, actionSection]) > budget) {
+    return undefined
+  }
+  return { workspaceSection, historySection, scriptHistorySections, actionSection }
+}
+
+/** Reconstructs the merged evidence view from a built contextual review's messages. */
+export function parseContextualReviewMessages(
+  messages: SideQueryOptions['messages'],
+): ContextualEvidence & { omittedHistoryEntries: number } {
+  const merged: Record<string, unknown> = {}
+  const earlierSources: NonNullable<ScriptHistory['earlierSources']>[number][] = []
+  const earlierCells: NonNullable<ScriptHistory['earlierCells']>[number][] = []
+  let scriptHistoryOmitted: Pick<ScriptHistory, 'earlierSourcesOmitted' | 'earlierCellsOmitted'> | undefined
+  for (const message of messages) {
+    const raw = typeof message.content === 'string'
+      ? message.content
+      : message.content
+          .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+          .map(block => block.text)
+          .join('\n')
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      const part = JSON.parse(line) as Record<string, unknown>
+      if (part.scriptHistoryOmitted) {
+        scriptHistoryOmitted = part.scriptHistoryOmitted as Pick<ScriptHistory, 'earlierSourcesOmitted' | 'earlierCellsOmitted'>
+      } else if (part.scriptHistoryCell) {
+        const cellEntry = part.scriptHistoryCell as {
+          cell: number
+          source?: string
+          children?: NonNullable<ScriptHistory['earlierCells']>[number]['children']
+        }
+        if (cellEntry.source !== undefined) earlierSources.push({ cell: cellEntry.cell, source: cellEntry.source })
+        if (cellEntry.children !== undefined) earlierCells.push({ cell: cellEntry.cell, children: cellEntry.children })
+      } else {
+        Object.assign(merged, part)
+      }
+    }
+  }
+  if (scriptHistoryOmitted || earlierSources.length || earlierCells.length) {
+    merged.scriptHistory = {
+      ...(earlierSources.length && { earlierSources }),
+      ...(earlierCells.length && { earlierCells }),
+      ...scriptHistoryOmitted,
+    }
+  }
+  return merged as ContextualEvidence & { omittedHistoryEntries: number }
 }
 
 export function buildContextualReview(
@@ -201,20 +309,54 @@ export function buildContextualReview(
 ): { options: SideQueryOptions; requestDigest: string; promptDigest: string } | undefined {
   const system = contextualReviewSystem(evidence.action.tool, instructions, scriptCell)
   const budget = CONTEXTUAL_REVIEW_MAX_BYTES - Buffer.byteLength(system)
-  const content = fitReviewEvidence(evidence, budget, history)
-  if (content === undefined) return undefined
-  const workspacePrefix = `{"workspaceInstructions":${JSON.stringify(evidence.workspaceInstructions ?? '')},`
-  const useCache = profile.provider !== 'openai' && getPromptCachingEnabled(profile.model)
+  const fitted = fitReviewEvidence(evidence, budget, history)
+  if (fitted === undefined) return undefined
+
+  let messages: SideQueryOptions['messages']
+  if (profile.provider === 'openai') {
+    // Emit immutable prefix items as separate Responses input messages so OpenAI
+    // caches workspace instructions, conversation, and completed earlier Script
+    // cells while only the final pending action message changes.
+    messages = [
+      { role: 'user', content: fitted.workspaceSection },
+      { role: 'user', content: fitted.historySection },
+      ...fitted.scriptHistorySections.map(content => ({ role: 'user' as const, content })),
+      { role: 'user', content: fitted.actionSection },
+    ]
+  } else if (getPromptCachingEnabled(profile.model)) {
+    const cache = getCacheControl({ querySource: 'auto_mode' })
+    const scriptCount = fitted.scriptHistorySections.length
+    // Anthropic allows up to 4 cache breakpoints: pin workspace, conversation,
+    // and the last two Script history cells so growing cells hit on cell N-1.
+    messages = [{
+      role: 'user',
+      content: [
+        { type: 'text', text: fitted.workspaceSection, cache_control: cache },
+        { type: 'text', text: fitted.historySection, cache_control: cache },
+        ...fitted.scriptHistorySections.map((text, index) => ({
+          type: 'text' as const,
+          text,
+          ...(index >= scriptCount - 2 && { cache_control: cache }),
+        })),
+        { type: 'text', text: fitted.actionSection },
+      ],
+    }]
+  } else {
+    messages = [{
+      role: 'user',
+      content: [
+        fitted.workspaceSection,
+        fitted.historySection,
+        ...fitted.scriptHistorySections,
+        fitted.actionSection,
+      ].join('\n'),
+    }]
+  }
+
   const options: SideQueryOptions = {
     ...profile,
     system,
-    messages: [{
-      role: 'user',
-      content: useCache ? [
-        { type: 'text', text: workspacePrefix, cache_control: getCacheControl({ querySource: 'auto_mode' }) },
-        { type: 'text', text: content.slice(workspacePrefix.length) },
-      ] : content,
-    }],
+    messages,
     querySource: 'auto_mode',
     skipSystemPromptPrefix: true,
     max_tokens: CONTEXTUAL_REVIEW_MAX_OUTPUT,

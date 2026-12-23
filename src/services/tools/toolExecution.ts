@@ -1944,6 +1944,9 @@ async function checkPermissionsAndCallTool(
         toolUseID, parsedInput.data, callInput, userApprovalFeedback,
       )
     }
+    if (contextualAttempt?.mode === 'experimental') {
+      await contextualAttempt.verifyBeforeRelease(callInput, executionContext)
+    }
     if (contextualAttempt?.mode === 'experimental' && !contextualAttempt.release(callInput, executionContext)) {
       throw new Error('The approval no longer matches the current action, assignment or permissions.')
     }

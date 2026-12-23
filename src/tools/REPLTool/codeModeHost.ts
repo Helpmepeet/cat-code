@@ -971,6 +971,9 @@ export class CodeModeHost {
       if (outcome.status !== 'ok' && outcome.status !== 'error' && !outcome.retained) {
         resetInterpreter()
         hostNotices.push('Interpreter state was reset; prior variables are unavailable.')
+      } else if (scriptGrant.credentialRefusal) {
+        resetInterpreter()
+        hostNotices.push('Interpreter state was reset so unredactable credential text does not carry into later Scripts.')
       }
     } catch (error) {
       evaluating = false

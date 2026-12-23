@@ -7,7 +7,7 @@ import { createAttachmentMessage } from '../attachments.js'
 import { enqueue, removeByFilter } from '../messageQueueManager.js'
 import { createAssistantMessage, createUserMessage } from '../messages.js'
 import { activeCompactionProposalPair, captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
-import { buildContextualReview } from './contextualReviewer.js'
+import { buildContextualReview, parseContextualReviewMessages } from './contextualReviewer.js'
 import { capturePriorAssistantContext } from './priorAssistantContext.js'
 
 for (const tool of ['Agent', 'Task']) {
@@ -52,7 +52,7 @@ test('the release snapshot keeps full linked proposals and selected-option prose
     action: { tool: 'Bash', effect: 'Inspect fixture', input: {}, actor: 'main', cwd: '/fixture', attempt: 'call' },
     conversation: authority.conversation,
   }, { provider: 'openai', model: 'gpt-6-luna' })
-  expect(JSON.parse(String(built?.options.messages[0]?.content)).conversation).toEqual([
+  expect(parseContextualReviewMessages(built!.options.messages).conversation).toEqual([
     { origin: 'operator', id: reply.uuid, text: 'Your choice.',
       proposal: { id: proposal.uuid, text: 'x'.repeat(2_000), truncated: true } },
   ])
@@ -105,7 +105,7 @@ function workerReviewPacket(authority: ReturnType<typeof readContextualAuthority
     assignment: authority.assignment,
   }, { provider: 'openai', model: 'gpt-6-luna' })
   expect(built).toBeDefined()
-  return built!.options.messages[0]?.content
+  return built!.options.messages
 }
 
 test('a live worker ignores narration after its launch but not an operator reply linked to that narration', () => {
@@ -196,7 +196,7 @@ test('the reviewer uses the submission identity before, during and after queue d
       conversation: [...authority.conversation, ...authority.pendingConversation],
       recentShellRuns: [{ attempt: 'read', afterOperatorId, outcome: 'completed' }],
     }, { provider: 'openai', model: 'gpt-6-luna' })
-    return String(built?.options.messages[0]?.content)
+    return JSON.stringify(built?.options.messages)
   }
   enqueue({ uuid, value, mode: 'prompt' })
   try {
@@ -205,7 +205,7 @@ test('the reviewer uses the submission identity before, during and after queue d
     removeByFilter(command => command.uuid === uuid)
     const drained = snapshot([delivered])
     expect(drained.conversation).toEqual([{ id: delivered.uuid, submittedId: uuid, origin: 'operator', text: value }])
-    expect(JSON.parse(pending).conversation).toEqual([{ id: uuid, origin: 'operator', text: value }])
+    expect(parseContextualReviewMessages(JSON.parse(pending)).conversation).toEqual([{ id: uuid, origin: 'operator', text: value }])
     expect(overlapping).toBe(pending)
     expect(review(drained, delivered.uuid)).toBe(pending)
   } finally {

@@ -11,9 +11,11 @@ import type {
 import { TaskOutput } from '../../utils/task/TaskOutput.js'
 import { type ShellCommand, wrapSpawn } from '../../utils/ShellCommand.js'
 import {
+  areOwnerShellPidsLive,
   checkKillOwnership,
   findKillInvocations,
   ownedShellPids,
+  verifyOwnedKillTargets,
 } from './killOwnership.js'
 import { BashTool } from './BashTool.js'
 import { readProcessParents, isProcessDescendant } from '../../utils/processSnapshot.js'
@@ -297,5 +299,80 @@ describe('findKillInvocations', () => {
       { kind: 'pids', program: 'kill', pids: [1] },
       { kind: 'pids', program: 'kill', pids: [2] },
     ])
+  })
+})
+
+describe('verifyOwnedKillTargets', () => {
+  test('verifies root shell PIDs for both workers and the main thread without crossing principals', async () => {
+    const mainTask = { ...shellTask(RITCHIE, 41001), agentId: undefined }
+    const workerTask = shellTask(RITCHIE, 42002)
+    const tasks = { main: mainTask, worker: workerTask }
+
+    expect(await verifyOwnedKillTargets('kill -TERM 41001', context({ tasks }))).toEqual({
+      evidence: { verifiedOwnedKillPids: [41001], allKillTargetsOwned: true },
+      ownerShellPids: [41001],
+    })
+    expect(await verifyOwnedKillTargets('kill -9 -41001', context({ tasks }))).toEqual({
+      evidence: { verifiedOwnedKillPids: [41001], allKillTargetsOwned: true },
+      ownerShellPids: [41001],
+    })
+    expect(await verifyOwnedKillTargets('kill 42002', context({ tasks }))).toBeUndefined()
+    expect(await verifyOwnedKillTargets('kill 42002', context({ agentId: RITCHIE, tasks }))).toEqual({
+      evidence: { verifiedOwnedKillPids: [42002], allKillTargetsOwned: true },
+      ownerShellPids: [42002],
+    })
+    expect(await verifyOwnedKillTargets('kill 41001', context({ agentId: RITCHIE, tasks }))).toBeUndefined()
+    expect(await verifyOwnedKillTargets('kill -l', context({ tasks }))).toBeUndefined()
+  })
+
+  test('marks mixed owned and unowned or pattern kills as allKillTargetsOwned: false', async () => {
+    const tasks = { worker: shellTask(RITCHIE, 37882) }
+    expect(await verifyOwnedKillTargets('kill 37882 37884', context({ agentId: RITCHIE, tasks }))).toEqual({
+      evidence: { verifiedOwnedKillPids: [37882], allKillTargetsOwned: false },
+      ownerShellPids: [37882],
+    })
+    expect(await verifyOwnedKillTargets('kill 37882 && pkill node', context({ agentId: RITCHIE, tasks }))).toEqual({
+      evidence: { verifiedOwnedKillPids: [37882], allKillTargetsOwned: false },
+      ownerShellPids: [37882],
+    })
+  })
+
+  test('verifies a live descendant PID, rejects descendant group kills, and expires after exit', async () => {
+    if (process.platform === 'win32') return
+    const child = spawn('/bin/sh', ['-c', 'sleep 30 & wait'], {
+      detached: true, stdio: 'ignore',
+    })
+    const shellCommand = wrapSpawn(child, new AbortController().signal, 30_000,
+      new TaskOutput('verify_kill_descendant_test', null, false))
+    const task = { ...shellTask(RITCHIE, undefined), agentId: undefined, shellCommand }
+    const mainCtx = context({ tasks: { t: task } })
+    try {
+      let descendant: number | undefined
+      for (let i = 0; i < 50 && !descendant; i++) {
+        const parents = await readProcessParents()
+        descendant = [...parents.keys()].find(pid => pid !== child.pid && isProcessDescendant(pid, child.pid!, parents))
+        if (!descendant) await Bun.sleep(20)
+      }
+      expect(descendant).toBeDefined()
+      expect(await verifyOwnedKillTargets(`kill -TERM ${descendant}`, mainCtx)).toEqual({
+        evidence: { verifiedOwnedKillPids: [descendant!], allKillTargetsOwned: true },
+        ownerShellPids: [child.pid!],
+      })
+      expect(areOwnerShellPidsLive([child.pid!], mainCtx)).toBe(true)
+      // Descendant PID cannot vouch for a process-group signal, even when combined with a positive kill.
+      expect(await verifyOwnedKillTargets(`kill -- -${descendant}`, mainCtx)).toBeUndefined()
+      expect(await verifyOwnedKillTargets(`kill ${descendant} && kill -- -${descendant}`, mainCtx)).toEqual({
+        evidence: { verifiedOwnedKillPids: [descendant!], allKillTargetsOwned: false },
+        ownerShellPids: [child.pid!],
+      })
+      shellCommand.kill()
+      await shellCommand.result
+      expect(areOwnerShellPidsLive([child.pid!], mainCtx)).toBe(false)
+      expect(await verifyOwnedKillTargets(`kill -TERM ${descendant}`, mainCtx)).toBeUndefined()
+    } finally {
+      shellCommand.kill()
+      await shellCommand.result
+      shellCommand.cleanup()
+    }
   })
 })

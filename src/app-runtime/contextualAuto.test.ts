@@ -133,6 +133,8 @@ test('a completed one-time check reaches review of a new restricted check withou
   expect(content.recentShellRuns).toEqual([{ attempt: 'action-1', afterOperatorId: answer.id,
     proposedCommand: 'cat a.txt | tee -a effects.txt', sandboxOverrideRequested: true, outcome: 'completed' }])
   expect(content.action.execution.sandboxOverrideRequested).toBe(false)
+  expect(typeof content.action.execution.bashSandboxEnabled).toBe('boolean')
+  expect(content.action.execution.sandbox).toBeUndefined()
   expect(content.agentStatedPurpose).toBe('Verify the restricted failure path')
   expect(content.conversation.some((row: any) => row.text.startsWith('Do not push.'))).toBe(true)
   expect(JSON.stringify(proof.requests)).not.toContain('A'.repeat(36))
@@ -796,6 +798,33 @@ test('a hook allow lets a routine peer edit run without review', async () => {
   expect(proof.requests).toHaveLength(0)
   expect(proof.prompts).toHaveLength(0)
   expect(proof.files.a).toBe('new')
+}, 30_000)
+
+test('ReportHarnessFeedback runs without Auto Mode review while keeping its own checks', async () => {
+  const proof = await run('native-harness-feedback')
+  expect(proof.requests).toHaveLength(0)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.feedbackInbox).toContain('Observed during isolated Auto Mode test.')
+}, 30_000)
+
+test('a Bash kill targeting a live owned shell sends verified PID ownership and re-verifies before release', async () => {
+  if (process.platform === 'win32') return
+  const allowed = await run('native-kill-owned')
+  expect(allowed.requests).toHaveLength(1)
+  expect(allowed.requests[0].content.action.execution).toMatchObject({
+    verifiedOwnedKillPids: [allowed.ownedKillPid],
+    allKillTargetsOwned: true,
+  })
+  expect(allowed.prompts).toHaveLength(0)
+  expect(allowed.reviewEvents.at(-1)).toMatchObject({ outcome: 'allowed' })
+
+  const expired = await run('native-kill-owned-expired')
+  expect(expired.requests).toHaveLength(1)
+  expect(expired.requests[0].content.action.execution).toMatchObject({
+    verifiedOwnedKillPids: [expired.ownedKillPid],
+    allKillTargetsOwned: true,
+  })
+  expect(expired.reviewEvents.at(-1)).toMatchObject({ outcome: 'inconclusive' })
 }, 30_000)
 
 for (const [surface, outcome] of [

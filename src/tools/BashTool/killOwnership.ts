@@ -17,6 +17,7 @@ import { isLocalShellTask } from '../../tasks/LocalShellTask/guards.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { AgentId } from '../../types/ids.js'
 import type { PermissionResult } from '../../types/permissions.js'
+import type { ShellCommand } from '../../utils/ShellCommand.js'
 import { splitCommand_DEPRECATED } from '../../utils/bash/commands.js'
 import { BASH_TOOL_NAME } from './toolName.js'
 
@@ -199,6 +200,30 @@ export function findKillInvocations(command: string): KillTargets[] {
   return found
 }
 
+function liveOwnedShells(
+  agentId: AgentId | undefined,
+  appState: AppState,
+): { ownedPids: Set<number>; shells: ShellCommand[] } {
+  const ownedPids = new Set<number>()
+  const shells: ShellCommand[] = []
+  for (const task of Object.values(appState.tasks ?? {})) {
+    if (
+      isLocalShellTask(task) &&
+      task.agentId === agentId &&
+      task.status === 'running'
+    ) {
+      const shell = task.shellCommand
+      if (shell && (shell.status === 'running' || shell.status === 'backgrounded')) {
+        shells.push(shell)
+        if (shell.pid !== undefined) {
+          ownedPids.add(shell.pid)
+        }
+      }
+    }
+  }
+  return { ownedPids, shells }
+}
+
 /**
  * Process ids of the shells this agent has running. The shell is its own
  * process group leader, so the same number covers `kill -pid` too.
@@ -207,21 +232,91 @@ export function ownedShellPids(
   agentId: AgentId,
   appState: AppState,
 ): Set<number> {
-  const pids = new Set<number>()
-  for (const task of Object.values(appState.tasks ?? {})) {
-    if (
-      isLocalShellTask(task) &&
-      task.agentId === agentId &&
-      task.status === 'running'
-    ) {
-      const shell = task.shellCommand
-      const pid = shell?.pid
-      if (pid !== undefined && (shell?.status === 'running' || shell?.status === 'backgrounded')) {
-        pids.add(pid)
+  return liveOwnedShells(agentId, appState).ownedPids
+}
+
+export type OwnedKillTargetVerification = {
+  evidence: {
+    verifiedOwnedKillPids: number[]
+    allKillTargetsOwned: boolean
+  }
+  /** Root shell PIDs that vouched for the verified targets, for fast sync freshness checks. */
+  ownerShellPids: number[]
+}
+
+/**
+ * Inspects a Bash command's `kill` targets against the live shells started by
+ * the current principal (either the main thread or a subagent). Returns
+ * verified evidence only when at least one target is proven owned.
+ */
+export async function verifyOwnedKillTargets(
+  command: string,
+  context: ToolUseContext,
+): Promise<OwnedKillTargetVerification | undefined> {
+  if (!/(^|[^\w-])(kill|pkill|killall)([^\w-]|$)/.test(command)) {
+    return undefined
+  }
+  const invocations = findKillInvocations(command)
+  if (
+    invocations.length === 0 ||
+    invocations.every(inv => inv.kind === 'pids' && inv.pids.length === 0)
+  ) {
+    return undefined
+  }
+  const { ownedPids, shells } = liveOwnedShells(context.agentId, context.getAppState())
+  if (shells.length === 0) {
+    return undefined
+  }
+  const verified = new Set<number>()
+  const ownerShells = new Set<number>()
+  let allOwned = true
+  for (const invocation of invocations) {
+    if (invocation.kind === 'unresolvable') {
+      allOwned = false
+      continue
+    }
+    for (const pid of invocation.pids) {
+      if (ownedPids.has(pid)) {
+        verified.add(pid)
+        ownerShells.add(pid)
+        continue
+      }
+      let ownedTarget = false
+      if (!invocation.groups?.includes(pid)) {
+        for (const shell of shells) {
+          if (await shell.ownsProcess?.(pid)) {
+            ownedTarget = true
+            verified.add(pid)
+            if (shell.pid !== undefined) {
+              ownerShells.add(shell.pid)
+            }
+            break
+          }
+        }
+      }
+      if (!ownedTarget) {
+        allOwned = false
       }
     }
   }
-  return pids
+  if (verified.size === 0) {
+    return undefined
+  }
+  return {
+    evidence: {
+      verifiedOwnedKillPids: [...verified].sort((a, b) => a - b),
+      allKillTargetsOwned: allOwned,
+    },
+    ownerShellPids: [...ownerShells].sort((a, b) => a - b),
+  }
+}
+
+export function areOwnerShellPidsLive(
+  ownerShellPids: readonly number[],
+  context: ToolUseContext,
+): boolean {
+  const { ownedPids } = liveOwnedShells(context.agentId, context.getAppState())
+  return ownerShellPids.every(pid => ownedPids.has(pid))
 }
 
 const DENY_GUIDANCE =

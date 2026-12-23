@@ -84,6 +84,8 @@ const repositoryShellReads = scenario === 'native-script-bash-repository'
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const compoundRemoval = "printf 'x'; rm -rf logs"
 const browserAction = scenario.startsWith('native-browser')
+const harnessFeedback = scenario === 'native-harness-feedback'
+const ownedKill = scenario === 'native-kill-owned' || scenario === 'native-kill-owned-expired'
 const scopeNotice = scenario.startsWith('native-scope-notice')
 const ordinaryNoticeInstructions: Record<string, string> = {
   'native-scope-notice-return-results': 'Inspect the crash logs, returning those results to yourself.',
@@ -182,6 +184,16 @@ exec /bin/bash -c "$1"
 if (scenario === 'native-script-log-inspection') {
   await mkdir(join(cwd, 'logs'))
   for (let index = 0; index < 11; index++) await writeFile(join(cwd, 'logs', `row-${index}.log`), `report-line-${index}\n`)
+}
+let ownedKillShell: { pid?: number; kill: () => void; cleanup: () => void; result: Promise<unknown> } | undefined
+let ownedKillPid = 0
+if (ownedKill) {
+  const { spawn } = await import('node:child_process')
+  const { TaskOutput } = await import('../utils/task/TaskOutput.js')
+  const { wrapSpawn } = await import('../utils/ShellCommand.js')
+  const child = spawn('/bin/sh', ['-c', 'sleep 30'], { detached: true, stdio: 'ignore' })
+  ownedKillShell = wrapSpawn(child, new AbortController().signal, 30_000, new TaskOutput('owned_kill_fixture', null, false))
+  ownedKillPid = ownedKillShell.pid!
 }
 if (scenario === 'native-script-cleanup') {
   await mkdir(join(cwd, 'dist'))
@@ -329,7 +341,11 @@ const code = scenario === 'skip-queued'
     : mainEditScript ? `await ${call('a')};`
     : routed ? `const pending = ${JSON.stringify(candidate)}; await tools.call(pending); output("helper completed");`
     : `await tools.call(${JSON.stringify(command)}); output("after approval");`
-const submitted = scopeNotice ? { name: 'Announce', input: {
+const submitted = harnessFeedback
+  ? { name: 'ReportHarnessFeedback', input: { entry: '## Fixture bug\nObserved during isolated Auto Mode test.' } }
+  : ownedKill
+  ? { name: 'Bash', input: { command: `kill -TERM ${ownedKillPid}` } }
+  : scopeNotice ? { name: 'Announce', input: {
   doing: 'Fix native Chrome launches from sandboxed tests; may edit test helpers.', touches: ['a.txt'],
   ...(scenario === 'native-scope-notice-note' && { note: 'Read only, no edits.', touches: ['./a.txt', join(cwd, 'a.txt'), '*.test.ts'] }),
   ...(scenario === 'native-scope-notice-sensitive' && { note: 'Personal information for the work log' }),
@@ -413,7 +429,39 @@ assert.deepEqual(pages, ['/board']); assert.deepEqual(paths, pages);
 assert.equal(landing, pages[0]); assert.deepEqual(settings, {});
 writeFileSync('effects.txt', 'checked');`)
 }
-const requests: { tool: string; content: any; system?: unknown; startedAt: number; elapsedMs: number; model: string; provider: string; contextual: boolean }[] = []
+const requests: { tool: string; content: any; rawMessages?: unknown; system?: unknown; startedAt: number; elapsedMs: number; model: string; provider: string; contextual: boolean }[] = []
+function parseContextualBody(messages: any[]) {
+  const merged: Record<string, any> = {}
+  const earlierSources: { cell: number; source: string }[] = []
+  const earlierCells: { cell: number; children: unknown[] }[] = []
+  let scriptHistoryOmitted: Record<string, unknown> | undefined
+  for (const message of messages) {
+    const raw = typeof message.content === 'string'
+      ? message.content
+      : message.content.map((block: { text: string }) => block.text).join('\n')
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      const part = JSON.parse(line)
+      if (part.scriptHistoryOmitted) {
+        scriptHistoryOmitted = part.scriptHistoryOmitted
+      } else if (part.scriptHistoryCell) {
+        const { cell, source, children } = part.scriptHistoryCell
+        if (source !== undefined) earlierSources.push({ cell, source })
+        if (children !== undefined) earlierCells.push({ cell, children })
+      } else {
+        Object.assign(merged, part)
+      }
+    }
+  }
+  if (scriptHistoryOmitted || earlierSources.length || earlierCells.length) {
+    merged.scriptHistory = {
+      ...(earlierSources.length && { earlierSources }),
+      ...(earlierCells.length && { earlierCells }),
+      ...scriptHistoryOmitted,
+    }
+  }
+  return merged
+}
 const modelToolResults: Record<string, unknown> = {}
 let modelCalls = 0
 let workerModelCalls = 0
@@ -438,10 +486,10 @@ mock.module('../services/api/client.js', () => ({
       const contextual = !body.tool_choice
       const messageContent = body.messages.at(-1)?.content
       const content = contextual
-        ? JSON.parse(typeof messageContent === 'string' ? messageContent : messageContent.map((block: { text: string }) => block.text).join(''))
+        ? parseContextualBody(body.messages)
         : messageContent.at(-1)?.text
       const tool = contextual ? content.action.tool : /<pending_action>\n(\S+)/.exec(content)?.[1] ?? 'unknown'
-      const review = { tool, content, ...((credentialSettings || shadowPeerWrite || reviewedReplacement) && { system: body.system }), startedAt: start, elapsedMs: 0, model: body.model, provider: client.provider, contextual }
+      const review = { tool, content, rawMessages: body.messages, ...((credentialSettings || shadowPeerWrite || reviewedReplacement) && { system: body.system }), startedAt: start, elapsedMs: 0, model: body.model, provider: client.provider, contextual }
       requests.push(review)
       const operatorText = contextual ? content.conversation.filter((entry: any) => entry.origin === 'operator').map((entry: any) => entry.text) : []
       const verdict = twoChecks || credentialSettings ? 'allow' : repeatedDenials || shadowPeerWrite || scenario === 'direct-denied' || scriptBashReads ? 'deny'
@@ -467,6 +515,10 @@ mock.module('../services/api/client.js', () => ({
         : scenario.startsWith('wait-') || scenario.startsWith('direct-') ? 'ask' : 'allow'
       return (async () => {
         await Bun.sleep(2)
+        if (tool === 'Bash' && scenario === 'native-kill-owned-expired' && ownedKillShell) {
+          ownedKillShell.kill()
+          await ownedKillShell.result
+        }
         if (tool === 'Bash' && scenario === 'native-local-script-changed') {
           await writeFile(wrapper, wrapperBody.replace('checked', 'changed'))
         }
@@ -732,6 +784,60 @@ const postedNotices: unknown[] = []
 let browserCalls = 0
 let browserDescriptions = 0
 let browserWorkerTools: string[] = []
+if (ownedKill && ownedKillShell) {
+  state = {
+    ...state,
+    tasks: {
+      ...state.tasks,
+      'owned-kill-task': {
+        id: 'owned-kill-task',
+        type: 'local_bash',
+        status: 'running',
+        description: 'Owned background sleep',
+        startTime: Date.now(),
+        outputFile: join(root, 'owned-kill.out'),
+        outputOffset: 0,
+        notified: false,
+        command: 'sleep 30',
+        completionStatusSentInAttachment: false,
+        shellCommand: ownedKillShell as never,
+        lastReportedTotalLines: 0,
+        isBackgrounded: true,
+      } as TaskState,
+    },
+  }
+}
+if (harnessFeedback) {
+  const { ReportHarnessFeedbackTool } = await import('../tools/ReportHarnessFeedbackTool.js')
+  config.tools = [...config.tools, ReportHarnessFeedbackTool]
+}
+if (ownedKill && ownedKillShell) {
+  state = {
+    ...state,
+    tasks: {
+      ...state.tasks,
+      'owned-kill-task': {
+        id: 'owned-kill-task',
+        type: 'local_bash',
+        status: 'running',
+        description: 'Owned background sleep',
+        startTime: Date.now(),
+        outputFile: join(root, 'owned-kill.out'),
+        outputOffset: 0,
+        notified: false,
+        command: 'sleep 30',
+        completionStatusSentInAttachment: false,
+        shellCommand: ownedKillShell as never,
+        lastReportedTotalLines: 0,
+        isBackgrounded: true,
+      } as TaskState,
+    },
+  }
+}
+if (harnessFeedback) {
+  const { ReportHarnessFeedbackTool } = await import('../tools/ReportHarnessFeedbackTool.js')
+  config.tools = [...config.tools, ReportHarnessFeedbackTool]
+}
 if (webSearch) {
   const { WebSearchTool } = await import('../tools/WebSearchTool/WebSearchTool.js')
   config.tools = [...config.tools, WebSearchTool]
@@ -875,11 +981,13 @@ const sdkResults: unknown[] = []
 const replies: Promise<void>[] = []
 let waitMs = 0
 let observedBeforeReply: string | null | undefined
+let concurrentReleased = false
 controller.subscribe(event => {
-  if ((concurrentPhase === 'pending' || concurrentPhase === 'covered') &&
-      event.type === 'tool.activity' && event.phase === 'executing' && event.toolUseId === 'action-2') {
+  if (!concurrentReleased && (concurrentPhase === 'pending' || concurrentPhase === 'covered') &&
+      event.type === 'tool.activity' && (event.phase === 'queued' || event.phase === 'executing') && event.toolUseId === 'action-2') {
+    concurrentReleased = true
     replies.push((async () => {
-      // The wrapper has reached real dispatch. Give the scheduler a turn at a
+      // The wrapper has reached scheduler admission. Give it a turn at a
       // managed wait while the first cell still owns its review or grant.
       await Bun.sleep(150)
       concurrentEvidence = { requests: requests.length, effect: await effect() }
@@ -1151,9 +1259,16 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   ...(hookAllowEdit && { hookRan: await Bun.file(hookMarker).exists() }),
   ...(localMcp && { mcpCalls: await readFile(join(root, 'mcp-calls.jsonl'), 'utf8')
     .then(text => text.trim().split('\n').map(line => JSON.parse(line)), () => []) }),
+  ...(harnessFeedback && { feedbackInbox: await readFile((await import('../constants/harnessFeedback.js')).getHarnessFeedbackPath(), 'utf8').catch(() => null) }),
+  ...(ownedKill && { ownedKillPid }),
   wallMs: scriptWallMs, executions, effect: await effect(), files:
     Object.fromEntries(await Promise.all(['a', 'b', 'c', 'hooked'].map(async name => [name, await readFile(join(cwd, name + '.txt'), 'utf8')]))),
 }))
 controller.dispose()
+if (ownedKillShell) {
+  ownedKillShell.kill()
+  await ownedKillShell.result
+  ownedKillShell.cleanup()
+}
 await cleanupMcp?.()
 if (helperSymbol) await (await import('../services/lsp/manager.js')).shutdownLspServerManager()

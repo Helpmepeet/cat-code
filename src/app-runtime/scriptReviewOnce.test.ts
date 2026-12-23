@@ -62,6 +62,7 @@ test('a running unreviewed background Script yields and appears alongside the re
     'while (notebookMark !== "b-done") await sleep(10);\noutput(initial.trim() + ":" + notebookMark);'
   const b = concurrentB + '\nnotebookMark = "b-done";'
   const proof = await run('native-script-concurrent-open', cells(notebookSeed, backgroundCell(a), b, concurrentC))
+  const [overlapReq, laterReq] = proof.requests
   const [overlap, later] = proof.requests.map((request: any) => request.content.action.script)
   expect(proof.requests.map((request: any) => request.content.action.input.command)).toEqual([
     'printf b-first >> effects.txt', 'printf c-first >> effects.txt',
@@ -69,9 +70,14 @@ test('a running unreviewed background Script yields and appears alongside the re
   expect(overlap).toMatchObject({
     cell: 3, source: b, concurrentSources: [{ cell: 2, source: a }],
   })
-  expect(overlap.earlierSources).toEqual([{ cell: 1, source: notebookSeed }])
+  expect(overlap.earlierSources).toBeUndefined()
+  expect(overlapReq.content.scriptHistory).toEqual({
+    earlierSources: [{ cell: 1, source: notebookSeed }],
+  })
   expect(later).toMatchObject({
     generation: overlap.generation, cell: 4, source: concurrentC,
+  })
+  expect(laterReq.content.scriptHistory).toMatchObject({
     earlierSources: [{ cell: 1, source: notebookSeed }, { cell: 2, source: a }, { cell: 3, source: b }],
     earlierCells: [
       { cell: 2, children: [{ tool: 'Read', outcome: 'completed' }] },
@@ -106,11 +112,14 @@ for (const phase of ['pending', 'covered']) {
     expect(proof.requests.map((request: any) => request.content.action.input.command)).toEqual([
       'printf a-first >> effects.txt', 'printf b-first >> effects.txt', 'printf c-first >> effects.txt',
     ])
+    const [firstReq, nextReq, laterReq] = proof.requests
     const [first, next, later] = proof.requests.map((request: any) => request.content.action.script)
     expect(first).toMatchObject({ cell: 2, source: a })
     expect(first.concurrentSources).toBeUndefined()
     expect(next).toMatchObject({
       generation: first.generation, cell: 3, source: concurrentB,
+    })
+    expect(nextReq.content.scriptHistory).toEqual({
       earlierSources: [{ cell: 1, source: notebookSeed }, { cell: 2, source: a }],
       earlierCells: [{ cell: 2, children: expect.arrayContaining([
         { tool: 'Bash', line: 1, outcome: 'completed' }, { tool: 'Bash', line: 4, outcome: 'completed' },
@@ -119,6 +128,8 @@ for (const phase of ['pending', 'covered']) {
     expect(next.concurrentSources).toBeUndefined()
     expect(later).toMatchObject({
       generation: first.generation, cell: 4, source: concurrentC,
+    })
+    expect(laterReq.content.scriptHistory).toMatchObject({
       earlierSources: [{ cell: 1, source: notebookSeed }, { cell: 2, source: a }, { cell: 3, source: concurrentB }],
     })
     expect(proof.scripts.find((script: any) => script.cellId === 'action-1').output).toContain('A saw a')
@@ -268,9 +279,12 @@ for (const verdict of ['allow', 'approve']) {
     expect(scripts).toHaveLength(2)
     const [first, next] = scripts
     const setup = [{ cell: 1, source: helper }, { cell: 2, source: patch }]
-    expect(first).toMatchObject({ cell: 3, source: usePatch, earlierSources: setup })
-    expect(next).toMatchObject({ cell: 4, source: usePatch + write,
-      earlierSources: [...setup, { cell: 3, source: usePatch }] })
+    expect(first).toMatchObject({ cell: 3, source: usePatch })
+    expect(proof.requests[0].content.scriptHistory).toEqual({ earlierSources: setup })
+    expect(next).toMatchObject({ cell: 4, source: usePatch + write })
+    expect(proof.requests[1].content.scriptHistory).toMatchObject({
+      earlierSources: [...setup, { cell: 3, source: usePatch }],
+    })
   }, 30_000)
 }
 
@@ -289,9 +303,10 @@ test('a later Script review sees the surviving helper and the earlier child outc
   expect(proof.requests).toHaveLength(2)
   expect(proof.scripts[0].calls[2].error).toContain('Blocked by permissions')
   const evidence = proof.requests[1].content.action.script
-  expect(evidence.earlierSources).toEqual([{ cell: 1, source: earlier }])
+  const history = proof.requests[1].content.scriptHistory
+  expect(history.earlierSources).toEqual([{ cell: 1, source: earlier }])
   expect(evidence.source).toBe(later)
-  expect(evidence.earlierCells).toEqual([{
+  expect(history.earlierCells).toEqual([{
     cell: 1,
     children: [
       { tool: 'Bash', line: 2, outcome: 'completed' },
@@ -311,7 +326,7 @@ test('more than 32,000 characters of earlier Script source stay reviewable in th
   expect(proof.effect).toBe('effect'.repeat(6))
   const scripts = proof.requests.map((r: any) => r.content.action.script)
   expect(scripts).toHaveLength(3)
-  expect(scripts[0].earlierSources).toEqual([{ cell: 1, source: setup }])
+  expect(proof.requests[0].content.scriptHistory.earlierSources).toEqual([{ cell: 1, source: setup }])
   expect(scripts[1].generation).toBe(scripts[0].generation)
   expect(scripts[2].generation).not.toBe(scripts[0].generation)
   expect(proof.prompts).toHaveLength(0)
@@ -322,8 +337,11 @@ test('a trimmed Script review covers queued and later children in the same cell'
   expect(proof.effect).toBe('effectqueuedeffecteffect')
   expect(proof.requests).toHaveLength(2)
   const { action, conversation, omittedHistoryEntries } = proof.requests[0].content
-  expect(Object.keys(proof.requests[0].content).slice(0, 4))
-    .toEqual(['workspaceInstructions', 'conversation', 'omittedHistoryEntries', 'action'])
+  const keys = Object.keys(proof.requests[0].content)
+  expect(keys.slice(0, 3)).toEqual(['workspaceInstructions', 'conversation', 'omittedHistoryEntries'])
+  expect(keys.at(-1)).toBe('action')
+  expect(proof.requests[1].rawMessages.at(-1).content).toContain('"action"')
+  expect(proof.requests[1].rawMessages.slice(0, -1).some((m: any) => String(m.content).includes('"scriptHistoryCell"'))).toBe(true)
   expect(action.script.source).toContain(queued)
   expect(omittedHistoryEntries).toBe(1)
   expect(JSON.stringify(conversation)).not.toContain('OVERSIZE_EARLIER_CONTEXT')
@@ -480,12 +498,39 @@ test('ordinary project cleanup remains eligible for whole-Script review', async 
 }, 30_000)
 
 test('a credential assembled after the review is checked at release', async () => {
-  const source = write + 'const marker = ["-----BEGIN", "PRIVATE KEY-----"].join(" ");' +
+  const source = write + 'const marker = ["-----BEGIN", "PRIVATE KEY-----"].join(" ") + "\\nfixture-key-body";' +
     'await tools.call({name:"Bash",input:{command:"printf %s " + JSON.stringify(marker) + " >> effects.txt"},nothrow:true});' + write
   const proof = await run('native-script-children', cells(source))
   expect(proof.requests).toHaveLength(1)
   expect(proof.effect).toBe('effect')
   expect(proof.scripts[0].output).toContain('could not safely redact credentials from this Script action')
+}, 30_000)
+
+test('defensive bearer regex and bare quoted PEM markers do not trip credential screening', async () => {
+  const leakCheck = [
+    'const re = /authorization: bearer|postgres/i;',
+    'const hasPem = (raw) => raw.includes("-----BEGIN OPENSSH PRIVATE KEY-----");',
+    'output(String(re.test("clean") || hasPem("clean")));',
+    write,
+  ].join('\n')
+  const proof = await run('native-script-children', cells(leakCheck))
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.requests[0].content.action.script.source).toContain('raw.includes("[…]")')
+  expect(proof.effect).toBe('effect')
+  expect(proof.scripts[0].status).toBe('completed')
+}, 30_000)
+
+test('an unredactable private key refusal resets the interpreter so later cells are not poisoned', async () => {
+  const poisoned = 'const leaked = "-----BEGIN PRIVATE KEY-----\\nfixture-incomplete-key-body";\n' + write
+  const proof = await run('native-script-children', cells(poisoned, write))
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.requests[0].content.scriptHistory).toBeUndefined()
+  expect(proof.scripts[0].status).toBe('blocked')
+  expect(proof.scripts[0].output).toContain('could not safely redact credentials')
+  expect(proof.scripts[0].output).toContain('Interpreter state was reset so unredactable credential text does not carry into later Scripts.')
+  expect(proof.scripts[1].status).toBe('completed')
+  expect(proof.scripts[1].generation).not.toBe(proof.scripts[0].generation)
+  expect(proof.effect).toBe('effect')
 }, 30_000)
 
 test('DNS recovery retries one held review without replaying earlier Script steps or queued effects', async () => {
