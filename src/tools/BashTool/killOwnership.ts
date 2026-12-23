@@ -52,6 +52,36 @@ const COMMAND_PREFIXES = new Set([
   'xargs',
 ])
 
+/** Shell control keywords that may precede a command in the same split stage. */
+const SHELL_CONTROL_PREFIXES = new Set([
+  'if',
+  'then',
+  'else',
+  'elif',
+  'do',
+  'while',
+  'until',
+  '{',
+  '(',
+  '!',
+])
+
+/** Nested shell or evaluator programs that can hide arbitrary kill calls inside string arguments. */
+const NESTED_SHELL_PROGRAMS = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'fish',
+  'eval',
+  'source',
+  '.',
+])
+
+const COMMAND_SUBSTITUTION = /\$\(|`|<\(|>\(/
+const KILL_TOKEN_PATTERN = /(^|[^\w-])(kill|pkill|killall)([^\w-]|$)/g
+
 /** VAR=value in command position. */
 const ENV_ASSIGNMENT = /^[A-Za-z_]\w*=/
 
@@ -98,6 +128,7 @@ function parseKillArguments(args: string[]): { pids: number[]; groups?: number[]
   const pids: number[] = []
   const groups: number[] = []
   let optionsEnded = false
+  let signalSeen = false
   for (let i = 0; i < args.length; i++) {
     const arg = unquote(args[i]!)
     if (arg === '') {
@@ -107,11 +138,12 @@ function parseKillArguments(args: string[]): { pids: number[]; groups?: number[]
       optionsEnded = true
       continue
     }
-    if (!optionsEnded && arg === '-s') {
-      i++
-      continue
+    if (!optionsEnded && !signalSeen && pids.length === 0 && (arg === '-l' || arg === '-L')) {
+      return i === args.length - 1 ? { pids: [] } : null
     }
-    if (!optionsEnded && arg === '-n') {
+    if (!optionsEnded && !signalSeen && pids.length === 0 && (arg === '-s' || arg === '-n')) {
+      if (i + 1 >= args.length) return null
+      signalSeen = true
       i++
       continue
     }
@@ -119,17 +151,19 @@ function parseKillArguments(args: string[]): { pids: number[]; groups?: number[]
       const body = arg.slice(1)
       if (/^\d+$/.test(body)) {
         const value = Number(body)
-        // A leading dash on a number means a signal while no target has been
-        // named yet and the value is small enough to be one. Otherwise it is
-        // a process group, which we record as its positive group id.
-        if (!optionsEnded && pids.length === 0 && value <= MAX_SIGNAL_NUMBER) {
+        // Only the first option before any target can be a numeric signal.
+        // Once a signal has already been given (e.g. `kill -TERM -1`), `-1`
+        // or `-0` is a target (`-1` signals all processes owned by the user).
+        if (!optionsEnded && !signalSeen && pids.length === 0 && value <= MAX_SIGNAL_NUMBER) {
+          signalSeen = true
           continue
         }
         pids.push(value)
         groups.push(value)
         continue
       }
-      if (!optionsEnded && /^[A-Za-z][A-Za-z0-9]*$/.test(body)) {
+      if (!optionsEnded && !signalSeen && pids.length === 0 && /^[A-Za-z][A-Za-z0-9]*$/.test(body)) {
+        signalSeen = true
         continue
       }
       return null
@@ -156,6 +190,38 @@ function isTargetFedFromStdin(tokens: string[], programIndex: number): boolean {
   return false
 }
 
+function tokenizeStage(part: string): string[] {
+  const raw = part.trim().split(/\s+/).filter(Boolean)
+  const tokens: string[] = []
+  for (const token of raw) {
+    let trimmed = token
+    while (trimmed.length > 1 && (trimmed[0] === '(' || trimmed[0] === '{' || trimmed[0] === '!')) {
+      tokens.push(trimmed[0]!)
+      trimmed = trimmed.slice(1)
+    }
+    while (trimmed.length > 1 && (trimmed.endsWith(')') || trimmed.endsWith('}') || trimmed.endsWith(';'))) {
+      trimmed = trimmed.slice(0, -1)
+    }
+    if (trimmed) tokens.push(trimmed)
+  }
+  return tokens
+}
+
+function stageProgramIndex(tokens: string[]): number {
+  let i = 0
+  while (
+    i < tokens.length &&
+    (SHELL_CONTROL_PREFIXES.has(tokens[i]!) ||
+      ENV_ASSIGNMENT.test(tokens[i]!) ||
+      COMMAND_PREFIXES.has(programName(unquote(tokens[i]!))) ||
+      tokens[i]!.startsWith('-') ||
+      /^\d+[smhd]?$/.test(tokens[i]!))
+  ) {
+    i++
+  }
+  return i
+}
+
 /**
  * Finds every process-terminating invocation in a command. Only the command
  * position of each pipeline stage counts, so `rg kill src/` and `echo kill`
@@ -164,17 +230,8 @@ function isTargetFedFromStdin(tokens: string[], programIndex: number): boolean {
 export function findKillInvocations(command: string): KillTargets[] {
   const found: KillTargets[] = []
   for (const part of splitCommand_DEPRECATED(command)) {
-    const tokens = part.trim().split(/\s+/).filter(Boolean)
-    let i = 0
-    while (
-      i < tokens.length &&
-      (ENV_ASSIGNMENT.test(tokens[i]!) ||
-        COMMAND_PREFIXES.has(programName(unquote(tokens[i]!))) ||
-        tokens[i]!.startsWith('-') ||
-        /^\d+[smhd]?$/.test(tokens[i]!))
-    ) {
-      i++
-    }
+    const tokens = tokenizeStage(part)
+    const i = stageProgramIndex(tokens)
     if (i >= tokens.length) {
       continue
     }
@@ -190,7 +247,8 @@ export function findKillInvocations(command: string): KillTargets[] {
       found.push({ kind: 'unresolvable', program })
       continue
     }
-    const targets = parseKillArguments(tokens.slice(i + 1))
+    const args = tokens.slice(i + 1).filter(token => token !== '}' && token !== ')')
+    const targets = parseKillArguments(args)
     found.push(
       targets === null
         ? { kind: 'unresolvable', program }
@@ -198,6 +256,19 @@ export function findKillInvocations(command: string): KillTargets[] {
     )
   }
   return found
+}
+
+function hasOpaqueKillSurface(command: string, invocationCount: number): boolean {
+  if (COMMAND_SUBSTITUTION.test(command)) return true
+  for (const part of splitCommand_DEPRECATED(command)) {
+    const tokens = tokenizeStage(part)
+    const i = stageProgramIndex(tokens)
+    if (i < tokens.length && NESTED_SHELL_PROGRAMS.has(programName(unquote(tokens[i]!)))) {
+      return true
+    }
+  }
+  const rawMatches = [...command.matchAll(KILL_TOKEN_PATTERN)].length
+  return rawMatches !== invocationCount
 }
 
 function liveOwnedShells(
@@ -269,7 +340,9 @@ export async function verifyOwnedKillTargets(
   }
   const verified = new Set<number>()
   const ownerShells = new Set<number>()
-  let allOwned = true
+  // Only assert allKillTargetsOwned when the entire command is statically
+  // accounted for with no shell indirection, substitutions, or unparsed kills.
+  let allOwned = !hasOpaqueKillSurface(command, invocations.length)
   for (const invocation of invocations) {
     if (invocation.kind === 'unresolvable') {
       allOwned = false

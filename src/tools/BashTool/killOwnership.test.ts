@@ -172,6 +172,11 @@ describe('kill forms a subagent cannot be allowed', () => {
     'kill -- 37882',
     'kill -- -37882',
     'kill -9 -37882',
+    'kill -TERM -1',
+    'kill -9 -1',
+    'kill -s TERM -1',
+    'kill -TERM -0',
+    'kill -s',
     'sudo kill 37882',
     '/bin/kill 37882',
     'pkill -f cat-code',
@@ -333,6 +338,30 @@ describe('verifyOwnedKillTargets', () => {
     })
     expect(await verifyOwnedKillTargets('kill 37882 && pkill node', context({ agentId: RITCHIE, tasks }))).toEqual({
       evidence: { verifiedOwnedKillPids: [37882], allKillTargetsOwned: false },
+      ownerShellPids: [37882],
+    })
+    // Guard against `-1` / `-0` after a signal flag and hidden compound/nested kills.
+    for (const command of [
+      'kill -TERM -1 37882',
+      'kill -9 -1 37882',
+      'kill -s TERM -1 37882',
+      'kill -TERM -0 37882',
+      'kill -TERM 37882; if true; then kill 99999; fi',
+      'kill -TERM 37882; { kill 99999; }',
+      'kill -TERM 37882; $(kill 99999)',
+      "kill -TERM 37882 && sh -c 'kill 99999'",
+    ]) {
+      expect(await verifyOwnedKillTargets(command, context({ agentId: RITCHIE, tasks }))).toEqual({
+        evidence: { verifiedOwnedKillPids: [37882], allKillTargetsOwned: false },
+        ownerShellPids: [37882],
+      })
+    }
+    // Common `if kill -0 <pid>; then kill -TERM <pid>; fi` cleanup stays verified when all targets are owned.
+    expect(await verifyOwnedKillTargets(
+      'if kill -0 37882 2>/dev/null; then kill -TERM 37882; fi',
+      context({ agentId: RITCHIE, tasks }),
+    )).toEqual({
+      evidence: { verifiedOwnedKillPids: [37882], allKillTargetsOwned: true },
       ownerShellPids: [37882],
     })
   })

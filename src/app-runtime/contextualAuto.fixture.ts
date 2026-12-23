@@ -5,6 +5,7 @@ import { appendFile, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { TaskState } from '../tasks/types.js'
+import { parseContextualReviewFixtureMessages } from './contextualReviewFixtureText.js'
 
 const root = process.env.CONTEXTUAL_AUTO_TEST_ROOT!
 const scenario = process.env.CONTEXTUAL_AUTO_TEST_SCENARIO!
@@ -85,7 +86,8 @@ const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url))
 const compoundRemoval = "printf 'x'; rm -rf logs"
 const browserAction = scenario.startsWith('native-browser')
 const harnessFeedback = scenario === 'native-harness-feedback'
-const ownedKill = scenario === 'native-kill-owned' || scenario === 'native-kill-owned-expired'
+const ownedKillDescendantExpired = scenario === 'native-kill-descendant-expired'
+const ownedKill = scenario === 'native-kill-owned' || scenario === 'native-kill-owned-expired' || ownedKillDescendantExpired
 const scopeNotice = scenario.startsWith('native-scope-notice')
 const ordinaryNoticeInstructions: Record<string, string> = {
   'native-scope-notice-return-results': 'Inspect the crash logs, returning those results to yourself.',
@@ -187,7 +189,10 @@ if (scenario === 'native-script-log-inspection') {
 }
 let ownedKillShell: { pid?: number; kill: () => void; cleanup: () => void; result: Promise<unknown> } | undefined
 let ownedKillPid = 0
-if (ownedKill) {
+let ownedDescendantAlive = true
+if (ownedKillDescendantExpired) {
+  ownedKillPid = 41005
+} else if (ownedKill) {
   const { spawn } = await import('node:child_process')
   const { TaskOutput } = await import('../utils/task/TaskOutput.js')
   const { wrapSpawn } = await import('../utils/ShellCommand.js')
@@ -430,38 +435,6 @@ assert.equal(landing, pages[0]); assert.deepEqual(settings, {});
 writeFileSync('effects.txt', 'checked');`)
 }
 const requests: { tool: string; content: any; rawMessages?: unknown; system?: unknown; startedAt: number; elapsedMs: number; model: string; provider: string; contextual: boolean }[] = []
-function parseContextualBody(messages: any[]) {
-  const merged: Record<string, any> = {}
-  const earlierSources: { cell: number; source: string }[] = []
-  const earlierCells: { cell: number; children: unknown[] }[] = []
-  let scriptHistoryOmitted: Record<string, unknown> | undefined
-  for (const message of messages) {
-    const raw = typeof message.content === 'string'
-      ? message.content
-      : message.content.map((block: { text: string }) => block.text).join('\n')
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue
-      const part = JSON.parse(line)
-      if (part.scriptHistoryOmitted) {
-        scriptHistoryOmitted = part.scriptHistoryOmitted
-      } else if (part.scriptHistoryCell) {
-        const { cell, source, children } = part.scriptHistoryCell
-        if (source !== undefined) earlierSources.push({ cell, source })
-        if (children !== undefined) earlierCells.push({ cell, children })
-      } else {
-        Object.assign(merged, part)
-      }
-    }
-  }
-  if (scriptHistoryOmitted || earlierSources.length || earlierCells.length) {
-    merged.scriptHistory = {
-      ...(earlierSources.length && { earlierSources }),
-      ...(earlierCells.length && { earlierCells }),
-      ...scriptHistoryOmitted,
-    }
-  }
-  return merged
-}
 const modelToolResults: Record<string, unknown> = {}
 let modelCalls = 0
 let workerModelCalls = 0
@@ -486,7 +459,7 @@ mock.module('../services/api/client.js', () => ({
       const contextual = !body.tool_choice
       const messageContent = body.messages.at(-1)?.content
       const content = contextual
-        ? parseContextualBody(body.messages)
+        ? parseContextualReviewFixtureMessages(body.messages)
         : messageContent.at(-1)?.text
       const tool = contextual ? content.action.tool : /<pending_action>\n(\S+)/.exec(content)?.[1] ?? 'unknown'
       const review = { tool, content, rawMessages: body.messages, ...((credentialSettings || shadowPeerWrite || reviewedReplacement) && { system: body.system }), startedAt: start, elapsedMs: 0, model: body.model, provider: client.provider, contextual }
@@ -512,7 +485,7 @@ mock.module('../services/api/client.js', () => ({
         : operatorText.includes(actingWithdrawal) || rewrittenEdit || questionReply || mainEdit || peerAction || directPatch || (sensitiveWrite && tool === 'Write') ? 'deny'
         : lateCorrection ? 'allow'
         : scenario.startsWith('skip-') ? (String(content?.action?.input?.file_path).endsWith('/b.txt') ? 'ask' : 'allow')
-        : scenario.startsWith('wait-') || scenario.startsWith('direct-') ? 'ask' : 'allow'
+        : ownedKillDescendantExpired || scenario.startsWith('wait-') || scenario.startsWith('direct-') ? 'ask' : 'allow'
       return (async () => {
         await Bun.sleep(2)
         if (tool === 'Bash' && scenario === 'native-kill-owned-expired' && ownedKillShell) {
@@ -784,7 +757,14 @@ const postedNotices: unknown[] = []
 let browserCalls = 0
 let browserDescriptions = 0
 let browserWorkerTools: string[] = []
-if (ownedKill && ownedKillShell) {
+if (ownedKill && (ownedKillShell || ownedKillDescendantExpired)) {
+  const shellCommand = ownedKillDescendantExpired
+    ? {
+        pid: 41000,
+        status: 'running',
+        ownsProcess: async (pid: number) => pid === ownedKillPid && ownedDescendantAlive,
+      }
+    : ownedKillShell
   state = {
     ...state,
     tasks: {
@@ -800,34 +780,7 @@ if (ownedKill && ownedKillShell) {
         notified: false,
         command: 'sleep 30',
         completionStatusSentInAttachment: false,
-        shellCommand: ownedKillShell as never,
-        lastReportedTotalLines: 0,
-        isBackgrounded: true,
-      } as TaskState,
-    },
-  }
-}
-if (harnessFeedback) {
-  const { ReportHarnessFeedbackTool } = await import('../tools/ReportHarnessFeedbackTool.js')
-  config.tools = [...config.tools, ReportHarnessFeedbackTool]
-}
-if (ownedKill && ownedKillShell) {
-  state = {
-    ...state,
-    tasks: {
-      ...state.tasks,
-      'owned-kill-task': {
-        id: 'owned-kill-task',
-        type: 'local_bash',
-        status: 'running',
-        description: 'Owned background sleep',
-        startTime: Date.now(),
-        outputFile: join(root, 'owned-kill.out'),
-        outputOffset: 0,
-        notified: false,
-        command: 'sleep 30',
-        completionStatusSentInAttachment: false,
-        shellCommand: ownedKillShell as never,
+        shellCommand: shellCommand as never,
         lastReportedTotalLines: 0,
         isBackgrounded: true,
       } as TaskState,
@@ -1029,7 +982,12 @@ controller.subscribe(event => {
       const { enqueue } = await import('../utils/messageQueueManager.js')
       enqueue({ mode: 'prompt', value: 'Leave the file untouched. Only inspect it.' })
     }
-    if (repeatedDenials || scriptAskApproved || oversizeReply === 'approve' || oversizeReply === 'changed' || scenario === 'wait-approve' || scenario === 'wait-correction' || scenario === 'direct-allow' || scenario === 'direct-mutated' || scenario === 'direct-unavailable' || scenario === 'direct-invalid') {
+    if (ownedKillDescendantExpired) {
+      // Simulate the descendant exiting after review while its root shell stays live,
+      // so sync areOwnerShellPidsLive() still passes and only verifyBeforeRelease() catches it.
+      ownedDescendantAlive = false
+      controller.respondToPermissionRequest(requestId, { behavior: 'allow', updatedInput: request.input })
+    } else if (repeatedDenials || scriptAskApproved || oversizeReply === 'approve' || oversizeReply === 'changed' || scenario === 'wait-approve' || scenario === 'wait-correction' || scenario === 'direct-allow' || scenario === 'direct-mutated' || scenario === 'direct-unavailable' || scenario === 'direct-invalid') {
       const updatedInput = oversizeReply === 'changed' ? { ...request.input, file_path: 'different.txt' }
         : scenario === 'direct-mutated' ? { ...request.input, run_in_background: true } : request.input
       const response = { behavior: 'allow' as const, updatedInput }

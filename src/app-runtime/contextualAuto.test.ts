@@ -825,6 +825,16 @@ test('a Bash kill targeting a live owned shell sends verified PID ownership and 
     allKillTargetsOwned: true,
   })
   expect(expired.reviewEvents.at(-1)).toMatchObject({ outcome: 'inconclusive' })
+
+  // Descendant exits AFTER review while root shell stays live, exercising verifyBeforeRelease().
+  const descendantExpired = await run('native-kill-descendant-expired')
+  expect(descendantExpired.requests).toHaveLength(1)
+  expect(descendantExpired.requests[0].content.action.execution).toMatchObject({
+    verifiedOwnedKillPids: [41005],
+    allKillTargetsOwned: true,
+  })
+  expect(descendantExpired.prompts).toHaveLength(1)
+  expect(descendantExpired.reviewEvents.at(-1)).toMatchObject({ outcome: 'inconclusive' })
 }, 30_000)
 
 for (const [surface, outcome] of [

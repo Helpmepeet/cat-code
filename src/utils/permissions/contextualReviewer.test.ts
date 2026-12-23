@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { APIConnectionError } from '@anthropic-ai/sdk'
-import { CodexAccountAuthError, CodexAccountCapError, CodexResponseFailedError } from '../../services/api/codex-fetch-adapter.js'
+import { CodexAccountAuthError, CodexAccountCapError, CodexResponseFailedError, translateToCodexBody } from '../../services/api/codex-fetch-adapter.js'
 import { currentCodexRelease } from '../model/configs.js'
 import { getPromptCache1hEligible, setPromptCache1hEligible } from '../../bootstrap/state.js'
 import * as debug from '../debug.js'
@@ -118,6 +118,13 @@ test('Claude caches prefix blocks up to cell N-1 while Codex emits immutable pre
   expect(codexCell5.messages).toHaveLength(7)
   expect(codexCell5.messages.slice(0, 5)).toEqual(codexCell4.messages.slice(0, 5))
   expect(JSON.parse(String(codexCell5.messages.at(-1)!.content))).toHaveProperty('action.script.cell', 5)
+
+  // Verify wire-level Codex Responses body keeps developer + prefix input items byte-identical.
+  const wire4 = translateToCodexBody(buildSideQueryRequest(codexCell4, profile.provider) as unknown as Record<string, unknown>).codexBody.input as unknown[]
+  const wire5 = translateToCodexBody(buildSideQueryRequest(codexCell5, profile.provider) as unknown as Record<string, unknown>).codexBody.input as unknown[]
+  expect(wire4).toHaveLength(7) // developer + 6 user items
+  expect(wire5).toHaveLength(8) // developer + 7 user items
+  expect(wire5.slice(0, 6)).toEqual(wire4.slice(0, 6))
 })
 
 test('the Claude reviewer honors the global prompt caching opt-out', () => {

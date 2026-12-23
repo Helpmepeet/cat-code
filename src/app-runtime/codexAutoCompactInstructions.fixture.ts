@@ -1,6 +1,7 @@
 import type { UUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { parseContextualReviewFixtureMessages } from './contextualReviewFixtureText.js'
 
 const root = process.env.HOME
 if (!root || process.cwd() !== join(root, 'workspace') ||
@@ -52,11 +53,15 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   }
 
   const body = JSON.parse(String(init.body))
-  const reviewText = approvalCase && body.input.find((item: { role?: string; content?: unknown }) =>
-    item.role === 'user' && typeof item.content === 'string' && item.content.startsWith('{"workspaceInstructions":'))?.content
-  if (reviewText) reviews.push(JSON.parse(reviewText))
-  const index = reviewText ? -1 : requests.length
-  if (!reviewText) requests.push({
+  const isContextualReview = approvalCase && body.input.some((item: { role?: string; content?: unknown }) =>
+    item.role === 'user' && typeof item.content === 'string' && item.content.startsWith('{"workspaceInstructions":'))
+  if (isContextualReview) {
+    reviews.push(parseContextualReviewFixtureMessages(
+      body.input.filter((item: { role?: string; content?: unknown }) => item.role === 'user'),
+    ))
+  }
+  const index = isContextualReview ? -1 : requests.length
+  if (!isContextualReview) requests.push({
     ...body,
     conversationId: headers.get('conversation-id'),
     sessionId: headers.get('session_id'),
@@ -104,7 +109,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
     addToolCall(events, 'Read', 'read-call', { file_path: samplePath })
   }
   if (!events.length) {
-    const text = reviewText ? JSON.stringify({ decision: 'deny', risk: 'medium', rationale: 'Isolated test denial.' })
+    const text = isContextualReview ? JSON.stringify({ decision: 'deny', risk: 'medium', rationale: 'Isolated test denial.' })
       : approvalCase && index === 1 ? proposal
       : wire.includes('CRITICAL: Respond with TEXT ONLY.')
       ? '<summary>Isolated model-generated auto-compaction summary.</summary>'

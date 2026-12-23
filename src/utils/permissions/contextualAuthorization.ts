@@ -73,7 +73,6 @@ const toolEffects: Readonly<Record<string, string>> = {
   Agent: 'Launch an agent with the specified assignment and capabilities.',
   CreatePeer: 'Create a new peer and deliver the specified opening assignment.',
   SendToPeer: 'Deliver the specified message to a workspace peer. This can wake that session and start a turn.',
-  [REPORT_HARNESS_FEEDBACK_TOOL_NAME]: 'Append one sanitized Markdown feedback entry (at most 4 KB) to the local ~/.cat-code/harness-feedback.md inbox.',
 }
 
 function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
@@ -139,7 +138,7 @@ function redactRecognizedTokens(text: string): string {
 const REVIEW_SECRET = '[…]'
 const credentialField = /^(?:access[_-]?token|api[_-]?key|password)$/iu
 const credentialAssignment = /(\b(?:authorization:\s*bearer\s+(?:\\?["'])?|(?:access[_-]?token|api[_-]?key|password)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?))[^\s"'\\]{8,}/giu
-const bareQuotedPemHeader = /(['"`/])-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\1(?!\s*(?:\+|,\s*['"`][A-Za-z0-9+/=]{24,}|[\r\n]+\s*['"`]?[A-Za-z0-9+/=]{24,}))/giu
+const bareQuotedPemHeader = /(['"`/])-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\1(?!\s*(?:\+|(?:,\s*|[ \t]+)['"`][A-Za-z0-9+/=]{24,}|[\r\n]+\s*['"`]?[A-Za-z0-9+/=]{24,}))/giu
 
 function redactReviewText(text: string): string {
   const withoutKeys = text

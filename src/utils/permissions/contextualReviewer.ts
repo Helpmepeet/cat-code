@@ -116,7 +116,8 @@ function serializeScriptHistorySections(scriptHistory: ScriptHistory | undefined
 }
 
 function fitEarlierScriptHistory(scriptHistory: ScriptHistory, budget: number): ScriptHistory {
-  if (scriptSectionOverhead(serializeScriptHistorySections(scriptHistory)) <= budget) return scriptHistory
+  const currentOverhead = scriptSectionOverhead(serializeScriptHistorySections(scriptHistory))
+  if (currentOverhead <= budget) return scriptHistory
   const { earlierSources = [], earlierCells = [] } = scriptHistory
   const total = earlierSources.length + earlierCells.length
   if (!total) return scriptHistory
@@ -140,7 +141,9 @@ function fitEarlierScriptHistory(scriptHistory: ScriptHistory, budget: number): 
     if (scriptSectionOverhead(serializeScriptHistorySections(trim(count))) <= budget) max = count
     else min = count + 1
   }
-  return trim(min)
+  const trimmed = trim(min)
+  // Avoid making a tiny scriptHistory larger by replacing it with an omission notice.
+  return scriptSectionOverhead(serializeScriptHistorySections(trimmed)) < currentOverhead ? trimmed : scriptHistory
 }
 
 type FittedReviewSections = {

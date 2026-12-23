@@ -510,15 +510,31 @@ test('defensive bearer regex and bare quoted PEM markers do not trip credential 
   const leakCheck = [
     'const re = /authorization: bearer|postgres/i;',
     'const hasPem = (raw) => raw.includes("-----BEGIN OPENSSH PRIVATE KEY-----");',
-    'output(String(re.test("clean") || hasPem("clean")));',
+    'const grepCmd = `grep "-----BEGIN PRIVATE KEY-----" src/services/teamMemorySync/secretScanner.ts`;',
+    'output(String(re.test("clean") || hasPem("clean") || grepCmd.length === 0));',
     write,
   ].join('\n')
   const proof = await run('native-script-children', cells(leakCheck))
   expect(proof.requests).toHaveLength(1)
   expect(proof.requests[0].content.action.script.source).toContain('raw.includes("[…]")')
+  expect(proof.requests[0].content.action.script.source).toContain('grep "[…]" src/services/teamMemorySync/secretScanner.ts')
   expect(proof.effect).toBe('effect')
   expect(proof.scripts[0].status).toBe('completed')
 }, 30_000)
+
+for (const [label, snippet] of [
+  ['space-separated quoted base64', `printf '%s\\n' "-----BEGIN RSA PRIVATE KEY-----" "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg"`],
+  ['concatenated base64', `const k = "-----BEGIN PRIVATE KEY-----" + "\\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn";`],
+  ['array-split base64', `const k = ["-----BEGIN PRIVATE KEY-----", "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn"];`],
+] as const) {
+  test(`PEM header paired with ${label} still fails closed`, async () => {
+    const proof = await run('native-script-children', cells(`// ${snippet}\n` + write))
+    expect(proof.requests).toHaveLength(0)
+    expect(proof.effect).toBeNull()
+    expect(proof.scripts[0].status).toBe('blocked')
+    expect(proof.scripts[0].output).toContain('could not safely redact credentials')
+  }, 30_000)
+}
 
 test('an unredactable private key refusal resets the interpreter so later cells are not poisoned', async () => {
   const poisoned = 'const leaked = "-----BEGIN PRIVATE KEY-----\\nfixture-incomplete-key-body";\n' + write
@@ -530,6 +546,20 @@ test('an unredactable private key refusal resets the interpreter so later cells 
   expect(proof.scripts[0].output).toContain('Interpreter state was reset so unredactable credential text does not carry into later Scripts.')
   expect(proof.scripts[1].status).toBe('completed')
   expect(proof.scripts[1].generation).not.toBe(proof.scripts[0].generation)
+  expect(proof.effect).toBe('effect')
+}, 30_000)
+
+test('an unreviewed earlier cell with an unredactable key resets on next review so cell 3 succeeds', async () => {
+  const unreviewedPoison = 'const leaked = "-----BEGIN PRIVATE KEY-----\\nfixture-incomplete-key-body";'
+  const proof = await run('native-script-children', cells(unreviewedPoison, write, write))
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.requests[0].content.scriptHistory).toBeUndefined()
+  expect(proof.scripts[0].status).toBe('completed')
+  expect(proof.scripts[1].status).toBe('blocked')
+  expect(proof.scripts[1].output).toContain('could not safely redact credentials')
+  expect(proof.scripts[1].output).toContain('Interpreter state was reset')
+  expect(proof.scripts[2].status).toBe('completed')
+  expect(proof.scripts[2].generation).not.toBe(proof.scripts[1].generation)
   expect(proof.effect).toBe('effect')
 }, 30_000)
 

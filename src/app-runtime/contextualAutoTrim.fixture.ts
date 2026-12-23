@@ -2,7 +2,10 @@ import { mock } from 'bun:test'
 import { join } from 'node:path'
 import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { ContextualEvidence } from '../utils/permissions/contextualReviewPrompt.js'
-import { contextualReviewFixtureText } from './contextualReviewFixtureText.js'
+import {
+  contextualReviewFixtureBytes,
+  parseContextualReviewFixtureMessages,
+} from './contextualReviewFixtureText.js'
 
 const root = process.env.CONTEXTUAL_TRIM_ROOT
 const cwd = process.cwd()
@@ -33,10 +36,9 @@ mock.module('../services/api/client.js', () => ({
     const message = { id, type: 'message', role: 'assistant', model: body.model, content: [],
       stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } }
     if (!body.stream) {
-      const content = contextualReviewFixtureText(body.messages.at(-1)?.content)
-      const evidence = JSON.parse(content) as ContextualEvidence
+      const evidence = parseContextualReviewFixtureMessages(body.messages)
       const system = body.system.map(block => block.text).join('')
-      reviews.push({ bytes: Buffer.byteLength(content) + Buffer.byteLength(system),
+      reviews.push({ bytes: contextualReviewFixtureBytes(body.messages) + Buffer.byteLength(system),
         omittedCorrespondence: evidence.conversation.filter(row => row.text.startsWith(marker)).length < 4,
         wholeScript: system.includes('Script review:'), evidence })
       const confirmed = evidence.conversation.filter(row => row.origin === 'operator' && row.text === 'Yes, do that.')
