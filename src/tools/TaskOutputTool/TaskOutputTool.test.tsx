@@ -196,12 +196,9 @@ describe('TaskOutputTool', () => {
     expect(prompt).not.toMatch(
       /\b(?:prefer|use)\s+(?:the\s+)?Read\b[^\n.]*\b(?:task output|output file|file path|path)\b/i,
     )
-    expect(prompt).toContain(
-      'For agents, await automatic notification. Use block=true for intentional shell joins or user-requested waits.',
-    )
-    expect(prompt).toContain(
-      'running local agents do not return transcript content',
-    )
+    expect(prompt).toMatch(/background commands announce completion.+block=false to collect results/)
+    expect(prompt).toContain('Reserve block=true for an explicit wait on this task alone')
+    expect(prompt).toContain('Running local agents do not return transcript content')
   })
 
   test.each([false, true])('local agent output returns the clean final answer instead of raw disk transcript output (block=%s)', async block => {

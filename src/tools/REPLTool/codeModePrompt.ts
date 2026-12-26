@@ -49,9 +49,9 @@ function workflow({ hasBash, hasRead, hasEdit }: CodeModeCapabilities): string {
 
 export function describeScript(grants: CodeModeCapabilities, signatures: string[], background: boolean): string {
   return [
-    'Run isolated JavaScript with top-level await. Use granted tools for I/O. Branch on results in the same cell when the next step is clear. Separate calls expose individual failures and Promise.all can overlap eligible reads. Await dependencies and serialize overlapping edits.',
+    'Run isolated JavaScript with top-level await. Use granted tools for I/O. Await dependencies and serialize overlapping edits.',
     workflow(grants),
-    'Variables, functions and results persist across cells. Use the last expression or return. Promises in nested objects and arrays resolve automatically. log(...args) adds lines. output(value) overrides the result with JSON. preview(value, n=200) shortens text. console.log/info/debug/warn/error stay private. Use console.tail(n) for recent lines, console.buffer() for retained text and console.dropped() for dropped line count.',
+    'Variables, functions and results persist across cells. Use the last expression or return for a concise result. Promises in nested objects and arrays resolve automatically. Each output(value) appends one JSON value and suppresses the implicit result. Emit a batch summary once. log(...args) adds lines. preview(value, n=200) shortens text. Console logs stay private. Use console.tail(n) for recent lines, console.buffer() for retained text and console.dropped() for dropped line count.',
     'self is globalThis. sleep(ms), setTimeout, setInterval, clearTimeout, clearInterval, atob and btoa are available. Timers end with the cell.',
     'tools.list() lists callable names. await searchTools(query, max=5) gives names, descriptions and input types. await describeTool(name) gives description and JSON input schema. Use await tools[name](input) or call by name. Native tools return data or {error}. MCP errors throw and may carry .detail.',
     signatures.length && ['Granted coding tools', ...signatures].join('\n'),
@@ -59,7 +59,7 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
     grants.hasBash && shellGuidance,
     grants.hasBash && process.platform === 'win32' && 'Bash uses Git Bash on Windows. In PowerShell, aliases take precedence over functions of the same name.',
     grants.hasBash && background && [
-      'To run a build while inspecting files, start a finite background Bash task. Preserve the command’s working directory, environment and arguments.',
+      'To build while inspecting files, launch the build once as a finite Bash task. Preserve the working directory, environment and arguments.',
       '```js',
       'const build = await Bash({',
       '  command: "npm run build",',
@@ -69,7 +69,8 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
       'if (build.error) throw new Error(build.error)',
       'output(build.backgroundTaskId ?? build)',
       '```',
-      'For scoped $ commands, a short .timeout(ms) can return a running task; check result.running or the completed result. Script task IDs and Bash task IDs refer to separate work. Await the build when the next operation depends on its exit status. Inspect the final task result before claiming success.',
+      'Keep the Bash task ID separate from the Script ID. The launching Script can finish while Bash runs. Continue independent work until Bash announces completion. Verify the exit code before relying on success.',
+      'A short .timeout(ms) on a $ command can also leave it running. Check result.running.',
     ].join('\n'),
     grants.hasBash && background && 'For servers and continuous watchers, use await Bash({command:"npm run dev", run_in_background:true, work_lifetime:"service"}). Keep its backgroundTaskId.',
     grants.hasRead && fileGuidance,
@@ -82,7 +83,7 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
     background && 'Script run_in_background:true gives a Script task receipt and lets the conversation continue; other Scripts or tools may still wait. Scripts start in order and share one notebook. An accepted Script will start automatically; a queued Script has not started. A child waiting for a tool slot has not run. Do not resubmit pending Scripts.',
     background && grants.hasPoll && 'In Auto or bypass, quick Scripts return inline. You may get a pending task after about 30 seconds of active work, five seconds queued, or on eligible user input. Wait for results before dependent work. run_in_background:false keeps the Script foreground.',
     background && grants.hasPoll && grants.hasBash && 'In Auto or bypass, an unawaited tool promise can log after the cell yields a separate value. The Script stays pending while the tool finishes. Late logs and value arrive together after review.\nconst check = $`git status --short`.nothrow().then(r => self.log(r.exitCode, preview(r)))\n"started"',
-    grants.hasTaskOutput && 'TaskOutput({task_id, block:false, timeout:0}) checks status. Use block:true to wait; check retrieval_status and task.status before using the result.' + (grants.hasBash ? ' Collect a Bash task by its Bash task ID and check task.exitCode.' : ''),
-    grants.hasPoll && 'You do not need to call Poll after a Script. If you need a pending Script result before ending this turn, you can call Poll directly with {}. Otherwise end the turn and let the result arrive automatically.',
+    grants.hasPoll && 'Script results arrive automatically. To wait this turn, call Poll directly with {}.' + (grants.hasBash && background ? ' For background Bash, call it after receiving the launch result.' : ''),
+    grants.hasTaskOutput && 'After completion, use TaskOutput({task_id, block:false}) if you need output. Check retrieval_status and task.status' + (grants.hasBash ? ', plus task.exitCode for Bash.' : '.'),
   ].filter(Boolean).join('\n')
 }

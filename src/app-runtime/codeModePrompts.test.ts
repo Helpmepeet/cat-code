@@ -74,10 +74,10 @@ for (const provider of ['gpt', 'claude']) {
         const poll = declarations.find(tool => tool.name === 'Poll')
         if (role === 'main') expect(poll).toBeDefined()
         if (poll) {
-          expect(description).toMatch(/do not need to call Poll after a Script/i)
-          expect(description).toMatch(/pending Script result before ending this turn.+call Poll directly/i)
-          expect(description).toMatch(/end the turn and let the result arrive automatically/i)
-          expect(poll.description).toMatch(/background agent or Bash task, end your turn/)
+          expect(description).toMatch(/automatically.+wait this turn.+call Poll directly/i)
+          expect(poll.description).toMatch(/notification or user message/i)
+          expect(poll.description).toMatch(/same response.+only those Scripts/i)
+          expect(poll.description).toMatch(/end your turn.+wake you/i)
           expect(poll.description).toContain('queued means no code has run')
           expect(poll.description).toContain('waiting_for_tool means the named child has not run')
           expect(poll.description).toContain('publishing means the Script is delivering its result')
@@ -85,6 +85,11 @@ for (const provider of ['gpt', 'claude']) {
           expect(description).not.toContain('call Poll')
         }
         expect(description).not.toContain('Call Poll in the same reply to wait')
+        expect(description).toMatch(/each output\(value\) appends.+implicit result/i)
+        expect(description).not.toContain('Use block:true to wait')
+        if (tools.includes('TaskOutput')) {
+          expect(description).toMatch(/after completion.+TaskOutput\(.+block:false.+task.status/i)
+        }
         const canEdit = role === 'main' || role === 'general-purpose'
         const canRun = role !== 'read-script'
         const example = description.match(/```js\n([\s\S]*?)\n```/)?.[1] ?? ''
@@ -98,8 +103,8 @@ for (const provider of ['gpt', 'claude']) {
         expect(/Bash\(\{.+run_in_background:\s*true.+work_lifetime:\s*"service"/.test(description)).toBe(canRun)
         expect(/run_in_background:\s*true,\s*work_lifetime:\s*"finite"/.test(description)).toBe(canRun)
         expect(description.includes('output(build.backgroundTaskId ?? build)')).toBe(canRun)
-        expect(description.includes('Inspect the final task result before claiming success')).toBe(canRun)
-        expect(description.includes('Bash task IDs refer to separate work')).toBe(canRun)
+        expect(/Bash task ID separate from the Script ID.+announces completion.+exit code/.test(description)).toBe(canRun)
+        expect(description.includes('after receiving the launch result')).toBe(canRun && Boolean(poll))
         expect(description).toContain('other Scripts or tools may still wait')
         expect(description).toContain('a queued Script has not started')
         expect(description).toContain('Do not resubmit pending Scripts')
@@ -187,7 +192,10 @@ for (const provider of ['gpt', 'claude']) {
       const taskId = buildResult(1)
       expect(taskId).toMatch(/^b[a-z0-9]+$/)
       expect(buildResult(2)).toBe('x')
-      expect(JSON.parse(buildResult(3))).toMatchObject({ retrieval_status: 'success', task: { task_id: taskId, task_type: 'local_bash', status: 'failed', exitCode: 7 } })
+      const wake = JSON.stringify(buildRequests.find(request => request.phase === 3)?.messages)
+      expect(wake).toContain('Task notification')
+      expect(wake).toContain(`Task ID: ${taskId}`)
+      expect(JSON.parse(buildResult(4))).toMatchObject({ retrieval_status: 'success', task: { task_id: taskId, task_type: 'local_bash', status: 'failed', exitCode: 7 } })
       expect(evidence.buildEffects).toBe('xy')
       for (const role of ['Explore', 'read-script']) {
         expect(result(role, 1)).toMatchObject({

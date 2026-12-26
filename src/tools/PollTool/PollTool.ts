@@ -20,9 +20,9 @@ export const PollTool = buildTool({
   isConcurrencySafe: () => true,
   isReadOnly: () => true,
   inputSchema: z.strictObject({}),
-  async description() { return 'Optionally wait for a pending Script result in the current turn. End the turn if only waiting for a background agent.' },
+  async description() { return 'Wait for a Script result, notification or user message in this turn.' },
   async prompt() {
-    return 'Poll takes no arguments. Use it if you want to wait for a pending Script result without ending the current turn. You do not need to call it after a Script. If all you are waiting for is a background agent or Bash task, end your turn; its completion notification will wake you. When called after Script in the same response, Poll waits for those Script calls if they are still pending. It can return early for a notification or user message and returns immediately if no work remains. During a quiet wait it can return pending status shortly before the prompt cache would expire. Phase queued means no code has run. waiting_for_tool means the named child has not run, and may identify the blocking Script task. publishing means the Script is delivering its result. Do not resubmit pending Scripts. Results and new messages arrive separately through their normal delivery.'
+    return 'Poll({}) waits for a Script result, notification or user message. After Script calls in the same response it tracks only those Scripts. Notifications and user input can still wake it early. It returns immediately when idle or reports pending work near prompt cache expiry. Results and messages arrive separately. If only waiting for a background agent, end your turn and let completion wake you. Phase queued means no code has run. waiting_for_tool means the named child has not run and may identify the blocking Script. publishing means the Script is delivering its result. Do not resubmit pending Scripts.'
   },
   async call(_input, context) {
     const scriptCalls = context.toolUseId ? context.codeModePoll?.getEarlierScriptCalls(context.toolUseId) : undefined

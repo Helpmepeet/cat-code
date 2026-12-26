@@ -230,18 +230,14 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     return input.task_id;
   },
   async prompt() {
-    return `Use this tool to retrieve structured output from a running or completed background task.
+    return `Retrieve structured output by task_id from a launch result or notification.
 
 - Prefer this tool over reading task output files directly.
 - For local agents, the output file can be a full JSONL transcript; this tool returns the clean final answer when available.
-- Takes a task_id parameter identifying the task.
-- Returns task status, output, and type-specific fields.
-- For agents, await automatic notification. Use block=true for intentional shell joins or user-requested waits.
-- Use block=false for a non-blocking status check; running local agents do not return transcript content.
+- Agents and background commands announce completion. Use block=false to collect results or inspect early for requested progress, readiness or troubleshooting.
+- Reserve block=true for an explicit wait on this task alone. A timeout leaves it running. Running local agents do not return transcript content.
 - A Script task reports its execution phase separately from delivery. Inside Script, use block=false to inspect a task queued on the same interpreter.
-- ${MESSAGE_RECEIPT_DESCRIPTION}
-- Task IDs are shown in background task launch results and task notifications.
-- Works with background shell tasks, local agents, and remote agent sessions.`;
+- ${MESSAGE_RECEIPT_DESCRIPTION}`;
   },
   async validateInput({
     task_id

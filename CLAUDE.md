@@ -17,7 +17,7 @@ Run what covers the change.
 
 ```bash
 bun run build:dev:full                 # engine build and lint gates
-bun test <paths>
+bun test ./path/to/file.test.ts
 bun run --cwd app test
 bun run --cwd app typecheck
 bun run --cwd app typecheck:sidecar
@@ -27,8 +27,9 @@ bun run --cwd app test:all             # before packaging
 git diff --check && bun run maps:lint  # docs-only changes
 ```
 
-- Never run bare `bun test` (account suites need file isolation) or `bun test app/`
-  (a substring filter that runs stale copies under `tmp/`).
+- Never run bare `bun test` (account suites need file isolation) or `bun test app/`.
+  Prefix each test file with `./` or `/`. Bun treats other paths as filters
+  that can match stale copies under `tmp/`.
 - Root typecheck is already red: add no new diagnostics. Root lint reads only the
   branch diff and skips `app/`.
 - `bun run build` and `./cli` need an explicit request. `cat-code exec` covers the

@@ -105,8 +105,10 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
       invocation = { name: 'REPL', input: { code: 'output(await file("build-effects.txt").text())', description: 'Inspect a file while the build runs' } }
     } else if (phase === 2) {
       await writeFile('release-build', '')
+      invocation = { name: 'Poll', input: {} }
+    } else if (phase === 3) {
       invocation = { name: 'REPL', input: {
-        code: 'output(await TaskOutput({task_id:build.backgroundTaskId,block:true,timeout:5000}))',
+        code: 'output(await TaskOutput({task_id:build.backgroundTaskId,block:false}))',
         description: 'Collect the finite build result by its task ID',
       } }
     }
