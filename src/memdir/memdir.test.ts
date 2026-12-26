@@ -65,6 +65,27 @@ describe('memory admission prompt contract', () => {
   }
 
   for (const skipIndex of [false, true]) {
+    test(`compact individual memory retains save and recall rules (skipIndex=${skipIndex})`, () => {
+      const prompt = buildMemoryLines(
+        'auto memory', '/memories/', ['Extra guidance'], skipIndex, true,
+      ).join('\n')
+      for (const type of ['user', 'feedback', 'project', 'reference']) {
+        expect(prompt).toContain(`- ${type}:`)
+      }
+      expect(prompt).toContain('Keep conditional guidance conditional')
+      expect(prompt).toContain('does not save: approval of this PR alone')
+      expect(prompt).toContain('user: for future refactors in this area')
+      expect(prompt).toContain('These exclusions apply even when the user')
+      expect(prompt).toContain('compare it with existing memories for conflicts')
+      expect(prompt).toContain('proceed as if MEMORY.md were empty')
+      expect(prompt).toContain('verify first')
+      expect(prompt).toContain('Extra guidance')
+      expect(prompt.includes('**Step 2**')).toBe(!skipIndex)
+      expect(prompt.includes('do not create new hooks')).toBe(skipIndex)
+    })
+  }
+
+  for (const skipIndex of [false, true]) {
     test(`individual prompt preserves existing safeguards (skipIndex=${skipIndex})`, () => {
       const prompt = buildMemoryLines(
         'auto memory',

@@ -144,7 +144,9 @@ export function getGPTDoingTasksSection(
     managed
       ? `Interpret ambiguity using the user's request. A working directory gives you a place to work; files already present there do not define the task. Complete the requested scope without quietly narrowing, expanding, or substituting it.`
       : `Interpret ambiguity using the user's request and working directory. Complete the requested scope without quietly narrowing, expanding, or substituting it.`,
-    `Gather enough evidence to complete the requested analysis or change, including the coverage the user asked for. A plausible edit alone is not sufficient. Act once that evidence is sufficient; retrieve more to resolve a material gap.`,
+    family === 'gpt-6'
+      ? 'Cover the requested scope. Act once you have enough evidence, then investigate further only to close a material gap.'
+      : `Gather enough evidence to complete the requested analysis or change, including the coverage the user asked for. A plausible edit alone is not sufficient. Act once that evidence is sufficient; retrieve more to resolve a material gap.`,
     ...((editToolName || enabledTools.has(FILE_WRITE_TOOL_NAME)) && (enabledTools.has(FILE_READ_TOOL_NAME) || enabledTools.has(BASH_TOOL_NAME))
       ? [
           `Inspect the relevant current contents of an existing file before changing it; re-read if concurrent edits may have changed it.${enabledTools.has(BASH_TOOL_NAME) ? ' Shell reads can supply this understanding.' : ''}${editToolName === FILE_PATCH_TOOL_NAME ? ` Bare ${FILE_PATCH_TOOL_NAME} Delete requires a complete recorded Read and unchanged file identity.` : ''}`,
@@ -252,7 +254,7 @@ export function getGPTToneAndStyleSection(family: GPTPromptFamily): string {
     `Do not use em dashes in your own prose. Avoid volunteering time estimates for coding work; describe the work or progress instead.`,
     `Prefer prose and light formatting. Use lists or tables when they make the information easier to follow. The requested artifact format and selected output style take precedence.`,
     ...(family === 'gpt-6'
-      ? [`Build connected paragraphs around one main idea each. Explain reasoning in prose, using familiar words and concrete examples where they help. Avoid stock phrases, invented jargon, and contrasts that introduce an alternative the user did not ask about.`]
+      ? [`Build connected paragraphs in familiar language. Avoid invented jargon, stock phrases, and unsolicited comparisons.`]
       : []),
     `When referencing a specific function or code location, use the format file_path:line_number so the user can navigate directly.`,
     `When referencing GitHub issues or pull requests, use the owner/repo#123 format (e.g., anthropics/claude-code#100) so they render as clickable links.`,

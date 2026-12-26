@@ -23,6 +23,7 @@ import { getSystemPrompt, LEAN_SYSTEM_PROMPT_ENV } from './prompts.js'
 import { clearSystemPromptSections } from './systemPromptSections.js'
 import * as outputStyles from './outputStyles.js'
 import { currentClaudeRelease, currentCodexRelease } from '../utils/model/configs.js'
+import { getAutoMemPath } from '../memdir/paths.js'
 import { getGPTPromptFamily } from './promptStyle.js'
 import { mapClaudeModelToCodex } from '../services/api/codex-fetch-adapter.js'
 import { buildProviderInstructionAssembly } from '../services/api/instructionAssembly.js'
@@ -348,6 +349,35 @@ describe('assembled system prompt', () => {
       expect(prompt).toContain('Judge pushes and cleanup by their scope and effects.')
       expect(prompt).toContain('Prefer prose and light formatting')
     }
+  })
+
+  test('individual memory follows the prompt family across cached model switches', async () => {
+    const saved = process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE
+    process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE = join(isolatedSettingsDirectory, 'memory')
+    process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '0'
+    getAutoMemPath.cache.clear?.()
+    try {
+      const full = await assemble(MINIMAL_TOOLS, 'gpt-5.6-terra')
+      const compact = await assemble(MINIMAL_TOOLS, 'gpt-6.2-sol', false)
+      expect(compact).toContain('A reaction to one design or answer')
+      expect(compact).toContain('## Before recommending from memory')
+      expect(compact).not.toContain('## Memory and other forms of persistence')
+      expect(full).toContain('## Memory and other forms of persistence')
+      expect(await assemble(MINIMAL_TOOLS, opus, false)).toContain('## Memory and other forms of persistence')
+      expect(await assemble(MINIMAL_TOOLS, 'gpt-5.6-terra', false)).toBe(full)
+    } finally {
+      restore('CLAUDE_COWORK_MEMORY_PATH_OVERRIDE', saved)
+      process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+      getAutoMemPath.cache.clear?.()
+    }
+  })
+
+  test('transcript guidance names Bash only when directly available without Script', async () => {
+    const direct = await assemble(MINIMAL_TOOLS, astraModel)
+    const script = await assemble(toolList('Bash', 'Read', 'REPL'), astraModel, false)
+    expect(direct).toContain('Use Bash with find and grep')
+    expect(script).toContain('Use shell commands such as find and grep')
+    expect(await assemble(MINIMAL_TOOLS, astraModel, false)).toBe(direct)
   })
 
   test('model and tool switches rebuild family guidance without clearing section caches', async () => {

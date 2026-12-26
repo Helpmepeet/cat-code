@@ -23,6 +23,7 @@ import { formatFileSize } from '../utils/format.js'
 import { getProjectDir } from '../utils/sessionStorage.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
 import {
+  COMPACT_INDIVIDUAL_TYPES,
   MEMORY_FRONTMATTER_EXAMPLE,
   TRUSTING_RECALL_SECTION,
   TYPES_SECTION_INDIVIDUAL,
@@ -209,6 +210,7 @@ export function buildMemoryLines(
   memoryDir: string,
   extraGuidelines?: string[],
   skipIndex = false,
+  compact = false,
 ): string[] {
   const howToSave = skipIndex
     ? [
@@ -233,7 +235,9 @@ export function buildMemoryLines(
         '',
         ...MEMORY_FRONTMATTER_EXAMPLE,
         '',
-        `**Step 2** — add a pointer to that file in \`${ENTRYPOINT_NAME}\`. \`${ENTRYPOINT_NAME}\` is an index, not a memory — each entry should be one line, under ~150 characters: \`- [Title](file.md) — one-line hook\`. The hook itself must preserve the complete decision rule, including every trigger qualifier and the resulting guidance, instead of relying on the title, broadening, or shortening it. It has no frontmatter. Never write memory content directly into \`${ENTRYPOINT_NAME}\`.`,
+        compact
+          ? `**Step 2** — add one line to \`${ENTRYPOINT_NAME}\`: \`- [Title](file.md) — hook\`. Aim for under 150 characters, but the hook itself must preserve the complete rule, including every trigger qualifier and the resulting guidance. Keep this index free of frontmatter and memory bodies.`
+          : `**Step 2** — add a pointer to that file in \`${ENTRYPOINT_NAME}\`. \`${ENTRYPOINT_NAME}\` is an index, not a memory — each entry should be one line, under ~150 characters: \`- [Title](file.md) — one-line hook\`. The hook itself must preserve the complete decision rule, including every trigger qualifier and the resulting guidance, instead of relying on the title, broadening, or shortening it. It has no frontmatter. Never write memory content directly into \`${ENTRYPOINT_NAME}\`.`,
         '',
         `- \`${ENTRYPOINT_NAME}\` is always loaded into your conversation context — lines after ${MAX_ENTRYPOINT_LINES} will be truncated, so keep the index concise`,
         '- Keep the name, description, and type fields in memory files up-to-date with the content',
@@ -248,11 +252,19 @@ export function buildMemoryLines(
     '',
     `You have a persistent, file-based memory system at \`${memoryDir}\`. ${DIR_EXISTS_GUIDANCE}`,
     '',
-    "You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.",
-    '',
-    'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
-    '',
-    ...TYPES_SECTION_INDIVIDUAL,
+    ...(compact
+      ? [
+          'If the user explicitly asks you to remember something, save it now subject to the exclusions below. If they ask you to forget something, remove the relevant entry.',
+          '',
+          ...COMPACT_INDIVIDUAL_TYPES,
+        ]
+      : [
+          "You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.",
+          '',
+          'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
+          '',
+          ...TYPES_SECTION_INDIVIDUAL,
+        ]),
     ...WHAT_NOT_TO_SAVE_SECTION,
     '',
     ...howToSave,
@@ -261,11 +273,15 @@ export function buildMemoryLines(
     '',
     ...TRUSTING_RECALL_SECTION,
     '',
-    '## Memory and other forms of persistence',
-    'Memory is one of several persistence mechanisms available to you as you assist the user in a given conversation. The distinction is often that memory can be recalled in future conversations and should not be used for persisting information that is only useful within the scope of the current conversation.',
-    '- When to use or update a plan instead of memory: If you are about to start a non-trivial implementation task and would like to reach alignment with the user on your approach you should use a Plan rather than saving this information to memory. Similarly, if you already have a plan within the conversation and you have changed your approach persist that change by updating the plan rather than saving a memory.',
-    '- When to use or update tasks instead of memory: When you need to break your work in current conversation into discrete steps or keep track of your progress use tasks instead of saving to memory. Tasks are great for persisting information about the work that needs to be done in the current conversation, but memory should be reserved for information that will be useful in future conversations.',
-    '',
+    ...(compact
+      ? []
+      : [
+          '## Memory and other forms of persistence',
+          'Memory is one of several persistence mechanisms available to you as you assist the user in a given conversation. The distinction is often that memory can be recalled in future conversations and should not be used for persisting information that is only useful within the scope of the current conversation.',
+          '- When to use or update a plan instead of memory: If you are about to start a non-trivial implementation task and would like to reach alignment with the user on your approach you should use a Plan rather than saving this information to memory. Similarly, if you already have a plan within the conversation and you have changed your approach persist that change by updating the plan rather than saving a memory.',
+          '- When to use or update tasks instead of memory: When you need to break your work in current conversation into discrete steps or keep track of your progress use tasks instead of saving to memory. Tasks are great for persisting information about the work that needs to be done in the current conversation, but memory should be reserved for information that will be useful in future conversations.',
+          '',
+        ]),
     ...(extraGuidelines ?? []),
     '',
   ]
@@ -423,7 +439,7 @@ export function buildSearchingPastContextSection(autoMemDir: string): string[] {
  *
  * Returns null when auto memory is disabled.
  */
-export async function loadMemoryPrompt(): Promise<string | null> {
+export async function loadMemoryPrompt(compact = false): Promise<string | null> {
   const autoEnabled = isAutoMemoryEnabled()
 
   const skipIndex = getFeatureValue_CACHED_MAY_BE_STALE(
@@ -493,6 +509,7 @@ export async function loadMemoryPrompt(): Promise<string | null> {
       autoDir,
       extraGuidelines,
       skipIndex,
+      compact,
     ).join('\n')
   }
 
