@@ -73,6 +73,10 @@ describe('memory admission prompt contract', () => {
         expect(prompt).toContain(`- ${type}:`)
       }
       expect(prompt).toContain('Keep conditional guidance conditional')
+      expect(prompt).toContain('When the future scope is unclear, keep it turn-scoped and do not save it')
+      expect(prompt).toContain('Use absolute dates')
+      expect(prompt).toContain('preserve any non-overlapping conditions')
+      expect(prompt).toContain('type: {{user, feedback, project, reference}}')
       expect(prompt).toContain('does not save: approval of this PR alone')
       expect(prompt).toContain('user: for future refactors in this area')
       expect(prompt).toContain('These exclusions apply even when the user')
@@ -82,6 +86,12 @@ describe('memory admission prompt contract', () => {
       expect(prompt).toContain('Extra guidance')
       expect(prompt.includes('**Step 2**')).toBe(!skipIndex)
       expect(prompt.includes('do not create new hooks')).toBe(skipIndex)
+      if (!skipIndex) {
+        expect(prompt).toContain('every trigger qualifier and resulting guidance')
+        expect(prompt).toContain(
+          `${MAX_ENTRYPOINT_LINES} lines and ${MAX_ENTRYPOINT_BYTES.toLocaleString('en-US')} bytes`,
+        )
+      }
     })
   }
 

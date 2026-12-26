@@ -128,19 +128,6 @@ const FEEDBACK_SCOPE_EXAMPLES = [
   '    assistant: [saves feedback memory: for refactors in this area, keep related changes in one PR. Reason: the user finds split reviews harder]',
 ]
 
-export const COMPACT_INDIVIDUAL_TYPES: readonly string[] = [
-  ...MEMORY_ADMISSION_SECTION,
-  '## Types of memory',
-  '',
-  '- user: Relevant role, expertise, responsibilities, and lasting preferences. Avoid negative judgments. A reaction to one design or answer does not establish a general preference.',
-  '- feedback: Durable guidance on how to work, including corrections and confirmed approaches. State the rule with its trigger, **Why:** and **How to apply:**. Preserve every trigger qualifier in the rule and any index hook. When the future scope is unclear, keep it turn-scoped and do not save it.',
-  '- project: Decisions, constraints, owners, deadlines, or incidents beyond what code and git show. Convert relative dates to absolute dates. State the fact, **Why:** and **How to apply:**.',
-  '- reference: Where to find external information and when to consult it.',
-  '',
-  ...FEEDBACK_SCOPE_EXAMPLES,
-  '',
-]
-
 /**
  * `## Types of memory` section for INDIVIDUAL-ONLY mode (single directory).
  * No <scope> tags. Examples use plain `[saves X memory: …]`. Prose that

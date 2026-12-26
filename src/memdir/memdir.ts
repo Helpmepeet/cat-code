@@ -23,7 +23,6 @@ import { formatFileSize } from '../utils/format.js'
 import { getProjectDir } from '../utils/sessionStorage.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
 import {
-  COMPACT_INDIVIDUAL_TYPES,
   MEMORY_FRONTMATTER_EXAMPLE,
   TRUSTING_RECALL_SECTION,
   TYPES_SECTION_INDIVIDUAL,
@@ -193,6 +192,61 @@ function logMemoryDirCounts(
   )
 }
 
+function compactMemoryGuidance(skipIndex: boolean): string {
+  return `If the user explicitly asks you to remember something, save it now if eligible. If they ask you to forget, remove the entry and its index link.
+
+## Before saving any memory
+
+Save only durable context clearly useful in future conversations. Preserve who said it, when it applies and any reason the user gave. Keep conditional guidance conditional. Label inferences and never treat guesses as standing preferences. A reaction to one design or answer, including approval or silence, establishes no general preference. When the future scope is unclear, keep it turn-scoped and do not save it.
+
+## Types of memory
+
+- user: Role, expertise, responsibilities or lasting preferences. Avoid negative judgments.
+- feedback: Durable corrections or confirmed ways to work, with every trigger condition.
+- project: Decisions, constraints, owners, deadlines or incidents beyond code and git. Use absolute dates.
+- reference: Where to find external information and when to consult it.
+
+    user: This PR was better bundled.
+    assistant: [does not save: approval of this PR alone sets no rule]
+
+    user: for future refactors in this area, bundle related changes because splitting them makes review harder.
+    assistant: [saves feedback: bundle related changes for refactors in this area. Reason: the user finds split reviews harder]
+
+## What NOT to save in memory
+
+Exclude code patterns, conventions, architecture, project paths and structure, git history, recent changes, fix recipes, anything covered by project instructions and temporary task or conversation details. These exclusions apply even when the user asks. For PR lists or activity summaries, ask what was surprising or non-obvious.
+
+## How to save memories
+
+Before saving guidance, compare it with existing memories for conflicts. Update existing topics instead of duplicating them. In the same save, correct or remove superseded rules and index hooks, preserve any non-overlapping conditions and refresh metadata.
+
+**Step 1** Write one Markdown file per topic with YAML frontmatter.
+
+\`\`\`markdown
+---
+name: {{memory name}}
+description: {{specific one-line summary for retrieval}}
+type: {{user, feedback, project, reference}}
+---
+
+{{content}}
+\`\`\`
+
+For feedback and project, state the rule or fact followed by **Why:** and **How to apply:** lines.
+
+${skipIndex
+    ? 'If an existing MEMORY.md hook points to a reconciled topic, update or remove that hook too; do not create new hooks in this mode.'
+    : `**Step 2** Keep one line per topic in the always-loaded \`${ENTRYPOINT_NAME}\` index, \`- [Title](file.md) — hook\`. Aim under 150 characters, but preserve the full rule in the hook, including every trigger qualifier and resulting guidance. No frontmatter or bodies. Keep the index within ${MAX_ENTRYPOINT_LINES} lines and ${MAX_ENTRYPOINT_BYTES.toLocaleString('en-US')} bytes to avoid truncation.`}
+
+## When to access memories
+
+Consult memory when relevant or revisiting earlier work. Always access it when asked to check, recall or remember. If asked to ignore memory, proceed as if MEMORY.md were empty. Don't use, compare, cite or mention its contents.
+
+## Before recommending from memory
+
+Treat memory as historical context. If relying on it or recommending action, verify first against current sources. Check paths exist, search for functions and flags, and use code or git for recent state. Trust current evidence and correct or remove stale entries.`
+}
+
 /**
  * Build the typed-memory behavioral instructions (without MEMORY.md content).
  * Constrains memories to a closed four-type taxonomy (user / feedback / project /
@@ -212,6 +266,22 @@ export function buildMemoryLines(
   skipIndex = false,
   compact = false,
 ): string[] {
+  const intro = [
+    `# ${displayName}`,
+    '',
+    `You have a persistent, file-based memory system at \`${memoryDir}\`. ${DIR_EXISTS_GUIDANCE}`,
+    '',
+  ]
+  const search = buildSearchingPastContextSection(memoryDir)
+  if (compact) {
+    return [
+      ...intro,
+      ...compactMemoryGuidance(skipIndex).split('\n'),
+      ...(extraGuidelines?.length ? ['', ...extraGuidelines] : []),
+      ...(search.length ? ['', ...search] : []),
+    ]
+  }
+
   const howToSave = skipIndex
     ? [
         '## How to save memories',
@@ -235,9 +305,7 @@ export function buildMemoryLines(
         '',
         ...MEMORY_FRONTMATTER_EXAMPLE,
         '',
-        compact
-          ? `**Step 2** — add one line to \`${ENTRYPOINT_NAME}\`: \`- [Title](file.md) — hook\`. Aim for under 150 characters, but the hook itself must preserve the complete rule, including every trigger qualifier and the resulting guidance. Keep this index free of frontmatter and memory bodies.`
-          : `**Step 2** — add a pointer to that file in \`${ENTRYPOINT_NAME}\`. \`${ENTRYPOINT_NAME}\` is an index, not a memory — each entry should be one line, under ~150 characters: \`- [Title](file.md) — one-line hook\`. The hook itself must preserve the complete decision rule, including every trigger qualifier and the resulting guidance, instead of relying on the title, broadening, or shortening it. It has no frontmatter. Never write memory content directly into \`${ENTRYPOINT_NAME}\`.`,
+        `**Step 2** — add a pointer to that file in \`${ENTRYPOINT_NAME}\`. \`${ENTRYPOINT_NAME}\` is an index, not a memory — each entry should be one line, under ~150 characters: \`- [Title](file.md) — one-line hook\`. The hook itself must preserve the complete decision rule, including every trigger qualifier and the resulting guidance, instead of relying on the title, broadening, or shortening it. It has no frontmatter. Never write memory content directly into \`${ENTRYPOINT_NAME}\`.`,
         '',
         `- \`${ENTRYPOINT_NAME}\` is always loaded into your conversation context — lines after ${MAX_ENTRYPOINT_LINES} will be truncated, so keep the index concise`,
         '- Keep the name, description, and type fields in memory files up-to-date with the content',
@@ -247,24 +315,13 @@ export function buildMemoryLines(
         '- Before saving changed guidance, compare it with existing memories for conflicts. If it supersedes or narrows an earlier rule, update or remove the old rule and its index hook in the same save so both cannot remain active; preserve any non-overlapping conditions.',
       ]
 
-  const lines: string[] = [
-    `# ${displayName}`,
+  return [
+    ...intro,
+    "You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.",
     '',
-    `You have a persistent, file-based memory system at \`${memoryDir}\`. ${DIR_EXISTS_GUIDANCE}`,
+    'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
     '',
-    ...(compact
-      ? [
-          'If the user explicitly asks you to remember something, save it now subject to the exclusions below. If they ask you to forget something, remove the relevant entry.',
-          '',
-          ...COMPACT_INDIVIDUAL_TYPES,
-        ]
-      : [
-          "You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.",
-          '',
-          'If the user explicitly asks you to remember something, save it immediately as whichever type fits best. If they ask you to forget something, find and remove the relevant entry.',
-          '',
-          ...TYPES_SECTION_INDIVIDUAL,
-        ]),
+    ...TYPES_SECTION_INDIVIDUAL,
     ...WHAT_NOT_TO_SAVE_SECTION,
     '',
     ...howToSave,
@@ -273,22 +330,15 @@ export function buildMemoryLines(
     '',
     ...TRUSTING_RECALL_SECTION,
     '',
-    ...(compact
-      ? []
-      : [
-          '## Memory and other forms of persistence',
-          'Memory is one of several persistence mechanisms available to you as you assist the user in a given conversation. The distinction is often that memory can be recalled in future conversations and should not be used for persisting information that is only useful within the scope of the current conversation.',
-          '- When to use or update a plan instead of memory: If you are about to start a non-trivial implementation task and would like to reach alignment with the user on your approach you should use a Plan rather than saving this information to memory. Similarly, if you already have a plan within the conversation and you have changed your approach persist that change by updating the plan rather than saving a memory.',
-          '- When to use or update tasks instead of memory: When you need to break your work in current conversation into discrete steps or keep track of your progress use tasks instead of saving to memory. Tasks are great for persisting information about the work that needs to be done in the current conversation, but memory should be reserved for information that will be useful in future conversations.',
-          '',
-        ]),
+    '## Memory and other forms of persistence',
+    'Memory is one of several persistence mechanisms available to you as you assist the user in a given conversation. The distinction is often that memory can be recalled in future conversations and should not be used for persisting information that is only useful within the scope of the current conversation.',
+    '- When to use or update a plan instead of memory: If you are about to start a non-trivial implementation task and would like to reach alignment with the user on your approach you should use a Plan rather than saving this information to memory. Similarly, if you already have a plan within the conversation and you have changed your approach persist that change by updating the plan rather than saving a memory.',
+    '- When to use or update tasks instead of memory: When you need to break your work in current conversation into discrete steps or keep track of your progress use tasks instead of saving to memory. Tasks are great for persisting information about the work that needs to be done in the current conversation, but memory should be reserved for information that will be useful in future conversations.',
+    '',
     ...(extraGuidelines ?? []),
     '',
+    ...search,
   ]
-
-  lines.push(...buildSearchingPastContextSection(memoryDir))
-
-  return lines
 }
 
 /**
