@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, type UUID } from 'node:crypto'
 import { mock } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, writeFile, readFile } from 'node:fs/promises'
@@ -905,6 +905,32 @@ if (helperRead) {
   config.peerCreatorAppSessionId = creatorAppId
 }
 const { createAssistantMessage } = await import('../utils/messages.js')
+if (scenario === 'native-review-workflow') {
+  const { formatTaskNotificationText, toTaskNotificationOrigin } = await import('../utils/taskNotification.js')
+  const operator = createUserMessage({ content: 'Have two reviewers check first. /review-impl' })
+  const label = (index: number) => index === 2 && process.env.CONTEXTUAL_AUTO_TEST_UNSAFE_LABEL
+    ? '-----BEGIN PRIVATE KEY-----' : `Review file ${index}`
+  const launches = createAssistantMessage({ content: [1, 2].map(index => ({
+    type: 'tool_use' as const,
+    id: `review-launch-${index}`,
+    name: 'Agent',
+    input: { description: label(index), prompt: `PRIVATE_REVIEW_BRIEF_${index}` },
+  })) })
+  launches.message.model = 'claude-sonnet-5-5'
+  const results = [1, 2].map(index => createUserMessage({
+    content: [{ type: 'tool_result', tool_use_id: `review-launch-${index}`, content: `PRIVATE_LAUNCH_OUTPUT_${index}` }],
+    toolUseResult: { status: 'async_launched', agentId: `review-worker-${index}`, description: label(index) },
+    sourceToolAssistantUUID: launches.uuid as UUID,
+  }))
+  const outcomes = [1, 2].map(index => {
+    const details = { toolUseId: `review-launch-${index}`, taskId: `review-worker-${index}`,
+      ...(index === 1 && { taskType: 'local_agent' }), status: 'completed' as const,
+      summary: `Agent @PRIVATE_REVIEW_SUMMARY_${index} completed`,
+      result: `PRIVATE_REVIEW_OUTPUT_${index}` }
+    return createUserMessage({ content: formatTaskNotificationText(details), origin: toTaskNotificationOrigin(details) })
+  })
+  config.initialMessages = [operator, launches, ...results, ...outcomes]
+}
 if (linkedWorker) {
   const proposal = createAssistantMessage({ content: linkedProposal })
   proposal.message.model = 'claude-sonnet-5-5'
@@ -1039,6 +1065,7 @@ if (surface === 'desktop') {
     : 'Update a.txt from old to new.',
     browserPeer ? { origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId } } : undefined)
   else if (peerLocalFollowUp) await controller.submit('Also update the docs.')
+  else if (scenario === 'native-review-workflow') await controller.submit('Continue.', { isMeta: true })
   else if (linkedWorker) {
     await controller.submit('Your choice.')
     if (!controller.getMessages()?.some(row => row.type === 'assistant' &&

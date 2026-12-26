@@ -166,7 +166,7 @@ function fitReviewEvidence(
   evidence: ContextualEvidence, budget: number, history: ReturnType<typeof prepareReviewHistory>,
 ): FittedReviewSections | undefined {
   const { workspaceInstructions, assignment, toolDescription, agentStatedPurpose,
-    recentShellRuns, priorDecisions } = evidence
+    recentShellRuns, recentWorkerRuns, priorDecisions } = evidence
   const { submissionIds } = history
   const { parent, conversation } = history
   const entries = [...parent, ...conversation]
@@ -174,13 +174,15 @@ function fitReviewEvidence(
   const parentAnchor = reviewId(assignment?.parentAnchor)
   const isAnchor = (row: Entry) => parentAnchor !== undefined && row.origin === 'operator' && row.id === parentAnchor
   const anchorBytes = parentAnchor ? Buffer.byteLength(JSON.stringify({ parentAnchor })) - 1 : 0
-  const shellRuns = recentShellRuns?.map(run => ({ ...run, afterOperatorId: reviewId(run.afterOperatorId) }))
+  const withReviewId = <T extends { afterOperatorId?: string }>(run: T) =>
+    ({ ...run, afterOperatorId: reviewId(run.afterOperatorId) })
 
   const workspaceSection = JSON.stringify({ workspaceInstructions: workspaceInstructions ?? '' })
   const actionSection = JSON.stringify({
     ...(toolDescription !== undefined && { toolDescription }),
     ...(agentStatedPurpose !== undefined && { agentStatedPurpose }),
-    ...(shellRuns !== undefined && { recentShellRuns: shellRuns }),
+    ...(recentShellRuns && { recentShellRuns: recentShellRuns.map(withReviewId) }),
+    ...(recentWorkerRuns && { recentWorkerRuns: recentWorkerRuns.map(withReviewId) }),
     ...(priorDecisions !== undefined && { priorDecisions }),
     action: evidence.action,
   })

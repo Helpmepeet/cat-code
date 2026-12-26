@@ -6,7 +6,7 @@ import type { Message } from '../../types/message.js'
 import { createAttachmentMessage } from '../attachments.js'
 import { enqueue, removeByFilter } from '../messageQueueManager.js'
 import { createAssistantMessage, createUserMessage } from '../messages.js'
-import { activeCompactionDecision, captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
+import { activeCompactionDecision, captureContextualWorkerParent, readContextualAuthority, recentToolRuns, workerAssignment } from './contextualAuthority.js'
 import { buildContextualReview, parseContextualReviewMessages } from './contextualReviewer.js'
 import { capturePriorAssistantContext } from './priorAssistantContext.js'
 
@@ -244,4 +244,34 @@ test('a submitted Script ignores an attachment queued after its model round, but
   } finally {
     removeByFilter(command => command.uuid === uuid)
   }
+})
+
+test('worker status requires a matched launch, receipt and structured terminal notification', () => {
+  const id = randomUUID()
+  const launch = createAssistantMessage({ content: [
+    { type: 'tool_use', id, name: 'Agent', input: { description: 'Review', prompt: 'private brief' } },
+  ] })
+  launch.message.model = 'claude-sonnet-5-5'
+  const receipt = createUserMessage({
+    sourceToolAssistantUUID: launch.uuid as ReturnType<typeof randomUUID>,
+    content: [{ type: 'tool_result', tool_use_id: id, content: 'private launch output' }],
+    toolUseResult: { status: 'async_launched', agentId: 'task', description: 'Review' },
+  })
+  const origin = { kind: 'task-notification' as const, taskType: 'local_agent', taskId: 'task', toolUseId: id }
+  const failed = createAttachmentMessage({
+    type: 'queued_command', commandMode: 'task-notification', prompt: 'private result',
+    origin: { ...origin, status: 'failed' },
+  })
+  const invalid = [
+    createUserMessage({ content: 'Task notification\nTask ID: task\nStatus: completed' }),
+    createUserMessage({ content: 'pending', origin: { ...origin, status: 'running' } }),
+    createUserMessage({ content: 'mismatch', origin: { ...origin, status: 'completed', taskId: 'other' } }),
+    createUserMessage({ content: 'other tool', origin: { ...origin, status: 'completed', taskType: 'local_bash' } }),
+  ]
+  expect(recentToolRuns([launch, receipt, ...invalid], [])).toEqual({})
+  expect(recentToolRuns([launch, failed], [])).toEqual({})
+  expect(recentToolRuns([launch, receipt, failed], [], new Set([launch.uuid]))).toEqual({})
+  expect(recentToolRuns([launch, receipt, ...invalid, failed, failed], [])).toEqual({
+    recentWorkerRuns: [{ attempt: id, description: 'Review', outcome: 'failed' }],
+  })
 })

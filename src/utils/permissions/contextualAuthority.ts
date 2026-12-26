@@ -5,7 +5,7 @@ import type { Attachment } from '../attachments.js'
 import { SYNTHETIC_MODEL } from '../messages.js'
 import { getCommandQueueSnapshot } from '../messageQueueManager.js'
 import { wasTurnStopped } from '../abortController.js'
-import { queuedCommandOrigin } from '../taskNotification.js'
+import { isAgentOutcomeOrigin, queuedCommandOrigin } from '../taskNotification.js'
 import { isRelayedOrigin } from '../messageOrigin.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/AskUserQuestionTool/prompt.js'
 import { askUserQuestionAnswerText, positionPermissionDecisionContexts } from './permissionDecisionContext.js'
@@ -162,10 +162,19 @@ export function activeCompactionDecision(messages: readonly Message[]): (Assista
 }
 
 // Paired engine metadata describes dispatch without retaining tool output.
-export function recentShellRuns(messages: readonly Message[], conversation: Conversation, excluded?: ReadonlySet<string>) {
+export function recentToolRuns(
+  messages: readonly Message[], conversation: Conversation, excluded?: ReadonlySet<string>,
+): Pick<ContextualEvidence, 'recentShellRuns' | 'recentWorkerRuns'> {
   const operatorIds = new Set(conversation.filter(row => row.origin === 'operator').map(row => row.id))
   type Run = NonNullable<ContextualEvidence['recentShellRuns']>[number]
-  const calls = new Map<string, { row: AssistantMessage; metadata: Omit<Run, 'outcome'> }>()
+  type WorkerRun = NonNullable<ContextualEvidence['recentWorkerRuns']>[number]
+  type Call = { row: AssistantMessage } & (
+    | { worker: true; metadata: Pick<WorkerRun, 'attempt' | 'afterOperatorId'> }
+    | { worker: false; metadata: Omit<Run, 'outcome'> }
+  )
+  const calls = new Map<string, Call>()
+  const launches = new Map<string, { taskId: string; metadata: Omit<WorkerRun, 'outcome'> }>()
+  const workers: WorkerRun[] = []
   const runs: Run[] = []
   let afterOperatorId: string | undefined
   for (const row of messages) {
@@ -173,12 +182,31 @@ export function recentShellRuns(messages: readonly Message[], conversation: Conv
     if (operatorIds.has(row.uuid)) afterOperatorId = row.uuid
     if (row.type === 'assistant' && isLiveAssistant(row)) {
       for (const block of row.message.content) {
-        if (block.type !== 'tool_use' || block.name !== 'Bash') continue
+        if (block.type !== 'tool_use') continue
+        if (block.name === 'Agent' || block.name === 'Task') {
+          calls.set(block.id, { row, worker: true, metadata: { attempt: block.id, afterOperatorId } })
+          continue
+        }
+        if (block.name !== 'Bash') continue
         const input = block.input
         if (!input || typeof input !== 'object' || !('command' in input) || typeof input.command !== 'string') continue
-        calls.set(block.id, { row, metadata: { attempt: block.id, afterOperatorId,
+        calls.set(block.id, { row, worker: false, metadata: { attempt: block.id, afterOperatorId,
           ...(input.command.length <= 2048 && { proposedCommand: input.command }) } })
       }
+    }
+    // Only pair structured outcomes with a matching launch. Neither the
+    // notification body nor the worker's result belongs in review authority.
+    const attachment = row.type === 'attachment' ? row.attachment as Attachment : undefined
+    const origin = row.type === 'user' ? row.origin
+      : attachment?.type === 'queued_command' ? attachment.origin : undefined
+    if (isAgentOutcomeOrigin(origin) && origin.toolUseId) {
+      const launch = launches.get(origin.toolUseId)
+      if (launch && launch.taskId === origin.taskId &&
+          (origin.status === 'completed' || origin.status === 'failed' || origin.status === 'killed')) {
+        workers.push({ ...launch.metadata, outcome: origin.status })
+        launches.delete(origin.toolUseId)
+      }
+      continue
     }
     if (row.type !== 'user' || row.origin || row.isMeta || row.isCompactSummary ||
         row.isVisibleInTranscriptOnly || !row.sourceToolAssistantUUID || !Array.isArray(row.message.content)) continue
@@ -192,6 +220,17 @@ export function recentShellRuns(messages: readonly Message[], conversation: Conv
           Boolean(call.row.isVirtual) !== Boolean(row.isVirtual) ||
           call.row.codeMode?.cellId !== row.codeMode?.cellId ||
           call.row.codeMode?.generation !== row.codeMode?.generation) continue
+      if (call.worker) {
+        calls.delete(block.tool_use_id)
+        if (!block.is_error && result && typeof result === 'object' &&
+            'status' in result && result.status === 'async_launched' &&
+            'agentId' in result && typeof result.agentId === 'string') {
+          const description = 'description' in result && typeof result.description === 'string' &&
+            result.description.length <= 160 ? result.description : undefined
+          launches.set(block.tool_use_id, { taskId: result.agentId, metadata: { ...call.metadata, description } })
+        }
+        continue
+      }
       const evidence = row.toolExecutionEvidence
       const requested = evidence?.toolUseId === block.tool_use_id ? evidence.bashDispatch?.sandboxOverrideRequested : undefined
       const dispatched = typeof requested === 'boolean'
@@ -208,7 +247,10 @@ export function recentShellRuns(messages: readonly Message[], conversation: Conv
       calls.delete(block.tool_use_id)
     }
   }
-  return runs.slice(-8)
+  return {
+    ...(runs.length && { recentShellRuns: runs.slice(-8) }),
+    ...(workers.length && { recentWorkerRuns: workers.slice(-8) }),
+  }
 }
 
 function stopped(messages: readonly Message[], evidence: Conversation): boolean {

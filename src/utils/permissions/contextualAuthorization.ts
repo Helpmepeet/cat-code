@@ -35,7 +35,7 @@ import { expandPath } from '../path.js'
 import { getSourcedAutoModeInstructions } from '../settings/settings.js'
 import { buildContextualReview, contextualReviewerProfile, prepareReviewHistory, sendContextualReview } from './contextualReviewer.js'
 import { CONTEXTUAL_REVIEW_VERSION } from './contextualReviewPrompt.js'
-import { readContextualAuthority, recentShellRuns } from './contextualAuthority.js'
+import { readContextualAuthority, recentToolRuns } from './contextualAuthority.js'
 import { createDenialTrackingState, DENIAL_LIMITS, persistDenialState, recordDenial, recordSuccess } from './denialTracking.js'
 import type { ContextualEvidence } from './contextualReviewPrompt.js'
 import { recordAutoModeOutcome } from './autoModeMeta.js'
@@ -497,7 +497,7 @@ export async function createContextualAttempt(
       ? getPatchFromContents({ filePath: path, oldContent: previous.content, newContent: input.content }).flatMap(hunk => hunk.lines)
       : undefined
     const conversation = [...authority.conversation, ...authority.pendingConversation]
-    const runs = recentShellRuns(context.getCurrentAutoModeMessages?.() ?? context.messages, conversation, context.contextualWorkerAssignment?.excluded)
+    const runs = recentToolRuns(context.getCurrentAutoModeMessages?.() ?? context.messages, conversation, context.contextualWorkerAssignment?.excluded)
     const scripts = readLocalScripts(context)
     localScripts = scripts.length ? scripts : undefined
     reviewedRevision = scriptGrant?.history.revision
@@ -509,7 +509,7 @@ export async function createContextualAttempt(
     const rawEvidence: ContextualEvidence = {
       ...(toolDescription && { toolDescription }),
       ...(!mcp && tool.name === 'Bash' && typeof input.description === 'string' && { agentStatedPurpose: input.description }),
-      ...(runs.length && { recentShellRuns: runs }),
+      ...runs,
       ...(scriptHistory && { scriptHistory }),
       action: { ...action, effect, attempt: toolUseId, actor: authority.actor,
         execution: { ...action.execution,
@@ -533,6 +533,11 @@ export async function createContextualAttempt(
       workspaceInstructions: source,
     }
     const evidence = redactReviewFields(rawEvidence)
+    // A worker label is optional context. An unsafe label must not poison
+    // the next review or erase the engine's evidence that the task ended.
+    for (const run of evidence.recentWorkerRuns ?? []) {
+      if (run.description && containsCredentialMaterial(run.description)) delete run.description
+    }
     const reviewerInstructions = redactReviewFields(withoutDefaultRules(instructions))
     // Extra historical context is optional. Never send an unscreenable
     // fragment or let an old assistant example poison unrelated later calls.

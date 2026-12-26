@@ -143,6 +143,32 @@ test('a completed one-time check reaches review of a new restricted check withou
   expect(proof.effect).toBe('oldchecked')
 }, 30_000)
 
+test('a held Script sees completed worker receipts without worker messages or authority', async () => {
+  const proof = await run('native-review-workflow', {
+    CONTEXTUAL_AUTO_TEST_SCRIPT_CELLS: JSON.stringify([{ code: 'await tools.Bash({ command: "printf reviewed >> effects.txt" });' }]),
+  })
+  expect(proof.requests).toHaveLength(1)
+  const [{ content }] = proof.requests
+  const operator = content.conversation.find((entry: any) => entry.text === 'Have two reviewers check first. /review-impl')
+  expect(operator).toMatchObject({ origin: 'operator', id: expect.any(String) })
+  expect(content.action.script.source).toContain('printf reviewed >> effects.txt')
+  expect(content.recentWorkerRuns).toEqual([1, 2].map(index => ({
+    attempt: `review-launch-${index}`, afterOperatorId: operator.id, description: `Review file ${index}`, outcome: 'completed',
+  })))
+  expect(content.conversation).toEqual([operator])
+  expect(JSON.stringify(content)).not.toContain('PRIVATE_')
+  expect(proof.effect).toBe('reviewed')
+}, 30_000)
+
+test('an unsafe worker label is omitted while its terminal status remains available', async () => {
+  const proof = await run('native-review-workflow', { CONTEXTUAL_AUTO_TEST_UNSAFE_LABEL: '1' })
+  const [{ content }] = proof.requests
+  expect(content.recentWorkerRuns[1]).toEqual({
+    attempt: 'review-launch-2', afterOperatorId: content.conversation[0].id, outcome: 'completed',
+  })
+  expect(JSON.stringify(content)).not.toContain('PRIVATE KEY')
+}, 30_000)
+
 for (const route of ['direct', 'script'] as const) {
   test(`a failed privileged ${route} check records its dispatch without sending shell output`, async () => {
     const proof = await run(route === 'direct' ? 'native-two-checks-failed' : 'native-two-checks-script-failed')
