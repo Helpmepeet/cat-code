@@ -16,6 +16,7 @@ import {
 import {
   createUserMessage,
   createAssistantMessage,
+  isInternalNoResponseSentinel,
   NO_RESPONSE_REQUESTED,
   normalizeMessagesForAPI,
   shouldShowUserMessage,
@@ -36,6 +37,21 @@ test.each([
     expect(recovered.messages.filter(message => message.type === 'user')).toEqual([original[0], original[2]])
     expect(JSON.stringify(recovered.messages)).not.toContain('Continue from where you left off.')
     expect(handoffContinuationPrompt()).toBe('The conversation has moved to the selected project. Its instructions are now loaded.')
+
+    expect(recovered.messages.some(isInternalNoResponseSentinel)).toBe(false)
+    // A transcript from before the fix can already have this marker.
+    const placeholder = createAssistantMessage({ content: NO_RESPONSE_REQUESTED })
+    placeholder.isInternalNoResponseSentinel = true
+    const genuine = createAssistantMessage({ content: NO_RESPONSE_REQUESTED })
+    const destination = createUserMessage({ content: handoffContinuationPrompt(), isMeta: true })
+    for (const provider of ['firstParty', 'openai'] as const) {
+      const model = normalizeMessagesForAPI([...recovered.messages, placeholder, destination, genuine], [], provider)
+      expect(model.some(message => message.uuid === placeholder.uuid)).toBe(false)
+      expect(model.some(message => message.uuid === genuine.uuid)).toBe(true)
+      expect(JSON.stringify(model)).toContain(accepted)
+      expect(JSON.stringify(model)).toContain(handoffContinuationPrompt())
+    }
+    expect(recovered.messages.at(-1)).toBe(original[2])
   }
 })
 
@@ -44,7 +60,7 @@ test.each(['JumpToProject', 'JumpWorkspace', 'Bash'])('failed or ordinary %s res
     createUserMessage({ content: 'Run the requested task' }),
     createAssistantMessage({ content: [{ type: 'tool_use', id: 'tool', name, input: {} }] }),
     createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'tool',
-      content: name === 'Bash' ? 'output' : PROJECT_JUMP_ACCEPTED_MESSAGE, is_error: name !== 'Bash' }] }),
+      content: PROJECT_JUMP_ACCEPTED_MESSAGE, is_error: name !== 'Bash' }] }),
   ])
   expect(recovered.turnInterruptionState.kind).toBe('interrupted_prompt')
 })

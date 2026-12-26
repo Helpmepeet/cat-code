@@ -87,6 +87,7 @@ import {
   createUserMessage,
   INTERRUPT_MESSAGE,
   INTERRUPT_MESSAGE_FOR_TOOL_USE,
+  isInternalNoResponseSentinel,
   isSyntheticMessage,
   NO_RESPONSE_REQUESTED,
   SYNTHETIC_MESSAGES,
@@ -2178,7 +2179,9 @@ export class QueryEngine {
       const lastContent = last(result.message.content)
       if (
         lastContent?.type === 'text' &&
-        !SYNTHETIC_MESSAGES.has(lastContent.text)
+        (lastContent.text === NO_RESPONSE_REQUESTED
+          ? !isInternalNoResponseSentinel(result)
+          : !SYNTHETIC_MESSAGES.has(lastContent.text))
       ) {
         textResult = lastContent.text
       }

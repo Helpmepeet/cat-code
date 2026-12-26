@@ -5,7 +5,7 @@ import {
   shouldRestoreSkill,
 } from './skillRestoration.js'
 import { assertSessionNotMoving } from './sessionRelocationState.js'
-import { PROJECT_JUMP_ACCEPTED_MESSAGE } from '../app-runtime/handoff.js'
+import { isAcceptedWorkspaceJumpResult } from '../app-runtime/handoff.js'
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import { basename, relative } from 'path'
@@ -364,13 +364,14 @@ export function deserializeMessagesWithInterruptDetection(
     // the conversation is API-valid if no resume action is taken. Skip past
     // trailing system/progress messages and insert right after the user
     // message so removeInterruptedMessage's splice(idx, 2) removes the
-    // correct pair.
+    // correct pair. A confirmed workspace jump already ends the source turn.
     const lastRelevantIdx = filteredMessages.findLastIndex(
       m => m.type !== 'system' && m.type !== 'progress',
     )
     if (
       lastRelevantIdx !== -1 &&
-      filteredMessages[lastRelevantIdx]!.type === 'user'
+      filteredMessages[lastRelevantIdx]!.type === 'user' &&
+      !isAcceptedWorkspaceJumpResult(filteredMessages, lastRelevantIdx)
     ) {
       const sentinel = createAssistantMessage({
         content: NO_RESPONSE_REQUESTED,
@@ -462,7 +463,9 @@ function detectTurnInterruption(
       // brief-mode session as interrupted mid-turn and injects a phantom
       // "Continue from where you left off." before the user's real next
       // prompt. Look back one step for the originating tool_use.
-      if (isTerminalToolResult(lastMessage, messages, lastMessageIdx)) {
+      // A project jump's destination has its own admission, not a recovery turn.
+      if (isAcceptedWorkspaceJumpResult(messages, lastMessageIdx) ||
+          isTerminalToolResult(lastMessage, messages, lastMessageIdx)) {
         return { kind: 'none' }
       }
       return { kind: 'interrupted_turn' }
@@ -538,13 +541,7 @@ function isTerminalToolResult(
         return (
           b.name === BRIEF_TOOL_NAME ||
           b.name === LEGACY_BRIEF_TOOL_NAME ||
-          b.name === SEND_USER_FILE_TOOL_NAME ||
-          // An accepted project jump deliberately ends the source turn. Its
-          // destination has a separate admission, not an interrupted task.
-          ((b.name === 'JumpToProject' || b.name === 'JumpWorkspace') &&
-            !block.is_error &&
-            (block.content === PROJECT_JUMP_ACCEPTED_MESSAGE ||
-              block.content === 'Workspace jump accepted. Work will continue after the conversation moves.'))
+          b.name === SEND_USER_FILE_TOOL_NAME
         )
       }
     }

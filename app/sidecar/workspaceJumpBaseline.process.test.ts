@@ -60,7 +60,9 @@ async function until(read: () => boolean, timeout = 60_000) {
     await Bun.sleep(10)
   }
 }
-function sse(projectPath?: string, readPath?: string, script?: { code: string; description: string }) {
+const sameWords = 'No response requested.'
+
+function sse(projectPath?: string, readPath?: string, script?: { code: string; description: string }, reply = 'Fixture complete.') {
   const content = script ? { type: 'tool_use', id: 'destination-script', name: 'REPL', input: {} }
     : readPath ? { type: 'tool_use', id: 'baseline-read', name: 'Read', input: {} }
     : projectPath ? { type: 'tool_use', id: 'baseline-jump', name: 'JumpToProject', input: {} } : { type: 'text', text: '' }
@@ -69,7 +71,7 @@ function sse(projectPath?: string, readPath?: string, script?: { code: string; d
     { type: 'content_block_start', index: 0, content_block: content },
     { type: 'content_block_delta', index: 0, delta: script ? { type: 'input_json_delta', partial_json: JSON.stringify(script) }
       : readPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: readPath }) }
-      : projectPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ destination: projectPath }) } : { type: 'text_delta', text: 'Fixture complete.' } },
+      : projectPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ destination: projectPath }) } : { type: 'text_delta', text: reply } },
     { type: 'content_block_stop', index: 0 },
     { type: 'message_delta', delta: { stop_reason: projectPath || script ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } },
     { type: 'message_stop' },
@@ -155,6 +157,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
   let dropped = false, sawNullAdmission = false, destinationPermission = false, destinationReady = false
   let observedMode: string | undefined
   let initialSnapshot: WorkspaceHandoffSnapshot | undefined
+  const shortPrompt = 'Work in P1_gaming and read the migration fixture.'
   const queuedText = 'Oh, work in cat-code workspace. use peer sesion feature'
   let queuedUuid: string | undefined
   let releaseSource: (() => void) | undefined
@@ -168,7 +171,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
     const destination = body.includes('BASELINE_DESTINATION_INSTRUCTIONS')
     if (fixture === 'short' && destination) {
       destinationModelInputs.push(JSON.stringify(JSON.parse(body).messages))
-      expect(body).toContain('Jump to P1_gaming')
+      expect(body).toContain(shortPrompt)
       expect(body).toContain('Current project metadata')
       expect(body).toContain('P1_gaming')
       expect(body).not.toContain('Continue from where you left off.')
@@ -203,7 +206,8 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       code: 'output((await tools.call({name:"Read", input:{file_path:"src/app-runtime/sample.txt"}})).data);',
       description: 'Read the migration fixture',
     } : undefined
-    return new Response(sse(destination || (revokeAt && sourceRequests > 1) ? undefined : projectPath, undefined, script), { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline' } })
+    const reply = fixture === 'short' && destination && destinationRequests === 2 ? sameWords : undefined
+    return new Response(sse(destination || (revokeAt && sourceRequests > 1) ? undefined : projectPath, undefined, script, reply), { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline' } })
   } })
   const blocker = join(root, 'network.ts')
   writeFileSync(blocker, `const original = globalThis.fetch; globalThis.fetch = (async (input, init) => { const url = String(input instanceof Request ? input.url : input); if (new URL(url).origin !== ${JSON.stringify(server.url.origin)}) throw new Error('External network disabled'); return original(input, init) }) as typeof fetch\n`)
@@ -334,9 +338,9 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       const { deliveryTrace: _trace, ...frame } = event.frame
       if (frame.kind === 'ready') readyFrames++
       if (frame.kind === 'permission.context') observedMode = frame.context.mode
-      if (queuedHuman) {
-        frames.push(frame)
-        if (frame.kind === 'queued-prompts.snapshot') queuedUuid ??= frame.prompts.find(prompt => prompt.text === queuedText)?.id
+      if (queuedHuman || fixture === 'short') frames.push(frame)
+      if (queuedHuman && frame.kind === 'queued-prompts.snapshot') {
+        queuedUuid ??= frame.prompts.find(prompt => prompt.text === queuedText)?.id
       }
       if (registry.findSession(event.sessionId)?.cwd === cwd) {
         if (frame.kind === 'ready') destinationReady = true
@@ -423,7 +427,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       await until(() => readyFrames > previousReadyFrames)
       await until(() => supervisor.listSessions().some(row => row.sessionId === id && row.status === 'ready'))
     }
-    supervisor.send(id, { type: 'app.submit', requestId: randomUUID(), prompt: fixture === 'short' ? 'Jump to P1_gaming' : 'Run the isolated jump fixture.' })
+    supervisor.send(id, { type: 'app.submit', requestId: randomUUID(), prompt: fixture === 'short' ? shortPrompt : 'Run the isolated jump fixture.' })
     if (queuedHuman) {
       await until(() => sourceRequests === 1)
       supervisor.send(id, { type: 'app.submit', requestId: randomUUID(), prompt: queuedText })
@@ -488,6 +492,31 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
     expect(sourceRequests).toBe(queuedHuman ? 2 : 1)
     expect(destinationRequests).toBe(fixture === 'short' ? 2 : 1)
     if (fixture === 'short') {
+      const messages = frames.flatMap(frame =>
+        frame.kind === 'event' && frame.event.type === 'message'
+          ? [{ message: frame.event.message, replay: frame.replay === true }] : [])
+      const sameTextFrames = messages.filter(({ message }) => message.type === 'assistant' &&
+        message.message.content.some(block => typeof block === 'object' && block !== null &&
+          'type' in block && block.type === 'text' && 'text' in block && block.text === sameWords))
+      // Only the provider's genuine final can use these words, never the
+      // parked source (live or restored).
+      expect(sameTextFrames.map(({ replay }) => replay)).toEqual([false])
+      const genuineUuid = sameTextFrames[0]?.message.uuid
+      if (!genuineUuid) throw new Error('Missing genuine completion UUID')
+      const projected = frames.reduce((state, frame) => projectServerFrame(state, frame), createTranscriptState())
+      expect(selectNestedTranscriptRows(projected, id)
+        .filter(row => row.kind === 'assistant-text' && row.content === sameWords)
+        .map(row => row.frameId)).toEqual([genuineUuid])
+      expect(messages.findLast(({ message }) => message.type === 'result')?.message)
+        .toMatchObject({ type: 'result', subtype: 'success', result: sameWords, is_error: false })
+      expect(messages.find(({ message }) => message.type === 'result' && message.subtype === 'handoff')?.message)
+        .toMatchObject({ is_error: false, usage: { input_tokens: 10, output_tokens: 5 } })
+      expect(destinationModelInputs.map(input => input.includes(sameWords))).toEqual([false, false])
+      const transcript = readFileSync(join(config, 'projects', sanitizePath(cwd), `${originalRow.engineSessionId}.jsonl`), 'utf8')
+      expect(transcript.split('\n').filter(line => line.includes(sameWords)).map(line => {
+        const row = JSON.parse(line)
+        return row.isInternalNoResponseSentinel === true
+      })).toEqual([false])
       expect(destinationModelInputs[0]).toContain('DESTINATION_MIGRATION_POLICY')
       expect(destinationModelInputs[1]).toContain('destination-script-read-succeeded')
       expect(destinationModelInputs[1]?.match(/DESTINATION_MIGRATION_POLICY/g)).toHaveLength(1)

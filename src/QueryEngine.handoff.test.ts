@@ -269,10 +269,11 @@ test('handoff emits its durable boundary and source usage, then internal continu
   spies.push(spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* () {
     modelCalls++
     yield { type: 'stream_event', event: { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 0 } } } } as never
-    yield assistant(modelCalls === 1
+    const reply = assistant(modelCalls === 1
       ? [{ type: 'tool_use', id: 'jump-sdk', name: 'Jump', input: {} }]
       : [{ type: 'text', text: 'continued the saved request' }])
-    yield { type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 3 }, delta: { stop_reason: 'tool_use' } } } as never
+    yield reply
+    yield { type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 3 }, delta: { stop_reason: reply.message.stop_reason } } } as never
     yield { type: 'stream_event', event: { type: 'message_stop' } } as never
   }))
   const runtime = engine([jumpTool()])
@@ -289,7 +290,8 @@ test('handoff emits its durable boundary and source usage, then internal continu
   expect(active.tip?.uuid).toBe((result as { transcript_boundary: { tip_uuid: string } }).transcript_boundary.tip_uuid)
   const continuationId = randomUUID()
   let admitted = false
-  await drain(runtime.continueHandoff('operation-test', { uuid: continuationId, onInputPersisted: () => { admitted = true } }))
+  const continued = await drain(runtime.continueHandoff('operation-test', { uuid: continuationId, onInputPersisted: () => { admitted = true } }))
+  expect(continued.at(-1)).toMatchObject({ type: 'result', subtype: 'success', result: 'continued the saved request' })
   expect(admitted).toBe(true)
   expect(submissions).toBe(1)
   expect(modelCalls).toBe(2)
