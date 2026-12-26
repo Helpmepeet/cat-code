@@ -12,7 +12,7 @@ import {
 } from '../hooks.js'
 import { createSignal } from '../signal.js'
 import { jsonStringify } from '../slowOperations.js'
-import { SETTING_SOURCES, type SettingSource } from './constants.js'
+import { getEnabledSettingSources, type SettingSource } from './constants.js'
 import { clearInternalWrites, consumeInternalWrite } from './internalWrites.js'
 import { getManagedSettingsDropInDir } from './managedPath.js'
 import {
@@ -186,7 +186,7 @@ async function getWatchTargets(): Promise<{
   const dirToSettingsFiles = new Map<string, Set<string>>()
   const dirsToWatch = new Set<string>()
 
-  for (const source of SETTING_SOURCES) {
+  for (const source of getEnabledSettingSources()) {
     // Skip flagSettings - they're provided via CLI and won't change during the session.
     // Additionally, they may be temp files in $TMPDIR which can contain special files
     // (FIFOs, sockets) that cause the file watcher to hang or error.
@@ -374,7 +374,7 @@ function getSourceForPath(path: string): SettingSource | undefined {
     return 'policySettings'
   }
 
-  return SETTING_SOURCES.find(
+  return getEnabledSettingSources().find(
     source => getSettingsFilePathForSource(source) === normalizedPath,
   )
 }

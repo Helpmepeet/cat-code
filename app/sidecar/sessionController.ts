@@ -52,6 +52,8 @@ import {
   type AgentDefinitionsResult,
 } from '../../src/tools/AgentTool/loadAgentsDir.js'
 import { createStore } from '../../src/state/store.js'
+import { applySettingsChange } from '../../src/utils/settings/applySettingsChange.js'
+import { settingsChangeDetector } from '../../src/utils/settings/changeDetector.js'
 import type { ToolPermissionContext } from '../../src/Tool.js'
 import {
   createAppRuntimeMcpLifecycle,
@@ -724,6 +726,7 @@ export type SidecarSession = {
   startMcpLifecycle: (() => void) | null
   /** Sidecar-owned disposal prevents later MCP publication during process exit. */
   disposeMcpLifecycle: (() => Promise<void>) | null
+  startSettingsReload: (() => Promise<void>) | null
   /**
    * The session's real user-invocable slash commands WITH display metadata (name
    * + description + optional arg hint), built at spawn from the SAME `getCommands`
@@ -819,6 +822,7 @@ export async function createSidecarSessionController({
       contextBreakdown: null,
       startMcpLifecycle: null,
       disposeMcpLifecycle: null,
+      startSettingsReload: null,
       slashCatalog: [],
     }
   }
@@ -967,6 +971,10 @@ export async function createSidecarSessionController({
     }),
     startMcpLifecycle: mcpLifecycle.start,
     disposeMcpLifecycle: mcpLifecycle.dispose,
+    startSettingsReload: () => {
+      settingsChangeDetector.subscribe(source => applySettingsChange(source, appStateStore.setState))
+      return settingsChangeDetector.initialize()
+    },
     slashCatalog,
   }
 }

@@ -9,6 +9,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { getOriginalCwd, setOriginalCwd } from '../../bootstrap/state.js'
+import { getManagedSessionPolicy, setManagedSessionPolicy } from '../managedSessionPolicy.js'
 import { initialize, resetForTesting, subscribe } from './changeDetector.js'
 import { getSettingsFilePathForSource } from './settings.js'
 
@@ -162,4 +163,35 @@ test('does not watch a settings directory that does not exist at init', async ()
   }
 
   expect(seen).not.toContain('projectSettings')
+}, 30000)
+
+test('managed chats watch user settings but ignore their folder settings', async () => {
+  const root = sandbox()
+  const cwd = join(root, 'project')
+  mkdirSync(join(root, 'config'))
+  mkdirSync(join(cwd, '.cat-code'), { recursive: true })
+  const userPath = assertInside(root, getSettingsFilePathForSource('userSettings'))
+  const localPath = assertInside(root, getSettingsFilePathForSource('localSettings'))
+  writeFileSync(localPath, '{}')
+  const previousPolicy = getManagedSessionPolicy()
+  setManagedSessionPolicy({
+    workingDirectory: cwd,
+    temporaryDirectory: join(cwd, 'tmp'),
+    storageRootId: 'test-root',
+    storageId: 'test-chat',
+  })
+  const seen: string[] = []
+  const unsubscribe = subscribe(source => { seen.push(source) })
+  try {
+    await resetForTesting(FAST_TIMING)
+    await initialize()
+    expect(await writeUntilSeen(userPath, seen, 'userSettings')).toContain('userSettings')
+    seen.length = 0
+    writeFileSync(localPath, '{"model":"ignored"}')
+    expect(await writeUntilSeen(userPath, seen, 'userSettings')).toContain('userSettings')
+    expect(seen).not.toContain('localSettings')
+  } finally {
+    unsubscribe()
+    setManagedSessionPolicy(previousPolicy)
+  }
 }, 30000)

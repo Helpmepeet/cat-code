@@ -537,6 +537,7 @@ async function main(): Promise<void> {
     sessionActions,
     contextBreakdown,
     startMcpLifecycle,
+    startSettingsReload,
     slashCatalog,
   } = await timing.span(timingIdentity, 'controller', () => createSidecarSessionController({
     probe: args.probeOnAttach,
@@ -601,11 +602,17 @@ async function main(): Promise<void> {
       }
     }
   }
-  const mcpLifecycleStartGate = startMcpLifecycle
+  const trustedRuntimeStartGate = startMcpLifecycle || startSettingsReload
     ? createSidecarMcpLifecycleStartGate({
         isWorkspaceTrusted:
           workspaceTrust?.getSnapshot()?.trusted === true,
-        start: startMcpLifecycle,
+        start: () => {
+          // The settings watcher can run ConfigChange hooks.
+          void startSettingsReload?.().catch(error => {
+            operational.legacy(`[sidecar] settings reload unavailable (${String(error)})`)
+          })
+          startMcpLifecycle?.()
+        },
       })
     : null
 
@@ -662,8 +669,8 @@ async function main(): Promise<void> {
     ...(tasks ? { tasks } : {}),
     ...(accounts ? { accounts } : {}),
     ...(workspaceTrust ? { workspaceTrust } : {}),
-    ...(mcpLifecycleStartGate
-      ? { onWorkspaceTrusted: mcpLifecycleStartGate.onWorkspaceTrusted }
+    ...(trustedRuntimeStartGate
+      ? { onWorkspaceTrusted: trustedRuntimeStartGate.onWorkspaceTrusted }
       : {}),
     ...(diagnostics ? { diagnostics } : {}),
     ...(remoteSettings ? { remoteSettings } : {}),
@@ -909,7 +916,7 @@ async function main(): Promise<void> {
     engineSessionId,
     fields: { pid: process.pid },
   })
-  mcpLifecycleStartGate?.onSocketReady()
+  trustedRuntimeStartGate?.onSocketReady()
 
   process.on('SIGTERM', () => {
     void exitCleanly(0)

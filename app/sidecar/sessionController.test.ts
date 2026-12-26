@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { feature } from 'bun:bundle'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -9,12 +10,18 @@ import { getDefaultAppState } from '../../src/state/AppStateStore.js'
 import { buildEffectiveSystemPrompt } from '../../src/utils/systemPrompt.js'
 import type { ToolUseContext } from '../../src/Tool.js'
 import {
+  getCwdState,
+  getOriginalCwd,
   getMainLoopModelOverride,
   getSessionId,
   getSessionProvider,
+  setCwdState,
   setMainLoopModelOverride,
+  setOriginalCwd,
   setSessionProvider,
 } from '../../src/bootstrap/state.js'
+import { bashToolHasPermission } from '../../src/tools/BashTool/bashPermissions.js'
+import { settingsChangeDetector } from '../../src/utils/settings/changeDetector.js'
 import { resetSettingsCache } from '../../src/utils/settings/settingsCache.js'
 import { createAssistantMessage, createUserMessage } from '../../src/utils/messages.js'
 import { writeWorkspaceJump } from '../../src/utils/workspaceJumpState.js'
@@ -689,6 +696,78 @@ test('PERMISSION-BOUNDARY §8 fix — settings rules and defaultMode actually lo
     rmSync(configDir, { recursive: true, force: true })
   }
 })
+
+test('a running desktop session picks up and revokes an exact Bash allow rule', async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'catcode-sidecar-settings-reload-')))
+  const configDir = join(cwd, 'config')
+  const settingsDir = join(cwd, '.cat-code')
+  const settingsFile = join(settingsDir, 'settings.local.json')
+  const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const previousOriginalCwd = getOriginalCwd()
+  const previousCwdState = getCwdState()
+  const previousModel = getMainLoopModelOverride()
+  const command = 'bun run maps:lint'
+  const exactRule = 'Bash(bun run maps:lint)'
+  const broadRule = 'Bash(bun run:*)'
+  const mode = feature('TRANSCRIPT_CLASSIFIER') ? 'auto' : 'acceptEdits'
+  let session: Awaited<ReturnType<typeof createSidecarSessionController>> | undefined
+  try {
+    mkdirSync(configDir)
+    mkdirSync(settingsDir)
+    writeFileSync(settingsFile, '{}')
+    process.env.CLAUDE_CONFIG_DIR = configDir
+    setOriginalCwd(cwd)
+    setCwdState(cwd)
+    setMainLoopModelOverride('sonnet')
+    resetSettingsCache()
+    await settingsChangeDetector.resetForTesting({ stabilityThreshold: 20, pollInterval: 10 })
+
+    session = await createSidecarSessionController({ probe: false, cwd })
+    const { permissions, startSettingsReload } = session
+    if (!permissions || !startSettingsReload) throw new Error('Missing desktop settings runtime')
+    permissions.setMode(mode)
+    const check = () => bashToolHasPermission({ command }, {
+      abortController: new AbortController(),
+      getAppState: () => ({ toolPermissionContext: permissions.getToolPermissionContext() }),
+      setAppState: () => {},
+      options: { tools: [] },
+      messages: [],
+    } as unknown as ToolUseContext)
+    const hasRule = (rule: string) =>
+      permissions.getToolPermissionContext().alwaysAllowRules.localSettings?.includes(rule) ?? false
+    const writeUntil = async (allow: string[], present: boolean) => {
+      // The watcher can still be arming when the first write lands.
+      for (let attempt = 0; attempt < 40 && hasRule(exactRule) !== present; attempt++) {
+        writeFileSync(settingsFile, JSON.stringify({ permissions: { allow } }) + '\n'.repeat(attempt + 1))
+        await Bun.sleep(100)
+      }
+      expect(hasRule(exactRule)).toBe(present)
+    }
+
+    expect((await check()).behavior).not.toBe('allow')
+    await startSettingsReload()
+    await writeUntil(mode === 'auto' ? [exactRule, broadRule] : [exactRule], true)
+    expect(await check()).toMatchObject({ behavior: 'allow', decisionReason: { type: 'rule' } })
+    expect(hasRule(broadRule)).toBe(false)
+    await writeUntil([], false)
+    expect((await check()).behavior).not.toBe('allow')
+    expect(permissions.getToolPermissionContext().mode).toBe(mode)
+  } finally {
+    await settingsChangeDetector.dispose()
+    await settingsChangeDetector.resetForTesting()
+    if (session?.permissions?.getToolPermissionContext().mode === 'auto') {
+      session.permissions.setMode('default')
+    }
+    await session?.disposeMcpLifecycle?.()
+    if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+    setOriginalCwd(previousOriginalCwd)
+    setCwdState(previousCwdState)
+    setMainLoopModelOverride(previousModel)
+    resetSettingsCache()
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}, 15000)
 
 // The launch flag is gone (§3, amended 2026-08-11), so setting it here proves
 // the removed lever cannot re-enable bypass against managed policy.
