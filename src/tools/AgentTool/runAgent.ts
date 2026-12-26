@@ -1,5 +1,5 @@
 import { type ContextualWorkerParentBinding, workerAssignment } from '../../utils/permissions/contextualAuthority.js'
-import { createAgentInterruptedTools } from '../../services/tools/agentInterruptedTools.js'
+import { createAgentInterruptedTools, createAgentSidechainRecorder } from '../../services/tools/agentInterruptedTools.js'
 import { getInterruptedToolRun, UNRESOLVED_TOOL_MESSAGE } from '../../services/tools/interruptedToolRun.js'
 import { feature } from 'bun:bundle'
 import type { BetaJSONOutputFormat } from '@anthropic-ai/sdk/resources/index.mjs'
@@ -1184,7 +1184,7 @@ async function* runAgentInCleanupScope({
   // Record initial messages before the query loop starts, plus the agentType
   // so resume can route correctly when subagent_type is omitted. Both writes
   // are fire-and-forget — persistence failure shouldn't block the agent.
-  void recordSidechainTranscript(
+  const initialWrite = recordSidechainTranscript(
     persistedInitialMessages,
     agentId,
     seededMessageUuids.size > 0 ? seededChainTailUuid : undefined,
@@ -1271,37 +1271,24 @@ async function* runAgentInCleanupScope({
     if (goalId) await recorded
   }
 
-  // Track the last recorded message UUID for parent chain continuity
-  let lastRecordedUuid: UUID | null = findLastChainParticipantUuid(
-    persistedInitialMessages,
-  )
-  if (lastRecordedUuid === null) {
-    lastRecordedUuid =
-      seededChainTailUuid ??
-      findLastChainParticipantUuid(initialMessages)
-  }
-  const interruptedTools = createAgentInterruptedTools(agentToolUseContext, {
-    getParent: () => lastRecordedUuid,
-    setParent: uuid => { lastRecordedUuid = uuid },
-    publish: message => {
+  const recorder = createAgentSidechainRecorder(
+    agentId, initialWrite,
+    findLastChainParticipantUuid(persistedInitialMessages) ?? seededChainTailUuid ?? findLastChainParticipantUuid(initialMessages),
+    message => {
       if (!publishFrame || !parentToolUseId) return
       for (const frame of stampSubagentFrames(toSDKMessages([message]), parentToolUseId, workerName, agentCwd)) publishFrame(frame)
     },
-  })
+  )
+  const interruptedTools = createAgentInterruptedTools(agentToolUseContext, { recorder })
   agentToolUseContext.inheritCodeMode = true
   const submittedLocalMessages = new Map<string, AttachmentMessage>()
   agentToolUseContext.onLocalAgentMessagesDelivered = async messageIds => {
     for (const messageId of messageIds) {
       const delivered = submittedLocalMessages.get(messageId)
       if (!delivered) continue
-      await recordSidechainTranscript(
-        [delivered],
-        agentId,
-        lastRecordedUuid,
-      ).catch(err =>
+      await recorder.record(delivered).catch(err =>
         logForDebugging(`Failed to record delivered worker instruction: ${err}`),
       )
-      lastRecordedUuid = delivered.uuid as UUID
       submittedLocalMessages.delete(messageId)
     }
   }
@@ -1392,36 +1379,20 @@ async function* runAgentInCleanupScope({
           deliveredAttachment.commandMode !== 'local-agent-message' &&
           deliveredAttachment.origin
         ) {
-          await recordSidechainTranscript(
-            // The compound stream_event guard above does not narrow
-            // StreamEvent out of `message`, so the attachment branch is still
-            // typed AttachmentMessage | StreamEvent here.
-            [message as Message],
-            agentId,
-            lastRecordedUuid,
-          ).catch(err =>
+          await recorder.record(message as AttachmentMessage).catch(err =>
             logForDebugging(`Failed to record sidechain transcript: ${err}`),
           )
-          lastRecordedUuid = message.uuid as UUID
         }
         continue
       }
 
       if (isRecordableMessage(message)) {
-        // Record only the new message with correct parent (O(1) per message)
-        await recordSidechainTranscript(
-          [message],
-          agentId,
-          lastRecordedUuid,
-        ).catch(err =>
+        await recorder.record(message).catch(err =>
           logForDebugging(`Failed to record sidechain transcript: ${err}`),
         )
-        if (message.type !== 'progress') {
-          lastRecordedUuid = message.uuid
-        }
-        // After the record attempt, in record order. A failed record still
-        // publishes; restore then reports the run's steps as not fully loaded.
-        publishSteps([message])
+        // The receipt owner publishes detached rows. Ordinary steps still
+        // display after a failed record attempt.
+        if (recorder.shouldDisplay(message)) publishSteps([message])
         yield message
 
         if (message.type === 'assistant') {
@@ -1451,14 +1422,9 @@ async function* runAgentInCleanupScope({
             content: formatBlockedHandoff(escalation),
             ...(lastAssistantUsage ? { usage: lastAssistantUsage } : {}),
           })
-          await recordSidechainTranscript(
-            [handoff],
-            agentId,
-            lastRecordedUuid,
-          ).catch(err =>
+          await recorder.record(handoff).catch(err =>
             logForDebugging(`Failed to record sidechain transcript: ${err}`),
           )
-          lastRecordedUuid = handoff.uuid
           publishSteps([handoff])
           yield handoff
           break

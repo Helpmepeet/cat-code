@@ -342,6 +342,52 @@ for (const mode of ['durable', 'ephemeral']) {
   }, 30_000)
 }
 
+test('durably delivered worker Scripts free their slots before the worker ends', async () => {
+  const evidence = await scenario('worker-background-mid-run-quota')
+  expect(evidence.workerRequests).toHaveLength(19)
+  const beforeNinth = evidence.workerRequests[16].messages.flatMap((message: any) =>
+    Array.isArray(message.content) ? message.content : [{ type: 'text', text: message.content }])
+  const selected = beforeNinth.filter((block: any) => block.type === 'text' && block.text.includes('<background-code-mode-data>'))
+  expect(selected).toHaveLength(8)
+  for (let index = 0; index < 8; index++) {
+    expect(selected.filter((block: any) => block.text.includes(`worker-quota-result-${index}`))).toHaveLength(1)
+  }
+  expect(evidence.workerMidRunTasks.map((task: any) => task.status)).toEqual(Array(8).fill('completed'))
+  expect(evidence.workerMidRunTasks.map((task: any) => task.delivery)).toEqual(Array(8).fill('delivered'))
+  expect(evidence.workerMidRunReceipts).toHaveLength(8)
+  expect(new Set(evidence.workerMidRunReceipts).size).toBe(8)
+  expect(Object.values(evidence.tasks)).toHaveLength(9)
+  expect(Object.values(evidence.tasks).every((task: any) => task.delivery === 'delivered')).toBe(true)
+  expect(JSON.stringify(evidence.workerRequests[18].messages)).toContain('worker-quota-result-8')
+  expect(evidence.workerDuplicateRows).toBe(0)
+  expect(evidence.workerChainHitCycle).toBe(false)
+  const chain = new Map(evidence.workerAuditChain.map((row: any) => [row.uuid, row]))
+  const receipts = evidence.workerAuditChain.filter((row: any) => row.codeModeReceipt && row.toolUseResult?.status === 'completed' &&
+    typeof row.message.content === 'string' && row.message.content.includes('<background-code-mode-data>'))
+  expect(receipts).toHaveLength(9)
+  expect(evidence.workerPublishedSelectedRows).toHaveLength(9)
+  expect(new Set(evidence.workerPublishedSelectedRows)).toEqual(new Set(receipts.map((row: any) => row.uuid)))
+  for (const receipt of receipts) {
+    const launch = chain.get(receipt.sourceToolAssistantUUID) as any
+    expect(launch?.type).toBe('assistant')
+    expect(launch.message.content.some((block: any) => block.id === receipt.codeModeReceipt.cellId && block.input?.run_in_background)).toBe(true)
+  }
+}, 30_000)
+
+test('worker retries an unsuccessful sidechain sync before releasing the receipt', async () => {
+  const evidence = await scenario('worker-background-checkpoint-retry')
+  expect(evidence.failedCheckpoint).toEqual({ delivery: 'delivering', fenced: true })
+  expect(evidence.checkpointAttempts).toBeGreaterThanOrEqual(2)
+  expect(evidence.workerRequests).toHaveLength(3)
+  expect(JSON.stringify(evidence.workerRequests[2].messages)).toContain('worker checkpoint retry result')
+  const [task] = Object.values(evidence.tasks) as any[]
+  expect(task.delivery).toBe('delivered')
+  expect(task.outputArchived).toBe(true)
+  expect(evidence.workerDuplicateRows).toBe(0)
+  expect(evidence.workerChainHitCycle).toBe(false)
+  expect(evidence.workerPublishedSelectedRows).toHaveLength(1)
+}, 30_000)
+
 test('worker saves each background Script receipt once when its query loop already recorded it', async () => {
   const evidence = await scenario('worker-background-ancestry')
   expect(evidence.workerEffects).toBe('x')
@@ -352,6 +398,9 @@ test('worker saves each background Script receipt once when its query loop alrea
   expect(evidence.workerAuditChain.some((row: any) => row.type === 'assistant' &&
     row.message.content.some((block: any) => block.type === 'tool_use' && block.id === 'worker-0'))).toBe(true)
   expect(evidence.recoveredLegacyWorkerLaunch).toBe(true)
+  const savedAuditIds = evidence.workerAuditChain.filter((row: any) => row.codeMode).map((row: any) => row.uuid)
+  expect(evidence.workerPublishedAuditRows).toHaveLength(savedAuditIds.length)
+  expect(new Set(evidence.workerPublishedAuditRows)).toEqual(new Set(savedAuditIds))
 }, 30_000)
 
 test('rewinding a desktop conversation discards the old Script bindings', async () => {
