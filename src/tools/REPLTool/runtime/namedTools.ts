@@ -53,7 +53,7 @@ export const namedToolHelpers = String.raw`
         // A mutation or command can succeed without returning the entire payload.
         if ((name === 'Write' || name === 'Edit') && namedField(result, 'dataComplete') === false &&
             namedField(data, 'outputIncomplete') === true) return data;
-        if (name === 'Bash' && namedField(data, 'outputIncomplete') === true) return data;
+        if ((name === 'Bash' || name === 'TaskOutput') && namedField(data, 'outputIncomplete') === true) return data;
         const media = namedField(result, 'media');
         if (media) return media;
         return { error: namedField(result, 'dataUnavailable') || 'Complete structured tool data is unavailable. Use tools.call for the tool receipt.' };

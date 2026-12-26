@@ -60,6 +60,26 @@ type TaskOutputToolOutput = {
   task: TaskOutput | null;
 };
 
+// Script can keep a shell task's status without transferring the full log.
+// Bound UTF-16 code units so even JSON-escaped previews fit the guest budget.
+export function previewShellTaskOutputForScript(value: unknown): (TaskOutputToolOutput & { outputIncomplete: true }) | undefined {
+  const result = value as TaskOutputToolOutput | null | undefined;
+  const task = result?.task;
+  if (task?.task_type !== 'local_bash' || !result?.retrieval_status) return undefined;
+  return {
+    retrieval_status: result.retrieval_status,
+    outputIncomplete: true,
+    task: {
+      task_id: task.task_id,
+      task_type: task.task_type,
+      status: task.status,
+      exitCode: task.exitCode,
+      description: task.description.slice(0, 512).replace(/[\uD800-\uDBFF]$/, ''),
+      output: task.output.slice(-8192).replace(/^[\uDC00-\uDFFF]/, ''),
+    },
+  };
+}
+
 const LOCAL_AGENT_PENDING_OUTPUT =
   'Still running; await the automatic completion notification.';
 const MESSAGE_RECEIPT_DESCRIPTION =

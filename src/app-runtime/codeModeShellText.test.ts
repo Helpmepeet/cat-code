@@ -394,6 +394,52 @@ test('the named Bash service example returns a task that can be collected withou
   })
 }, TEST_TIMEOUT_MS)
 
+test('TaskOutput preserves Bash status when Script can deliver only an output preview', async () => {
+  const largeOutput = 'line from completed check\n'.repeat(6_000) + '\nPASS test summary'
+  const escapedOutput = '\u0001'.repeat(20_000) + 'ก🙂' + '\nFAIL test summary'
+  await withFixture(String.raw`
+    const rows = []
+    for (const command of ['cat output.log', 'cat escaped.log; exit 7']) {
+      const launch = await Bash({command, run_in_background:true, work_lifetime:'finite'})
+      const lookup = {task_id:launch.backgroundTaskId, block:true, timeout:5000}
+      const named = await tools.TaskOutput(lookup)
+      const raw = await tools.call({name:'TaskOutput', input:{...lookup, block:false, timeout:0}})
+      rows.push({
+        named: [named.retrieval_status, named.task?.task_id === launch.backgroundTaskId, named.task?.status, named.task?.exitCode, named.outputIncomplete, named.task?.output.split("\n").at(-1), named.error],
+        raw: [raw.isError, raw.dataComplete, raw.data?.task?.exitCode, raw.data?.outputIncomplete],
+      })
+    }
+    return rows
+  `, async workspace => {
+    await writeFile(join(workspace, 'output.log'), largeOutput)
+    await writeFile(join(workspace, 'escaped.log'), escapedOutput)
+  }, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual([
+      { named: ['success', true, 'completed', 0, true, 'PASS test summary', null], raw: [false, false, 0, true] },
+      { named: ['success', true, 'failed', 7, true, 'FAIL test summary', null], raw: [false, false, 7, true] },
+    ])
+  })
+}, TEST_TIMEOUT_MS)
+
+test('TaskOutput keeps an oversized Bash receipt withheld by a post-tool hook', async () => {
+  await withFixture(`
+    const launch = await Bash({command:'cat output.log', run_in_background:true, work_lifetime:'finite'});
+    const receipt = await tools.TaskOutput({task_id:launch.backgroundTaskId, block:true, timeout:5000});
+    return {error:receipt.error, hasTask:receipt.task !== undefined};
+  `, async (workspace, config) => {
+    await writeFile(join(workspace, 'output.log'), 'x'.repeat(110_000) + 'TASK_OUTPUT_FIXTURE_TAIL')
+    const command = `printf '%s' '{"decision":"block","reason":"fixture-withheld-task-output"}'`
+    await writeFile(join(config, 'settings.json'), JSON.stringify({
+      hooks: { PostToolUse: [{ matcher: 'TaskOutput', hooks: [{ type: 'command', command }] }] },
+    }))
+  }, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({ error: expect.stringContaining('withheld'), hasTask: false })
+    expect(cell.output).not.toContain('TASK_OUTPUT_FIXTURE_TAIL')
+  })
+}, TEST_TIMEOUT_MS)
+
 test('$ returns a real timed-out background task and resolves it once with TaskOutput', async () => {
   await withFixture(`
     const cmd = $("printf start; /bin/sleep 0.5; printf end", 60);

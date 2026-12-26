@@ -22,6 +22,7 @@ import {
 } from './codeModeTools.js'
 import { CHILD_INPUT_BYTES, RuntimeRequestError, boundRuntimeError, encode, type JsonValue, type RuntimeNamedToolUpdate } from './runtime/protocol.js'
 import { BashTool, type Out as BashOutput } from '../BashTool/BashTool.js'
+import { TaskOutputTool, previewShellTaskOutputForScript } from '../TaskOutputTool/TaskOutputTool.js'
 import { getScriptShellOutcome, isScriptShellOutputWithheld, type ScriptShellOutcome } from '../BashTool/shellOutcome.js'
 import { projectShellResult, type ShellSpillStore } from './codeModeShellResult.js'
 import { captureCodeModePermissionPolicy } from './codeModeAdmission.js'
@@ -713,13 +714,18 @@ export class CodeModeDispatch {
               const data = projectGuestData(message.toolUseResult, CODE_MODE_GUEST_DATA_BYTES)
               const dataIncomplete = bashOutputIncomplete || (failed && (persistedPreview || errorExcerpt))
               const verifiedMutation = mutation && paired.content === mutation.content ? mutation.data : undefined
+              const shellTaskPreview = !failed && !data.complete && tool === TaskOutputTool
+                ? projectGuestData(previewShellTaskOutputForScript(message.toolUseResult), CODE_MODE_GUEST_DATA_BYTES).value
+                : undefined
               result = {
                 ...(result as Record<string, unknown>),
                 ...(data.complete
                   ? { data: data.value, dataComplete: !dataIncomplete }
                   : { dataComplete: false,
-                    ...(verifiedMutation ? { data: verifiedMutation } : {}),
-                    dataUnavailable: 'Structured tool data is unsupported or exceeds the 96 KiB guest delivery limit' }),
+                    ...(shellTaskPreview ? { data: shellTaskPreview } : verifiedMutation ? { data: verifiedMutation } : {}),
+                    dataUnavailable: shellTaskPreview
+                      ? 'Full task output exceeds the 96 KiB guest delivery limit; this receipt contains a preview.'
+                      : 'Structured tool data is unsupported or exceeds the 96 KiB guest delivery limit' }),
               }
             }
             if (tool.isMcp && message.mcpMeta?.structuredContent) {
