@@ -8,6 +8,7 @@ export const PROJECT_JUMP_ACCEPTED_MESSAGE = 'Project jump accepted. The convers
 
 export const WORKSPACE_HANDOFF_SKIPPED_CONTENT = 'This tool was not executed because the conversation is changing workspace.'
 export const WORKSPACE_HANDOFF_SKIPPED_RESULT = 'Not executed: workspace handoff accepted'
+export const WORKSPACE_HANDOFF_SCRIPT_RESET = '[Code Mode] Script variables and functions were reset for the workspace transition. No earlier script was replayed.'
 
 /** Shared by every executor/provider attempt in one main conversational turn. */
 export class TurnHandoff {

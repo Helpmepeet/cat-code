@@ -14,7 +14,7 @@ import type { Attachment } from '../../utils/attachments.js'
 import { recordToolActivity } from '../../app-runtime/toolActivity.js'
 import { feature } from 'bun:bundle'
 import { assertLidWorkAdmission } from '../lidClosedWork.js'
-import { isHandoffExecutionFenced } from '../../app-runtime/handoff.js'
+import { isHandoffExecutionFenced, WORKSPACE_HANDOFF_SCRIPT_RESET } from '../../app-runtime/handoff.js'
 import { createHandoffSkippedResult } from './handoffExecution.js'
 import type { UUID } from 'crypto'
 import { isDeepStrictEqual } from 'util'
@@ -1982,7 +1982,7 @@ async function checkPermissionsAndCallTool(
     )
     let result = workspaceReset === 'reset' ? {
       ...rawResult,
-      newMessages: [...(rawResult.newMessages ?? []), createUserMessage({ content: '[Code Mode] Script variables and functions were reset for the workspace transition. No earlier script was replayed.', isMeta: true })],
+      newMessages: [...(rawResult.newMessages ?? []), createUserMessage({ content: WORKSPACE_HANDOFF_SCRIPT_RESET, isMeta: true })],
     } : rawResult
     if (!tool.isMcp && (tool.name === AGENT_TOOL_NAME || tool.name === 'ResumeAgent') &&
         result.data && typeof result.data === 'object' && 'agentId' in result.data &&

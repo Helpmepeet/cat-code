@@ -5,7 +5,8 @@ import { writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { compactResumeFixture } from './conversationRecovery.fixture.js'
-import { PROJECT_JUMP_ACCEPTED_MESSAGE, handoffContinuationPrompt } from '../app-runtime/handoff.js'
+import { PROJECT_JUMP_ACCEPTED_MESSAGE, WORKSPACE_HANDOFF_SCRIPT_RESET, handoffContinuationPrompt } from '../app-runtime/handoff.js'
+import { createAttachmentMessage } from './attachments.js'
 import { createHandoffSkippedResult } from '../services/tools/handoffExecution.js'
 import {
   deserializeMessagesWithInterruptDetection,
@@ -65,7 +66,10 @@ test('older jumps with skipped siblings omit recovery scaffolding but not ordina
   ] })
   const accepted = createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'jump', content: PROJECT_JUMP_ACCEPTED_MESSAGE }] })
   const skipped = createHandoffSkippedResult('read', batch)
-  const source = normalizeMessages([request, batch, accepted, skipped])
+  const hookData = { type: 'hook_additional_context', hookEvent: 'PreToolUse', hookName: 'before-jump', toolUseID: 'jump', content: ['Test hook context'] } as const
+  const hook = createAttachmentMessage({ ...hookData, content: [...hookData.content] })
+  const reset = createUserMessage({ content: WORKSPACE_HANDOFF_SCRIPT_RESET, isMeta: true })
+  const source = normalizeMessages([request, batch, hook, accepted, skipped, reset])
   const restored = deserializeMessagesWithInterruptDetection(source)
   expect(restored.turnInterruptionState).toEqual({ kind: 'none' })
   expect(restored.messages.some(isInternalNoResponseSentinel)).toBe(false)
@@ -79,7 +83,13 @@ test('older jumps with skipped siblings omit recovery scaffolding but not ordina
     expect(model.some(message => message.uuid === oldReply.uuid)).toBe(false)
     expect(JSON.stringify(model).match(/Continue from where you left off\./g)).toHaveLength(1)
     expect(JSON.stringify(model)).toContain('Continue from where you left off. This is my ordinary follow-up.')
+    expect(JSON.stringify(model)).toContain('Test hook context')
+    expect(JSON.stringify(model)).toContain(WORKSPACE_HANDOFF_SCRIPT_RESET)
   }
+  const unrelatedHook = createAttachmentMessage({ ...hookData, content: [...hookData.content], toolUseID: 'unrelated' })
+  const realResetText = createUserMessage({ content: WORKSPACE_HANDOFF_SCRIPT_RESET })
+  expect(deserializeMessagesWithInterruptDetection([...source, unrelatedHook]).turnInterruptionState.kind).toBe('interrupted_prompt')
+  expect(deserializeMessagesWithInterruptDetection([...source, realResetText]).turnInterruptionState.kind).toBe('interrupted_prompt')
 
   const later = createAssistantMessage({ content: [{ type: 'tool_use', id: 'later', name: 'Read', input: {} }] })
   const laterResult = createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'later', content: 'ordinary output' }] })

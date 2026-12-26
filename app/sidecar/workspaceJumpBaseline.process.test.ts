@@ -62,14 +62,15 @@ async function until(read: () => boolean, timeout = 60_000) {
 }
 const sameWords = 'No response requested.'
 
-function sse(projectPath?: string, readPath?: string, script?: { code: string; description: string }, reply = 'Fixture complete.', skippedReadPath?: string) {
-  const content = script ? { type: 'tool_use', id: 'destination-script', name: 'REPL', input: {} }
+function sse(projectPath?: string, readPath?: string, script?: { code: string; description: string; id?: string }, reply = 'Fixture complete.', skippedReadPath?: string) {
+  const scriptId = script?.id ?? 'destination-script'
+  const content = script ? { type: 'tool_use', id: scriptId, name: 'REPL', input: {} }
     : readPath ? { type: 'tool_use', id: 'baseline-read', name: 'Read', input: {} }
     : projectPath ? { type: 'tool_use', id: 'baseline-jump', name: 'JumpToProject', input: {} } : { type: 'text', text: '' }
   const events = [
-    { type: 'message_start', message: { id: script ? 'baseline-script-message' : 'baseline-message', type: 'message', role: 'assistant', model: 'claude-sonnet-4-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+    { type: 'message_start', message: { id: script ? `baseline-${scriptId}-message` : 'baseline-message', type: 'message', role: 'assistant', model: 'claude-sonnet-4-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: content },
-    { type: 'content_block_delta', index: 0, delta: script ? { type: 'input_json_delta', partial_json: JSON.stringify(script) }
+    { type: 'content_block_delta', index: 0, delta: script ? { type: 'input_json_delta', partial_json: JSON.stringify({ code: script.code, description: script.description }) }
       : readPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: readPath }) }
       : projectPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ destination: projectPath }) } : { type: 'text_delta', text: reply } },
     { type: 'content_block_stop', index: 0 },
@@ -112,8 +113,13 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
   if (fixture === 'short' || retained) {
     const hook = join(root, 'resume-hook.ts')
     writeFileSync(hook, `console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'FRESH_HANDOFF_REQUIRED_RESUME_POLICY' } }))`)
-    writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: fixture === 'short' ? ['JumpToProject', 'Read'] : ['JumpToProject'] },
-      hooks: { SessionStart: [{ matcher: 'resume', hooks: [{ type: 'command', command: `"${process.execPath}" "${hook}"` }] }] } }))
+    const preJumpHook = join(root, 'pre-jump-hook.ts')
+    if (fixture === 'short') writeFileSync(preJumpHook, `console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'PRE_JUMP_HOOK_CONTEXT' } }))`)
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: fixture === 'short' ? ['JumpToProject', 'Read', 'REPL'] : ['JumpToProject'] },
+      hooks: {
+        SessionStart: [{ matcher: 'resume', hooks: [{ type: 'command', command: `"${process.execPath}" "${hook}"` }] }],
+        ...(fixture === 'short' ? { PreToolUse: [{ matcher: 'JumpToProject', hooks: [{ type: 'command', command: `"${process.execPath}" "${preJumpHook}"` }] }] } : {}),
+      } }))
   }
   writeFileSync(join(cwd, 'CLAUDE.md'), 'BASELINE_DESTINATION_INSTRUCTIONS\n')
   const refusedHookMarker = join(root, 'refused-destination-hook')
@@ -206,6 +212,10 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
     }
     if (queuedHuman && !destination && projectPath) expect(body).toContain(queuedText)
     await Bun.sleep(30)
+    if (fixture === 'short' && projectPath && !destination && sourceRequests === 1) {
+      return new Response(sse(undefined, undefined, { id: 'source-script', code: 'output(42)', description: 'Run a Script before the move' }),
+        { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline-source-script' } })
+    }
     const script = fixture === 'short' && destination && destinationRequests === 1 ? {
       code: 'output((await tools.call({name:"Read", input:{file_path:"src/app-runtime/sample.txt"}})).data);',
       description: 'Read the migration fixture',
@@ -494,7 +504,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       expect(hooks.find(input => input.file_path === join(cwd, 'CLAUDE.md'))).toMatchObject({ load_reason: 'session_start', memory_type: 'Project' })
       expect(hooks.find(input => input.file_path === include)).toMatchObject({ load_reason: 'include', parent_file_path: join(cwd, 'CLAUDE.md') })
     }
-    expect(sourceRequests).toBe(queuedHuman ? 2 : 1)
+    expect(sourceRequests).toBe(queuedHuman || fixture === 'short' ? 2 : 1)
     expect(destinationRequests).toBe(fixture === 'short' ? 2 : 1)
     if (fixture === 'short') {
       const messages = frames.flatMap(frame =>
@@ -515,8 +525,10 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       expect(messages.findLast(({ message }) => message.type === 'result')?.message)
         .toMatchObject({ type: 'result', subtype: 'success', result: sameWords, is_error: false })
       expect(messages.find(({ message }) => message.type === 'result' && message.subtype === 'handoff')?.message)
-        .toMatchObject({ is_error: false, usage: { input_tokens: 10, output_tokens: 5 } })
+        .toMatchObject({ is_error: false, usage: { input_tokens: 20, output_tokens: 10 } })
       expect(destinationModelInputs[0]).toContain('This tool was not executed because the conversation is changing workspace.')
+      expect(destinationModelInputs[0]).toContain('PRE_JUMP_HOOK_CONTEXT')
+      expect(destinationModelInputs[0]).toContain('Script variables and functions were reset for the workspace transition.')
       expect(destinationModelInputs.map(input => input.includes('Continue from where you left off.'))).toEqual([false, false])
       expect(destinationModelInputs.map(input => input.includes(sameWords))).toEqual([false, false])
       const transcript = readFileSync(join(config, 'projects', sanitizePath(cwd), `${originalRow.engineSessionId}.jsonl`), 'utf8')
@@ -537,7 +549,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
     expect(registry.findSession(id)?.cwd).toBe(cwd)
     const completed = timings.filter(record => record.fields?.outcome === 'completed')
     const providerResponses = completed.filter(record => record.fields?.phase === 'provider_request_to_response')
-    expect(providerResponses).toHaveLength(queuedHuman || fixture === 'short' ? 3 : 2)
+    expect(providerResponses).toHaveLength(fixture === 'short' ? 4 : queuedHuman ? 3 : 2)
     expect(Number(providerResponses.at(-1)?.fields?.durationMs)).toBeGreaterThanOrEqual(25)
     for (const phase of ['first_submit_to_catalog', 'first_submit_to_provider_response', 'accepted_to_source_boundary', 'park_to_clean_exit', 'relocation_worker', 'resume', 'controller', 'display_history', 'subagent_history', 'listening_to_ready_frame', 'ready_to_controls', 'admission_to_continuation', 'continuation_to_provider_request', 'provider_request_to_response', 'accepted_to_provider_request_observed', 'request_received_to_acceptance', 'request_received_to_provider_request_observed', 'startup_validation', 'runtime_initialize_body', 'replacement_to_runtime_init', 'listing_worker', 'worker_bootstrap_imports', 'build_metadata', ...(compiledResources ? [] : ['build_provenance_git']), 'configuration_prepare', 'trust_evaluation', 'relocation_module_load', 'relocation_work']) {
       // This stage observes the acknowledgement, deliberately absent in this fault case.

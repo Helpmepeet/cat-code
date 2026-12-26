@@ -455,6 +455,10 @@ function detectTurnInterruption(
     return { kind: 'none' }
   }
 
+  // A confirmed jump can end on a tool result or follow-up hook bookkeeping.
+  if ((lastMessage.type === 'user' || lastMessage.type === 'attachment') &&
+      isAcceptedWorkspaceJumpExchange(messages, lastMessageIdx)) return { kind: 'none' }
+
   if (lastMessage.type === 'user') {
     if (isToolUseResultMessage(lastMessage)) {
       // Brief mode (#20467) drops the trailing assistant text block, so a
@@ -463,9 +467,7 @@ function detectTurnInterruption(
       // brief-mode session as interrupted mid-turn and injects a phantom
       // "Continue from where you left off." before the user's real next
       // prompt. Look back one step for the originating tool_use.
-      // A project jump's destination has its own admission, not a recovery turn.
-      if (isAcceptedWorkspaceJumpExchange(messages, lastMessageIdx) ||
-          isTerminalToolResult(lastMessage, messages, lastMessageIdx)) {
+      if (isTerminalToolResult(lastMessage, messages, lastMessageIdx)) {
         return { kind: 'none' }
       }
       return { kind: 'interrupted_turn' }
