@@ -218,6 +218,49 @@ afterEach(() => {
   }
 })
 
+test('home app instructions neither leak into projects nor claim AGENTS fallback', async () => {
+  const { root } = createFixture()
+  const home = join(root, 'home')
+  const project = join(home, 'work')
+  const config = join(home, '.cat-code')
+  const agents = join(project, 'AGENTS.md')
+  writeInstruction(join(config, 'CLAUDE.md'), 'CAT_USER')
+  writeInstruction(join(home, '.claude', 'CLAUDE.md'), 'CLAUDE_USER')
+  writeInstruction(agents, 'PROJECT_AGENTS')
+  process.env.CLAUDE_CONFIG_DIR = config
+  process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD = '1'
+  setAdditionalDirectoriesForClaudeMd([home])
+  setOriginalCwd(realpathSync(project))
+  setProjectRoot(realpathSync(project))
+  resetDiscoveryCaches()
+
+  const files = await getMemoryFiles()
+  expect(files.filter(f => f.content === 'CAT_USER').map(f => f.type)).toEqual(['User'])
+  expect(files.some(f => f.content === 'CLAUDE_USER')).toBe(false)
+  expect(agentPaths(files)).toEqual([pathKey(agents)])
+  const nested = await getMemoryFilesForNestedDirectory(
+    home,
+    join(home, 'file.ts'),
+    new Set(),
+  )
+  expect(nested.some(f => f.content.endsWith('_USER'))).toBe(false)
+})
+
+test('workspace dot directories still stack and explicit home imports still work', async () => {
+  const { root, project, config } = createFixture()
+  const legacy = join(root, 'home', '.claude', 'CLAUDE.md')
+  writeInstruction(legacy, 'IMPORTED_USER')
+  writeInstruction(join(config, 'CLAUDE.md'), '@' + legacy)
+  writeInstruction(join(project, '.cat-code', 'CLAUDE.md'), 'CAT_PROJECT')
+  writeInstruction(join(project, '.claude', 'CLAUDE.md'), 'CLAUDE_PROJECT')
+  writeInstruction(join(project, 'AGENTS.md'), 'UNUSED_AGENTS')
+  const files = await getMemoryFiles()
+  expect(files.map(f => f.content)).toEqual(
+    expect.arrayContaining(['IMPORTED_USER', 'CAT_PROJECT', 'CLAUDE_PROJECT']),
+  )
+  expect(agentPaths(files)).toEqual([])
+})
+
 test('loads AGENTS.md as Project instructions by default when no CLAUDE claim exists', async () => {
   const { project } = createFixture()
   const agentsPath = join(project, 'AGENTS.md')

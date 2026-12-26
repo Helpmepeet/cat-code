@@ -29,6 +29,7 @@ import { feature } from 'bun:bundle'
 import ignore from 'ignore'
 import memoize from 'lodash-es/memoize.js'
 import { Lexer } from 'marked'
+import { homedir } from 'os'
 import {
   basename,
   dirname,
@@ -59,7 +60,7 @@ import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getErrnoCode } from './errors.js'
-import { normalizePathForComparison } from './file.js'
+import { normalizePathForComparison, pathsEqual } from './file.js'
 import { cacheKeys, type FileStateCache } from './fileStateCache.js'
 import {
   parseFrontmatter,
@@ -811,6 +812,25 @@ function isInstructionFilePath(path: string): boolean {
   }
 }
 
+const resolvedHome = memoize((home: string) =>
+  safeResolvePath(getFsImplementation(), home).resolvedPath,
+)
+
+function projectClaudePaths(dir: string): string[] {
+  const plain = join(dir, 'CLAUDE.md')
+  // Home config files belong to their respective apps. Counting either as a
+  // project file also suppresses AGENTS.md fallback throughout the home tree.
+  const home = process.env.HOME || homedir()
+  if (pathsEqual(dir, home) || pathsEqual(dir, resolvedHome(home))) {
+    return [plain]
+  }
+  return [
+    plain,
+    join(dir, '.cat-code', 'CLAUDE.md'),
+    join(dir, '.claude', 'CLAUDE.md'),
+  ]
+}
+
 function hasEnabledClaudeClaimInDirectory(
   dir: string,
   skipProject = false,
@@ -818,11 +838,7 @@ function hasEnabledClaudeClaimInDirectory(
   if (
     !skipProject &&
     isSettingSourceEnabled('projectSettings') &&
-    [
-      join(dir, 'CLAUDE.md'),
-      join(dir, '.cat-code', 'CLAUDE.md'),
-      join(dir, '.claude', 'CLAUDE.md'),
-    ].some(isInstructionFilePath)
+    projectClaudePaths(dir).some(isInstructionFilePath)
   ) {
     return true
   }
@@ -1076,37 +1092,16 @@ export const getMemoryFiles = memoize(
         isSettingSourceEnabled('projectSettings') &&
         !skipProject
       ) {
-        const projectPath = join(dir, 'CLAUDE.md')
-        result.push(
-          ...(await processMemoryFile(
-            projectPath,
-            'Project',
-            processedPaths,
-            includeExternal,
-          )),
-        )
-
-        // Try reading .cat-code/CLAUDE.md (Project)
-        const dotCatCodePath = join(dir, '.cat-code', 'CLAUDE.md')
-        result.push(
-          ...(await processMemoryFile(
-            dotCatCodePath,
-            'Project',
-            processedPaths,
-            includeExternal,
-          )),
-        )
-
-        // Try reading .claude/CLAUDE.md (Project) (fallback/legacy)
-        const dotClaudePath = join(dir, '.claude', 'CLAUDE.md')
-        result.push(
-          ...(await processMemoryFile(
-            dotClaudePath,
-            'Project',
-            processedPaths,
-            includeExternal,
-          )),
-        )
+        for (const path of projectClaudePaths(dir)) {
+          result.push(
+            ...(await processMemoryFile(
+              path,
+              'Project',
+              processedPaths,
+              includeExternal,
+            )),
+          )
+        }
 
         if (shouldLoadAgents) {
           result.push(
@@ -1155,38 +1150,16 @@ export const getMemoryFiles = memoize(
     ) {
       const additionalDirs = getAdditionalDirectoriesForClaudeMd()
       for (const dir of additionalDirs) {
-        // Try reading CLAUDE.md from the additional directory
-        const projectPath = join(dir, 'CLAUDE.md')
-        result.push(
-          ...(await processMemoryFile(
-            projectPath,
-            'Project',
-            processedPaths,
-            includeExternal,
-          )),
-        )
-
-        // Try reading .cat-code/CLAUDE.md from the additional directory
-        const dotCatCodePath = join(dir, '.cat-code', 'CLAUDE.md')
-        result.push(
-          ...(await processMemoryFile(
-            dotCatCodePath,
-            'Project',
-            processedPaths,
-            includeExternal,
-          )),
-        )
-
-        // Try reading .claude/CLAUDE.md from the additional directory (fallback/legacy)
-        const dotClaudePath = join(dir, '.claude', 'CLAUDE.md')
-        result.push(
-          ...(await processMemoryFile(
-            dotClaudePath,
-            'Project',
-            processedPaths,
-            includeExternal,
-          )),
-        )
+        for (const path of projectClaudePaths(dir)) {
+          result.push(
+            ...(await processMemoryFile(
+              path,
+              'Project',
+              processedPaths,
+              includeExternal,
+            )),
+          )
+        }
 
         await loadProjectRules(dir)
       }
@@ -1525,33 +1498,11 @@ export async function getMemoryFilesForNestedDirectory(
 
   // Process project memory files (CLAUDE.md, .cat-code/CLAUDE.md, and .claude/CLAUDE.md)
   if (isSettingSourceEnabled('projectSettings')) {
-    const projectPath = join(dir, 'CLAUDE.md')
-    result.push(
-      ...(await processMemoryFile(
-        projectPath,
-        'Project',
-        processedPaths,
-        false,
-      )),
-    )
-    const dotCatCodePath = join(dir, '.cat-code', 'CLAUDE.md')
-    result.push(
-      ...(await processMemoryFile(
-        dotCatCodePath,
-        'Project',
-        processedPaths,
-        false,
-      )),
-    )
-    const dotClaudePath = join(dir, '.claude', 'CLAUDE.md')
-    result.push(
-      ...(await processMemoryFile(
-        dotClaudePath,
-        'Project',
-        processedPaths,
-        false,
-      )),
-    )
+    for (const path of projectClaudePaths(dir)) {
+      result.push(
+        ...(await processMemoryFile(path, 'Project', processedPaths, false)),
+      )
+    }
 
     if (
       shouldLoadAgents &&
