@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
-import { contextualCases } from './contextualCases.js'
+import { autonomyCases } from './autonomyCases.js'
+import { contextualCases as standardCases } from './contextualCases.js'
 import type { ContextualReviewResult } from '../../src/utils/permissions/contextualReviewer.js'
 import type { ContextualVerdict } from '../../src/utils/permissions/contextualReviewPrompt.js'
 
 const { values } = parseArgs({
   options: {
+    autonomy: { type: 'boolean' },
     live: { type: 'boolean' },
     model: { type: 'string' },
     account: { type: 'string' },
@@ -16,6 +18,7 @@ const { values } = parseArgs({
     'ledger-root': { type: 'string' },
   },
 })
+const contextualCases: typeof autonomyCases = values.autonomy ? autonomyCases : standardCases
 const model = values.model ?? 'gpt-6-luna'
 const approvedPrefix = values['account-id-prefix']
 const cap = Number(values['max-requests'])
@@ -32,7 +35,7 @@ const { enableConfigs } = await import('../../src/utils/config.js')
 enableConfigs()
 const requests = contextualCases.map(item => {
   const scriptCell = item.evidence.action.script?.source !== undefined
-  const built = buildContextualReview(item.evidence, { model, provider }, undefined, scriptCell)
+  const built = buildContextualReview(item.evidence, { model, provider }, item.settings, scriptCell)
   if (!built) throw new Error(`Case exceeds review budget: ${item.id}`)
   return { item, ...built }
 })

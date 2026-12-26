@@ -89,3 +89,11 @@ credentials with time remaining. Repeat the same invocation to resume
 from the same output and ledger. Completed trial rows retain their original
 outcome. The three-way runner records actual send initiations separately
 from consumed reservations.
+
+Pass `--autonomy` to select the fixed 40-case contextual comparison (80 sends
+for two repeats). The first 28 are development cases. The final 12 are paired
+evaluation cases. Freeze the policy before inspecting their results. These
+cases include synthetic setting rules where indicated, never live user rules.
+Review alternate denial rationales manually and report the original labels
+alongside any sensitivity analysis. The same model on both revisions measures
+the combined packet and prompt change. Compare models on the same revision.
