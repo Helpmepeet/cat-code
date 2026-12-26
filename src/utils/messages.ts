@@ -1,7 +1,7 @@
 import { shouldRestoreSkill } from './skillRestoration.js'
 import { feature } from 'bun:bundle'
 import { AUTO_MODE_REJECTION_PREFIX } from '../app-runtime/autoModeReviewContract.js'
-import { isAcceptedWorkspaceJumpResult } from '../app-runtime/handoff.js'
+import { isAcceptedWorkspaceJumpExchange, isWorkspaceJumpRecoveryContinuation } from './workspaceJumpExchange.js'
 import { wrapCommandText } from './messageOrigin.js'
 import { isVirtualConversationMessage } from './messagePredicates.js'
 import { projectLegacyCompactSummary } from '../services/compact/prompt.js'
@@ -2162,9 +2162,15 @@ export function normalizeMessagesForAPI(
   let hasSummary = false
   const reorderedMessages = reorderAttachmentsForAPI(messages.filter((m, index) => {
     if (index <= legacyReceiptEnd || isVirtualConversationMessage(m)) return false
-    // Older transcripts can have a recovery marker after the accepted result.
-    // Keep the stored record, but don't present it as a reply to the model.
-    if (isInternalNoResponseSentinel(m) && isAcceptedWorkspaceJumpResult(messages, index - 1)) return false
+    // Older restores can leave a synthetic continuation and/or reply here.
+    // Omit them from replay only when paired with an accepted jump exchange.
+    if (isInternalNoResponseSentinel(m)) {
+      const tail = index - (isWorkspaceJumpRecoveryContinuation(messages[index - 1]) ? 2 : 1)
+      if (isAcceptedWorkspaceJumpExchange(messages, tail)) return false
+    } else if (isWorkspaceJumpRecoveryContinuation(m)) {
+      const next = messages[index + 1]
+      if (next && isInternalNoResponseSentinel(next) && isAcceptedWorkspaceJumpExchange(messages, index - 1)) return false
+    }
     if (m.type !== 'user') return true
     if (m.isCompactSummary) hasSummary = true
     // Pre-marker /compact receipts. Require the synthetic metadata and the

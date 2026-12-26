@@ -1,5 +1,4 @@
 import type { ResumeCheckpoint, WorkspaceHandoffExecutionOutcome } from '../../app/shared/workspaceHandoff.js'
-import type { Message } from '../types/message.js'
 type HandoffCaller = { agentId?: unknown; turnHandoff?: TurnHandoff }
 
 export type HandoffRequest = { operationId: string; toolUseId: string }
@@ -7,25 +6,8 @@ export type HandoffBoundary = { tip_uuid: string; tool_use_id: string }
 export type HandoffTerminalOutcome = 'failed' | 'cancelled' | 'uncertain' | 'continuation_failed'
 export const PROJECT_JUMP_ACCEPTED_MESSAGE = 'Project jump accepted. The conversation is moving.'
 
-export function isAcceptedWorkspaceJumpResult(messages: readonly Message[], index: number): boolean {
-  const result = messages[index]
-  if (result?.type !== 'user' || !Array.isArray(result.message.content)) return false
-  const block = result.message.content[0]
-  if (block?.type !== 'tool_result' || block.is_error ||
-      (block.content !== PROJECT_JUMP_ACCEPTED_MESSAGE &&
-        block.content !== 'Workspace jump accepted. Work will continue after the conversation moves.')) return false
-
-  for (let i = index - 1; i >= 0; i--) {
-    const message = messages[i]!
-    if (message.type !== 'assistant') continue
-    for (const use of message.message.content) {
-      if (use.type === 'tool_use' && use.id === block.tool_use_id) {
-        return use.name === 'JumpToProject' || use.name === 'JumpWorkspace'
-      }
-    }
-  }
-  return false
-}
+export const WORKSPACE_HANDOFF_SKIPPED_CONTENT = 'This tool was not executed because the conversation is changing workspace.'
+export const WORKSPACE_HANDOFF_SKIPPED_RESULT = 'Not executed: workspace handoff accepted'
 
 /** Shared by every executor/provider attempt in one main conversational turn. */
 export class TurnHandoff {

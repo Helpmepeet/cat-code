@@ -6,6 +6,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { compactResumeFixture } from './conversationRecovery.fixture.js'
 import { PROJECT_JUMP_ACCEPTED_MESSAGE, handoffContinuationPrompt } from '../app-runtime/handoff.js'
+import { createHandoffSkippedResult } from '../services/tools/handoffExecution.js'
 import {
   deserializeMessagesWithInterruptDetection,
   isSelectableUserMessage,
@@ -18,6 +19,7 @@ import {
   createAssistantMessage,
   isInternalNoResponseSentinel,
   NO_RESPONSE_REQUESTED,
+  normalizeMessages,
   normalizeMessagesForAPI,
   shouldShowUserMessage,
 } from './messages.js'
@@ -53,6 +55,36 @@ test.each([
     }
     expect(recovered.messages.at(-1)).toBe(original[2])
   }
+})
+
+test('older jumps with skipped siblings omit recovery scaffolding but not ordinary requests', () => {
+  const request = createUserMessage({ content: 'Move this chat and continue.' })
+  const batch = createAssistantMessage({ content: [
+    { type: 'tool_use', id: 'jump', name: 'JumpToProject', input: {} },
+    { type: 'tool_use', id: 'read', name: 'Read', input: {} },
+  ] })
+  const accepted = createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'jump', content: PROJECT_JUMP_ACCEPTED_MESSAGE }] })
+  const skipped = createHandoffSkippedResult('read', batch)
+  const source = normalizeMessages([request, batch, accepted, skipped])
+  const restored = deserializeMessagesWithInterruptDetection(source)
+  expect(restored.turnInterruptionState).toEqual({ kind: 'none' })
+  expect(restored.messages.some(isInternalNoResponseSentinel)).toBe(false)
+
+  const [oldContinuation] = normalizeMessages([createUserMessage({ content: 'Continue from where you left off.', isMeta: true })])
+  const oldReply = createAssistantMessage({ content: NO_RESPONSE_REQUESTED })
+  oldReply.isInternalNoResponseSentinel = true
+  const ordinary = createUserMessage({ content: 'Continue from where you left off. This is my ordinary follow-up.' })
+  for (const provider of ['firstParty', 'openai'] as const) {
+    const model = normalizeMessagesForAPI([...source, oldContinuation!, oldReply, ordinary], [], provider)
+    expect(model.some(message => message.uuid === oldReply.uuid)).toBe(false)
+    expect(JSON.stringify(model).match(/Continue from where you left off\./g)).toHaveLength(1)
+    expect(JSON.stringify(model)).toContain('Continue from where you left off. This is my ordinary follow-up.')
+  }
+
+  const later = createAssistantMessage({ content: [{ type: 'tool_use', id: 'later', name: 'Read', input: {} }] })
+  const laterResult = createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'later', content: 'ordinary output' }] })
+  expect(deserializeMessagesWithInterruptDetection([...source, ordinary, later, laterResult]).turnInterruptionState.kind)
+    .toBe('interrupted_prompt')
 })
 
 test.each(['JumpToProject', 'JumpWorkspace', 'Bash'])('failed or ordinary %s results still receive interruption recovery', name => {

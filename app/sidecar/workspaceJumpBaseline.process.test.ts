@@ -62,7 +62,7 @@ async function until(read: () => boolean, timeout = 60_000) {
 }
 const sameWords = 'No response requested.'
 
-function sse(projectPath?: string, readPath?: string, script?: { code: string; description: string }, reply = 'Fixture complete.') {
+function sse(projectPath?: string, readPath?: string, script?: { code: string; description: string }, reply = 'Fixture complete.', skippedReadPath?: string) {
   const content = script ? { type: 'tool_use', id: 'destination-script', name: 'REPL', input: {} }
     : readPath ? { type: 'tool_use', id: 'baseline-read', name: 'Read', input: {} }
     : projectPath ? { type: 'tool_use', id: 'baseline-jump', name: 'JumpToProject', input: {} } : { type: 'text', text: '' }
@@ -73,6 +73,11 @@ function sse(projectPath?: string, readPath?: string, script?: { code: string; d
       : readPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: readPath }) }
       : projectPath ? { type: 'input_json_delta', partial_json: JSON.stringify({ destination: projectPath }) } : { type: 'text_delta', text: reply } },
     { type: 'content_block_stop', index: 0 },
+    ...(skippedReadPath ? [
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'jump-sibling-read', name: 'Read', input: {} } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: skippedReadPath }) } },
+      { type: 'content_block_stop', index: 1 },
+    ] : []),
     { type: 'message_delta', delta: { stop_reason: projectPath || script ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } },
     { type: 'message_stop' },
   ]
@@ -174,7 +179,6 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       expect(body).toContain(shortPrompt)
       expect(body).toContain('Current project metadata')
       expect(body).toContain('P1_gaming')
-      expect(body).not.toContain('Continue from where you left off.')
       expect(body).not.toContain('Continue the existing user request')
       expect(body).not.toContain('Work will continue after the conversation moves.')
     }
@@ -207,7 +211,8 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       description: 'Read the migration fixture',
     } : undefined
     const reply = fixture === 'short' && destination && destinationRequests === 2 ? sameWords : undefined
-    return new Response(sse(destination || (revokeAt && sourceRequests > 1) ? undefined : projectPath, undefined, script, reply), { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline' } })
+    const skippedReadPath = fixture === 'short' && projectPath && !destination ? join(cwd, 'skipped-sibling.txt') : undefined
+    return new Response(sse(destination || (revokeAt && sourceRequests > 1) ? undefined : projectPath, undefined, script, reply, skippedReadPath), { headers: { 'content-type': 'text/event-stream', 'request-id': 'baseline' } })
   } })
   const blocker = join(root, 'network.ts')
   writeFileSync(blocker, `const original = globalThis.fetch; globalThis.fetch = (async (input, init) => { const url = String(input instanceof Request ? input.url : input); if (new URL(url).origin !== ${JSON.stringify(server.url.origin)}) throw new Error('External network disabled'); return original(input, init) }) as typeof fetch\n`)
@@ -511,6 +516,8 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
         .toMatchObject({ type: 'result', subtype: 'success', result: sameWords, is_error: false })
       expect(messages.find(({ message }) => message.type === 'result' && message.subtype === 'handoff')?.message)
         .toMatchObject({ is_error: false, usage: { input_tokens: 10, output_tokens: 5 } })
+      expect(destinationModelInputs[0]).toContain('This tool was not executed because the conversation is changing workspace.')
+      expect(destinationModelInputs.map(input => input.includes('Continue from where you left off.'))).toEqual([false, false])
       expect(destinationModelInputs.map(input => input.includes(sameWords))).toEqual([false, false])
       const transcript = readFileSync(join(config, 'projects', sanitizePath(cwd), `${originalRow.engineSessionId}.jsonl`), 'utf8')
       expect(transcript.split('\n').filter(line => line.includes(sameWords)).map(line => {

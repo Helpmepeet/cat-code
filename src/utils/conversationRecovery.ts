@@ -5,7 +5,7 @@ import {
   shouldRestoreSkill,
 } from './skillRestoration.js'
 import { assertSessionNotMoving } from './sessionRelocationState.js'
-import { isAcceptedWorkspaceJumpResult } from '../app-runtime/handoff.js'
+import { INTERRUPTED_TURN_CONTINUATION, isAcceptedWorkspaceJumpExchange } from './workspaceJumpExchange.js'
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import { basename, relative } from 'path'
@@ -335,7 +335,7 @@ export function deserializeMessagesWithInterruptDetection(
         ? undefined
         : formatInterruptedTurnContinuation(appliedRecord)
       : internalState.kind === 'interrupted_turn'
-        ? 'Continue from where you left off.'
+        ? INTERRUPTED_TURN_CONTINUATION
         : undefined
 
     let turnInterruptionState: TurnInterruptionState
@@ -371,7 +371,7 @@ export function deserializeMessagesWithInterruptDetection(
     if (
       lastRelevantIdx !== -1 &&
       filteredMessages[lastRelevantIdx]!.type === 'user' &&
-      !isAcceptedWorkspaceJumpResult(filteredMessages, lastRelevantIdx)
+      !isAcceptedWorkspaceJumpExchange(filteredMessages, lastRelevantIdx)
     ) {
       const sentinel = createAssistantMessage({
         content: NO_RESPONSE_REQUESTED,
@@ -464,7 +464,7 @@ function detectTurnInterruption(
       // "Continue from where you left off." before the user's real next
       // prompt. Look back one step for the originating tool_use.
       // A project jump's destination has its own admission, not a recovery turn.
-      if (isAcceptedWorkspaceJumpResult(messages, lastMessageIdx) ||
+      if (isAcceptedWorkspaceJumpExchange(messages, lastMessageIdx) ||
           isTerminalToolResult(lastMessage, messages, lastMessageIdx)) {
         return { kind: 'none' }
       }
