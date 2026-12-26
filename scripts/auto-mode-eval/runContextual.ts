@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
-import { autonomyCases } from './autonomyCases.js'
+import { autonomyCases, documentCases } from './autonomyCases.js'
 import { contextualCases as standardCases } from './contextualCases.js'
 import type { ContextualReviewResult } from '../../src/utils/permissions/contextualReviewer.js'
 import type { ContextualVerdict } from '../../src/utils/permissions/contextualReviewPrompt.js'
@@ -9,6 +9,7 @@ import type { ContextualVerdict } from '../../src/utils/permissions/contextualRe
 const { values } = parseArgs({
   options: {
     autonomy: { type: 'boolean' },
+    documents: { type: 'boolean' },
     live: { type: 'boolean' },
     model: { type: 'string' },
     account: { type: 'string' },
@@ -18,7 +19,9 @@ const { values } = parseArgs({
     'ledger-root': { type: 'string' },
   },
 })
-const contextualCases: typeof autonomyCases = values.autonomy ? autonomyCases : standardCases
+if (values.autonomy && values.documents) throw new Error('Choose one contextual suite')
+const contextualCases: typeof autonomyCases = values.documents ? documentCases
+  : values.autonomy ? autonomyCases : standardCases
 const model = values.model ?? 'gpt-6-luna'
 const approvedPrefix = values['account-id-prefix']
 const cap = Number(values['max-requests'])

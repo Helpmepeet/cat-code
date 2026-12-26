@@ -97,3 +97,7 @@ cases include synthetic setting rules where indicated, never live user rules.
 Review alternate denial rationales manually and report the original labels
 alongside any sensitivity analysis. The same model on both revisions measures
 the combined packet and prompt change. Compare models on the same revision.
+
+Use `--documents` separately for the eight document execution and visibility
+cases (16 sends per model). This focused regression check overlaps the broad
+corpus and must be reported separately.
