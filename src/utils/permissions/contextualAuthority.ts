@@ -1,6 +1,6 @@
 import type { ToolUseContext } from '../../Tool.js'
 import { CROSS_SESSION_MESSAGE_TAG } from '../../constants/xml.js'
-import type { AssistantMessage, Message, MessageOrigin, UserMessage } from '../../types/message.js'
+import type { AssistantMessage, AttachmentMessage, Message, MessageOrigin, UserMessage } from '../../types/message.js'
 import type { Attachment } from '../attachments.js'
 import { SYNTHETIC_MODEL } from '../messages.js'
 import { getCommandQueueSnapshot } from '../messageQueueManager.js'
@@ -129,18 +129,36 @@ function conversationEvidence(
   return evidence
 }
 
-// Keep only the current local reply and its already-verified proposal. These
-// are ordinary retained messages, not new permission records.
-export function activeCompactionProposalPair(messages: readonly Message[]): (AssistantMessage | UserMessage)[] {
-  const latest = conversationEvidence(messages).findLast(row => row.origin === 'operator')
-  if (!latest?.id || !latest.proposal || latest.actor || latest.text.length > MAX_PROPOSAL_CHARS) return []
+type DecisionPeer = UserMessage | (AttachmentMessage & { attachment: Extract<Attachment, { type: 'queued_command' }> })
+
+// A peer message can be a status update or a withdrawal. Never carry an
+// earlier approval across compaction without the messages that followed it.
+export function activeCompactionDecision(messages: readonly Message[]): (AssistantMessage | DecisionPeer)[] {
+  const operators = conversationEvidence(messages).filter(row => row.origin === 'operator')
+  const index = operators.findLastIndex(row => row.actor === undefined)
+  const latest = operators[index]
+  if (!latest?.id || !latest.proposal || latest.text.length > MAX_PROPOSAL_CHARS) return []
   const reply = messages.find(row => row.uuid === latest.id)
   if (reply?.type !== 'user' || (reply.origin && reply.origin.kind !== 'human') ||
       (Array.isArray(reply.message.content) && !reply.message.content.every(block => block.type === 'text'))) return []
   const proposal = messages.find(row => row.uuid === latest.proposal?.id)
   // Do not retain a tool call without its result just to preserve nearby prose.
   if (proposal?.type !== 'assistant' || !proposal.message.content.every(block => block.type === 'text')) return []
-  return [proposal, reply]
+  if (index === operators.length - 1) return [proposal, reply]
+
+  const peerIds = new Set(operators.slice(index + 1).map(row => row.id))
+  const peers = messages.filter((row): row is DecisionPeer => peerIds.has(row.uuid) && (
+    row.type === 'user' || (row.type === 'attachment' && (row.attachment as Attachment).type === 'queued_command')
+  ))
+  if (peers.length !== operators.length - index - 1) return []
+  let remaining = MAX_PROPOSAL_CHARS
+  for (const message of peers) {
+    const content = message.type === 'user' ? message.message.content : message.attachment.prompt
+    if (typeof content !== 'string' && !content.every(block => block.type === 'text')) return []
+    remaining -= JSON.stringify(message).length
+    if (remaining < 0) return []
+  }
+  return [proposal, reply, ...peers]
 }
 
 // Paired engine metadata describes dispatch without retaining tool output.

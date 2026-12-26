@@ -58,7 +58,8 @@ export function prepareReviewHistory(evidence: ContextualEvidence) {
   for (const rows of [conversation, parent]) {
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i]!
-      if (row.origin !== 'operator') continue
+      // A peer update carries its own authority, but is not a reply to a local proposal.
+      if (row.origin !== 'operator' || (row.actor !== undefined && !row.proposal)) continue
       turns++
       if (turns <= 3 || !row.proposal) continue
       const { proposal: _discarded, ...rest } = row

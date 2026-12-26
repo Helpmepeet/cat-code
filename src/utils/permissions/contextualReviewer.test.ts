@@ -157,6 +157,14 @@ test('only the last three distinct operator turns carry proposals across parent 
   expect(first.proposal?.text).toBe('An older plan.')
 })
 
+test('host peer updates keep their sender and do not age out a human proposal', () => {
+  const reply = operator('accepted', 'Yes.', 'Publish the checked branch?')
+  const peers = ['I will wait.', 'Checks finished.', 'Do not publish yet.'].map((text, i) => ({
+    ...operator('peer-' + i, text), actor: 'Builder',
+  }))
+  expect(packet([reply, ...peers])?.conversation).toEqual([reply, ...peers])
+})
+
 test('keeps the first operator message and fills the rest with the newest whole entries', () => {
   const first = operator('first', 'Inspect the fixture.')
   const old = operator('old', 'o'.repeat(1_100_000), 'An older proposal.')

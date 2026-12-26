@@ -6,7 +6,7 @@ import type { Message } from '../../types/message.js'
 import { createAttachmentMessage } from '../attachments.js'
 import { enqueue, removeByFilter } from '../messageQueueManager.js'
 import { createAssistantMessage, createUserMessage } from '../messages.js'
-import { activeCompactionProposalPair, captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
+import { activeCompactionDecision, captureContextualWorkerParent, readContextualAuthority, workerAssignment } from './contextualAuthority.js'
 import { buildContextualReview, parseContextualReviewMessages } from './contextualReviewer.js'
 import { capturePriorAssistantContext } from './priorAssistantContext.js'
 
@@ -71,8 +71,22 @@ test('compaction retains no approval when its proposal changed or the user gave 
   const changed = { ...proposal, message: { ...proposal.message,
     content: [{ type: 'text' as const, text: 'May I touch the production files?', citations: null }],
   } }
-  expect(activeCompactionProposalPair([proposal, reply, correction])).toEqual([])
-  expect(activeCompactionProposalPair([changed, reply])).toEqual([])
+  expect(activeCompactionDecision([proposal, reply, correction])).toEqual([])
+  expect(activeCompactionDecision([changed, reply])).toEqual([])
+})
+
+test('never retain a local approval without the complete peer follow-up', () => {
+  const proposal = createAssistantMessage({ content: 'Publish the test branch?' })
+  proposal.message.model = 'claude-sonnet-5-5'
+  const reply = createUserMessage({ content: 'Yes.', priorAssistantContext: capturePriorAssistantContext([proposal]) })
+  const peer = (content: string) => createUserMessage({ content,
+    origin: { kind: 'peer', name: 'Builder', appSessionId: randomUUID() } })
+  const status = peer('I am waiting for your handoff.')
+  const stop = peer('Do not publish yet.')
+  const original = [proposal, reply, status, stop]
+  expect(activeCompactionDecision(original)).toEqual(original)
+  expect(activeCompactionDecision([...original, createUserMessage({ content: 'Cancel this.' }), status])).toEqual([])
+  expect(activeCompactionDecision([...original, peer('x'.repeat(16_001))])).toEqual([])
 })
 
 function linkedWorkerAuthority() {

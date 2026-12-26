@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { ToolUseContext } from '../Tool.js'
 import type { Message } from '../types/message.js'
 
 type WireRequest = {
@@ -26,7 +27,7 @@ type Evidence = {
 }
 
 async function runFixture(scenario: 'instructions' | 'shell' | 'script' | 'persistent' |
-  'approval-control' | 'approval-full' | 'approval-prefix'): Promise<Evidence> {
+  'approval-control' | 'approval-full' | 'approval-prefix', peerMessage?: string): Promise<Evidence> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-autocompact-')))
   try {
     await Promise.all([mkdir(join(root, 'config')), mkdir(join(root, 'workspace'))])
@@ -45,6 +46,7 @@ async function runFixture(scenario: 'instructions' | 'shell' | 'script' | 'persi
         CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE: '95000', DISABLE_CLAUDE_CODE_SM_COMPACT: '1',
         ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: 'experimental',
         CLAUDE_CODE_AUTO_MODE_MODEL: 'gpt-6.2-sol',
+        ...(peerMessage && { COMPACT_PEER_MESSAGE: peerMessage }),
       },
     })
     const timer = setTimeout(() => child.kill(), 15_000)
@@ -111,6 +113,27 @@ for (const kind of ['control', 'full', 'prefix'] as const) {
       expect(restoredCalls).not.toContain('older-check')
       expect(restoredCalls?.includes('local-check')).toBe(kind === 'prefix')
     }
+  }, 20_000)
+}
+
+for (const kind of ['full', 'prefix'] as const) {
+  test(`Auto Mode keeps the proposal, reply and later peer instructions in order after ${kind} compaction`, async () => {
+    const peer = kind === 'full' ? 'I will wait for your handoff.' : 'Do not record the result.'
+    const proof = await runFixture(`approval-${kind}`, peer)
+    expect(proof.result.subtype).toBe('success')
+    expect(proof.reviews).toHaveLength(1)
+    const expected = [
+      expect.objectContaining({ origin: 'operator', text: 'Sure. do it',
+        proposal: expect.objectContaining({ text: 'After the local check passes, may I record its result in approval.txt?' }) }),
+      expect.objectContaining({ origin: 'operator', actor: 'Builder', text: peer }),
+    ]
+    expect(proof.reviews![0]!.conversation).toEqual(expected)
+    const { readContextualAuthority } = await import('../utils/permissions/contextualAuthority.js')
+    const restored = readContextualAuthority({
+      messages: proof.resumed!, abortController: new AbortController(),
+    } as ToolUseContext, 'submitted')
+    expect(restored.conversation.filter(row => row.origin === 'operator')).toEqual(expected)
+    expect(proof.effect).toBe(false)
   }, 20_000)
 }
 

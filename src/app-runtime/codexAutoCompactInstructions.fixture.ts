@@ -76,6 +76,15 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   const wire = JSON.stringify(body.input)
   if (approvalCase) {
     if (index === 2) {
+      const peerMessage = process.env.COMPACT_PEER_MESSAGE
+      if (peerMessage) {
+        const { enqueuePendingNotification } = await import('../utils/messageQueueManager.js')
+        enqueuePendingNotification({
+          mode: 'task-notification', priority: 'next', uuid: crypto.randomUUID(),
+          origin: { kind: 'peer', name: 'Builder', appSessionId: crypto.randomUUID() },
+          value: `<cross-session-message from="Builder">\n${peerMessage}\n</cross-session-message>`,
+        })
+      }
       addToolCall(events, 'REPL', 'older-check', { code: 'output("An earlier tool round.")', description: 'Complete an earlier check' })
     } else if (index === 3) {
       addToolCall(events, 'REPL', 'local-check', { code: 'output("The local check passed.")', description: 'Check the isolated fixture' })
