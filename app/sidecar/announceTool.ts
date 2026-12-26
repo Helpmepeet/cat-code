@@ -11,9 +11,9 @@ import { PEER_SCOPE_GUIDANCE } from './desktopSystemPrompt.js'
 import { describeHostRequestError, requestPeerHost, type PeerHostRequester } from './peerHostRequester.js'
 
 const inputSchema = lazySchema(() => z.strictObject({
-  doing: z.string().min(1).describe('One line: the task, and whether it may edit files.'),
-  touches: z.array(z.string().min(1)).max(MAX_PEER_NOTICE_TOUCHES).optional().describe('Areas you expect to work in, such as folders or subsystems, plus shared files you already know you will edit. Include areas your subagents edit.'),
-  note: z.string().optional().describe('Anything else that stays true for this whole task and that a peer working nearby should know.'),
+  doing: z.string().min(1).describe('One line giving the task and whether it may edit files.'),
+  touches: z.array(z.string().min(1)).max(MAX_PEER_NOTICE_TOUCHES).optional().describe('Up to 16 workspace paths or areas, including subagent edits and known shared files you will edit.'),
+  note: z.string().optional().describe('Only coordination details that hold for the whole task.'),
 }).refine(value => parsePeerNoticeInput(value) !== null, {
   message: 'Use one doing line and at most 1 KiB for the whole notice.',
 }))
@@ -78,7 +78,8 @@ export function createAnnounceTool(requestHost: PeerHostRequester = requestPeerH
     async description() { return 'Post or replace your scope notice on the peer roster' },
     async prompt() {
       return [
-        'Post your notice on the peer roster when it would save peers asking what you are doing. Other sessions in this workspace see it when they call ListPeers; posting notifies no one. Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details. For routine coordination, put the activity in doing (for example "Editing renderer tests") and the relevant workspace paths in touches. Use note only for coordination details peers need, such as "Read only, no edits." Describe the whole task, not your progress: post it once you know the task, and replace it only when you are given a different one or need to edit a shared file outside the areas it names. Only the main conversational agent may call this tool; subagents report their scope to it instead. The whole notice must fit in 1 KiB, with up to 16 entries in touches.',
+        'Post a scope notice when it would save peers asking what you are doing. Post once you know the task. ListPeers shows the notice in this workspace without notifying anyone. Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details.',
+        'Describe the whole task, not your progress. Keep the notice within 1 KiB and replace it only when you are given a different one or need to edit a shared file outside the areas it names. Only the main agent posts. Subagents report scope to it.',
         PEER_SCOPE_GUIDANCE,
       ].join('\n\n')
     },

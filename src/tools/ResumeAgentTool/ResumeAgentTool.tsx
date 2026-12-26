@@ -25,9 +25,9 @@ const inputSchema = lazySchema(() =>
     agentId: z
       .string()
       .describe(
-        'Which stopped subagent to restart, identified by its friendly name/alias, worker handle, or raw agent ID. Only local subagents/workers are accepted — not teammate names, "*", or uds:/bridge: targets. Use SendMessage instead if the target is still running.',
+        'Stopped local worker name, alias, handle or raw ID. Excludes teammates, "*", uds: and bridge: targets.',
       ),
-    prompt: z.string().describe('New prompt to send to the resumed subagent'),
+    prompt: z.string().describe('Follow-up assignment'),
   }),
 )
 type InputSchema = ReturnType<typeof inputSchema>

@@ -62,7 +62,7 @@ const inputSchema = lazySchema(() =>
       // and only later finds it dead, so the description carries the warning the
       // absent check cannot.
       .describe(
-        'Model for the new peer. Defaults to the one you are on. The id is not checked, and a wrong one means the new peer fails on its first turn, so leave it out unless you are sure of the id',
+        'Defaults to your model. IDs are not checked. Omit if unsure. With a wrong ID the peer fails on its first turn.',
       ),
     effort: z
       .string()
@@ -71,7 +71,7 @@ const inputSchema = lazySchema(() =>
       // at main, then dropped at the child in favour of the user's saved setting
       // (`readSpawnEffort` in `sessionController.ts`).
       .describe(
-        'Reasoning effort for the new peer. Defaults to the one you are on. A level that is not recognised is ignored, and the new peer runs at whatever the user has set',
+        'Defaults to your reasoning effort. A level not recognised is ignored in favor of whatever the user has set.',
       ),
   }),
 )
@@ -187,20 +187,21 @@ export function createCreatePeerTool(
     },
     async prompt() {
       return [
-        'Create a peer in this workspace and give it a first instruction. It is a peer, not a worker of yours: it has its own name, its own tab, its own transcript and its own permissions, and the user can see it and talk to it.',
+        'Brief an independent workspace peer with its own name, transcript and tab where the user can talk to it.',
         '',
         // What to SHARE, not a checklist of fields to fill: the peer has the
         // workspace and its own instruction files, so the only thing it cannot
         // get for itself is what this session already found. The old version
         // demanded a report and told the creator to wait for it, which left a
         // creator deferring the clarifying question its peer needed answered.
-        "Describe the work that remains after this peer is created, not orchestration this call already completed. Write from yourself to the recipient so the roles are unambiguous. The peer gets your brief, not your chat. State what the user authorized, what is off limits, and what still needs approval. Convey the user's intent and constraints in your own words, and share what you already know that would save it rediscovery: findings, earlier attempts, reasons for decisions, open questions, and sources. Distinguish facts from assumptions. Leave the approach to it. If the result matters to your own work or to the user, say you want to hear back and what; otherwise do not ask. Asking once does not set up a standing arrangement. Consider questions as they arrive and answer promptly if it is waiting on you. Do not watch it work: if you asked to hear back, that arrives as a message, and ListPeers shows only whether it is active, never whether it has finished.",
+        "Describe the work that remains after this peer is created, not orchestration this call already completed. Write from yourself to the recipient so the roles are unambiguous. The peer gets your brief, not your chat. State what the user authorized, what is off limits, and what still needs approval. Convey the user's intent and constraints in your own words and share what you already know that would save it rediscovery, including prior attempts. Separate facts from assumptions. Leave the approach to it.",
+        'If you or the user need results, say you want to hear back and what; otherwise do not ask. Asking once does not set up a standing arrangement. Review questions as they arrive and answer promptly if it is waiting on you. Reports arrive by message. Avoid polling. ListPeers shows only whether it is active, never whether it has finished.',
         '',
-        'The new peer starts on your model and reasoning effort unless you name others. It starts with the permission setting the user chose as their default, not yours, so it may stop and ask the user about work you take for granted.',
+        "The peer uses the user's default permissions independently and may need separate approval.",
         '',
-        'Each call waits for the new peer to start and take your instruction, which can hold up your own turn for the better part of a minute. Creating several in a row costs that each time.',
+        'Startup and brief delivery can block your turn for the better part of a minute. Creating several in a row incurs that wait each time.',
         '',
-        'Create a peer only when the user explicitly authorizes creating a separate session. When the user asks for a prompt instead, write the prompt and create nothing.',
+        'Create a peer only when the user explicitly authorizes creating a separate session. For a prompt request, write it and create nothing.',
       ].join('\n')
     },
     async call(

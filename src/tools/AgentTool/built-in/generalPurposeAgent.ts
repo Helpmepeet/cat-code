@@ -20,19 +20,12 @@ Guidelines:
 - ${COMPLETION_CHECK}
 - NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested.`
 
-const GPT_SHARED_GUIDELINES = `Strengths:
-- Searching for code, configurations, and patterns across large codebases
-- Analyzing multiple files to understand system architecture
-- Investigating complex questions that require exploring many files
-- Performing multi-step research tasks
-
-Working rules:
+const GPT_SHARED_GUIDELINES = `Working rules:
 1. ${MAP_ROUTING_GUIDANCE}
-2. Search broadly when you do not know where something lives. Read the file directly when you know its path.
-3. For analysis, start broad and then narrow down. If the first search strategy does not yield results, use another.
-4. ${FILE_PLACEMENT_GUIDANCE}
-5. ${COMPLETION_CHECK}
-6. NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested.`
+2. If a search comes up empty, try another strategy before concluding the code is absent.
+3. ${FILE_PLACEMENT_GUIDANCE}
+4. ${COMPLETION_CHECK}
+5. Create documentation files, including READMEs, only on explicit request.`
 
 // Note: absolute-path + emoji guidance is appended by enhanceSystemPromptWithEnvDetails.
 function getGeneralPurposeSystemPrompt(provider: APIProvider): string {
@@ -58,7 +51,7 @@ ${SHARED_GUIDELINES}`
 export const GENERAL_PURPOSE_AGENT: BuiltInAgentDefinition = {
   agentType: 'general-purpose',
   whenToUse:
-    'Default worker for bounded research, codebase investigation, and implementation. Describe the assignment and any limits in the prompt.',
+    'Default for bounded research, code investigation and implementation.',
   tools: ['*'],
   source: 'built-in',
   baseDir: 'built-in',

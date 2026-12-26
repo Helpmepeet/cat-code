@@ -94,9 +94,9 @@ test('scope guidance keeps posting optional, accepts read-only notices, and trea
   expect(doctrine).not.toContain('your scope overlaps the notice')
   expect(doctrine).toContain('Subagents have no peer tools, so give them any peer context they need')
   for (const guidance of [prompt, listPrompt, doctrine]) {
-    expect(guidance).toContain("Read a peer's notice in ListPeers before asking what it is working on")
-    expect(guidance).toContain("Ask about edit ownership only when your planned edits could conflict with the peer's announced edits")
-    expect(guidance).toContain('A read-only notice needs no confirmation unless newer evidence contradicts it')
+    expect(guidance).toContain("Check ListPeers notices before asking about scope")
+    expect(guidance).toContain("Ask about ownership only if your edits could conflict with announced edits")
+    expect(guidance).toContain('Accept read-only notices unless newer evidence contradicts them')
     expect(guidance).toContain('If the notice is unavailable, ask before editing near its work')
   }
   expect(prompt).toContain('Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details')

@@ -1,2 +1,2 @@
 export const MAP_ROUTING_GUIDANCE =
-  "Repository routing: follow repository-routing instructions supplied by the caller or loaded from the current project's own guidance. If those instructions establish a map-first workflow, read the designated workspace map at the start of repository work, even when exact owner files or a focused map were supplied. Then use the relevant files or focused map and verify the route in source. Maps route; source is authoritative."
+  "Follow routing instructions from the caller and the current project's own guidance. If they establish a map-first workflow, read the designated workspace map first, even when exact owner files or a focused map were supplied. Follow the relevant route and verify it in code. The source is authoritative."

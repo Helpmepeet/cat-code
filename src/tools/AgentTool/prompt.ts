@@ -17,7 +17,7 @@ import { type APIProvider } from '../../utils/model/providers.js'
 
 function getToolsDescription(agent: AgentDefinition): string {
   if (agent.agentType === 'verification') {
-    return 'Background verification tools when available: Script, Bash, Read, search, web, and MCP tools; excludes direct edit/write tools, recursive-agent, and worker-control tools'
+    return 'Background verification tools when available: Script, Bash, Read, search, web and MCP. No direct edits, writes, agent launches or worker controls'
   }
 
   const { tools, disallowedTools } = agent
@@ -36,9 +36,9 @@ function getToolsDescription(agent: AgentDefinition): string {
     // Allowlist only: show the specific tools available
     return tools.join(', ')
   } else if (hasDenylist) {
-    return `Worker-permitted tools except ${disallowedTools.join(', ')}; subject to runtime availability`
+    return `Worker-permitted tools except ${disallowedTools.join(', ')}, subject to runtime availability`
   }
-  return 'Worker-permitted tools, subject to role restrictions and runtime availability'
+  return 'Worker-permitted tools subject to role and runtime availability'
 }
 
 /**
@@ -93,10 +93,10 @@ export async function getPrompt(
   const forkEnabled = isForkSubagentEnabled()
 
   const delegationGuidance = `DELEGATION BOUNDARIES:
-- Give the worker a bounded objective, relevant context, constraints, and acceptance criteria. Delegate only when permitted by the applicable instructions.
+- Delegate only as permitted. Profile descriptions do not override user intent, permissions or delegation rules.
 - When the selected worker is in the same capability tier or stronger for the task, let it investigate, synthesize findings, and choose its approach within that scope. Supply exact implementation steps when the user requires them or they are already decided.
 - For a weaker worker, narrow the assignment and provide more concrete guidance where needed. Do not infer capability from price alone; if relative capability is unknown, state what is known and provide enough context without inventing a model ranking.
-- Freedom to choose a method does not expand permissions or the assigned scope. Assess the worker's findings, actual changes, and verification evidence before relying on its result.`
+- Freedom to choose a method does not expand permissions or the assigned scope. Check findings against evidence and inspect actual changes before reporting completion. Resolve material doubts without routinely repeating the work.`
 
   const whenToForkSection = forkEnabled
     ? `
@@ -121,13 +121,11 @@ Forks are cheap because they share your prompt cache. Don't set \`model\` on a f
 
 ## Writing the prompt
 
-Fresh workers do not inherit your conversation history or skills loaded there. Supply relevant context, constraints, and skill instructions. Forks inherit context and need only the remaining assignment.
+Give a bounded objective, constraints and acceptance criteria. Say whether edits are authorized. Fresh workers do not inherit your conversation history or skills loaded there. Include relevant context and skill instructions. Forks inherit context and need only the remaining assignment. Specify a report format only if needed.
 
-Ordinary workers receive loaded instruction files; Explore and Plan normally omit that context. Worker tools are restricted by role and runtime. Skill requires an explicit grant; "*" does not grant every tool.
+Ordinary workers receive loaded instruction files. Explore and Plan normally omit that context. Role and runtime restrict worker tools even with "*". Skill requires an explicit grant.
 
-Workers cannot use AskUserQuestion, and background workers normally cannot show permission dialogs. A blocked worker hands control back to you, not directly to the user. Resolve the blocker before ${canResumeAgent ? 'resuming or replacing' : 'replacing'} it. ask_parent_session ends the worker's run; forks report blockers in their structured result.
-
-Let the worker choose its method within scope unless the user supplied a procedure or the approach is already decided. Request a particular report format only when its consumer needs one.
+Workers cannot use AskUserQuestion and background workers normally cannot show permission dialogs. Blockers return to you. Resolve them before ${canResumeAgent ? 'resuming or replacing' : 'replacing'} a worker. ask_parent_session ends the worker's run and forks report blockers in their structured result.
 `
 
   const isGPTPromptStyle = provider === 'openai'
@@ -215,7 +213,7 @@ ${AGENT_TOOL_NAME}({
 
   const agentListSection = listViaAttachment
     ? `Available agent types are listed in <system-reminder> messages in the conversation.`
-    : `Available agent types and the tools they have access to:
+    : `Available profiles and tools:
 ${effectiveAgents.map(agent => formatAgentLine(agent)).join('\n')}`
 
   const selection = forkEnabled
@@ -225,14 +223,11 @@ ${effectiveAgents.map(agent => formatAgentLine(agent)).join('\n')}`
     : effectiveAgents.some(agent => agent.agentType === 'general-purpose')
       ? 'Omit subagent_type for ordinary delegation. A fresh general-purpose worker handles the assignment. Set subagent_type only when a specific profile is requested or its capabilities are needed.'
       : 'The default general-purpose worker is not available here. If delegation is justified, select a profile from the available list.'
-  const verificationGuidance = 'Use a separate verification worker only when the user explicitly asks for an independent check. Use the verification profile if available; do not substitute a worker with broader access.'
+  const verificationGuidance = 'Delegate verification only when the user explicitly asks for an independent check. Use the verification profile if available. Never substitute a worker with broader access.'
 
   // Shared core prompt used by both coordinator and non-coordinator modes
   const shared = isGPTPromptStyle
-    ? `Launch a new agent to handle complex, multi-step tasks autonomously.
-
-TOOL PURPOSE:
-- Use the ${AGENT_TOOL_NAME} tool to delegate bounded work that benefits from separate context, parallel execution, or a specific worker capability.
+    ? `Delegate bounded tasks that benefit from parallel work, separate context or a specific worker capability.
 
 ${agentListSection}
 
@@ -263,10 +258,7 @@ ${verificationGuidance}`
     ? ''
     : isGPTPromptStyle
       ? `
-WHEN NOT TO USE THE ${AGENT_TOOL_NAME} TOOL:
-- If you want to read a specific file path, read directly (e.g., ${FILE_READ_TOOL_NAME}) instead.
-- If you are searching for a specific class definition like "class Foo", search directly (e.g., ${contentSearchHint}) instead.
-- If you are searching for code within a specific file or set of 2-3 files, inspect directly (e.g., ${FILE_READ_TOOL_NAME}) instead.`
+- Handle file reads and narrow searches yourself. If searching for a specific class definition like "class Foo", search directly (e.g., ${contentSearchHint}) through your available tools.`
       : `
 When NOT to use the ${AGENT_TOOL_NAME} tool:
 - If you want to read a specific file path, read directly (e.g., ${FILE_READ_TOOL_NAME}) instead of using ${AGENT_TOOL_NAME}
@@ -274,43 +266,30 @@ When NOT to use the ${AGENT_TOOL_NAME} tool:
 - If you are searching for code within a specific file or set of 2-3 files, inspect directly (e.g., ${FILE_READ_TOOL_NAME}) instead of using ${AGENT_TOOL_NAME}
 `
 
-  // Removed: this note pushed aggressive concurrent/background spawning
-  // based on the Anthropic subscription tier (getSubscriptionType()), which
-  // has no relation to the account actually executing requests when routed
-  // through a non-Anthropic provider (e.g. a Codex/ChatGPT account) — the
-  // gate was blind to the tier that actually matters for that session.
-  const concurrencyNote = ''
-
   const usageHeader = isGPTPromptStyle ? 'USAGE RULES:' : 'Usage notes:'
 
   // Non-coordinator gets the full prompt with all sections
   return `${shared}
 
-${delegationGuidance}
-${whenNotToUseSection}
+${delegationGuidance}${whenNotToUseSection}
 
 ${usageHeader}
-- Always include a short description (3-5 words) summarizing what the agent will do${concurrencyNote}
-- When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.${
+- The worker returns one message to you. Summarize relevant results for the user, who cannot see that reply.${
     // eslint-disable-next-line custom-rules/no-process-env-top-level
     !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS) &&
     !isInProcessTeammate() &&
     !forkEnabled
       ? `
-- You can optionally run agents in the background using the run_in_background parameter. When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.
-- **Foreground vs background**: Use foreground (default) when you need the agent's results before you can proceed — e.g., research agents whose findings inform your next steps. Use background when you have genuinely independent work to do in parallel.`
+- **Foreground vs background** Use foreground when you need the result to proceed. Set run_in_background for independent work or to let the user continue. Some profiles require background execution when available. Await automatic notification without sleeping, polling or checking progress.`
       : ''
   }
 ${canStopTask ? `- To stop a running background agent, use ${TASK_STOP_TOOL_NAME} with \`task_id\` set to the \`agentId\` returned by ${AGENT_TOOL_NAME}.${canSendMessage ? ` ${SEND_MESSAGE_TOOL_NAME} does not cancel it.` : ''}\n` : ''}- ${
     canResumeAgent
-      ? `To continue a previously spawned stopped agent, use ${RESUME_AGENT_TOOL_NAME} with the agent's ID or name as the \`agentId\` field. The agent resumes from its prior transcript. `
-      : `A completed or stopped agent cannot be resumed from this context — ${RESUME_AGENT_TOOL_NAME} is not available here; spawn a fresh ${AGENT_TOOL_NAME} instead. `
-  }${canSendMessage ? `Use ${SEND_MESSAGE_TOOL_NAME} only for agents that are still running; a queued message is delivered in the worker's next model round and does not interrupt its current work. ` : ''}${forkEnabled ? 'Each fresh Agent invocation with a subagent_type starts without context; provide a complete task description.' : 'Each Agent invocation starts fresh; provide a complete task description.'}
-- Trust but verify: an agent's summary describes what it intended to do, not necessarily what it did. When an agent writes or edits code, check the actual changes before reporting the work as done.
-- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.)${forkEnabled ? '' : ', since it is not aware of the user\'s intent'}.
-- Agent descriptions suggest suitable roles; they do not override the delegation criteria, user intent, or permission boundaries.
-- If the user specifies that they want you to run agents "in parallel", you MUST send a single message with multiple ${AGENT_TOOL_NAME} tool use content blocks. For example, if you need to launch both a build-validator agent and a test-runner agent in parallel, send a single message with both tool calls.
-- You can optionally set \`isolation: "worktree"\` to run the agent in a temporary git worktree, giving it an isolated copy of the repository. The worktree is automatically cleaned up if the agent makes no changes; if changes are made, the worktree path and branch are returned in the result.${
+      ? `For stopped workers, use ${RESUME_AGENT_TOOL_NAME} with ID or name in \`agentId\` to keep context.`
+      : `${RESUME_AGENT_TOOL_NAME} is unavailable. Replace stopped workers with a fresh ${AGENT_TOOL_NAME}.`
+  }${canSendMessage ? ` ${SEND_MESSAGE_TOOL_NAME} targets running workers. Normal messages queue for their next model round without interrupting.` : ''}
+- When the user requests parallel launches, you must send a single message with multiple ${AGENT_TOOL_NAME} tool use content blocks. For example, launch build and test workers together.
+- \`isolation: "worktree"\` creates a temporary git worktree. Unchanged worktrees are cleaned up automatically. Otherwise the result includes the path and branch.${
     process.env.USER_TYPE === 'ant'
       ? `\n- You can set \`isolation: "remote"\` to run the agent in a remote CCR environment. This is always a background task; you'll be notified when it completes. Use for long-running tasks that need a fresh sandbox.`
       : ''

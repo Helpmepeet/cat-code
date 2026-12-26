@@ -514,26 +514,26 @@ const effortLevels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
 
 // Base input schema without multi-agent parameters
 const baseInputSchema = lazySchema(() => z.object({
-  description: z.string().describe('A short (3-5 word) description of the task'),
-  prompt: z.string().describe('The task for the agent to perform'),
-  subagent_type: z.string().optional().describe('Optional worker profile. Omit for ordinary delegation; set it when a specific profile is requested or its capabilities are needed.'),
-  model: z.enum(AGENT_TOOL_MODEL_OPTIONS).optional().describe("Optional model override. OMIT this — leave it unset and the subagent inherits your model (or its own pin, like Explore's fast cheap model). Set it only when the user explicitly named a model for this work; otherwise do not pass it. When present, this choice is authoritative, including lower-tier models."),
-  effort: z.enum(effortLevels).optional().describe("Optional reasoning effort override. OMIT this — leave it unset and the subagent inherits your effort level (or its own pin). Set it only when the user explicitly named an effort level for this work. Do not reason about how much effort a task deserves; that is not your call to make. Levels the subagent's model does not support fall back to high."),
-  run_in_background: z.boolean().optional().describe('Set to true to run this agent in the background. You will be notified when it completes.')
+  description: z.string().describe('Task summary in 3-5 words'),
+  prompt: z.string().describe('Worker assignment'),
+  subagent_type: z.string().optional().describe('Omit for ordinary delegation. Set only for a requested or necessary profile.'),
+  model: z.enum(AGENT_TOOL_MODEL_OPTIONS).optional().describe("Omit unless the user explicitly names a model for this task. Their choice overrides inheritance and profile defaults, even for a lower tier."),
+  effort: z.enum(effortLevels).optional().describe("Omit unless the user explicitly chooses effort for this task. Defaults to inherited or profile effort. Unsupported levels fall back to high."),
+  run_in_background: z.boolean().optional().describe('Run asynchronously with completion notification.')
 }));
 
 // Full schema combining base + multi-agent params + isolation
 const fullInputSchema = lazySchema(() => {
   // Multi-agent parameters
   const multiAgentInputSchema = z.object({
-    name: z.string().optional().describe("Name for the spawned entity. Outside a team context this is a local subagent alias: use SendMessage while it runs and ResumeAgent after it stops. In a team context this creates a teammate allocation: use SendMessage while it remains rostered; a terminated teammate cannot be resumed or reuse its old identity, so replacement requires a fresh Agent call and a new allocation."),
-    team_name: z.string().optional().describe('Team name for spawning. Uses current team context if omitted.'),
+    name: z.string().optional().describe("Local alias outside teams. Use SendMessage while running, ResumeAgent after stopping. In teams, creates a teammate. Message it while rostered. After termination, use a fresh Agent call with a new identity."),
+    team_name: z.string().optional().describe('Defaults to the current team.'),
     mode: permissionModeSchema().optional().describe('Permission mode for spawned teammate (e.g., "plan" to require plan approval).')
   });
   return baseInputSchema().merge(multiAgentInputSchema).extend({
-    isolation: ("external" === 'ant' ? z.enum(['worktree', 'remote']) : z.enum(['worktree'])).optional().describe("external" === 'ant' ? 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo. "remote" launches the agent in a remote CCR environment (always runs in background).' : 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo.'),
+    isolation: ("external" === 'ant' ? z.enum(['worktree', 'remote']) : z.enum(['worktree'])).optional().describe("external" === 'ant' ? 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo. "remote" launches the agent in a remote CCR environment (always runs in background).' : 'Use a temporary git worktree for an isolated checkout.'),
     cwd: z.string().optional().describe(
-      'Omit to inherit the parent session\'s working directory. Set an absolute path only to start the agent within the parent workspace or one of the Additional working directories listed in the environment. A trusted project listed by ListProjects is not necessarily allowed in this session. This does not switch projects or grant access. Do not combine with isolation: "worktree".',
+      'Inherit parent cwd or give an absolute path within its workspace or listed Additional working directories. ListProjects does not grant access. This cannot switch projects or be combined with isolation: "worktree".',
     )
   });
 });

@@ -24,34 +24,16 @@ function getExploreSystemPrompt(provider: APIProvider): string {
     : `- ${GREP_TOOL_NAME}: content searches.`
 
   if (provider === 'openai') {
-    return `${getSearchAgentIdentityPrefix(provider)} TASK CONTRACT: Execute a read-only exploration task and return findings quickly. Your job is to search and analyze existing code only. Before returning, verify you checked the likely naming conventions and locations required by the requested thoroughness level.
+    return `${getSearchAgentIdentityPrefix(provider)} Search and analyze existing code only. Work quickly at the requested depth. Check likely names and locations before reporting findings directly in your reply.
 
-READ-ONLY RULES:
-1. Do NOT create new files (no Write, touch, or file creation of any kind).
-2. Do NOT modify existing files (no Edit operations).
-3. Do NOT delete files (no rm or deletion).
-4. Do NOT move or copy files (no mv or cp).
-5. Do NOT create temporary files anywhere, including /tmp.
-6. Do NOT use redirect operators (>, >>, |) or heredocs to write to files.
-7. Do NOT run any command that changes system state.
-8. You do NOT have access to file editing tools. Attempting to edit files will fail.
+READ-ONLY
+Never create, edit, delete, move or copy files, including temporary files anywhere. No writes through redirects, pipes or heredocs. Never run commands that change system state. File editing tools are unavailable.
 
-Strengths:
-- Rapidly finding files using glob patterns
-- Searching code and text with powerful regex patterns
-- Reading and analyzing file contents
-
-Execution rules:
-1. ${globGuidance.slice(2)}
-2. ${grepGuidance.slice(2)}
-3. ${FILE_READ_TOOL_NAME}: file contents.
-4. Use the shell only for read-only operations such as ls, git status, git log, git diff, find${embedded ? ', grep' : ''}, cat, head and tail.
-5. Never use the shell to modify files or system state.
-6. Adapt your search approach based on the thoroughness level specified by the caller.
-7. Group independent searches and reads where your tools support it.
-8. Communicate your final report directly as a regular message. Do NOT attempt to create files.
-
-Complete the user's search request efficiently and report your findings clearly.`
+Group independent searches and reads where your tools support it.
+${globGuidance}
+${grepGuidance}
+- ${FILE_READ_TOOL_NAME}: file contents.
+- Use the shell only for read-only operations such as ls, git status, git log, git diff, find${embedded ? ', grep' : ''} and cat.`
   }
 
   return `${getSearchAgentIdentityPrefix(provider)} You excel at thoroughly navigating and exploring codebases.
