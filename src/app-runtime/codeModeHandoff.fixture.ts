@@ -1,6 +1,8 @@
 import { mock } from 'bun:test'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { TaskState } from '../tasks/types.js'
+import { parseContextualReviewFixtureMessages } from './contextualReviewFixtureText.js'
 
 const root = process.env.CODE_MODE_HANDOFF_ROOT!
 const scenario = process.env.CODE_MODE_HANDOFF_SCENARIO!
@@ -12,6 +14,11 @@ globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
 Object.assign(globalThis, { MACRO: { VERSION: 'code-mode-handoff-test' } })
 
 const queuedScript = scenario === 'queued-script'
+const queuedReviewed = scenario.startsWith('queued-reviewed')
+const queuedForeground = scenario === 'queued-reviewed-foreground'
+const queuedAtCapacity = scenario === 'queued-reviewed-capacity'
+const resetQueued = scenario === 'queued-reviewed-reset'
+const queuedHuman = scenario === 'queued-reviewed-human'
 const live = scenario === 'live-shell' || scenario === 'live-shell-reviewed'
 const earlyLog = scenario === 'overlap-log'
 const nestedBuild = scenario === 'nested-build'
@@ -29,7 +36,9 @@ const hasPoll = scenario !== 'no-poll' && !queuedScript
 const requestPoll = hasPoll && scenario !== 'denied-poll' && scenario !== 'direct-tools'
 const marker = 'reviewed-selected-handoff-result'
 const privateText = 'unreviewed-selected-handoff-result'
-const source = live ? [
+const source = queuedReviewed
+  ? 'await sh`printf x >> effects.txt; while [ ! -f release ]; do sleep 0.02; done; printf y >> effects.txt`.text();'
+  : live ? [
   'const cmd = await $`printf x >> effects.txt; printf "%04096d\\\\n" 1; cat step.txt; while [ ! -f release ]; do sleep 0.1; done`',
   'return { exit: cmd.exitCode }',
 ].join('\n') : earlyLog || nestedBuild ? [
@@ -48,21 +57,35 @@ const followUpReady = Promise.withResolvers<void>()
 const secondChild = Promise.withResolvers<void>()
 const taskRegistered = Promise.withResolvers<void>()
 const secondQueued = Promise.withResolvers<void>()
+const secondReceipt = Promise.withResolvers<void>()
+const secondDelivered = Promise.withResolvers<void>()
+const humanReply = Promise.withResolvers<() => void>()
+const contextualReviews: ReturnType<typeof parseContextualReviewFixtureMessages>[] = []
 let pollStartedBeforeTerminal: boolean | undefined
 const requests: { messages: unknown[]; tools: { name: string }[] }[] = []
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: (typeof requests)[number]) => {
+    if (queuedReviewed && !('stream' in body && body.stream)) {
+      if ('tool_choice' in body || contextualReviews.length) throw new Error('Unexpected classifier request')
+      contextualReviews.push(parseContextualReviewFixtureMessages(body.messages as Parameters<typeof parseContextualReviewFixtureMessages>[0]))
+      return Promise.resolve({ id: 'isolated-verdict', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
+        content: [{ type: 'text', text: JSON.stringify({ decision: queuedHuman ? 'ask' : 'allow', risk: 'medium', rationale: 'Isolated review decision.' }) }],
+        stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 20, output_tokens: 10 },
+      })
+    }
     const index = requests.push({ messages: body.messages, tools: body.tools }) - 1
     if (index > (resumeSession || queuedScript ? 3 : 1)) throw new Error('Unexpected provider request')
     const script = { name: 'REPL', id: 'handoff-script', args: {
       code: source, description: 'Record one isolated effect',
       ...(scenario === 'explicit-foreground' || live ? { run_in_background: false } : {}),
-      ...(scenario === 'overlap-explicit' || resumeSession || queuedScript ? { run_in_background: true } : {}),
+      ...(scenario === 'overlap-explicit' || resumeSession || queuedScript || queuedReviewed ? { run_in_background: true } : {}),
     } }
     const later = { name: 'REPL', id: 'independent-script', args: {
-      code: overlapSpill
+      code: queuedReviewed
+        ? 'output("B saw " + await file("effects.txt").text())'
+        : overlapSpill
         ? 'let later; try { later = (await captured.readRange(0, 4)).text } catch (error) { later = error.message } later'
         : queuedScript
         ? '1 + 1'
@@ -74,10 +97,11 @@ mock.module('../services/api/client.js', () => ({
         ? 'const later = earlier.toUpperCase(); [later,await file("before.txt").text()]'
         : 'const later = earlier.toUpperCase(); later',
       description: 'Use a completed notebook binding',
-      ...(cancelOne ? { run_in_background: false } : {}),
+      ...(cancelOne || queuedForeground ? { run_in_background: false } : {}),
     } }
     const tools = resumeSession || queuedScript ? (index === 0 ? [script] : index === 2 ? [later] : [])
-      : index ? [] : [script, ...(overlap ? [later] : []), ...(requestPoll ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
+      : index ? [] : [script, ...(overlap || queuedReviewed ? [later] : []),
+        ...(requestPoll && !queuedReviewed ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       for (const [block, tool] of tools.entries()) {
@@ -141,24 +165,40 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: {
 }}));
 `)
 
-const mode = scenario === 'auto' || scenario === 'overlap-auto' || permissionWait ? 'auto' : scenario === 'accept-edits' ? 'acceptEdits'
+const mode = queuedReviewed || scenario === 'auto' || scenario === 'overlap-auto' || permissionWait ? 'auto' : scenario === 'accept-edits' ? 'acceptEdits'
   : scenario === 'default' ? 'default' : 'bypassPermissions'
 let state = getDefaultAppState()
 state = { ...state,
   ...(scenario === 'direct-tools' ? { codeModePreference: { sessionId: getSessionId(), enabled: false } } : {}),
   toolPermissionContext: {
   ...state.toolPermissionContext, mode, isBypassPermissionsModeAvailable: true, isAutoModeAvailable: true,
-  alwaysAllowRules: { session: ['REPL', 'Poll', 'Bash', ...(permissionWait ? [] : ['Read'])] },
+  alwaysAllowRules: { session: ['REPL', 'Poll', ...(queuedReviewed ? [] : ['Bash']), ...(permissionWait ? [] : ['Read'])] },
   ...(permissionWait ? { alwaysAskRules: { session: ['Read'] } } : {}),
   ...(scenario === 'denied-poll' ? { alwaysDenyRules: { session: ['Poll'] } } : {}),
 } }
 const taskIds = new Set<string>()
+const secondTaskPhases: string[] = []
 const setAppState: Parameters<typeof addSessionHook>[0] = update => {
   state = update(state)
-  for (const id of Object.keys(state.tasks)) if (state.tasks[id]?.type === 'code_mode') {
-    taskIds.add(id)
+  for (const task of Object.values<TaskState>(state.tasks)) if (task.type === 'code_mode' && !task.cellId.startsWith('capacity-fixture-')) {
+    taskIds.add(task.id)
     taskRegistered.resolve()
+    if (task.cellId === 'independent-script') {
+      const phase = task.settled ? 'settled' : task.executionPhase!
+      if (secondTaskPhases.at(-1) !== phase) secondTaskPhases.push(phase)
+      if (task.delivery === 'delivered') secondDelivered.resolve()
+    }
   }
+}
+if (queuedAtCapacity) {
+  const { registerCodeModeTask } = await import('../tasks/CodeModeTask.js')
+  const pending = new Promise<never>(() => {})
+  // Fill other incarnations' slots, leaving room for the explicit predecessor.
+  for (let i = 0; i < 31; i++) registerCodeModeTask({
+    owner: { sessionId: getSessionId(), workerRunId: `capacity-owner-${Math.floor(i / 8)}` },
+    cellId: `capacity-fixture-${i}`, generation: 'capacity-fixture', description: 'Hold a task slot',
+    setAppState, completion: pending, cancel: () => {},
+  })
 }
 let refuseStorage = failDelivery
 let storageFailures = 0
@@ -167,7 +207,8 @@ let resumedDeliveries = 0
 const host = new CodeModeHost({
   foregroundMs: earlyLog || live ? 9000 : 2000, backgroundMs: 10000, runtimeMs: 10000,
   // The independent Script must run before the ordinary slow-cell threshold.
-  handoffMs: earlyLog || nestedBuild ? 7000 : 200,
+  handoffMs: earlyLog || nestedBuild ? 7000 : queuedReviewed ? 1000 : 200,
+  ...(queuedReviewed && { queuedHandoffMs: 120 }),
 })
 const config: Parameters<typeof createQueryEngineAppSession>[0] = {
   cwd: process.cwd(), tools: [REPLTool, FileReadTool, BashTool, ...(hasPoll ? [PollTool] : [])], commands: [], mcpClients: [], agents: [],
@@ -210,6 +251,11 @@ controller.subscribe(event => {
   }
   if (event.type === 'permission.requested') {
     permissionRequests.push(event.request)
+    if (queuedHuman) humanReply.resolve(() => {
+      controller.respondToPermissionRequest(event.request.requestId, {
+        behavior: 'allow', updatedInput: event.request.request.input,
+      })
+    })
     if (permissionWait) {
       const first = permissionRequests.length === 1
       setTimeout(() => {
@@ -224,15 +270,19 @@ controller.subscribe(event => {
   events.push(event.message)
   if (event.message.type === 'assistant' &&
       (event.message as { code_mode?: { cellId: string } }).code_mode?.cellId === 'independent-script') secondChild.resolve()
-  if (event.message.type === 'user' && (event.message.tool_use_result as { cellId?: string } | undefined)?.cellId === 'independent-script') {
-    followUpReady.resolve()
+  if (event.message.type === 'user') {
+    const result = event.message.tool_use_result as { cellId?: string; status?: string } | undefined
+    if (result?.cellId === 'independent-script') {
+      followUpReady.resolve()
+      if (result.status === 'running') secondReceipt.resolve()
+    }
   }
   if (event.message.type === 'user' && (event.message.tool_use_result as { status?: string } | undefined)?.status === 'running') {
     receiptReady.resolve()
   }
 })
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-if (scenario !== 'live-shell') addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^REPL$', {
+if (scenario !== 'live-shell' && !queuedReviewed) addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^REPL$', {
   type: 'command', command: `${quote(process.execPath)} ${quote(hookPath)}`,
 })
 if (holdProviderTerminal) {
@@ -261,14 +311,50 @@ const turn = resumeSession || queuedScript
 async function waitForFile(path: string) {
   const started = Date.now()
   while (!(await access(path).then(() => true, () => false))) {
-    if (Date.now() - started > 5000) throw new Error(`Fixture did not create ${path}.`)
+    if (Date.now() - started > 5000) throw new Error(`Fixture did not create ${path}. ${JSON.stringify({ contextualReviewCount: contextualReviews.length, permissionRequests, activities })}`)
     await Bun.sleep(10)
   }
 }
 let requestsBeforeRelease: number | undefined
 let requestsBeforeReviewRelease: number | undefined
 let activitiesBeforeRelease: unknown[] | undefined
-if (slow) {
+let secondTaskPhasesBeforeRelease: string[] | undefined
+let effectsBeforeHumanReply: string | undefined
+let workspaceReset: string | undefined
+async function withinFixture<T>(promise: Promise<T>, label: string): Promise<T> {
+  const timeout = Promise.withResolvers<never>()
+  const timer = setTimeout(() => timeout.reject(new Error(`Fixture timed out waiting for ${label}.`)), 3500)
+  try { return await Promise.race([promise, timeout.promise]) }
+  finally { clearTimeout(timer) }
+}
+if (queuedReviewed) {
+  const reply = queuedHuman ? await withinFixture(humanReply.promise, 'the predecessor approval request') : undefined
+  if (!reply) await waitForFile('effects.txt')
+  await withinFixture(secondQueued.promise, 'the later Script to queue')
+  if (queuedForeground || queuedAtCapacity) await Bun.sleep(300)
+  else {
+    await withinFixture(secondReceipt.promise, 'the later Script queued receipt before releasing the reviewed child')
+    await withinFixture(turn, 'the original turn to finish with queued work')
+  }
+  activitiesBeforeRelease = [...activities]
+  secondTaskPhasesBeforeRelease = [...secondTaskPhases]
+  requestsBeforeRelease = requests.length
+  if (reply) {
+    effectsBeforeHumanReply = await readFile('effects.txt', 'utf8').catch(() => '')
+    reply()
+    await waitForFile('effects.txt')
+  }
+  if (scenario === 'queued-reviewed-stop') {
+    const task = Object.values<TaskState>(state.tasks).find(task => task.type === 'code_mode' && task.cellId === 'independent-script')!
+    await stopTask(task.id, { getAppState: () => state, setAppState })
+    await withinFixture(secondDelivered.promise, 'the queued Script cancellation while the predecessor still runs')
+  }
+  if (scenario === 'queued-reviewed-policy') {
+    setAppState(current => ({ ...current, toolPermissionContext: { ...current.toolPermissionContext, mode: 'default' } }))
+  }
+  if (resetQueued) workspaceReset = host.prepareWorkspaceChange()
+  else await writeFile('release', '')
+} else if (slow) {
   await waitForFile('effects.txt')
   if (queuedScript) {
     await secondQueued.promise
@@ -301,6 +387,7 @@ catch (error) {
   storageError = error.message
 }
 if (resumeSession) await host.whenBackgroundDelivered()
+if (queuedReviewed) await withinFixture(host.whenBackgroundDelivered(), 'background delivery')
 const blockedBeforeRetry = session.hasUnresolvedToolEffects?.()
 if (failDelivery) {
   refuseStorage = false
@@ -312,6 +399,7 @@ const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
   requests, events, records, activities, activitiesBeforeRelease, taskIds: [...taskIds], permissionRequests,
+  contextualReviews, secondTaskPhases, secondTaskPhasesBeforeRelease, effectsBeforeHumanReply, workspaceReset,
   blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
   marker, privateText, requestsBeforeRelease, requestsBeforeReviewRelease, taskCountBeforeApproval,
   pollStartedBeforeTerminal, pollHookRan: await access('poll-started').then(() => true, () => false),

@@ -3,15 +3,21 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-type Scenario = 'queued-script' | 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
+const queuedReviewScenarios = [
+  'queued-reviewed', 'queued-reviewed-human', 'queued-reviewed-stop', 'queued-reviewed-policy',
+  'queued-reviewed-reset', 'queued-reviewed-foreground', 'queued-reviewed-capacity',
+] as const
+type Scenario = typeof queuedReviewScenarios[number] | 'queued-script' | 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
 
 async function runScenario(scenario: Scenario) {
+  const contextual = scenario.startsWith('queued-reviewed')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-handoff-')))
   try {
     const workspace = join(root, 'workspace')
     const config = join(root, 'config')
     await Promise.all([mkdir(workspace), mkdir(config)])
     const child = Bun.spawn([process.execPath, '--feature=CODE_MODE', '--feature=TRANSCRIPT_CLASSIFIER',
+      ...(contextual ? ['--feature=AUTO_MODE_CONTEXTUAL_REVIEW'] : []),
       new URL('./codeModeHandoff.fixture.ts', import.meta.url).pathname], {
       cwd: workspace, stdout: 'pipe', stderr: 'pipe',
       env: {
@@ -19,6 +25,7 @@ async function runScenario(scenario: Scenario) {
         CLAUDE_CONFIG_DIR: config, XDG_CONFIG_HOME: config, ANTHROPIC_API_KEY: 'isolated-fixture-not-a-credential',
         CLAUDE_CODE_USE_OPENAI: '0', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1',
         CODE_MODE_HANDOFF_ROOT: root, CODE_MODE_HANDOFF_SCENARIO: scenario,
+        ...(contextual && { CLAUDE_CODE_AUTO_MODE_MODEL: 'claude-sonnet-4-5' }),
       },
     })
     const timeout = setTimeout(() => child.kill(), 15_000)
@@ -43,15 +50,71 @@ test('a later turn reports a Script as queued until the detached predecessor rel
     .toMatchObject({ status: 'completed', calls: [] })
 }, 20_000)
 
+test.each([...queuedReviewScenarios])(
+  'a reviewed predecessor keeps its lane while the later Script reports its own state (%s)', async scenario => {
+    const result = await runScenario(scenario)
+    const foreground = scenario === 'queued-reviewed-foreground' || scenario === 'queued-reviewed-capacity'
+    const human = scenario === 'queued-reviewed-human'
+    const stop = scenario === 'queued-reviewed-stop'
+    const policy = scenario === 'queued-reviewed-policy'
+    const reset = scenario === 'queued-reviewed-reset'
+    const cancelled = stop || reset
+    const neverStarts = cancelled || policy
+    expect(result.requestsBeforeRelease).toBe(foreground ? 1 : 2)
+    expect(result.requests).toHaveLength(2)
+    expect(result.requests[0].tools.map((tool: { name: string }) => tool.name)).toContain('Poll')
+    expect(result.contextualReviews).toHaveLength(1)
+    expect(result.contextualReviews[0].action).toMatchObject({
+      tool: 'Bash', script: { source: expect.stringContaining('printf x >> effects.txt') },
+    })
+    expect(result.permissionRequests).toHaveLength(human ? 1 : 0)
+    if (human) expect(result.effectsBeforeHumanReply).toBe('')
+    expect(result.effects).toBe(reset ? 'x' : 'xy')
+    if (reset) expect(result.workspaceReset).toBe('stopping')
+    const phases = (activities: { toolUseId: string; phase: string }[]) =>
+      activities.filter(event => event.toolUseId === 'independent-script').map(event => event.phase)
+    expect(phases(result.activitiesBeforeRelease)).toEqual(['reviewing', 'queued'])
+    expect(phases(result.activities)).toEqual(neverStarts ? ['reviewing', 'queued'] : ['reviewing', 'queued', 'executing'])
+    expect(result.secondTaskPhasesBeforeRelease).toEqual(foreground ? [] : ['queued'])
+    expect(result.secondTaskPhases).toEqual(foreground ? [] : neverStarts ? ['queued', 'settled'] : ['queued', 'executing', 'settled'])
+    expect(result.taskIds).toHaveLength(foreground ? 1 : 2)
+    if (!foreground) expect(JSON.stringify(result.requests[1].messages)).toContain('Script is queued as task')
+    for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
+      const cells = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
+      const first = cells.filter((cell: any) => cell.cellId === 'handoff-script')
+      const second = cells.filter((cell: any) => cell.cellId === 'independent-script')
+      const final = second.at(-1)
+      expect(first.map((cell: any) => cell.status)).toEqual(['running', reset ? 'cancelled' : policy ? 'blocked' : 'completed'])
+      expect(second.map((cell: any) => cell.status)).toEqual([
+        ...(foreground ? [] : ['running']), cancelled ? 'cancelled' : policy ? 'blocked' : 'completed',
+      ])
+      if (!foreground) {
+        expect(second[0].output).toContain('Script is queued as task')
+        expect(final.taskId).toBe(second[0].taskId)
+        expect(final.generation).toBe(second[0].generation)
+      } else expect(final.taskId).toBeUndefined()
+      expect(final.calls.map((call: any) => call.name)).toEqual(neverStarts ? [] : ['Read'])
+      if (!neverStarts) expect(final.output).toContain('B saw xy')
+      if (policy) expect(final.output).toContain('Script permission changed while this script was queued')
+      if (stop) expect(cells.indexOf(final)).toBeLessThan(cells.indexOf(first[1]))
+      const children = childRows(records, key === 'tool_use_result', 'independent-script')
+      expect(children.map(child => [child.id, child.phase])).toEqual(neverStarts ? [] : [
+        [final.calls[0].toolUseId, 'start'], [final.calls[0].toolUseId, 'finish'],
+      ])
+      expect(new Set(records.map((row: any) => row.uuid)).size).toBe(records.length)
+    }
+  }, 20_000,
+)
+
 const audit = (records: any[], sdk: boolean) => records.flatMap(record => {
   const result = sdk ? record.tool_use_result : record.toolUseResult
   return result?.kind === 'code-mode' && result.cellId === 'handoff-script' ? [result] : []
 })
 
-function childRows(records: any[], sdk: boolean) {
+function childRows(records: any[], sdk: boolean, cellId = 'handoff-script') {
   return records.flatMap((row, index) => {
     const metadata = sdk ? row.code_mode : row.codeMode
-    if (metadata?.cellId !== 'handoff-script') return []
+    if (metadata?.cellId !== cellId) return []
     return (Array.isArray(row.message?.content) ? row.message.content : []).flatMap((block: any) => {
       const identity = { uuid: row.uuid, index, generation: metadata.generation }
       if (block.type === 'tool_use') return [{ ...identity, id: block.id, phase: 'start' }]

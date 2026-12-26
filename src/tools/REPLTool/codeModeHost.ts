@@ -44,6 +44,7 @@ import { bindToolActivity, recordToolActivity } from '../../app-runtime/toolActi
 const FOREGROUND_WALL_TIME_MS = 10 * 60_000
 const BACKGROUND_WALL_TIME_MS = 2 * 60 * 60_000
 const SLOW_SCRIPT_MS = 30_000
+const QUEUED_SCRIPT_HANDOFF_MS = 5_000
 const detachedReceipts = new WeakSet<object>()
 
 export function isDetachedCodeModeReceipt(message: unknown): message is Message {
@@ -84,6 +85,8 @@ type SlowScript = {
 type ExistingRun = {
   context: ToolUseContext
   completion: Promise<PendingCompletion>
+  /** Present only if the existing run has not reached interpreter admission. */
+  onQueuedStart?: (markExecuting: () => void) => void
 }
 const sameMemoryContext = (a: MemoryFileInfo, b: MemoryFileInfo) =>
   a.path === b.path && a.type === b.type && a.content === b.content && a.parent === b.parent &&
@@ -168,7 +171,7 @@ export class CodeModeHost {
   private pendingContextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
 
   constructor(private readonly timeLimits: {
-    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number
+    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number; queuedHandoffMs?: number
   } = {
     foregroundMs: FOREGROUND_WALL_TIME_MS,
     backgroundMs: BACKGROUND_WALL_TIME_MS,
@@ -409,7 +412,7 @@ export class CodeModeHost {
         onStart?.()
         if (shared && typeof background !== 'boolean') background.releaseTurn = turn.resolve
         const work = this.execute(input, cellId, context, canUseTool, controller, background, principals, finished.promise, mayShare)
-        if (shared && background === true) turn.resolve()
+        if (shared && (typeof background === 'boolean' ? background : background.detached)) turn.resolve()
         return work
       } finally {
         // run() takes the reservation synchronously. A preflight refusal
@@ -429,8 +432,7 @@ export class CodeModeHost {
     return Promise.race([operation, cancellation])
   }
 
-  /** Start once. A slow, still-authorized cell can hand off its live
-   * controller, audit sink and completion without replaying any source. */
+  /** A slow or queued cell can hand off its original run without replaying any source. */
   runResponsive(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn,
     policyIsCurrent: () => boolean, assistantUuid: string): Promise<CodeModeHostCompletion> {
     const sessionId = getSessionId()
@@ -440,13 +442,18 @@ export class CodeModeHost {
     const controller = new AbortController()
     const parent = context.abortController.signal
     const launch = Promise.withResolvers<CodeModeHostCompletion>()
-    const handoff = activeDeadline(this.timeLimits.handoffMs ?? SLOW_SCRIPT_MS, () => {
+    const generation = this.generation
+    let markExecuting: (() => void) | undefined
+    const detach = (queued: boolean) => {
       try {
-        if (controller.signal.aborted || this.disposed || getSessionId() !== sessionId ||
-            !this.controllers.has(cellId) || !policyIsCurrent()) return
-        const result = this.runBackground(input, cellId, context, canUseTool, policyIsCurrent,
-          assistantUuid, { context: active, completion })
+        if (mode.detached || controller.signal.aborted || this.disposed || getSessionId() !== sessionId ||
+            generation !== this.generation || !this.controllers.has(cellId) || !policyIsCurrent()) return
+        const result = this.runBackground(input, cellId, context, canUseTool, policyIsCurrent, assistantUuid, {
+          context: active, completion,
+          ...(queued && { onQueuedStart: mark => { markExecuting = mark } }),
+        })
         mode.detached = true
+        handoff.dispose()
         mode.extendDeadline?.()
         mode.releaseTurn?.()
         launch.resolve({ result, messages: [] })
@@ -455,7 +462,8 @@ export class CodeModeHost {
         // second evaluation. Finish under the original foreground owner.
         logError(error)
       }
-    })
+    }
+    const handoff = activeDeadline(this.timeLimits.handoffMs ?? SLOW_SCRIPT_MS, () => detach(false))
     const mode: SlowScript = { handoff, detached: false }
     const abort = () => {
       if (!mode.detached || wasTurnStopped(parent)) controller.abort(parent.reason)
@@ -468,10 +476,19 @@ export class CodeModeHost {
         ? context.setAppStateForTasks(update) : context.setAppState(update),
     }
     const release = ownBackgroundToolLane(active)
+    // Reporting the wait does not resolve this cell's lane turn.
+    const queueTimer = this.queued
+      ? setTimeout(() => detach(true), this.timeLimits.queuedHandoffMs ?? QUEUED_SCRIPT_HANDOFF_MS)
+      : undefined
     const completion = (async () => {
       try {
-        return await this.run(input, cellId, active, canUseTool, policyIsCurrent, mode, () => handoff.resume())
+        return await this.run(input, cellId, active, canUseTool, policyIsCurrent, mode, () => {
+          clearTimeout(queueTimer)
+          if (mode.detached) markExecuting?.()
+          else handoff.resume()
+        })
       } finally {
+        clearTimeout(queueTimer)
         parent.removeEventListener('abort', abort)
         handoff.dispose()
         release()
@@ -626,7 +643,11 @@ export class CodeModeHost {
     this.backgroundOwners.set(JSON.stringify(owner), owner)
     if (existing) {
       accepted.resolve(existing.completion)
-      try { task.markExecuting() } catch (error) { logError(error) }
+      const markExecuting = () => {
+        try { task.markExecuting() } catch (error) { logError(error) }
+      }
+      if (existing.onQueuedStart) existing.onQueuedStart(markExecuting)
+      else markExecuting()
     } else {
       const release = ownBackgroundToolLane(detached)
       try {
@@ -731,9 +752,11 @@ export class CodeModeHost {
     void publish().catch(logError)
     return {
       kind: 'code-mode', cellId, generation, taskId, ...input, status: 'running',
-      output: existing
-        ? `Script is still running as task ${taskId}. Do not repeat it. Final output will be delivered separately.`
-        : `Background Script accepted as task ${taskId}. It starts when the interpreter is free. Final output will be delivered separately.`,
+      output: existing?.onQueuedStart
+        ? `Script is queued as task ${taskId}. It starts when the interpreter is free. Do not repeat it. Final output will be delivered separately.`
+        : existing
+          ? `Script is still running as task ${taskId}. Do not repeat it. Final output will be delivered separately.`
+          : `Background Script accepted as task ${taskId}. It starts when the interpreter is free. Final output will be delivered separately.`,
       calls: [], changedFiles: [],
     }
   }
