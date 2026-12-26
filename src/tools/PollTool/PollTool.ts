@@ -1,7 +1,7 @@
 import { z } from 'zod/v4'
 import { onSessionSwitch } from '../../bootstrap/state.js'
 import { buildTool, type ToolUseContext } from '../../Tool.js'
-import { getCodeModeExecutionPhase, sameCodeModeOwner } from '../../tasks/CodeModeTask.js'
+import { getCodeModeActivityPhase, sameCodeModeOwner } from '../../tasks/CodeModeTask.js'
 import { hasPendingLocalAgentMessage, subscribeToLocalAgentMessageQueue } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import type { TaskState } from '../../tasks/types.js'
 import { subscribeToCommandQueue } from '../../utils/messageQueueManager.js'
@@ -22,7 +22,7 @@ export const PollTool = buildTool({
   inputSchema: z.strictObject({}),
   async description() { return 'Optionally wait for a pending Script result in the current turn. End the turn if only waiting for a background agent.' },
   async prompt() {
-    return 'Poll takes no arguments. Use it if you want to wait for a pending Script result without ending the current turn. You do not need to call it after a Script. If all you are waiting for is a background agent, end your turn; its completion notification will wake you. When called after Script in the same response, Poll waits for those Script calls if they are still pending. It can return early for a notification or user message and returns immediately if no work remains. During a quiet wait it can return pending status shortly before the prompt cache would expire. Results and new messages arrive separately through their normal delivery.'
+    return 'Poll takes no arguments. Use it if you want to wait for a pending Script result without ending the current turn. You do not need to call it after a Script. If all you are waiting for is a background agent or Bash task, end your turn; its completion notification will wake you. When called after Script in the same response, Poll waits for those Script calls if they are still pending. It can return early for a notification or user message and returns immediately if no work remains. During a quiet wait it can return pending status shortly before the prompt cache would expire. Phase queued means no code has run. waiting_for_tool means the named child has not run, and may identify the blocking Script task. publishing means the Script is delivering its result. Do not resubmit pending Scripts. Results and new messages arrive separately through their normal delivery.'
   },
   async call(_input, context) {
     const scriptCalls = context.toolUseId ? context.codeModePoll?.getEarlierScriptCalls(context.toolUseId) : undefined
@@ -71,11 +71,19 @@ export async function pollCodeMode(
   const { signal } = context.abortController
   const format = (state: NonNullable<ReturnType<typeof snapshot>>, reason = state.reason ?? 'timeout') => ({
     reason,
-    pending: state.pendingScripts.filter(task => !task.settled || reason === 'timeout').map(task => ({
-      task_id: task.id,
-      phase: task.settled ? 'publishing' as const : getCodeModeExecutionPhase(task),
-      cancellation_requested: task.cancellationRequested,
-    })),
+    pending: state.pendingScripts.filter(task => !task.settled || reason === 'timeout').map(task => {
+      const phase = getCodeModeActivityPhase(task)
+      const wait = phase === 'waiting_for_tool' ? task.waitingForTool : undefined
+      return {
+        task_id: task.id,
+        phase,
+        ...(wait && {
+          waiting_tool: wait.name,
+          ...(wait.blockingTaskId && { blocking_task_id: wait.blockingTaskId }),
+        }),
+        cancellation_requested: task.cancellationRequested,
+      }
+    }),
     ...(reason === 'timeout' && state.notificationSources > 0
       ? { pending_background_tasks: state.notificationSources }
       : {}),

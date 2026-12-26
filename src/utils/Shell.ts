@@ -197,6 +197,8 @@ export type ExecOptions = {
     isIncomplete: boolean,
   ) => void
   preventCwdChanges?: boolean
+  /** A detached process may have opened its launch slot to concurrent readers. */
+  allowCwdChange?: () => boolean
   shouldUseSandbox?: boolean
   borrowedGitWrite?: import('./borrowedWorktree.js').BorrowedGitWrite
   shouldAutoBackground?: boolean
@@ -507,7 +509,7 @@ export async function exec(
           // cwd is NFC-normalized (setCwdState); newCwd from `pwd -P` may be
           // NFD on macOS APFS. Normalize before comparing so Unicode paths
           // don't false-positive as "changed" on every command.
-          if (newCwd.normalize('NFC') !== cwd) {
+          if (newCwd.normalize('NFC') !== cwd && options?.allowCwdChange?.() !== false) {
             changingCwd = true
             await withWorkspaceTransition(() => setCwd(newCwd, cwd))
             invalidateSessionEnvCache()

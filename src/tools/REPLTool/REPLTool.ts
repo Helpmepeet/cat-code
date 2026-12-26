@@ -19,7 +19,7 @@ const backgroundTasksDisabled = isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_BACK
 const fullInputSchema = lazySchema(() => z.strictObject({
   code: z.string().min(1).max(128 * 1024).describe('JavaScript to execute in the isolated persistent session interpreter'),
   description: z.string().min(1).max(512).describe('Brief description of what this script does'),
-  run_in_background: z.boolean().optional().describe('Return a real task receipt while the script continues; completion is delivered separately'),
+  run_in_background: z.boolean().optional().describe('Return a Script task receipt and let the conversation continue. The Script or its child tools may still be waiting; completion is delivered separately. Set false to keep the Script foreground.'),
 }))
 const inputSchema = lazySchema(() => backgroundTasksDisabled
   ? fullInputSchema().omit({ run_in_background: true }) : fullInputSchema())

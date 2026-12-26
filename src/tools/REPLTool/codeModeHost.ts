@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { getEffectiveAutoMode } from '../../utils/permissions/permissions.js'
 import { codeModeCapabilities } from './codeModeCapabilities.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
-import type { ToolUseContext } from '../../Tool.js'
+import type { CodeModeShellWait, ToolUseContext } from '../../Tool.js'
 import type { Message, AssistantMessage, UserMessage, AttachmentMessage, SystemMessage } from '../../types/message.js'
 import { createRuntime, type JsonValue, type PersistentRuntime } from './runtime/index.js'
 import { boundRuntimeError, RuntimeRequestError } from './runtime/protocol.js'
@@ -37,9 +37,10 @@ import { getTaskOutputPath } from '../../utils/task/diskOutput.js'
 import { updateTaskState } from '../../utils/task/framework.js'
 import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import { hasCompactedToolReceiptSource } from '../../utils/sessionStorage.js'
-import { assertCodeModeBackgroundAdmission, sameCodeModeOwner } from '../../tasks/CodeModeTask.js'
+import { assertCodeModeBackgroundAdmission, sameCodeModeOwner, type CodeModeToolWait } from '../../tasks/CodeModeTask.js'
 import { allowCodeModePollOutput } from '../../utils/hooks.js'
 import { bindToolActivity, recordToolActivity } from '../../app-runtime/toolActivity.js'
+import { subscribeToCommandQueue } from '../../utils/messageQueueManager.js'
 
 const FOREGROUND_WALL_TIME_MS = 10 * 60_000
 const BACKGROUND_WALL_TIME_MS = 2 * 60 * 60_000
@@ -81,12 +82,20 @@ type SlowScript = {
   detached: boolean
   extendDeadline?: () => void
   releaseTurn?: () => void
+  onDetached?: () => void
 }
 type ExistingRun = {
   context: ToolUseContext
   completion: Promise<PendingCompletion>
   /** Present only if the existing run has not reached interpreter admission. */
   onQueuedStart?: (markExecuting: () => void) => void
+}
+type SchedulerWait = { toolName: string; blockerCellId?: string }
+type BackgroundCellTask = {
+  taskId: string
+  owner: CodeModeOwner
+  generation: string
+  setWaitingForTool: (wait?: CodeModeToolWait) => void
 }
 const sameMemoryContext = (a: MemoryFileInfo, b: MemoryFileInfo) =>
   a.path === b.path && a.type === b.type && a.content === b.content && a.parent === b.parent &&
@@ -129,11 +138,13 @@ export class CodeModeHost {
   private readonly shellSpills = new ShellSpillStore()
   private lane: Promise<void> = Promise.resolve()
   private queued = 0
+  private readonly shellReady = createSignal()
   private readonly executions = new Map<string, {
     done: Promise<void>
     principals: ReadonlyMap<string, string>
     toolLane: ToolUseContext['interruptedToolRun']
     available: () => boolean
+    watchShell: (allowReads: () => void, isRunning: () => boolean) => CodeModeShellWait | undefined
     stop: () => void
     fence: (reason: string) => void
   }>()
@@ -143,6 +154,8 @@ export class CodeModeHost {
   private backgroundDeliveries = new Map<string, Promise<void>>()
   private backgroundCancellations = new Map<string, () => void>()
   private backgroundOwners = new Map<string, CodeModeOwner>()
+  private readonly schedulerWaits = new Map<string, Map<string, SchedulerWait>>()
+  private readonly backgroundCellTasks = new Map<string, BackgroundCellTask>()
   private readonly backgroundModelOutput = createSignal()
   readonly subscribeBackgroundModelOutput = this.backgroundModelOutput.subscribe
 
@@ -155,6 +168,58 @@ export class CodeModeHost {
   getPollOwner(context: Pick<ToolUseContext, 'agentId' | 'agentRunId'>): CodeModeOwner | undefined {
     if (this.disposed) return
     return { sessionId: getSessionId(), agentId: context.agentId, workerRunId: context.agentRunId ?? this.incarnation }
+  }
+
+  watchShellWait(cellId: string, allowReads: () => void, isRunning: () => boolean) {
+    return this.executions.get(cellId)?.watchShell(allowReads, isRunning)
+  }
+
+  /** Only the shared scheduler registers these waits; a guest cannot announce a wait. */
+  setToolWait(cellId: string, toolUseId: string, toolName: string, blockerCellId?: string): () => void {
+    if (this.disposed || !this.executions.has(cellId) || this.controllers.get(cellId)?.signal.aborted) return () => {}
+    const waits = this.schedulerWaits.get(cellId) ?? new Map<string, SchedulerWait>()
+    this.schedulerWaits.set(cellId, waits)
+    // The host already limits the number of submitted children per cell.
+    const wait: SchedulerWait = { toolName: toolName.slice(0, 256), blockerCellId }
+    waits.set(toolUseId, wait)
+    this.refreshToolWait(cellId)
+    return () => {
+      if (this.schedulerWaits.get(cellId) !== waits || waits.get(toolUseId) !== wait) return
+      waits.delete(toolUseId)
+      if (!waits.size) this.schedulerWaits.delete(cellId)
+      this.refreshToolWait(cellId)
+    }
+  }
+
+  private getCellToolWait(cellId: string): CodeModeToolWait | undefined {
+    const task = this.backgroundCellTasks.get(cellId)
+    if (!task || task.generation !== this.generation || this.controllers.get(cellId)?.signal.aborted) return
+    const wait = this.schedulerWaits.get(cellId)?.values().next().value
+    if (!wait) return
+    const blocker = wait.blockerCellId && wait.blockerCellId !== cellId
+      ? this.backgroundCellTasks.get(wait.blockerCellId) : undefined
+    const blockingTaskId = blocker?.generation === task.generation && sameCodeModeOwner(task.owner, blocker.owner)
+      ? blocker.taskId : undefined
+    return { name: wait.toolName, ...(blockingTaskId && { blockingTaskId }) }
+  }
+
+  private refreshToolWait(cellId: string): void {
+    try { this.backgroundCellTasks.get(cellId)?.setWaitingForTool(this.getCellToolWait(cellId)) }
+    catch (error) { logError(error) }
+  }
+
+  private clearCellToolStatus(cellId: string): void {
+    this.schedulerWaits.delete(cellId)
+    this.refreshToolWait(cellId)
+    if (this.backgroundCellTasks.delete(cellId)) {
+      for (const waitingCell of this.schedulerWaits.keys()) this.refreshToolWait(waitingCell)
+    }
+  }
+
+  private clearToolStatus(): void {
+    this.schedulerWaits.clear()
+    for (const cellId of this.backgroundCellTasks.keys()) this.refreshToolWait(cellId)
+    this.backgroundCellTasks.clear()
   }
 
   hasPendingBackgroundModelOutput(owner?: CodeModeOwner): boolean {
@@ -171,7 +236,7 @@ export class CodeModeHost {
   private pendingContextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
 
   constructor(private readonly timeLimits: {
-    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number; queuedHandoffMs?: number
+    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number; queuedHandoffMs?: number; shellOverlapMs?: number
   } = {
     foregroundMs: FOREGROUND_WALL_TIME_MS,
     backgroundMs: BACKGROUND_WALL_TIME_MS,
@@ -180,6 +245,7 @@ export class CodeModeHost {
 
   dispose(): void {
     this.disposed = true
+    this.clearToolStatus()
     this.backgroundModelOutput.emit()
     this.notebookReads = undefined
     this.shellSpills.clear()
@@ -278,6 +344,7 @@ export class CodeModeHost {
   prepareWorkspaceChange(): 'clean' | 'reset' | 'stopping' {
     const stopping = this.queued > 0 || this.backgroundDeliveries.size > 0
     const hadState = !!this.runtime
+    this.clearToolStatus()
     for (const owner of this.executions.values()) owner.fence('Workspace transition ended this script incarnation')
     this.pendingContextModifiers = []
     this.requiredModelMessages.clear()
@@ -381,7 +448,7 @@ export class CodeModeHost {
       (policy.mode === 'bypassPermissions' || getEffectiveAutoMode(policy) === 'auto') &&
       codeModeCapabilities(context.options.tools, policy).hasPoll)
     const mayShare = () => shared && !controller.signal.aborted && generation === this.generation &&
-      policyIsCurrent() && !this.scriptReviewHistory?.admissionLocked
+      policyIsCurrent()
     const canJoin = () => mayShare() && [...this.executions.values()].every(owner =>
       owner.toolLane === context.interruptedToolRun && owner.available() && isDeepStrictEqual(owner.principals, principals))
     const changed = () => beforeStart('blocked', 'Interpreter state changed before this queued script started. Author a new script; no queued code was replayed.')
@@ -400,7 +467,11 @@ export class CodeModeHost {
             abandon()
             abandon = undefined
           }
-          await Promise.race([cancellation, ...[...this.executions.values()].map(owner => owner.done)])
+          const ready = Promise.withResolvers<void>()
+          const unsubscribe = this.shellReady.subscribe(ready.resolve)
+          try {
+            await Promise.race([cancellation, ready.promise, ...[...this.executions.values()].map(owner => owner.done)])
+          } finally { unsubscribe() }
         }
         if (controller.signal.aborted) return cancelled()
         if (generation !== this.generation) return changed()
@@ -420,6 +491,7 @@ export class CodeModeHost {
         abandon?.()
       }
     }).finally(() => {
+      this.clearCellToolStatus(cellId)
       this.executions.delete(cellId)
       this.controllers.delete(cellId)
       context.abortController.signal.removeEventListener('abort', abortParent)
@@ -443,6 +515,11 @@ export class CodeModeHost {
     const parent = context.abortController.signal
     const launch = Promise.withResolvers<CodeModeHostCompletion>()
     const generation = this.generation
+    const poll = context.agentId ? undefined : context.codeModePoll
+    let admitted = false
+    let waitingForHuman = false
+    let finishedWaiting = false
+    let inputCheckScheduled = false
     let markExecuting: (() => void) | undefined
     const detach = (queued: boolean) => {
       try {
@@ -453,9 +530,11 @@ export class CodeModeHost {
           ...(queued && { onQueuedStart: mark => { markExecuting = mark } }),
         })
         mode.detached = true
+        clearTimeout(queueTimer)
         handoff.dispose()
         mode.extendDeadline?.()
         mode.releaseTurn?.()
+        mode.onDetached?.()
         launch.resolve({ result, messages: [] })
       } catch (error) {
         // A receipt-capacity or conversation fence must never cause a
@@ -463,7 +542,36 @@ export class CodeModeHost {
         logError(error)
       }
     }
-    const handoff = activeDeadline(this.timeLimits.handoffMs ?? SLOW_SCRIPT_MS, () => detach(false))
+    const checkInput = () => {
+      if (!poll || finishedWaiting || mode.detached || inputCheckScheduled) return
+      inputCheckScheduled = true
+      // Queue mutations can occur during receipt registration or delivery.
+      // Observe the latest state outside the synchronous queue publisher.
+      queueMicrotask(() => {
+        inputCheckScheduled = false
+        if (finishedWaiting || mode.detached || waitingForHuman) return
+        if (poll.hasQueuedInput?.() ?? poll.getQueuedEvent() === 'input') detach(!admitted)
+      })
+    }
+    const deadline = activeDeadline(this.timeLimits.handoffMs ?? SLOW_SCRIPT_MS, () => detach(false))
+    const handoff = {
+      ...deadline,
+      dispose() {
+        // Freeze the delivery owner before output review can yield.
+        finishedWaiting = true
+        deadline.dispose()
+      },
+      pause() {
+        waitingForHuman = true
+        return deadline.pause()
+      },
+      resume() {
+        const wasWaiting = waitingForHuman
+        waitingForHuman = false
+        deadline.resume()
+        if (wasWaiting) checkInput()
+      },
+    }
     const mode: SlowScript = { handoff, detached: false }
     const abort = () => {
       if (!mode.detached || wasTurnStopped(parent)) controller.abort(parent.reason)
@@ -483,18 +591,25 @@ export class CodeModeHost {
     const completion = (async () => {
       try {
         return await this.run(input, cellId, active, canUseTool, policyIsCurrent, mode, () => {
+          admitted = true
           clearTimeout(queueTimer)
           if (mode.detached) markExecuting?.()
           else handoff.resume()
         })
       } finally {
+        finishedWaiting = true
         clearTimeout(queueTimer)
         parent.removeEventListener('abort', abort)
         handoff.dispose()
         release()
       }
     })()
-    return Promise.race([completion, launch.promise])
+    const unsubscribe = poll && subscribeToCommandQueue(checkInput)
+    checkInput()
+    return Promise.race([completion, launch.promise]).finally(() => {
+      finishedWaiting = true
+      unsubscribe?.()
+    })
   }
 
   runBackground(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, policyIsCurrent: () => boolean, assistantUuid: string, existing?: ExistingRun): CodeModeResult {
@@ -641,18 +756,23 @@ export class CodeModeHost {
     })
     taskId = task.taskId
     this.backgroundOwners.set(JSON.stringify(owner), owner)
+    const markExecuting = () => {
+      try {
+        task.markExecuting()
+        this.backgroundCellTasks.set(cellId, { taskId, owner, generation, setWaitingForTool: task.setWaitingForTool })
+        // A newly detached Script may already own a slot its sibling is waiting for.
+        for (const waitingCell of this.schedulerWaits.keys()) this.refreshToolWait(waitingCell)
+      } catch (error) { logError(error) }
+    }
     if (existing) {
       accepted.resolve(existing.completion)
-      const markExecuting = () => {
-        try { task.markExecuting() } catch (error) { logError(error) }
-      }
       if (existing.onQueuedStart) existing.onQueuedStart(markExecuting)
       else markExecuting()
     } else {
       const release = ownBackgroundToolLane(detached)
       try {
         accepted.resolve(this.run(input, cellId, detached, canUseTool, policyIsCurrent, true,
-          () => task.markExecuting()).finally(release))
+          markExecuting).finally(release))
       } catch (error) {
         release()
         accepted.reject(error)
@@ -749,13 +869,17 @@ export class CodeModeHost {
       return publication
     }
     void publish().catch(logError)
+    const wait = this.getCellToolWait(cellId)
+    const progress = existing?.onQueuedStart
+      ? `Script is queued as task ${taskId}. No code has run. It will start automatically when the interpreter is free.`
+      : existing
+        ? wait
+          ? `Script started as task ${taskId}. Its ${wait.name} call is waiting for the shared tool scheduler${wait.blockingTaskId ? ` behind Script task ${wait.blockingTaskId}` : ''}. That call has not run.`
+          : `Script is still running as task ${taskId}.`
+        : `Background Script accepted as task ${taskId}. It will start automatically when the interpreter is free.`
     return {
       kind: 'code-mode', cellId, generation, taskId, ...input, status: 'running',
-      output: existing?.onQueuedStart
-        ? `Script is queued as task ${taskId}. It starts when the interpreter is free. Do not repeat it. Final output will be delivered separately.`
-        : existing
-          ? `Script is still running as task ${taskId}. Do not repeat it. Final output will be delivered separately.`
-          : `Background Script accepted as task ${taskId}. It starts when the interpreter is free. Final output will be delivered separately.`,
+      output: `${progress} Do not repeat it. Final output will be delivered separately.`,
       calls: [], changedFiles: [],
     }
   }
@@ -785,7 +909,9 @@ export class CodeModeHost {
       launchingTurnSignal: context.launchingTurnSignal ?? context.abortController.signal,
       contextualScriptGrant: scriptGrant,
       onHumanPermissionWait: (waiting: boolean) => {
-        if (waiting) adaptive?.handoff.pause()
+        // A sibling may be running while one child asks for approval.
+        // Pause handoff for any dialog, and wall time only when all wait.
+        if (dispatch.hasHumanWait) adaptive?.handoff.pause()
         else adaptive?.handoff.resume()
         this.runtime?.setHumanWait(cellId, waiting)
       },
@@ -832,7 +958,12 @@ export class CodeModeHost {
         audit.push(receipt)
         if (isBackground()) {
           const normalized = this.normalizeContextMessage(receipt)
-          if (normalized) this.pendingModelMessages.set(normalized.uuid, normalized)
+          if (normalized) {
+            // Keep the query's evidence current even when normalization
+            // clones the row. Only the session writer emits its live frame.
+            if (this.hasTurnReceiptCheckpoints && !context.agentId) detachedReceipts.add(normalized)
+            this.pendingModelMessages.set(normalized.uuid, normalized)
+          }
         }
         context.onCodeModeAudit?.(receipt)
       }, async (messages, modify) => {
@@ -846,9 +977,41 @@ export class CodeModeHost {
       controller.abort()
     }
     let evaluating = true
+    let shellOpen = false
     this.executions.set(cellId, {
       done, stop, principals, toolLane: context.interruptedToolRun,
-      available: () => evaluating && isBackground() && mayShare(),
+      available: () => evaluating && isBackground() && mayShare() && !dispatch.hasHumanWait &&
+        (!scriptGrant.history.hasReview(cellId) || (shellOpen && !!scriptGrant.granted)),
+      watchShell: (allowReads, isRunning) => {
+        if (mode === false) return
+        // The process is running. Keep its completion and output with this
+        // Script, while letting subsequent reads prepare after a bounded wait.
+        const open = () => {
+          if (!evaluating || !isRunning() || !mayShare()) return
+          if (!isBackground()) {
+            if (adaptive) adaptive.onDetached = open
+            return
+          }
+          shellOpen = true
+          allowReads()
+          this.shellReady.emit()
+        }
+        const timer = setTimeout(open, this.timeLimits.shellOverlapMs ?? SLOW_SCRIPT_MS)
+        return {
+          finish() {
+            clearTimeout(timer)
+            if (adaptive?.onDetached === open) adaptive.onDetached = undefined
+            shellOpen = false
+          },
+          allowCwdChange() {
+            // Sourcing a file or calling a shell function can change cwd
+            // even when the command has no literal cd. Keep readers pinned.
+            if (!shellOpen) return true
+            dispatch.shellNotices.push('The shell changed directories while open to concurrent reads. The shared working directory stayed unchanged.')
+            return false
+          },
+        }
+      },
       fence: reason => dispatch.stop(reason),
     })
     const resetInterpreter = () => {

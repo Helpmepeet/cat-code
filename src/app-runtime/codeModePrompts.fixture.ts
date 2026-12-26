@@ -9,7 +9,7 @@ if (!root || process.cwd() !== join(root, 'workspace') || process.env.CLAUDE_CON
 const gpt = process.env.CLAUDE_CODE_USE_OPENAI === '1'
 const model = process.env.ANTHROPIC_MODEL!
 const endpoint = gpt ? 'https://chatgpt.com/backend-api/codex/responses' : 'https://code-mode.invalid/v1/messages'
-const roles = ['general-purpose', 'Explore', 'read-script', 'fixed-list']
+const roles = ['general-purpose', 'Explore', 'read-script', 'fixed-list', 'background-build']
 const file = join(process.cwd(), 'source.txt')
 await writeFile(file, 'read-only-fixture-source')
 await Promise.all([mkdir('src'), mkdir('test')])
@@ -21,9 +21,19 @@ await writeFile('test/retry.test.ts', [
   'import { retryPolicy } from "../src/retry"',
   'test("checks the edited policy", () => expect(retryPolicy().maxAttempts).toBe(5))',
 ].join('\n'))
+// A finite build with a deliberate failure proves that collecting the task
+// preserves its exit status and that the example launches the command once.
+await writeFile('package.json', JSON.stringify({ scripts: { build: [
+  'printf x >> build-effects.txt',
+  'n=0',
+  'while [ ! -f release-build ] && [ "$n" -lt 350 ]; do sleep 0.02; n=$((n + 1)); done',
+  '[ -f release-build ] || exit 8',
+  'printf y >> build-effects.txt',
+  'exit 7',
+].join('; ') } }))
 const edits: string[] = []
 let workerDirectResult: string | undefined
-const requests: { role: string; phase: number; system: string; tools: unknown[]; messages: unknown[] }[] = []
+const requests: { role: string; parent: string | undefined; phase: number; system: string; tools: unknown[]; messages: unknown[] }[] = []
 const unexpectedRequests: string[] = []
 const counts = new Map<string, number>()
 
@@ -42,13 +52,13 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   const userText = (messages as { role?: string; content?: unknown }[])
     .filter(message => message.role === 'user').map(message => JSON.stringify(message.content)).join('\n')
   const worker = [...userText.matchAll(/Fixture worker request for (general-purpose|Explore|read-script|fixed-list)/g)].at(-1)?.[1]
-  const parent = [...userText.matchAll(/Fixture parent request for (general-purpose|Explore|read-script|fixed-list)/g)].at(-1)?.[1]
+  const parent = [...userText.matchAll(/Fixture parent request for (general-purpose|Explore|read-script|fixed-list|background-build)/g)].at(-1)?.[1]
   const role = worker ?? 'main'
   const key = worker ?? `main:${parent}`
   const phase = counts.get(key) ?? 0
   counts.set(key, phase + 1)
   requests.push({
-    role, phase, messages, tools: body.tools,
+    role, parent, phase, messages, tools: body.tools,
     system: JSON.stringify(gpt ? [body.instructions, messages.filter((message: { role?: string }) => message.role === 'developer')] : body.system),
   })
   const id = `prompt-fixture-${requests.length}`
@@ -74,11 +84,33 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   const restricted = worker === 'Explore' || worker === 'read-script'
   const write = (path: string) => ({ name: 'Write', input: { file_path: join(process.cwd(), path), content: 'direct write' } })
   let invocation
-  if (!worker && parent && phase === 0) invocation = { name: 'Agent', input: launch(parent) }
+  if (!worker && parent && phase === 0 && parent !== 'background-build') invocation = { name: 'Agent', input: launch(parent) }
   if (!worker && parent === 'general-purpose' && phase === 1) invocation = gpt
     ? { name: 'apply_patch', input: { input: '*** Begin Patch\n*** Add File: direct-main.txt\n+direct patch\n*** End Patch' } }
     : write('direct-main.txt')
   if (!worker && parent === 'general-purpose' && phase === 2) invocation = write('denied-edit.txt')
+  if (!worker && parent === 'background-build') {
+    if (phase === 0) {
+      const description = body.tools.find((tool: { name: string }) => tool.name === 'REPL')?.description ?? ''
+      const examples = [...description.matchAll(/```js\n([\s\S]*?)\n```/g)]
+      const backgroundExample = examples.find(match => match[1].includes('work_lifetime: "finite"'))?.[1]
+      if (!backgroundExample) throw new Error('Missing finite background Bash example in provider request')
+      invocation = { name: 'REPL', input: { code: backgroundExample, description: 'Run the actual finite build example' } }
+    } else if (phase === 1) {
+      const deadline = Date.now() + 5000
+      while (!(await Bun.file('build-effects.txt').exists())) {
+        if (Date.now() > deadline) throw new Error('Build example did not start')
+        await Bun.sleep(20)
+      }
+      invocation = { name: 'REPL', input: { code: 'output(await file("build-effects.txt").text())', description: 'Inspect a file while the build runs' } }
+    } else if (phase === 2) {
+      await writeFile('release-build', '')
+      invocation = { name: 'REPL', input: {
+        code: 'output(await TaskOutput({task_id:build.backgroundTaskId,block:true,timeout:5000}))',
+        description: 'Collect the finite build result by its task ID',
+      } }
+    }
+  }
   if (worker === 'fixed-list' && phase === 0) invocation = write('fixed-list.txt')
   if (restricted && phase === 0) invocation = { name: 'REPL', input: { code: denialCheck, description: 'Inspect read-only grant in Script' } }
   if (restricted && phase === 1) invocation = runExample
@@ -150,6 +182,7 @@ const { FileEditTool } = await import('../tools/FileEditTool/FileEditTool.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 const { PollTool } = await import('../tools/PollTool/PollTool.js')
+const { TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
 const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { GENERAL_PURPOSE_AGENT } = await import('../tools/AgentTool/built-in/generalPurposeAgent.js')
 const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
@@ -183,7 +216,7 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mod
   isBypassPermissionsModeAvailable: true, alwaysDenyRules: { session: ['Edit(denied-edit.txt)'] },
 } }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), tools: [REPLTool, PollTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool],
+  cwd: process.cwd(), tools: [REPLTool, PollTool, BashTool, FileReadTool, FileEditTool, FileWriteTool, AgentTool, TaskOutputTool],
   agents: [GENERAL_PURPOSE_AGENT, EXPLORE_AGENT, readScript, fixed], commands: [], mcpClients: [],
   getAppState: () => state, setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(10), recordTranscript: async () => null,
@@ -202,7 +235,7 @@ try {
     fixedWrite: await readFile('fixed-list.txt', 'utf8').catch(() => null),
     mainDirectResult: await readFile('direct-main.txt', 'utf8').catch(() => null),
     workerDirectResult, workerSecondWrite: await readFile('direct-worker-second.txt', 'utf8').catch(() => null),
-    deniedWrite: await Bun.file('denied-edit.txt').exists(),
+    deniedWrite: await Bun.file('denied-edit.txt').exists(), buildEffects: await readFile('build-effects.txt', 'utf8'),
     forbidden: await Bun.file('forbidden.txt').exists() || await Bun.file('forbidden-patch.txt').exists(),
   }))
 } finally { session.dispose?.() }

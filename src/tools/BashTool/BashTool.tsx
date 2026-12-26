@@ -14,7 +14,7 @@ import { z } from 'zod/v4';
 import { getKairosActive } from '../../bootstrap/state.js';
 import { TOOL_SUMMARY_MAX_LENGTH } from '../../constants/toolLimits.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
-import type { SetToolJSXFn, ToolCallProgress, ToolUseContext, ValidationResult } from '../../Tool.js';
+import type { CodeModeShellWait, SetToolJSXFn, ToolCallProgress, ToolUseContext, ValidationResult } from '../../Tool.js';
 import { buildTool, type ToolDef } from '../../Tool.js';
 import { backgroundExistingForegroundTask, markTaskNotified, registerForeground, spawnShellTask, unregisterForeground } from '../../tasks/LocalShellTask/LocalShellTask.js';
 import { shouldRegisterForegroundShellTask } from '../../tasks/LocalShellTask/guards.js';
@@ -829,6 +829,7 @@ export const BashTool = buildTool({
         verifiedRead,
         scriptShell: untrimmedOutput,
         scriptCwd,
+        onCodeModeShellStarted: toolUseContext.onCodeModeShellStarted,
         waitForShellTimeout
       });
 
@@ -1204,6 +1205,7 @@ async function* runShellCommand({
   verifiedRead,
   scriptShell,
   scriptCwd,
+  onCodeModeShellStarted,
   waitForShellTimeout
 }: {
   input: BashToolInput;
@@ -1219,6 +1221,7 @@ async function* runShellCommand({
   verifiedRead?: VerifiedShellRead;
   scriptShell: boolean;
   scriptCwd?: string;
+  onCodeModeShellStarted?: ToolUseContext['onCodeModeShellStarted'];
   waitForShellTimeout: boolean;
 }): AsyncGenerator<{
   type: 'progress';
@@ -1267,7 +1270,9 @@ async function* runShellCommand({
   // Determine if auto-backgrounding should be enabled
   // Only enable for commands that are allowed to be auto-backgrounded
   // and when background tasks are not disabled
+  let shellWait: CodeModeShellWait | undefined;
   const shellCommand = await exec(command, abortController.signal, 'bash', {
+    allowCwdChange: () => shellWait?.allowCwdChange() ?? true,
     timeout: timeoutMs,
     verifyOutputCapture: scriptShell,
     onProgress(lastLines, allLines, totalLines, totalBytes, isIncomplete) {
@@ -1402,6 +1407,12 @@ async function* runShellCommand({
   try {
     // exec can yield after spawning: reconcile a cut delivered before this listener.
     if (abortController.signal.aborted) backgroundOnInterrupt();
+    else if (onCodeModeShellStarted && shellCommand.status === 'running' &&
+        !settings.background && !borrowedGitWrite && !inlineCommand &&
+        input.work_lifetime !== 'service' && !input.dangerouslyDisableSandbox &&
+        (preventCwdChanges || !commandHasAnyCd(command))) {
+      shellWait = onCodeModeShellStarted(() => shellCommand.status === 'running');
+    }
 
     // Set up auto-backgrounding on timeout if enabled
     // Only background commands that are allowed to be auto-backgrounded (not sleep, etc.)
@@ -1538,6 +1549,7 @@ async function* runShellCommand({
       progressSignal = createProgressSignal();
     }
   } finally {
+    shellWait?.finish();
     resolveProgress = null;
     pendingInlineProgress = false;
     abortController.signal.removeEventListener('abort', backgroundOnInterrupt);

@@ -45,6 +45,24 @@ test('Code Mode retains terminal undelivered receipts in snapshot and idle-park 
   expect(domain.getSnapshot().items).toEqual([])
 })
 
+test('Code Mode task snapshots project current interpreter and scheduler state only', () => {
+  const cell: CodeModeTaskState = {
+    ...createTaskStateBase('script-task', 'code_mode', 'Inspect files'),
+    type: 'code_mode', status: 'running', owner: { sessionId: 'session' },
+    cellId: 'cell', generation: 'generation', settled: false, executionPhase: 'queued',
+    cancellationRequested: false, delivery: 'pending',
+  }
+  const item = (patch: Partial<CodeModeTaskState>) => tasksSnapshot({ [cell.id]: { ...cell, ...patch } }, undefined).items[0]
+  expect(item({})).toMatchObject({ codeModePhase: 'queued' })
+  expect(item({ executionPhase: 'executing' })).toMatchObject({ codeModePhase: 'executing' })
+  const waitingForTool = { name: 'Read', blockingTaskId: 'other-script' }
+  expect(item({ executionPhase: 'executing', waitingForTool })).toMatchObject({ codeModePhase: 'waiting_for_tool', waitingForTool: 'Read' })
+  expect(item({ executionPhase: 'executing' })).not.toHaveProperty('waitingForTool')
+  const publishing = item({ status: 'completed', settled: true, delivery: 'delivering', executionPhase: 'executing', waitingForTool })
+  expect(publishing).toMatchObject({ codeModePhase: 'publishing' })
+  expect(publishing).not.toHaveProperty('waitingForTool')
+})
+
 function bashTask(over: Partial<LocalShellTaskState> = {}): LocalShellTaskState {
   return {
     ...createTaskStateBase('b1', 'local_bash', 'echo hi'),

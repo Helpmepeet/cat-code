@@ -5,6 +5,7 @@ import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
 import { canOverlapCodeModeRead } from './codeModeConcurrency.js'
+import { codeModeShellInput } from './codeModeShell.js'
 
 test('a Script read lane excludes commands that can mutate or outlive the call by request', () => {
   const context = {
@@ -23,7 +24,7 @@ test('a Script read lane excludes commands that can mutate or outlive the call b
   expect(eligible(`${documentedSearch} --pre=/usr/bin/file`)).toBe(false)
   expect(eligible(`${documentedSearch} --search-zip`)).toBe(false)
   expect(eligible('cat src/readme.txt')).toBe(true)
-  expect(eligible('rg -l needle src; pwd')).toBe(false)
+  expect(eligible('rg -l needle src; pwd')).toBe(true)
   expect(eligible('rg -l needle src > files.txt')).toBe(false)
   expect(eligible('rg --pre=/usr/bin/file needle src')).toBe(false)
   expect(eligible('rg -lz needle src')).toBe(false)
@@ -32,6 +33,63 @@ test('a Script read lane excludes commands that can mutate or outlive the call b
   expect(eligible('rg -l needle src', { dangerouslyDisableSandbox: true })).toBe(false)
   expect(eligible('pyright --project tsconfig.json')).toBe(false)
   expect(eligible('tsc --noEmit')).toBe(false)
+})
+
+test('compound source inspections share the read lane only when every command qualifies', () => {
+  const context = { options: { tools: [BashTool] }, getAppState: getDefaultAppState }
+  const eligible = (command: string) => canOverlapCodeModeRead(context, 'Bash', { command })
+  for (const command of [
+    "rg -n 'mouse|gesture' src; rg -n 'scroll' src",
+    "sed -n '40,103p;110,140p' src/Terminal.zig; cat src/Readme.md",
+    'rg -n mouse src | grep -i -e gesture -e mouse | head -55',
+    'rg --files src | grep -i -e gesture -e mouse | head -55',
+    'cat x; cat y',
+    'rg -l -0 -F needle src; cat x',
+  ]) expect(eligible(command)).toBe(true)
+
+  for (const command of [
+    'cat x; touch y',
+    'cat x | tee y',
+    'cat x > y; cat y',
+    'cat x & cat y',
+    'cat x; cd y; cat z',
+    'cat x; PATH=/tmp rg needle src',
+    'cat x; rg -z needle src',
+    'cat x; rg --pre=/usr/bin/file needle src',
+    'rg --files --pre=/usr/bin/file src | head -55',
+    'cat x; rg --search-zip needle src',
+    "cat x; sed -n '1,5w y' src",
+    "cat x; sed -i 's/x/y/' z",
+    'cat x; grep -i -e needle $(touch y)',
+    'cat x; head -55 <(touch y)',
+    'cat x; cat y |',
+    'cat x; # cat y',
+    'cat x; rm y',
+  ]) expect(eligible(command)).toBe(false)
+})
+
+test('only the trusted, unchanged shell helper preamble can be scoped to an invocation', () => {
+  const context = { options: { tools: [BashTool] }, getAppState: getDefaultAppState }
+  const { input, helper } = codeModeShellInput({
+    dollar: true,
+    cwd: "/tmp/a'b",
+    env: { LC_ALL: 'C', NO_COLOR: '1' },
+    command: "cat x; sed -n '40,103p;110,140p' y; rg mouse src | grep -i -e gesture -e mouse | head -55",
+  })
+  const scoped = { ...context, codeModeShellHelper: helper }
+  expect(canOverlapCodeModeRead(context, 'Bash', input, helper)).toBe(true)
+  expect(canOverlapCodeModeRead(scoped, 'Bash', { ...input })).toBe(true)
+  expect(canOverlapCodeModeRead(context, 'Bash', input)).toBe(false)
+  expect(canOverlapCodeModeRead(scoped, 'Bash', input, false)).toBe(false)
+  expect(canOverlapCodeModeRead(scoped, 'Bash', { ...input, command: input.command + '; touch z' })).toBe(false)
+  for (const env of [{ PATH: '/tmp/bin' }, { RIPGREP_CONFIG_PATH: 'config' }, { BASH_ENV: 'startup.sh' }]) {
+    const bad = codeModeShellInput({ dollar: true, cwd: '/tmp/repo', env, command: 'rg mouse src' })
+    expect(canOverlapCodeModeRead(context, 'Bash', bad.input, bad.helper)).toBe(false)
+  }
+  const cwdOnly = codeModeShellInput({ dollar: true, cwd: '/tmp/repo', command: 'cat x; cat y' })
+  expect(canOverlapCodeModeRead(context, 'Bash', cwdOnly.input, cwdOnly.helper)).toBe(true)
+  const mutation = codeModeShellInput({ dollar: true, cwd: '/tmp/repo', command: 'cat x; touch y' })
+  expect(canOverlapCodeModeRead(context, 'Bash', mutation.input, mutation.helper)).toBe(false)
 })
 
 test('Script uses native read identity and preserves pending instruction barriers', () => {

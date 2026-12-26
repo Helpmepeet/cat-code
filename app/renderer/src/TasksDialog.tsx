@@ -99,6 +99,7 @@ import {
   stoppableTaskId,
   taskColorClass,
   taskDisplayState,
+  codeModeTaskPhaseLabel,
   taskKindMeta,
   tasksDialogKeyAction,
 } from './tasksState.js'
@@ -947,7 +948,7 @@ function TaskRow({
       <span
         className={`shrink-0 max-w-[220px] truncate font-mono text-[11px] ${statusTextClass}`}
       >
-        {state.label}
+        {codeModeTaskPhaseLabel(item) ?? state.label}
       </span>
       {!terminal && onStopTask ? (
         <button

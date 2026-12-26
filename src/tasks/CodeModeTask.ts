@@ -9,7 +9,8 @@ import type { TaskState } from './types.js'
 import { createCodeModeTaskSettlement } from './codeModeTaskWait.js'
 
 export type CodeModeOwner = Readonly<{ sessionId: string; agentId?: string; workerRunId?: string }>
-export type CodeModeExecutionPhase = 'queued' | 'executing' | 'settled' | 'unknown'
+export type CodeModeExecutionPhase = 'queued' | 'executing' | 'waiting_for_tool' | 'settled' | 'unknown'
+export type CodeModeToolWait = Readonly<{ name: string; blockingTaskId?: string }>
 export type CodeModeTaskState = TaskStateBase & {
   type: 'code_mode'
   readonly owner: CodeModeOwner
@@ -23,6 +24,8 @@ export type CodeModeTaskState = TaskStateBase & {
   cancellationRequested: boolean
   settled: boolean
   executionPhase?: 'queued' | 'executing'
+  /** At least one child has been submitted but has not acquired the tool scheduler. */
+  waitingForTool?: CodeModeToolWait
   delivery: 'pending' | 'delivering' | 'delivered' | 'failed'
   deliveryError?: string
   error?: string
@@ -59,7 +62,14 @@ export function assertCodeModeBackgroundAdmission(sessionId: string): void {
 
 export function getCodeModeExecutionPhase(task: CodeModeTaskState): CodeModeExecutionPhase {
   if (task.settled) return 'settled'
+  if (task.executionPhase === 'executing' && task.waitingForTool) return 'waiting_for_tool'
   return task.executionPhase ?? 'unknown'
+}
+
+/** Settled work may still be publishing its outcome to the conversation. */
+export function getCodeModeActivityPhase(task: CodeModeTaskState): CodeModeExecutionPhase | 'publishing' {
+  return task.settled && (task.delivery === 'pending' || task.delivery === 'delivering')
+    ? 'publishing' : getCodeModeExecutionPhase(task)
 }
 
 /** Shared allowlist for live TaskOutput and its disk-backed terminal projection. */
@@ -70,6 +80,7 @@ export function projectCodeModeTaskOutput(task: CodeModeTaskState) {
     generation: task.generation,
     status: receipt?.status ?? task.status,
     executionPhase: getCodeModeExecutionPhase(task),
+    ...(!task.settled && task.waitingForTool ? { waitingForTool: task.waitingForTool } : {}),
     output: receipt?.output ?? '',
     ...(receipt?.receipt ? { receipt: receipt.receipt } : {}),
     partial: !task.settled || receipt?.status !== 'completed',
@@ -188,10 +199,10 @@ export function registerCodeModeTask<T>(options: {
     if (value.result.status === 'running') throw new Error('Host completion must be settled')
     outcome = { result: structuredClone(value.result), value: value.value }
     const receipt = structuredClone(value.result)
-    update(state => ({ ...state, receipt, settled: true, endTime: Date.now(), status: receipt.status === 'completed' || receipt.status === 'yielded' ? 'completed' : receipt.status === 'cancelled' ? 'killed' : 'failed' }))
+    update(state => ({ ...state, receipt, settled: true, waitingForTool: undefined, endTime: Date.now(), status: receipt.status === 'completed' || receipt.status === 'yielded' ? 'completed' : receipt.status === 'cancelled' ? 'killed' : 'failed' }))
   }).catch(error => {
     failure = error
-    update(state => ({ ...state, settled: true, status: 'failed', endTime: Date.now(), error: String(error) }))
+    update(state => ({ ...state, settled: true, waitingForTool: undefined, status: 'failed', endTime: Date.now(), error: String(error) }))
   }).finally(() => {
     settled = true
     settlement.settle()
@@ -212,6 +223,14 @@ export function registerCodeModeTask<T>(options: {
       update(state => state.executionPhase === 'queued' && !state.settled
         ? { ...state, executionPhase: 'executing' }
         : state)
+    },
+    setWaitingForTool(wait?: CodeModeToolWait) {
+      if (settled) return
+      update(state => {
+        if (state.settled || state.executionPhase !== 'executing') return state
+        if (state.waitingForTool?.name === wait?.name && state.waitingForTool?.blockingTaskId === wait?.blockingTaskId) return state
+        return { ...state, waitingForTool: wait && { ...wait } }
+      })
     },
     updateReceipt(receipt: CodeModeResult) {
       if (receipt.cellId !== cellId || receipt.generation !== generation) throw new Error('Code Mode receipt identity mismatch')

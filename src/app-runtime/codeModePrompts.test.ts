@@ -6,9 +6,14 @@ import { dirname, join } from 'node:path'
 
 type CapturedRequest = {
   role: string
+  parent?: string
   phase: number
   system: string
-  tools: { name: string; description?: string }[]
+  tools: {
+    name: string; description?: string
+    input_schema?: { properties: Record<string, { description?: string }> }
+    parameters?: { properties: Record<string, { description?: string }> }
+  }[]
   messages: unknown[]
 }
 
@@ -49,7 +54,7 @@ for (const provider of ['gpt', 'claude']) {
       const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8')) as {
         requests: CapturedRequest[]; edits: string[]; file: string; forbidden: boolean;
         fixedWrite: string | null; mainDirectResult: string | null; workerDirectResult?: string;
-        workerSecondWrite: string | null; deniedWrite: boolean;
+        workerSecondWrite: string | null; deniedWrite: boolean; buildEffects: string;
       }
       const initial = evidence.requests.filter(request => request.phase === 0)
       expect(new Set(initial.map(request => request.role)))
@@ -64,14 +69,18 @@ for (const provider of ['gpt', 'claude']) {
           expect(system).not.toContain('Use REPL')
           continue
         }
-        const description = declarations.find(tool => tool.name === 'REPL')?.description ?? ''
+        const script = declarations.find(tool => tool.name === 'REPL')
+        const description = script?.description ?? ''
         const poll = declarations.find(tool => tool.name === 'Poll')
         if (role === 'main') expect(poll).toBeDefined()
         if (poll) {
           expect(description).toMatch(/do not need to call Poll after a Script/i)
           expect(description).toMatch(/pending Script result before ending this turn.+call Poll directly/i)
           expect(description).toMatch(/end the turn and let the result arrive automatically/i)
-          expect(poll.description).toMatch(/background agent.{0,10} end (?:your|the) turn|end (?:your|the) turn.{0,50}background agent/i)
+          expect(poll.description).toMatch(/background agent or Bash task, end your turn/)
+          expect(poll.description).toContain('queued means no code has run')
+          expect(poll.description).toContain('waiting_for_tool means the named child has not run')
+          expect(poll.description).toContain('publishing means the Script is delivering its result')
         } else {
           expect(description).not.toContain('call Poll')
         }
@@ -87,6 +96,17 @@ for (const provider of ['gpt', 'claude']) {
         expect(description).toMatch(/await Read\(\{\s*file_path:.+pages:/)
         expect(description).toMatch(/images.+PDF.+next.+request/i)
         expect(/Bash\(\{.+run_in_background:\s*true.+work_lifetime:\s*"service"/.test(description)).toBe(canRun)
+        expect(/run_in_background:\s*true,\s*work_lifetime:\s*"finite"/.test(description)).toBe(canRun)
+        expect(description.includes('output(build.backgroundTaskId ?? build)')).toBe(canRun)
+        expect(description.includes('Inspect the final task result before claiming success')).toBe(canRun)
+        expect(description.includes('Bash task IDs refer to separate work')).toBe(canRun)
+        expect(description).toContain('other Scripts or tools may still wait')
+        expect(description).toContain('a queued Script has not started')
+        expect(description).toContain('Do not resubmit pending Scripts')
+        expect(description).not.toContain('Independent Scripts can proceed during tool waits')
+        expect(description.includes('Late logs and value arrive together after review')).toBe(canRun && Boolean(poll))
+        const backgroundDescription = (script?.input_schema ?? script?.parameters)?.properties.run_in_background.description
+        expect(backgroundDescription).toContain('The Script or its child tools may still be waiting')
         expect(description.includes('Bash(input: ')).toBe(canRun)
         expect(description.includes('Write(input: ')).toBe(canEdit)
         expect(description.includes('Edit(input: { file_path:')).toBe(canEdit && provider === 'claude')
@@ -158,6 +178,17 @@ for (const provider of ['gpt', 'claude']) {
       expect(explore.callers.sort()).toEqual(callers)
       expect(explore.source).toBe(definition + '\n')
       expect(result('read-script', 2)).toEqual({ definition, tested: true })
+      const buildRequests = evidence.requests.filter(request => request.parent === 'background-build' && request.role === 'main')
+      const buildResult = (phase: number) => {
+        const text = lastResult(buildRequests, 'main', phase)
+        expect(text).toContain('[Code Mode] completed')
+        return text.split('\n\n[Code Mode]')[0]!
+      }
+      const taskId = buildResult(1)
+      expect(taskId).toMatch(/^b[a-z0-9]+$/)
+      expect(buildResult(2)).toBe('x')
+      expect(JSON.parse(buildResult(3))).toMatchObject({ retrieval_status: 'success', task: { task_id: taskId, task_type: 'local_bash', status: 'failed', exitCode: 7 } })
+      expect(evidence.buildEffects).toBe('xy')
       for (const role of ['Explore', 'read-script']) {
         expect(result(role, 1)).toMatchObject({
           shell: role === 'Explore' ? 'function' : 'undefined', edit: 'undefined', write: 'undefined',

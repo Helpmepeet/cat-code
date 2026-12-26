@@ -1764,6 +1764,7 @@ export type ContextBreakdownSnapshotFrame = {
 
 export type TaskType =
   | 'local_bash'
+  | 'code_mode'
   | 'local_agent'
   | 'remote_agent'
   | 'in_process_teammate'
@@ -1782,6 +1783,9 @@ export type TaskSnapshotItem = {
   startTime: number
   endTime?: number
   totalPausedMs?: number
+  /** Live Code Mode task state, independent of its eventual outcome. */
+  codeModePhase?: 'queued' | 'executing' | 'waiting_for_tool' | 'publishing' | 'settled' | 'unknown'
+  waitingForTool?: string
   /** local_bash only — 'monitor' renders description + a distinct pill (`guards.ts` `BashTaskKind`). */
   kind?: 'bash' | 'monitor'
   /** local_bash/local_agent — backgrounded vs foreground-running. */

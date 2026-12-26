@@ -1,5 +1,5 @@
 import { mock } from 'bun:test'
-import { access, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { TaskState } from '../tasks/types.js'
 import { parseContextualReviewFixtureMessages } from './contextualReviewFixtureText.js'
@@ -19,11 +19,21 @@ const queuedForeground = scenario === 'queued-reviewed-foreground'
 const queuedAtCapacity = scenario === 'queued-reviewed-capacity'
 const resetQueued = scenario === 'queued-reviewed-reset'
 const queuedHuman = scenario === 'queued-reviewed-human'
+const reviewedShellOverlap = scenario.startsWith('queued-reviewed-overlap-')
+const indirectCwd = scenario === 'queued-reviewed-overlap-cwd'
+const adaptiveOverlap = scenario === 'queued-reviewed-overlap-adaptive'
+const scopedOverlap = scenario === 'queued-reviewed-overlap-shell'
+const conflictingOverlap = scenario === 'queued-reviewed-overlap-write' || scenario === 'queued-reviewed-overlap-deny'
+const reboundOverlap = scenario === 'queued-reviewed-overlap-rebind'
+const deniedOverlap = scenario === 'queued-reviewed-overlap-deny'
+const stoppedOverlap = scenario === 'queued-reviewed-overlap-stop'
+const changedOverlapPolicy = scenario === 'queued-reviewed-overlap-policy'
 const live = scenario === 'live-shell' || scenario === 'live-shell-reviewed'
 const earlyLog = scenario === 'overlap-log'
 const nestedBuild = scenario === 'nested-build'
 const overlap = scenario.startsWith('overlap-')
 const overlapSpill = scenario === 'overlap-spill'
+const overlapWaitingRead = scenario === 'overlap-waiting-read'
 const failDelivery = scenario === 'overlap-save-failure'
 const resumeSession = scenario === 'overlap-resume'
 const cancelOne = scenario === 'overlap-cancel' || failDelivery || resumeSession
@@ -36,7 +46,20 @@ const hasPoll = scenario !== 'no-poll' && !queuedScript
 const requestPoll = hasPoll && scenario !== 'denied-poll' && scenario !== 'direct-tools'
 const marker = 'reviewed-selected-handoff-result'
 const privateText = 'unreviewed-selected-handoff-result'
-const source = queuedReviewed
+const effectsPath = scopedOverlap ? 'inspection/effects.txt' : 'effects.txt'
+const releasePath = scopedOverlap ? 'inspection/release' : 'release'
+// This bounded build waits for release, while preserving its true exit code
+// in the original awaited result. Do not declare an unfinished notebook binding.
+const heldShell = 'printf x >> effects.txt; for i in {1..500}; do test -f release && break; /bin/sleep 0.02; done; printf y >> effects.txt; printf build-finished; ' + (indirectCwd ? 'source ./setup.sh' : 'exit 7')
+const source = reviewedShellOverlap
+  ? [
+    'let notebookMark = "a";',
+    'output(await $`' + heldShell + '`' + (scopedOverlap ? '.cwd("inspection")' : '') + '.nothrow().then(r => "A exit " + r.exitCode + " " + r.text()));',
+    ...(conflictingOverlap || reboundOverlap || stoppedOverlap || changedOverlapPolicy
+      ? ['await $`printf %s ${notebookMark} >> resumed.txt`;']
+      : []),
+  ].join('\n')
+  : queuedReviewed
   ? 'await sh`printf x >> effects.txt; while [ ! -f release ]; do sleep 0.02; done; printf y >> effects.txt`.text();'
   : live ? [
   'const cmd = await $`printf x >> effects.txt; printf "%04096d\\\\n" 1; cat step.txt; while [ ! -f release ]; do sleep 0.1; done`',
@@ -55,6 +78,7 @@ const source = queuedReviewed
 const receiptReady = Promise.withResolvers<void>()
 const followUpReady = Promise.withResolvers<void>()
 const secondChild = Promise.withResolvers<void>()
+const secondBashChild = Promise.withResolvers<void>()
 const taskRegistered = Promise.withResolvers<void>()
 const secondQueued = Promise.withResolvers<void>()
 const secondReceipt = Promise.withResolvers<void>()
@@ -68,10 +92,12 @@ mock.module('../services/api/client.js', () => ({
   resolveCodexOAuthTokensForLeaseOwner: async () => { throw new Error('OAuth forbidden') },
   getAnthropicClient: async () => ({ beta: { messages: { create: (body: (typeof requests)[number]) => {
     if (queuedReviewed && !('stream' in body && body.stream)) {
-      if ('tool_choice' in body || contextualReviews.length) throw new Error('Unexpected classifier request')
-      contextualReviews.push(parseContextualReviewFixtureMessages(body.messages as Parameters<typeof parseContextualReviewFixtureMessages>[0]))
+      if ('tool_choice' in body || contextualReviews.length >= (reviewedShellOverlap ? 3 : 1)) throw new Error('Unexpected classifier request')
+      const review = parseContextualReviewFixtureMessages(body.messages as Parameters<typeof parseContextualReviewFixtureMessages>[0])
+      contextualReviews.push(review)
+      const deny = deniedOverlap && JSON.stringify(review.action.input).includes('resumed.txt')
       return Promise.resolve({ id: 'isolated-verdict', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
-        content: [{ type: 'text', text: JSON.stringify({ decision: queuedHuman ? 'ask' : 'allow', risk: 'medium', rationale: 'Isolated review decision.' }) }],
+        content: [{ type: 'text', text: JSON.stringify({ decision: deny ? 'deny' : queuedHuman ? 'ask' : 'allow', risk: 'medium', rationale: 'Isolated review decision.' }) }],
         stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 20, output_tokens: 10 },
       })
     }
@@ -80,10 +106,16 @@ mock.module('../services/api/client.js', () => ({
     const script = { name: 'REPL', id: 'handoff-script', args: {
       code: source, description: 'Record one isolated effect',
       ...(scenario === 'explicit-foreground' || live ? { run_in_background: false } : {}),
-      ...(scenario === 'overlap-explicit' || resumeSession || queuedScript || queuedReviewed ? { run_in_background: true } : {}),
+      ...(scenario === 'overlap-explicit' || overlapWaitingRead || resumeSession || queuedScript || (queuedReviewed && !adaptiveOverlap) ? { run_in_background: true } : {}),
     } }
     const later = { name: 'REPL', id: 'independent-script', args: {
-      code: queuedReviewed
+      code: scopedOverlap
+        ? 'output("B saw " + await $`rg -n \'x|y\' effects.txt | grep -i -e x -e y | head -55; sed -n \'1p;2p\' effects.txt; cat before.txt`.cwd("inspection").text())'
+        : conflictingOverlap
+        ? 'notebookMark = "b"; output("B saw " + await file("effects.txt").text()); await $`printf b >> effects.txt`; output("B wrote")'
+        : reboundOverlap || stoppedOverlap || changedOverlapPolicy
+        ? 'notebookMark = "b"; output("B saw " + await file("effects.txt").text())'
+        : queuedReviewed
         ? 'output("B saw " + await file("effects.txt").text())'
         : overlapSpill
         ? 'let later; try { later = (await captured.readRange(0, 4)).text } catch (error) { later = error.message } later'
@@ -93,15 +125,15 @@ mock.module('../services/api/client.js', () => ({
         ? 'await $`printf stale >> effects.txt`'
         : failDelivery
         ? 'await file("before.txt").text(); await $`printf unsafe >> effects.txt`'
-        : cancelOne
+        : cancelOne || overlapWaitingRead
         ? 'const later = earlier.toUpperCase(); [later,await file("before.txt").text()]'
         : 'const later = earlier.toUpperCase(); later',
       description: 'Use a completed notebook binding',
-      ...(cancelOne || queuedForeground ? { run_in_background: false } : {}),
+      ...(cancelOne || queuedForeground || reviewedShellOverlap ? { run_in_background: false } : {}),
     } }
     const tools = resumeSession || queuedScript ? (index === 0 ? [script] : index === 2 ? [later] : [])
       : index ? [] : [script, ...(overlap || queuedReviewed ? [later] : []),
-        ...(requestPoll && !queuedReviewed ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
+        ...(requestPoll && !queuedReviewed && !overlapWaitingRead ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
       for (const [block, tool] of tools.entries()) {
@@ -137,7 +169,7 @@ const { createQueryEngineSessionController } = await import('./createQueryEngine
 const { BashTool } = await import('../tools/BashTool/BashTool.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
-const { PollTool } = await import('../tools/PollTool/PollTool.js')
+const { PollTool, pollCodeMode } = await import('../tools/PollTool/PollTool.js')
 const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
 const { stopTask } = await import('../tasks/stopTask.js')
 const { addSessionHook } = await import('../utils/hooks/sessionHooks.js')
@@ -147,6 +179,14 @@ const { flushSessionStorage, getTranscriptPath, recordTranscript } = await impor
 if (live) await writeFile('step.txt', 'progress from a running build\n')
 await writeFile('before.txt', 'before')
 await writeFile('after.txt', privateText)
+if (indirectCwd) {
+  await mkdir('subdir')
+  await writeFile('setup.sh', 'cd subdir')
+}
+if (scopedOverlap) {
+  await mkdir('inspection')
+  await writeFile('inspection/before.txt', 'scoped-before')
+}
 if (overlapSpill) await writeFile('large.txt', 'HIDE' + 'x'.repeat(3 * 1024 * 1024))
 const hookPath = join(root, 'review.mjs')
 await writeFile(hookPath, `
@@ -207,8 +247,9 @@ let resumedDeliveries = 0
 const host = new CodeModeHost({
   foregroundMs: earlyLog || live ? 9000 : 2000, backgroundMs: 10000, runtimeMs: 10000,
   // The independent Script must run before the ordinary slow-cell threshold.
-  handoffMs: earlyLog || nestedBuild ? 7000 : queuedReviewed ? 1000 : 200,
+  handoffMs: earlyLog || nestedBuild ? 7000 : adaptiveOverlap ? 500 : queuedReviewed ? 1000 : 200,
   ...(queuedReviewed && { queuedHandoffMs: 120 }),
+  ...(reviewedShellOverlap && { shellOverlapMs: 200 }),
 })
 const config: Parameters<typeof createQueryEngineAppSession>[0] = {
   cwd: process.cwd(), tools: [REPLTool, FileReadTool, BashTool, ...(hasPoll ? [PollTool] : [])], commands: [], mcpClients: [], agents: [],
@@ -269,7 +310,15 @@ controller.subscribe(event => {
   if (event.type !== 'message') return
   events.push(event.message)
   if (event.message.type === 'assistant' &&
-      (event.message as { code_mode?: { cellId: string } }).code_mode?.cellId === 'independent-script') secondChild.resolve()
+      (event.message as { code_mode?: { cellId: string } }).code_mode?.cellId === 'independent-script') {
+    secondChild.resolve()
+    if (event.message.message.content.some(block => {
+      const child = block as { type?: string; name?: string }
+      return child.type === 'tool_use' && child.name === 'Bash'
+    })) {
+      secondBashChild.resolve()
+    }
+  }
   if (event.message.type === 'user') {
     const result = event.message.tool_use_result as { cellId?: string; status?: string } | undefined
     if (result?.cellId === 'independent-script') {
@@ -285,6 +334,21 @@ const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 if (scenario !== 'live-shell' && !queuedReviewed) addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^REPL$', {
   type: 'command', command: `${quote(process.execPath)} ${quote(hookPath)}`,
 })
+if (failDelivery || overlapWaitingRead) {
+  // The Read must be queued behind the shell when cancellation/save is
+  // exercised. Under load the first handoff can precede even Bash startup.
+  const gate = join(root, 'wait-for-shell.mjs')
+  await writeFile(gate, `
+import fs from 'node:fs';
+if (JSON.parse(fs.readFileSync(0, 'utf8')).tool_input.description === 'Use a completed notebook binding') {
+  const start = Date.now();
+  while (!fs.existsSync('effects.txt') && Date.now() - start < 5000) await new Promise(resolve => setTimeout(resolve, 10));
+}
+`)
+  addSessionHook(setAppState, getSessionId(), 'PreToolUse', '^REPL$', {
+    type: 'command', command: `${quote(process.execPath)} ${quote(gate)}`,
+  })
+}
 if (holdProviderTerminal) {
   const pollHook = join(root, 'poll-start.mjs')
   await writeFile(pollHook, 'import fs from "node:fs"; fs.writeFileSync("poll-started", "");')
@@ -318,16 +382,43 @@ async function waitForFile(path: string) {
 let requestsBeforeRelease: number | undefined
 let requestsBeforeReviewRelease: number | undefined
 let activitiesBeforeRelease: unknown[] | undefined
+let eventsBeforeRelease: unknown[] | undefined
+let effectsBeforeRelease: string | undefined
 let secondTaskPhasesBeforeRelease: string[] | undefined
 let effectsBeforeHumanReply: string | undefined
 let workspaceReset: string | undefined
+let pollBeforeRelease: unknown
 async function withinFixture<T>(promise: Promise<T>, label: string): Promise<T> {
   const timeout = Promise.withResolvers<never>()
   const timer = setTimeout(() => timeout.reject(new Error(`Fixture timed out waiting for ${label}.`)), 3500)
   try { return await Promise.race([promise, timeout.promise]) }
   finally { clearTimeout(timer) }
 }
-if (queuedReviewed) {
+if (reviewedShellOverlap) {
+  await waitForFile(effectsPath)
+  if (conflictingOverlap) {
+    // B's Bash child has been submitted, but must not begin the actual write
+    // alongside the held shell. Its earlier Read must have completed.
+    await withinFixture(secondBashChild.promise, 'the overlapping write submission')
+    await Bun.sleep(250)
+  } else {
+    await withinFixture(followUpReady.promise, 'the overlapping read result before release')
+    await withinFixture(turn, 'the original turn to finish before release')
+  }
+  eventsBeforeRelease = [...events]
+  activitiesBeforeRelease = [...activities]
+  effectsBeforeRelease = await readFile(effectsPath, 'utf8')
+  requestsBeforeRelease = requests.length
+  if (stoppedOverlap) {
+    const task = Object.values<TaskState>(state.tasks).find(task => task.type === 'code_mode' && task.cellId === 'handoff-script')!
+    await stopTask(task.id, { getAppState: () => state, setAppState })
+  } else {
+    if (changedOverlapPolicy) {
+      setAppState(current => ({ ...current, toolPermissionContext: { ...current.toolPermissionContext, mode: 'default' } }))
+    }
+    await writeFile(releasePath, '')
+  }
+} else if (queuedReviewed) {
   const reply = queuedHuman ? await withinFixture(humanReply.promise, 'the predecessor approval request') : undefined
   if (!reply) await waitForFile('effects.txt')
   await withinFixture(secondQueued.promise, 'the later Script to queue')
@@ -354,6 +445,19 @@ if (queuedReviewed) {
   }
   if (resetQueued) workspaceReset = host.prepareWorkspaceChange()
   else await writeFile('release', '')
+} else if (overlapWaitingRead) {
+  await waitForFile('effects.txt')
+  await withinFixture(secondReceipt.promise, 'the waiting Read handoff before release')
+  await withinFixture(turn, 'the model response including the wait receipt')
+  eventsBeforeRelease = [...events]
+  effectsBeforeRelease = await readFile('effects.txt', 'utf8')
+  requestsBeforeRelease = requests.length
+  const poll = await pollCodeMode({
+    codeModeHost: host, getAppState: () => state, abortController: new AbortController(),
+    codeModePoll: { getQueuedEvent: () => undefined, getQuietWaitMs: () => 0, getEarlierScriptCalls: () => [] },
+  }, 0)
+  pollBeforeRelease = PollTool.mapToolResultToToolResultBlockParam(poll, 'poll-before-release').content
+  await writeFile('release', '')
 } else if (slow) {
   await waitForFile('effects.txt')
   if (queuedScript) {
@@ -387,6 +491,7 @@ catch (error) {
   storageError = error.message
 }
 if (resumeSession) await host.whenBackgroundDelivered()
+if (overlapWaitingRead) await withinFixture(host.whenBackgroundDelivered(), 'the original Script outcomes')
 if (queuedReviewed) await withinFixture(host.whenBackgroundDelivered(), 'background delivery')
 const blockedBeforeRetry = session.hasUnresolvedToolEffects?.()
 if (failDelivery) {
@@ -398,11 +503,12 @@ await flushSessionStorage()
 const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
-  requests, events, records, activities, activitiesBeforeRelease, taskIds: [...taskIds], permissionRequests,
-  contextualReviews, secondTaskPhases, secondTaskPhasesBeforeRelease, effectsBeforeHumanReply, workspaceReset,
+  requests, events, records, activities, activitiesBeforeRelease, eventsBeforeRelease, effectsBeforeRelease, taskIds: [...taskIds], permissionRequests,
+  contextualReviews, secondTaskPhases, secondTaskPhasesBeforeRelease, effectsBeforeHumanReply, workspaceReset, pollBeforeRelease,
   blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
+  cwdUnchanged: (await import('../utils/cwd.js')).getCwd() === process.cwd(),
   marker, privateText, requestsBeforeRelease, requestsBeforeReviewRelease, taskCountBeforeApproval,
   pollStartedBeforeTerminal, pollHookRan: await access('poll-started').then(() => true, () => false),
-  combined: await readOptional('combined.json'), effects: await readOptional('effects.txt'), reviews: await readOptional('reviews.txt'),
+  combined: await readOptional('combined.json'), effects: await readOptional(effectsPath), resumedValue: await readOptional('resumed.txt'), reviews: await readOptional('reviews.txt'),
 }))
 process.exit(0)

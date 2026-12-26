@@ -2,6 +2,7 @@ import { PROTOCOL_VERSION } from '../../shared/protocol.js'
 import { expect, test } from 'bun:test'
 import type { ServerFrame, SessionId, TaskSnapshotItem, TasksSnapshot } from '../../shared/protocol.js'
 import {
+  codeModeTaskPhaseLabel,
   createTasksState,
   groupTaskItems,
   reduceTasksState,
@@ -144,9 +145,18 @@ test('taskDisplayState maps status-only task types 1:1 onto the shared vocabular
   expect(taskDisplayState(item({ type: 'local_workflow', status: 'killed' }))).toBe('stopped')
 })
 
+test('a Script task label gives the actual wait or publishing state', () => {
+  expect(codeModeTaskPhaseLabel(item({ type: 'code_mode', codeModePhase: 'queued' }))).toBe('Queued')
+  expect(codeModeTaskPhaseLabel(item({ type: 'code_mode', codeModePhase: 'waiting_for_tool', waitingForTool: 'Read' }))).toBe('Waiting for Read')
+  expect(codeModeTaskPhaseLabel(item({ type: 'code_mode', codeModePhase: 'publishing' }))).toBe('Saving result')
+  expect(codeModeTaskPhaseLabel(item({ type: 'code_mode', codeModePhase: 'executing' }))).toBeUndefined()
+  expect(codeModeTaskPhaseLabel(item({ type: 'local_bash' }))).toBeUndefined()
+})
+
 test('every TaskType has a kind badge', () => {
   const types: TaskSnapshotItem['type'][] = [
     'local_bash',
+    'code_mode',
     'local_agent',
     'remote_agent',
     'in_process_teammate',

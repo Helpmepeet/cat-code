@@ -523,7 +523,11 @@ export async function* runToolUse(
   const scriptRead = assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead
     ? () => canOverlapCodeModeRead(toolUseContext, toolUse.name, toolUse.input)
     : undefined
-  const slot = control || clock || poll ? null : await acquireCodeModeToolLane(toolUseContext, scriptRead)
+  const slot = control || clock || poll ? null : await acquireCodeModeToolLane(
+    toolUseContext, scriptRead, assistantMessage.codeMode && {
+      cellId: assistantMessage.codeMode.cellId, toolUseId: toolUse.id, toolName: toolUse.name,
+    },
+  )
   if (slot === undefined) {
     const content = createToolResultStopMessage(toolUse.id)
     content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
@@ -1946,6 +1950,10 @@ async function checkPermissionsAndCallTool(
       }
     }
     slot?.beginExecution(concurrentRead)
+    const cellId = assistantMessage.codeMode?.cellId
+    executionContext.onCodeModeShellStarted = cellId && slot && !concurrentRead && tool.name === BASH_TOOL_NAME && !isMcpTool(tool)
+      ? isRunning => toolUseContext.codeModeHost?.watchShellWait(cellId, slot.allowReads, isRunning)
+      : undefined
     toolUseContext.onToolExecutionStart?.()
     executionStarted = performance.now()
     try {

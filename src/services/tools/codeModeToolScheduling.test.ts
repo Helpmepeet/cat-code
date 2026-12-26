@@ -118,3 +118,30 @@ test.each(['drain', 'cancel'] as const)('a preparing read retains its lane posit
     close()
   }
 })
+
+test('a shell can yield to reads and retain its completion barrier across cancellation', async () => {
+  const key = {}
+  const owner = context(key)
+  const end = ownBackgroundToolLane(owner)
+  const shell = (await acquireCodeModeToolLane(owner))!
+  shell.beginExecution(false)
+  const inspection = acquireCodeModeToolLane(owner, () => true)
+  expect(await pending(inspection)).toBe(true)
+  shell.allowReads()
+  const read = (await inspection)!
+  read.beginExecution(true)
+  const controller = new AbortController()
+  const stopped = acquireCodeModeToolLane(context(key, controller))
+  const write = acquireCodeModeToolLane(owner)
+  controller.abort()
+  expect(await stopped).toBeUndefined()
+  read.release()
+  expect(await pending(write)).toBe(true)
+  shell.release()
+  shell.allowReads()
+  const next = (await write)!
+  next.beginExecution(false)
+  next.release()
+  end()
+  expect(await acquireCodeModeToolLane(owner)).toBeNull()
+})

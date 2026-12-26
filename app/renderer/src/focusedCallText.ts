@@ -35,6 +35,7 @@ import { getEmailToolIdentity } from './emailToolPresentation.js'
 import { bashResultHasExit, codeModeDigest, codeModeForRow } from './codeMode.js'
 import { codeModeReviewingChild, codeModeLiveView } from './codeModeLiveView.js'
 import { parseToolAck } from './toolAck.js'
+import { codeModeTaskPhaseLabel } from './tasksState.js'
 
 export type FocusedCallPhase = 'preparing' | 'queued' | 'reviewing' | 'approval' | 'running' | 'done' | 'failed' | 'stopped' | 'blocked' | 'unknown'
 
@@ -318,10 +319,18 @@ function unsuccessfulVerb(call: FocusedCall, phase: FocusedCallPhase): readonly 
 }
 
 export function focusedCallLine(call: FocusedCall, ctx: FocusedCallContext): FocusedCallLine {
-  const phase = focusedCallPhase(call, ctx.signalled)
+  const current = focusedCallPhase(call, ctx.signalled)
+  const cell = codeModeForRow(call)
+  const task = cell?.status === 'running' && cell.taskId && (current === 'running' || current === 'queued')
+    ? ctx.tasks?.items.find(item => item.type === 'code_mode' && item.id === cell.taskId) : undefined
+  const phase = task?.codeModePhase === 'queued' ? 'queued'
+    : task?.codeModePhase === 'executing' || task?.codeModePhase === 'waiting_for_tool' || task?.codeModePhase === 'publishing'
+      ? 'running' : current
   const words = callWords(call, ctx)
   const mark = focusedCallMark(call)
-  const [verb, verbTone] = unsuccessfulVerb(call, phase) ?? (codeModeForRow(call)?.status === 'yielded' ? ['Paused', null] as const :
+  const taskLabel = codeModeTaskPhaseLabel(task)
+  const [verb, verbTone] = taskLabel ? [taskLabel, 'queued'] as const
+    : unsuccessfulVerb(call, phase) ?? (cell?.status === 'yielded' ? ['Paused', null] as const :
     call.toolName === 'REPL' && phase === 'preparing' ? ['Writing script', 'live'] as const : phaseVerb(phase, words, call.toolName === 'AskUserQuestion'))
   return { phase, verb, verbTone, target: words.target, targetFace: words.face ?? 'mono', detail: words.detail ?? null,
     ...mark, background: backgroundOf(call, ctx) }

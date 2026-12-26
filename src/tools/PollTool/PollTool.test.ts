@@ -151,3 +151,31 @@ test('quiet Poll reports scripts waiting on delivery and an aggregate count of o
   })
   expect(f.subscribers()).toBe(0)
 })
+
+test('model-facing Poll distinguishes queued, tool-blocked, running and publishing Scripts', async () => {
+  const f = testContext()
+  f.scriptTask('queued')
+  f.scriptTask('blocker', undefined, { executionPhase: 'executing' })
+  f.scriptTask('waiter', undefined, {
+    executionPhase: 'executing', waitingForTool: { name: 'Read', blockingTaskId: 'blocker' },
+  })
+  f.scriptTask('waiter-unknown-blocker', undefined, {
+    executionPhase: 'executing', waitingForTool: { name: 'Bash' },
+  })
+  f.scriptTask('publishing', undefined, { settled: true, delivery: 'delivering' })
+  f.scriptTask('foreign', { sessionId: 'foreign' }, {
+    executionPhase: 'executing', waitingForTool: { name: 'PrivateTool', blockingTaskId: 'foreign-blocker' },
+  })
+  const data = await pollCodeMode(f.context, 0)
+  const mapped = PollTool.mapToolResultToToolResultBlockParam(data, 'poll')
+  expect(mapped.content).toBe(JSON.stringify({
+    reason: 'timeout',
+    pending: [
+      { task_id: 'queued', phase: 'queued', cancellation_requested: false },
+      { task_id: 'blocker', phase: 'executing', cancellation_requested: false },
+      { task_id: 'waiter', phase: 'waiting_for_tool', waiting_tool: 'Read', blocking_task_id: 'blocker', cancellation_requested: false },
+      { task_id: 'waiter-unknown-blocker', phase: 'waiting_for_tool', waiting_tool: 'Bash', cancellation_requested: false },
+      { task_id: 'publishing', phase: 'publishing', cancellation_requested: false },
+    ],
+  }))
+})

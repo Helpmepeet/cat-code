@@ -187,6 +187,7 @@ export type ContextualScriptGrant = {
   releaseRefusal?: string
   releaseExpiry?: { toolUseId: string; reason: string }
   granted?: {
+    revision: number
     stopReason(context: ToolUseContext): ScriptApprovalStopReason | undefined
   }
 }
@@ -278,6 +279,7 @@ export async function createContextualAttempt(
   let humanAllowed = false
   let singleActionApproval = false
   let coveringGrant: ContextualScriptGrant | undefined
+  let reviewedRevision: number | undefined
   let used = false
   let lastOutcome: AutoModeReview['outcome'] | undefined
   let reviewScope: AutoModeReview['scope']
@@ -409,6 +411,10 @@ export async function createContextualAttempt(
     if (!granted) return undefined
     const stopReason = granted.stopReason(context)
     if (stopReason) return scriptStale(stopReason)
+    // Another cell may have changed a binding used by this held action.
+    // Keep the old grant's authority fences but obtain fresh evidence.
+    if (granted.revision !== scriptGrant.history.revision) return undefined
+    reviewedRevision = granted.revision
     reviewStarted = true
     reviewedInstructions = true
     const reason = 'Covered by the Auto Mode review of this script.'
@@ -494,6 +500,7 @@ export async function createContextualAttempt(
     const runs = recentShellRuns(context.getCurrentAutoModeMessages?.() ?? context.messages, conversation, context.contextualWorkerAssignment?.excluded)
     const scripts = readLocalScripts(context)
     localScripts = scripts.length ? scripts : undefined
+    reviewedRevision = scriptGrant?.history.revision
     const scriptReview = scriptGrant?.history.reviewEvidence(scriptGrant.cellId)
     const { earlierSources, earlierCells, ...currentScript } = scriptReview ?? {}
     const scriptHistory = earlierSources || earlierCells
@@ -659,7 +666,8 @@ export async function createContextualAttempt(
         throw new Error(reason)
       }
       const stopReason = scriptGrant?.granted?.stopReason(releasedContext)
-      const matches = !stopReason && current(candidate, releasedContext)
+      const matches = !stopReason && (reviewedRevision === undefined || reviewedRevision === scriptGrant?.history.revision) &&
+        current(candidate, releasedContext)
       if (!matches || (requiresHuman ? !humanAllowed : reviewStarted && !actionAllowed)) {
         const reason = 'The approval no longer matches the current action, assignment or permissions.'
         if (scriptGrant && !matches) {
@@ -673,6 +681,7 @@ export async function createContextualAttempt(
       if (coveringGrant) {
         const approvedMode = policy.mode
         coveringGrant.granted = {
+          revision: reviewedRevision!,
           stopReason: liveContext => {
             const livePolicy = liveContext.getAppState().toolPermissionContext
             const turn = liveContext.launchingTurnSignal

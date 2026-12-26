@@ -10,6 +10,7 @@ import { MAX_FOCUSED_BASH_JOBS, MAX_FOCUSED_BASH_LABEL_CHARS, type FocusedBashJo
 import type { AppStateStore } from '../../src/state/AppStateStore.js'
 import type { AppSessionController } from '../../src/app-runtime/AppSessionController.js'
 import { hasForegroundTasks } from '../../src/tasks/LocalShellTask/LocalShellTask.js'
+import { getCodeModeActivityPhase } from '../../src/tasks/CodeModeTask.js'
 import { isMainSessionTask } from '../../src/tasks/LocalMainSessionTask.js'
 import { isBackgroundTask, type TaskState } from '../../src/tasks/types.js'
 import { isEnvTruthy } from '../../src/utils/envUtils.js'
@@ -209,11 +210,15 @@ function toTaskSnapshotItem(task: TaskState): TaskSnapshotItem {
     ...(task.totalPausedMs !== undefined ? { totalPausedMs: task.totalPausedMs } : {}),
   }
   switch (task.type) {
-    case 'code_mode':
+    case 'code_mode': {
+      const codeModePhase = getCodeModeActivityPhase(task)
       return {
         ...base,
         label: task.delivery === 'failed' ? `${task.description} (result delivery failed)` : task.description,
+        codeModePhase,
+        ...(codeModePhase === 'waiting_for_tool' && task.waitingForTool ? { waitingForTool: task.waitingForTool.name } : {}),
       }
+    }
     case 'local_bash':
       return {
         ...base,

@@ -1,8 +1,17 @@
 import type { ToolUseContext } from '../../Tool.js'
 
-type Lane = { backgrounds: number; pending: number; tail: Promise<void>; reads: Set<Promise<void>> }
+type Child = { cellId: string; toolUseId: string; toolName: string }
+type Lane = {
+  backgrounds: number
+  pending: number
+  tail: Promise<void>
+  reads: Set<Promise<void>>
+  preparing: Map<Promise<void>, Child | undefined>
+  exclusive?: Child
+}
 export type CodeModeToolSlot = {
   release(): void
+  allowReads(): void
   waitForExclusive(): Promise<void> | undefined
   beginExecution(read: boolean): void
 }
@@ -42,7 +51,7 @@ const owner = (context: ToolUseContext): object => context.interruptedToolRun ??
  */
 export function ownBackgroundToolLane(context: ToolUseContext): () => void {
   const key = owner(context)
-  const lane = lanes.get(key) ?? { backgrounds: 0, pending: 0, tail: Promise.resolve(), reads: new Set() }
+  const lane = lanes.get(key) ?? { backgrounds: 0, pending: 0, tail: Promise.resolve(), reads: new Set(), preparing: new Map() }
   lanes.set(key, lane)
   lane.backgrounds++
   let released = false
@@ -57,12 +66,18 @@ export function ownBackgroundToolLane(context: ToolUseContext): () => void {
 export async function acquireCodeModeToolLane(
   context: ToolUseContext,
   canPrepareRead?: () => boolean,
+  child?: Child,
 ): Promise<CodeModeToolSlot | null | undefined> {
   const signal = context.abortController.signal
   if (signal.aborted) return undefined
   const key = owner(context)
   const lane = lanes.get(key)
   if (!lane) return null
+  const reportWait = (blocker?: Child) => child && context.codeModeHost?.setToolWait(
+    child.cellId, child.toolUseId, child.toolName, blocker?.cellId,
+  )
+  const ahead = lane.preparing.size
+  const blocker = ahead === 1 ? lane.preparing.values().next().value : undefined
   const previous = lane.tail
   const preparation = Promise.withResolvers<void>()
   const completion = Promise.withResolvers<void>()
@@ -70,23 +85,38 @@ export async function acquireCodeModeToolLane(
   // for the owner ahead of it to finish.
   lane.tail = previous.then(() => preparation.promise)
   lane.pending++
+  lane.preparing.set(completion.promise, child)
   let released = false
   const release = () => {
     if (released) return
     released = true
     lane.pending--
+    lane.preparing.delete(completion.promise)
+    if (child && lane.exclusive === child) lane.exclusive = undefined
     lane.reads.delete(completion.promise)
     completion.resolve()
     preparation.resolve()
     if (!lane.backgrounds && !lane.pending) lanes.delete(key)
   }
+  // The shell retains a completion barrier in the same set as concurrent
+  // readers. Only eligible readers may pass it. Writers still drain the set.
+  const allowReads = () => {
+    if (released) return
+    lane.preparing.delete(completion.promise)
+    lane.reads.add(completion.promise)
+    preparation.resolve()
+  }
   const cancelled = Promise.withResolvers<void>()
   const onAbort = () => cancelled.resolve()
   signal.addEventListener('abort', onAbort, { once: true })
   try {
-    await Promise.race([previous, cancelled.promise])
+    const clear = ahead > 0 ? reportWait(blocker) : undefined
+    try { await Promise.race([previous, cancelled.promise]) }
+    finally { clear?.() }
     if (!signal.aborted && lane.reads.size && !canPrepareRead?.()) {
-      await Promise.race([Promise.all(lane.reads), cancelled.promise])
+      const clear = reportWait(lane.exclusive)
+      try { await Promise.race([Promise.all(lane.reads), cancelled.promise]) }
+      finally { clear?.() }
     }
     if (canPrepareRead && !signal.aborted && context.interruptedToolRun?.ownPending) {
       await waitForCancellation(context, context.interruptedToolRun, cancelled.promise)
@@ -101,6 +131,7 @@ export async function acquireCodeModeToolLane(
   }
   return {
     release,
+    allowReads,
     waitForExclusive() {
       if (!lane.reads.size) return
       // Keep this call's preparation slot while its earlier readers drain.
@@ -108,20 +139,21 @@ export async function acquireCodeModeToolLane(
       return (async () => {
         if (signal.aborted) return
         signal.addEventListener('abort', onAbort, { once: true })
+        const clear = reportWait(lane.exclusive)
         try {
           await Promise.race([Promise.all(lane.reads), cancelled.promise])
           if (!signal.aborted) assertExclusive()
-        } finally { signal.removeEventListener('abort', onAbort) }
+        } finally {
+          clear?.()
+          signal.removeEventListener('abort', onAbort)
+        }
       })()
     },
     beginExecution(read) {
       if (!read) {
         assertExclusive()
-        return
-      }
-      if (released) return
-      lane.reads.add(completion.promise)
-      preparation.resolve()
+        lane.exclusive = child
+      } else allowReads()
     },
   }
 }

@@ -79,6 +79,26 @@ describe('focused call line', () => {
     })
     expect(focusedCallPhase(call('REPL', input, { activity: queued, status: 'cancelled' }), false)).toBe('stopped')
   })
+  test('a detached Script uses its live owned task state to distinguish a tool wait from a queued interpreter', () => {
+    const description = 'Inspect source'
+    const cell = { kind: 'code-mode' as const, cellId: 'REPL-id', generation: 'generation', description,
+      code: 'Read()', output: '', calls: [], changedFiles: [], status: 'running' as const, taskId: 'script-task' }
+    const script = call('REPL', { description }, { result: result({ codeMode: cell }) })
+    const tasks: TasksSnapshot = { items: [{
+      id: 'script-task', type: 'code_mode', label: description, status: 'running', startTime: 0,
+      codeModePhase: 'queued',
+    }], subagents: [] }
+    expect(focusedCallLine(script, ctx({ tasks }))).toMatchObject({ phase: 'queued', verb: 'Queued', verbTone: 'queued' })
+    tasks.items[0] = { ...tasks.items[0]!, codeModePhase: 'waiting_for_tool', waitingForTool: 'Read' }
+    expect(focusedCallLine(script, ctx({ tasks }))).toMatchObject({ phase: 'running', verb: 'Waiting for Read', verbTone: 'queued' })
+    expect(focusedCallLine({ ...script, awaitingApproval: true }, ctx({ tasks }))).toMatchObject({ verb: 'Waiting for approval' })
+    const completed = { ...script, result: result({ codeMode: { ...cell, status: 'completed' } }) }
+    expect(focusedCallLine(completed, ctx({ tasks })).phase).toBe('done')
+    tasks.items[0] = { ...tasks.items[0]!, codeModePhase: 'executing', waitingForTool: undefined }
+    expect(focusedCallLine(script, ctx({ tasks }))).toMatchObject({ phase: 'running', verb: 'Running script', verbTone: 'live' })
+    tasks.items[0] = { ...tasks.items[0]!, codeModePhase: 'publishing' }
+    expect(focusedCallLine(script, ctx({ tasks }))).toMatchObject({ phase: 'running', verb: 'Saving result', verbTone: 'queued' })
+  })
   test('web search names the query', () => {
     expect(words(focusedCallLine(call('WebSearch', { query: 'bun docs' }), ctx()))).toEqual(['Searched the web for', 'bun docs', null])
     expect(focusedCallLine(pending('web_search', { query: 'q' }), ctx()).verb).toBe('Searching the web for')

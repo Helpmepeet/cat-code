@@ -239,6 +239,8 @@ export class CodeModeDispatch {
     private readonly shellSpills?: ShellSpillStore,
   ) { this.principals = new Map(principals) }
 
+  get hasHumanWait(): boolean { return this.waitingCalls.size > 0 }
+
   private syncHumanWait(): void {
     this.context.onHumanPermissionWait?.(this.activeCalls.size > 0 && this.activeCalls.size === this.waitingCalls.size)
   }
@@ -429,7 +431,7 @@ export class CodeModeDispatch {
     const { name, line, toolUseId } = call
     let canOverlap = false
     while (!this.fence && !this.context.abortController.signal.aborted) {
-      canOverlap = canOverlapCodeModeRead(this.currentContext, name, input)
+      canOverlap = canOverlapCodeModeRead(this.currentContext, name, input, shellHelper)
       if (!this.activeReads.size) break
       if (!canOverlap) await Promise.all(this.activeReads)
       else if (this.activeReads.size >= this.readConcurrency) await Promise.race(this.activeReads)
@@ -528,6 +530,7 @@ export class CodeModeDispatch {
         {
           ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: !!shellHelper,
           codeModeWaitForShellTimeout: !!shellHelper && shellHelper.dollar,
+          codeModeShellHelper: shellHelper || undefined,
           preventCodeModeCwdChanges: () => concurrentRead || (!!shellHelper && shellHelper.scopedCwd),
           isCodeModeConcurrentRead: () => {
             // Use the same live lane decision for both queues. Start publishes

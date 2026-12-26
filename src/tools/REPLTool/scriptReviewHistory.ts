@@ -34,9 +34,9 @@ export class ScriptReviewHistory {
     return { cellId, generation: this.generation, history: this }
   }
 
-  // A covering decision cannot anticipate code introduced *after* its
-  // evidence snapshot. Keep admission closed until that cell is through.
-  get admissionLocked(): boolean { return this.reviewing.size > 0 }
+  // A review covers only sources admitted at the time of its snapshot.
+  get revision(): number { return this.cell }
+  hasReview(cellId: string): boolean { return this.reviewing.has(cellId) }
 
   finishCell(
     cellId: string,

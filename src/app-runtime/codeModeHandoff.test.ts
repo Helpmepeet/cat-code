@@ -7,7 +7,12 @@ const queuedReviewScenarios = [
   'queued-reviewed', 'queued-reviewed-human', 'queued-reviewed-stop', 'queued-reviewed-policy',
   'queued-reviewed-reset', 'queued-reviewed-foreground', 'queued-reviewed-capacity',
 ] as const
-type Scenario = typeof queuedReviewScenarios[number] | 'queued-script' | 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
+const reviewedOverlapScenarios = [
+  'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-adaptive', 'queued-reviewed-overlap-cwd', 'queued-reviewed-overlap-write',
+  'queued-reviewed-overlap-deny', 'queued-reviewed-overlap-rebind',
+  'queued-reviewed-overlap-stop', 'queued-reviewed-overlap-policy',
+] as const
+type Scenario = typeof queuedReviewScenarios[number] | typeof reviewedOverlapScenarios[number] | 'queued-script' | 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'overlap-waiting-read' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
 
 async function runScenario(scenario: Scenario) {
   const contextual = scenario.startsWith('queued-reviewed')
@@ -78,7 +83,11 @@ test.each([...queuedReviewScenarios])(
     expect(result.secondTaskPhasesBeforeRelease).toEqual(foreground ? [] : ['queued'])
     expect(result.secondTaskPhases).toEqual(foreground ? [] : neverStarts ? ['queued', 'settled'] : ['queued', 'executing', 'settled'])
     expect(result.taskIds).toHaveLength(foreground ? 1 : 2)
-    if (!foreground) expect(JSON.stringify(result.requests[1].messages)).toContain('Script is queued as task')
+    if (!foreground) {
+      const messages = JSON.stringify(result.requests[1].messages)
+      expect(messages).toContain('Script is queued as task')
+      expect(messages).toContain('No code has run. It will start automatically when the interpreter is free. Do not repeat it.')
+    }
     for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
       const cells = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
       const first = cells.filter((cell: any) => cell.cellId === 'handoff-script')
@@ -122,6 +131,118 @@ function childRows(records: any[], sdk: boolean, cellId = 'handoff-script') {
       return []
     })
   })
+}
+
+test.each([
+  'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-adaptive', 'queued-reviewed-overlap-cwd',
+  'queued-reviewed-overlap-rebind', 'queued-reviewed-overlap-stop', 'queued-reviewed-overlap-policy',
+] as const)('a held reviewed shell admits an independent inspection before release (%s)', async scenario => {
+  const result = await runScenario(scenario)
+  const shell = scenario === 'queued-reviewed-overlap-shell'
+  const rebound = scenario === 'queued-reviewed-overlap-rebind'
+  const stopped = scenario === 'queued-reviewed-overlap-stop'
+  const policy = scenario === 'queued-reviewed-overlap-policy'
+  expect(result.effectsBeforeRelease).toBe('x')
+  expect(result.effects).toBe(stopped ? 'x' : 'xy')
+  expect(result.resumedValue).toBe(rebound ? 'b' : '')
+  expect(result.permissionRequests).toEqual([])
+  expect(result.requestsBeforeRelease).toBe(2)
+  expect(result.requests).toHaveLength(2)
+  expect(result.taskIds).toHaveLength(1)
+  expect(result.contextualReviews[0].action).toMatchObject({
+    tool: 'Bash', script: { source: expect.stringContaining('printf x >>') },
+  })
+  if (rebound) {
+    expect(result.contextualReviews).toHaveLength(2)
+    const renewed = result.contextualReviews[1]
+    expect(renewed.action.input.command).toContain("printf %s 'b' >> resumed.txt")
+    expect(renewed.action.script.cellId).toBe('handoff-script')
+    expect(renewed.scriptHistory?.earlierSources?.map((cell: any) => cell.source))
+      .toContainEqual(expect.stringContaining('notebookMark = "b"'))
+  }
+  const before = scriptResults(result.eventsBeforeRelease, true)
+  expect(before.map(cell => [cell.cellId, cell.status])).toEqual([
+    ['handoff-script', 'running'], ['independent-script', 'completed'],
+  ])
+  expect(before[1].output).toContain(shell ? 'B saw 1:x\nxscoped-before' : 'B saw x')
+  expect(result.cwdUnchanged).toBe(true)
+  const heldChildBefore = childRows(result.eventsBeforeRelease, true)
+  expect(heldChildBefore.map(child => child.phase)).toEqual(['start'])
+  for (const [records, sdk] of [[result.events, true], [result.records, false]] as const) {
+    const cells = scriptResults(records, sdk)
+    expect(cells.map(cell => [cell.cellId, cell.status])).toEqual([
+      ['handoff-script', 'running'], ['independent-script', 'completed'],
+      ['handoff-script', stopped ? 'cancelled' : policy ? 'blocked' : 'completed'],
+    ])
+    expect(cells[2].taskId).toBe(cells[0].taskId)
+    expect(new Set(cells.map(cell => cell.generation)).size).toBe(1)
+    expect(cells[1].calls.map((call: any) => call.name)).toEqual([shell ? 'Bash' : 'Read'])
+    if (!stopped && !policy) expect(cells[2].output).toContain(scenario === 'queued-reviewed-overlap-cwd' ? 'A exit 0 build-finished' : 'A exit 7 build-finished')
+    if (scenario === 'queued-reviewed-overlap-cwd') expect(cells[2].output).toContain('shared working directory stayed unchanged')
+    const children = childRows(records, sdk)
+    expect(children.map(child => child.phase).slice(0, 2)).toEqual(['start', 'finish'])
+    expect(children[1].id).toBe(children[0].id)
+    expect(new Set(records.map((row: any) => row.uuid)).size).toBe(records.length)
+  }
+}, 20_000)
+
+test.each(['queued-reviewed-overlap-write', 'queued-reviewed-overlap-deny'] as const)(
+  'a conflicting write waits and an overlapped Script re-reviews the actual next write (%s)', async scenario => {
+    const result = await runScenario(scenario)
+    const denied = scenario === 'queued-reviewed-overlap-deny'
+    expect(result.effectsBeforeRelease).toBe('x')
+    expect(result.effects).toBe('xyb')
+    expect(result.resumedValue).toBe(denied ? '' : 'b')
+    expect(result.permissionRequests).toEqual([])
+    expect(result.requestsBeforeRelease).toBe(1)
+    expect(result.requests).toHaveLength(2)
+    expect(result.taskIds).toHaveLength(1)
+    expect(scriptResults(result.eventsBeforeRelease, true).map(cell => [cell.cellId, cell.status]))
+      .toEqual([['handoff-script', 'running']])
+    expect(childRows(result.eventsBeforeRelease, true).some(child => child.phase === 'finish')).toBe(false)
+    expect(childRows(result.eventsBeforeRelease, true, 'independent-script').map(child => child.phase))
+      .toEqual(['start', 'finish', 'start'])
+    const reviewedActions = result.contextualReviews.map((review: any) => review.action)
+    expect(reviewedActions).toHaveLength(3)
+    expect(reviewedActions[0].input.command).toContain('printf x >> effects.txt')
+    expect(reviewedActions).toContainEqual(expect.objectContaining({
+      input: expect.objectContaining({ command: 'printf b >> effects.txt' }),
+      script: expect.objectContaining({ cellId: 'independent-script' }),
+    }))
+    const renewedReview = result.contextualReviews.find((review: any) => review.action.input.command.includes('resumed.txt'))
+    expect(renewedReview.action.input.command).toContain("printf %s 'b' >> resumed.txt")
+    expect(renewedReview.action.script.cellId).toBe('handoff-script')
+    const otherSources = [
+      ...(renewedReview.scriptHistory?.earlierSources ?? []),
+      ...(renewedReview.action.script.concurrentSources ?? []),
+    ].map((cell: any) => cell.source)
+    expect(otherSources).toContainEqual(expect.stringContaining('notebookMark = "b"'))
+    for (const [records, sdk] of [[result.events, true], [result.records, false]] as const) {
+      const cells = scriptResults(records, sdk)
+      const first = cells.filter(cell => cell.cellId === 'handoff-script')
+      const second = cells.filter(cell => cell.cellId === 'independent-script')
+      expect(first.map(cell => cell.status)).toEqual(['running', denied ? 'blocked' : 'completed'])
+      expect(second.map(cell => cell.status)).toEqual(['completed'])
+      expect(first[1].calls.map((call: any) => call.name)).toEqual(['Bash', 'Bash'])
+      expect(second[0].calls.map((call: any) => call.name)).toEqual(['Read', 'Bash'])
+      expect(second[0].output).toContain('B saw x')
+      expect(second[0].output).toContain('B wrote')
+      expect(first[1].output).toContain('A exit 7 build-finished')
+      expect(new Set(cells.map(cell => cell.generation)).size).toBe(1)
+      for (const cell of [first[1], second[0]]) {
+        const children = childRows(records, sdk, cell.cellId)
+        expect(children.filter(child => child.phase === 'start').map(child => child.id))
+          .toEqual(cell.calls.map((call: any) => call.toolUseId))
+        expect(children.filter(child => child.phase === 'finish').map(child => child.id))
+          .toEqual(cell.calls.map((call: any) => call.toolUseId))
+      }
+      expect(new Set(records.map((row: any) => row.uuid)).size).toBe(records.length)
+    }
+  }, 20_000)
+
+function scriptResults(records: any[], sdk: boolean): any[] {
+  return records.map(row => sdk ? row.tool_use_result : row.toolUseResult)
+    .filter(result => result?.kind === 'code-mode')
 }
 
 test.each(['bypass', 'auto'] as const)('slow %s Script hands off exactly once and Poll receives only the reviewed outcome', async scenario => {
@@ -240,6 +361,33 @@ test.each(['overlap-handoff', 'overlap-auto', 'overlap-explicit'] as const)(
     expect(JSON.stringify(result.requests[1].messages)).not.toContain(result.privateText)
   }, 20_000,
 )
+
+test('the model sees when a started Script is blocked waiting for another Script’s tool', async () => {
+  const result = await runScenario('overlap-waiting-read')
+  expect(result.effectsBeforeRelease).toBe('x')
+  expect(result.requestsBeforeRelease).toBe(2)
+  const accepted = result.eventsBeforeRelease.map((row: any) => row.tool_use_result)
+    .filter((value: any) => value?.kind === 'code-mode')
+  expect(accepted.map((value: any) => [value.cellId, value.status])).toEqual([
+    ['handoff-script', 'running'], ['independent-script', 'running'],
+  ])
+  const [blocker, waiter] = accepted
+  expect(waiter.output).toContain(`Script started as task ${waiter.taskId}. Its Read call is waiting for the shared tool scheduler behind Script task ${blocker.taskId}. That call has not run.`)
+  expect(JSON.stringify(result.requests[1].messages)).toContain(waiter.output)
+  expect(JSON.parse(result.pollBeforeRelease)).toEqual({
+    reason: 'timeout', pending: [
+      { task_id: blocker.taskId, phase: 'executing', cancellation_requested: false },
+      { task_id: waiter.taskId, phase: 'waiting_for_tool', waiting_tool: 'Read', blocking_task_id: blocker.taskId, cancellation_requested: false },
+    ],
+  })
+  expect(childRows(result.eventsBeforeRelease, true, 'independent-script').map(row => row.phase)).toEqual(['start'])
+  for (const [records, key] of [[result.events, 'tool_use_result'], [result.records, 'toolUseResult']] as const) {
+    const scripts = records.map((row: any) => row[key]).filter((value: any) => value?.kind === 'code-mode')
+    for (const receipt of [blocker, waiter]) {
+      expect(scripts.filter((script: any) => script.taskId === receipt.taskId).map((script: any) => script.status)).toEqual(['running', 'completed'])
+    }
+  }
+}, 20_000)
 
 test('a build with a late log lets another Script work and publishes its outcome exactly once', async () => {
   const result = await runScenario('overlap-log')

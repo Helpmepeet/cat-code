@@ -1,7 +1,12 @@
 import { RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
 import { getMaxBashTimeoutMs } from '../../utils/timeouts.js'
 
-export type ShellHelper = { dollar: boolean; scopedCwd: boolean; readFull: boolean }
+export type ShellHelper = {
+  dollar: boolean
+  scopedCwd: boolean
+  readFull: boolean
+  readLane?: { wrappedCommand: string; command: string; envKeys: string[] }
+}
 
 function shellText(text: unknown, label: string): string {
   if (typeof text !== 'string' || !text.isWellFormed()) throw new RuntimeRequestError(`${label} must be a well-formed Unicode string.`)
@@ -76,13 +81,17 @@ export function codeModeShellInput(payload: Record<string, JsonValue>): {
   if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0)) {
     throw new RuntimeRequestError('.timeout() expects a positive integer in milliseconds.')
   }
+  const wrappedCommand = [...setup, command].join('\n')
   return {
     input: {
-      command: [...setup, command].join('\n'),
+      command: wrappedCommand,
       ...(dollar || typeof timeout === 'number'
         ? { timeout: Math.min(typeof timeout === 'number' ? timeout : 600_000, getMaxBashTimeoutMs()) } : {}),
     },
-    helper: { dollar, scopedCwd: cwd !== undefined, readFull: dollar && payload.readFull === true },
+    helper: {
+      dollar, scopedCwd: cwd !== undefined, readFull: dollar && payload.readFull === true,
+      ...(setup.length ? { readLane: { wrappedCommand, command, envKeys: env ? Object.keys(env) : [] } } : {}),
+    },
   }
 }
 

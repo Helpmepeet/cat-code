@@ -202,6 +202,11 @@ export type McpRuntimeInputs = {
   mcpResources: Record<string, ServerResource[]>
 }
 
+export type CodeModeShellWait = {
+  finish(): void
+  allowCwdChange(): boolean
+}
+
 export type ToolUseContext = {
   persistentClock?: import('./tools/PersistentClockTool/PersistentClockTool.js').PersistentClockContext
   skillScope?: import('./utils/skillMetadata.js').SkillScope
@@ -217,6 +222,7 @@ export type ToolUseContext = {
   /** Set by the current model loop only. Poll observes eligible events without consuming them. */
   codeModePoll?: {
     getQueuedEvent: () => 'input' | 'notification' | undefined
+    hasQueuedInput?: () => boolean
     getQuietWaitMs: () => number
     getEarlierScriptCalls: (pollCallId: string) => string[]
   }
@@ -232,8 +238,12 @@ export type ToolUseContext = {
   codeModeUntrimmedBashOutput?: boolean
   /** The $ helper waits for its own timeout before handing off a running command. */
   codeModeWaitForShellTimeout?: boolean
+  /** Authored command and trusted scope preamble for Script shell lane checks. */
+  codeModeShellHelper?: import('./tools/REPLTool/codeModeShell.js').ShellHelper
   /** Pin the cwd for eligible concurrent reads and per-invocation shell directories. */
   preventCodeModeCwdChanges?: () => boolean
+  /** Installed by the shared scheduler only on the executing Bash child. */
+  onCodeModeShellStarted?: (isRunning: () => boolean) => CodeModeShellWait | undefined
   /** Live eligibility for sharing an already-authorized Script read lane. */
   isCodeModeConcurrentRead?: () => boolean
   /** Drain any cell-local active Script reads before crossing an exclusive boundary. */

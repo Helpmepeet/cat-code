@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import type { AppState } from '../state/AppState.js'
 import { getDefaultAppState } from '../state/AppStateStore.js'
 import { applyTaskEvictions, evictTerminalTask, generateTaskAttachments } from '../utils/task/framework.js'
-import type { CodeModeTaskState } from './CodeModeTask.js'
+import { getCodeModeExecutionPhase, projectCodeModeTaskOutput, type CodeModeTaskState } from './CodeModeTask.js'
 import type { ToolUseContext } from '../Tool.js'
 const { registerCodeModeTask: registerOwnedCodeModeTask, CodeModeTask, drainCodeModeTasks, assertCodeModeTaskAccess, waitForCodeModeTaskSettlement } = await import('./CodeModeTask.js')
 import type { CodeModeResult } from '../tools/REPLTool/codeModeHost.js'
@@ -45,6 +45,30 @@ test('launch is running; cancellation does not claim host effects settled', asyn
   f.resolve({ result: { ...f.result, status: 'cancelled' }, value: 1 })
   await f.handle.settled
   expect(f.state().status).toBe('killed')
+  await f.handle.deliver(async () => {})
+})
+
+test('task output distinguishes a scheduler wait from interpreter admission and clears it at settlement', async () => {
+  const f = fixture()
+  const wait = { name: 'Read', blockingTaskId: 'script-a' }
+  f.handle.setWaitingForTool(wait)
+  expect(getCodeModeExecutionPhase(f.state())).toBe('queued')
+  f.handle.markExecuting()
+  expect(getCodeModeExecutionPhase(f.state())).toBe('executing')
+  f.handle.setWaitingForTool(wait)
+  expect(projectCodeModeTaskOutput(f.state())).toMatchObject({ executionPhase: 'waiting_for_tool', waitingForTool: wait })
+  const previous = f.state()
+  f.handle.setWaitingForTool({ ...wait })
+  expect(f.state()).toBe(previous)
+  f.handle.setWaitingForTool()
+  expect(projectCodeModeTaskOutput(f.state()).executionPhase).toBe('executing')
+  expect(projectCodeModeTaskOutput(f.state())).not.toHaveProperty('waitingForTool')
+  f.handle.setWaitingForTool(wait)
+  f.resolve({ result: f.result, value: 1 })
+  await f.handle.settled
+  f.handle.setWaitingForTool(wait)
+  expect(projectCodeModeTaskOutput(f.state()).executionPhase).toBe('settled')
+  expect(projectCodeModeTaskOutput(f.state())).not.toHaveProperty('waitingForTool')
   await f.handle.deliver(async () => {})
 })
 

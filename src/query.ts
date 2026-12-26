@@ -65,7 +65,7 @@ import type {
 } from './types/message.js'
 import { logError } from './utils/log.js'
 import { workerAnswerPrefixes, workerAnswerText } from './utils/workerAnswer.js'
-import { retryFailedCodeModePublications } from './tools/REPLTool/codeModeHost.js'
+import { isDetachedCodeModeReceipt, retryFailedCodeModePublications } from './tools/REPLTool/codeModeHost.js'
 import { codeModeModelTools, codeModeServerUpdate, hasScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
 import { initializeCodeModePreference } from './tools/REPLTool/codeModePreference.js'
 import { isReplModeEnabled, REPL_TOOL_NAME } from './tools/REPLTool/constants.js'
@@ -712,7 +712,11 @@ async function* queryLoop(
         const context = codeModeHost.consumeContextModifiers(state.toolUseContext)
         if (context !== state.toolUseContext) state = { ...state, toolUseContext: context }
       }
-      for (const message of pendingCodeModeMessages) yield message
+      for (const message of pendingCodeModeMessages) {
+        // Detached receipts have their own durable writer. Copy the evidence
+        // into this query above, without racing it to publish the same frame.
+        if (!params.flushTurnReceipts || !isDetachedCodeModeReceipt(message)) yield message
+      }
       const temporaryWorkContext = lidWorkContext()
       const peerGuidance = isMainThread ? state.toolUseContext.getPeerSystemPrompt?.(state.messages) : undefined
       const systemPrompt = temporaryWorkContext || peerGuidance
@@ -1073,6 +1077,7 @@ async function* queryLoop(
       if (scriptFirst) {
         const agentId = toolUseContext.agentId
         toolUseContext.codeModePoll = {
+          hasQueuedInput: () => eligibleQueuedCommands(agentId, true).some(cmd => cmd.mode === 'prompt'),
           getQueuedEvent: () => {
             const first = eligibleQueuedCommands(agentId, true)[0]
             if (first) return first.mode === 'prompt' ? 'input' : 'notification'

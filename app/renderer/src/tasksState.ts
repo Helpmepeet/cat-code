@@ -233,6 +233,15 @@ export function taskDisplayState(item: TaskSnapshotItem): AgentStateKey {
   }
 }
 
+export function codeModeTaskPhaseLabel(item?: TaskSnapshotItem): string | undefined {
+  if (item?.type !== 'code_mode') return
+  switch (item.codeModePhase) {
+    case 'queued': return 'Queued'
+    case 'waiting_for_tool': return `Waiting for ${item.waitingForTool || 'tool'}`
+    case 'publishing': return 'Saving result'
+  }
+}
+
 export type TaskKindMeta = {
   label: string
   color: string
@@ -247,6 +256,7 @@ export type TaskKindMeta = {
  */
 export const TASK_KIND_META: Record<TaskSnapshotItem['type'], TaskKindMeta> = {
   local_bash: { label: 'Bash', color: '#5eead4' },
+  code_mode: { label: 'Script', color: '#5eead4' },
   local_agent: { label: 'Agent', color: '#c084fc' },
   remote_agent: { label: 'Remote', color: '#60a5fa' },
   in_process_teammate: { label: 'Teammate', color: '#c4b5fd' },
