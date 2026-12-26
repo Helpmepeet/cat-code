@@ -128,6 +128,7 @@ for (const kind of ['full', 'prefix'] as const) {
       expect.objectContaining({ origin: 'operator', actor: 'Builder', text: peer }),
     ]
     expect(proof.reviews![0]!.conversation).toEqual(expected)
+    expect(proof.reviews![0]!.conversation[1]).toMatchObject({ recipient: 'main' })
     const { readContextualAuthority } = await import('../utils/permissions/contextualAuthority.js')
     const restored = readContextualAuthority({
       messages: proof.resumed!, abortController: new AbortController(),

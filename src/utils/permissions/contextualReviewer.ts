@@ -29,14 +29,18 @@ export function contextualReviewerProfile(configuredModel: string) {
 type Entry = ContextualEvidence['conversation'][number]
 type ScriptHistory = ContextualScriptHistory
 
-function reviewHistory(entries: ContextualEvidence['conversation'], submissionIds: Map<string, string>) {
+function reviewHistory(entries: ContextualEvidence['conversation'], submissionIds: Map<string, string>, recipient?: string) {
   const delivered = new Map<string, Entry>()
   return entries.flatMap(entry => {
     // Selected-option entries are assistant prose. Coordinator correspondence
     // shares that origin but is identified separately by the engine.
     if (entry.origin === 'assistant' && entry.actor !== 'coordinator') return []
-    const { submittedId, ...fields } = entry
-    const row = submittedId ? { ...fields, id: submittedId } : entry
+    const { submittedId, text, ...fields } = entry
+    // Label both ends of host peer messages without rewriting the speaker's words.
+    const target = entry.origin === 'operator' && entry.actor && !entry.recipient ? recipient : undefined
+    const row = submittedId || target
+      ? { ...fields, ...(submittedId && { id: submittedId }), ...(target && { recipient: target }), text }
+      : entry
     if (submittedId) {
       if (entry.id) submissionIds.set(entry.id, submittedId)
       delivered.set(submittedId, row)
@@ -52,8 +56,8 @@ function reviewHistory(entries: ContextualEvidence['conversation'], submissionId
 // so the release check can still compare the full authority snapshot.
 export function prepareReviewHistory(evidence: ContextualEvidence) {
   const submissionIds = new Map<string, string>()
-  const parent = reviewHistory(evidence.assignment?.parent ?? [], submissionIds)
-  const conversation = reviewHistory(evidence.conversation, submissionIds)
+  const parent = reviewHistory(evidence.assignment?.parent ?? [], submissionIds, evidence.assignment?.sender)
+  const conversation = reviewHistory(evidence.conversation, submissionIds, evidence.action.actor)
   let turns = 0
   for (const rows of [conversation, parent]) {
     for (let i = rows.length - 1; i >= 0; i--) {

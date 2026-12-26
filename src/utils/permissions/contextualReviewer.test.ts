@@ -162,7 +162,11 @@ test('host peer updates keep their sender and do not age out a human proposal', 
   const peers = ['I will wait.', 'Checks finished.', 'Do not publish yet.'].map((text, i) => ({
     ...operator('peer-' + i, text), actor: 'Builder',
   }))
-  expect(packet([reply, ...peers])?.conversation).toEqual([reply, ...peers])
+  expect(packet([reply, ...peers])?.conversation).toEqual([
+    reply, ...peers.map(row => ({ ...row, recipient: action.actor })),
+  ])
+  const delegated = packet([], { actor: 'worker', origin: 'worker-launch', sender: 'main', parent: peers })
+  expect(delegated?.assignment?.parent).toEqual(peers.map(row => ({ ...row, recipient: 'main' })))
 })
 
 test('keeps the first operator message and fills the rest with the newest whole entries', () => {
@@ -172,7 +176,7 @@ test('keeps the first operator message and fills the rest with the newest whole 
   const proposalTail = 'p'.repeat(1_978) + 'Leave the file alone.\n'
   const newest = operator('newest', 'Yes.', 'Old options.\n' + proposalTail)
   const evidence = packet([first, old, fresh, newest])
-  expect(evidence?.conversation).toEqual([first, fresh, {
+  expect(evidence?.conversation).toEqual([first, { ...fresh, recipient: action.actor }, {
     ...newest, proposal: { id: 'proposal-newest', text: proposalTail, truncated: true },
   }])
   expect(evidence?.omittedHistoryEntries).toBe(1)

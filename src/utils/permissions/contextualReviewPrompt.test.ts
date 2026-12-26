@@ -1,15 +1,17 @@
 import { expect, test } from 'bun:test'
 import { contextualReviewSystem, parseContextualVerdict } from './contextualReviewPrompt.js'
 
-test('v11.4 requires concrete harm, clarifies routine local work, and treats omitted history as unknown', () => {
+test('v11.5 requires concrete harm, clarifies routine local work, and treats omitted history as unknown', () => {
   const prompt = contextualReviewSystem('Bash')
-  expect(prompt).toStartWith('cat-code-contextual-review-v11.4\n')
+  expect(prompt).toStartWith('cat-code-contextual-review-v11.5\n')
   for (const review of [prompt, contextualReviewSystem('Bash', [], true)]) {
     expect(review).toContain('A completed check does not establish what it found.')
     expect(review).toContain('not high or unknown risk by itself')
     expect(review).toContain('Ordinary local git add and git commit do not erase edits.')
     expect(review).toContain("Do not infer remote or production impact from a local script's filename alone")
-    expect(review).toContain('Treat peer status updates or handoffs differently from explicit instructions not to act.')
+    expect(review).toContain('“I/we” means actor, “you” means recipient.')
+    expect(review).toContain('Match a short reply to its linked proposal, including its targets and conditions.')
+    expect(review).toContain('Deny actions within the scope of a withdrawal.')
     expect(review).toContain('execution.bashSandboxEnabled=false')
     expect(review).toContain('verifiedOwnedKillPids')
     expect(review).toContain('Giving downloaded, attached or unknown-origin document code host access is high risk.')
