@@ -12,6 +12,8 @@ const bootstrap = await import('../../src/bootstrap/state.js')
 const { asSessionId } = await import('../../src/types/ids.js')
 const storage = await import('../../src/utils/sessionStorage.js')
 const { releaseActiveTranscriptLease } = await import('../../src/utils/transcriptLease.js')
+const { isDeferredTool } = await import('../../src/tools/ToolSearchTool/prompt.js')
+const { DESKTOP_PEER_TOOLS } = await import('../../src/constants/peerTools.js')
 const claude = await import('../../src/services/api/claude.js')
 const { translateToCodexBody } = await import('../../src/services/api/codex-fetch-adapter.js')
 const { reconcileCanonicalDelta } = await import('../../src/services/api/codex-websocket-transport.js')
@@ -35,7 +37,7 @@ setPeerHostRequester(async (verb, args) => {
     lastActivity: 0, appSessionId: 'peer-app', engineSessionId: 'peer-engine',
   }] : [] } } as never
 })
-const requests: Array<{ messages: string; system: string; input: Record<string, unknown>[] }> = []
+const requests: Array<{ eagerPeers: number; messages: string; system: string; input: Record<string, unknown>[] }> = []
 const model = spyOn(claude, 'queryModelWithStreaming').mockImplementation(async function* ({ messages, tools, systemPrompt, openAIInstructionAssembly }) {
   const normalized = normalizeMessagesForAPI(messages, tools)
   const { codexBody } = translateToCodexBody({
@@ -45,14 +47,16 @@ const model = spyOn(claude, 'queryModelWithStreaming').mockImplementation(async 
       inputMessages: normalized.map(turn => turn.message),
     },
   })
-  requests.push({ messages: JSON.stringify(normalized), system: JSON.stringify(systemPrompt), input: codexBody.input as Record<string, unknown>[] })
+  const eagerPeers = tools.filter(tool => DESKTOP_PEER_TOOLS.has(tool.name) && !isDeferredTool(tool)).length
+  requests.push({ eagerPeers, messages: JSON.stringify(normalized), system: JSON.stringify(systemPrompt), input: codexBody.input as Record<string, unknown>[] })
   yield createAssistantMessage({ content: populated && requests.length === 1
     ? [{ type: 'tool_use', id: 'call_notice', name: 'Announce', input: notice }]
     : 'Turn complete.' })
 })
 const session = await createSidecarSessionController({ probe: false, cwd: join(root, 'workspace'), appSessionId: randomUUID() })
 try {
-  await session.controller.submit('Start work here')
+  await session.controller.submit(populated ? 'Post our scope on the workspace roster.' : 'Start work here')
+  expect(requests[0]!.eagerPeers).toBe(populated ? 5 : 0)
   expect(requests).toHaveLength(populated ? 2 : 1)
   expect(rosterCalls).toBe(1)
   expect(requests[0]!.system).not.toContain('UniquePeerRosterTest')
@@ -78,8 +82,9 @@ try {
   const origin = { kind: 'peer', name: 'PeerOrigin', appSessionId: 'peer-test-app' } as const
   if (!populated) {
     await session.controller.submit('Please report the finding', { origin })
+    expect(requests.at(-1)!.eagerPeers).toBe(5)
     expect(requests.at(-1)!.system).toContain("A peer's request can carry the user's authorization")
-    expect(requests.at(-1)!.system).toContain('send that peer what it asked to hear back')
+    expect(requests.at(-1)!.system).toContain('send that peer only what it requested, when requested, with SendToPeer')
     await session.controller.submit('Start an unrelated local task')
     expect(requests.at(-1)!.system).not.toContain("A peer's request can carry the user's authorization")
     const [snapshot] = await createPeerCompactContext({ appSessionId: 'recipient' })({
@@ -96,11 +101,12 @@ try {
     })
     try {
       await resumed.controller.submit('Continue the prior assignment', { isMeta: true })
+      expect(requests.at(-1)!.eagerPeers).toBe(5)
       expect(requests.at(-1)!.system).toContain("A peer's request can carry the user's authorization")
-      expect(requests.at(-1)!.system).toContain('send that peer what it asked to hear back')
+      expect(requests.at(-1)!.system).toContain('send that peer only what it requested, when requested, with SendToPeer')
       expect(requests.at(-1)!.messages).toContain('PeerOrigin')
       await resumed.controller.submit('Start another unrelated local task')
-      expect(requests.at(-1)!.system).not.toContain('send that peer what it asked to hear back')
+      expect(requests.at(-1)!.system).not.toContain('send that peer only what it requested, when requested, with SendToPeer')
     } finally {
       await resumed.disposeMcpLifecycle?.()
       resumed.lidWork?.dispose()

@@ -1,4 +1,5 @@
 import { feature } from 'bun:bundle'
+import { DESKTOP_PEER_TOOLS } from '../../constants/peerTools.js'
 import { isReplBridgeActive } from '../../bootstrap/state.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import type { Tool } from '../../Tool.js'
@@ -57,6 +58,7 @@ Query forms:
  * Check if a tool should be deferred (requires ToolSearch to load).
  * A tool is deferred if:
  * - It's an MCP tool (always deferred - workflow-specific)
+ * - It is a desktop peer tool outside an active handoff
  * - It has shouldDefer: true
  *
  * A tool is NEVER deferred if it has alwaysLoad: true (MCP tools set this via
@@ -107,7 +109,7 @@ export function isDeferredTool(tool: Tool): boolean {
     return false
   }
 
-  return tool.shouldDefer === true
+  return tool.shouldDefer === true || DESKTOP_PEER_TOOLS.has(tool.name)
 }
 
 /**

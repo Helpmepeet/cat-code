@@ -1,4 +1,5 @@
 import { CLOCK_SLEEP, isPersistentClockTool } from './utils/clockToolNames.js'
+import { withActivePeerTools } from './constants/peerTools.js'
 import { getPollQuietWaitMs, POLL_TOOL_NAME } from './tools/PollTool/constants.js'
 import { sameCodeModeOwner } from './tasks/CodeModeTask.js'
 import { persistentProfile, persistentSettingsConflict, validUtc, type createPersistentTurn, type PersistentTurnStatus } from './utils/persistentMode.js'
@@ -718,7 +719,8 @@ async function* queryLoop(
         if (!params.flushTurnReceipts || !isDetachedCodeModeReceipt(message)) yield message
       }
       const temporaryWorkContext = lidWorkContext()
-      const peerGuidance = isMainThread ? state.toolUseContext.getPeerSystemPrompt?.(state.messages) : undefined
+      const peerContext = isMainThread ? state.toolUseContext.getPeerContext?.(state.messages) : undefined
+      const peerGuidance = peerContext?.guidance
       const systemPrompt = temporaryWorkContext || peerGuidance
         ? asSystemPrompt([...baseSystemPrompt, ...(peerGuidance ? [peerGuidance] : []), ...(temporaryWorkContext ? [temporaryWorkContext] : [])])
         : baseSystemPrompt
@@ -1098,7 +1100,8 @@ async function* queryLoop(
         toolUseContext.codeModePoll = undefined
       }
     }
-    const modelTools = codeModeModelTools(toolUseContext, scriptFirst)
+    const visibleTools = codeModeModelTools(toolUseContext, scriptFirst)
+    const modelTools = peerContext?.loadTools ? withActivePeerTools(visibleTools) : visibleTools
     let requestTools = modelTools
     let attemptOutputEscaped = false
     const toolResults: Message[] = []

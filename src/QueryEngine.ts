@@ -180,7 +180,7 @@ export type QueryEngineConfig = {
   /** The desktop keeps this engine alive across ordinary prompts. */
   ownsInteractiveSession?: boolean
   subscribeAppState?: (onChange: () => void) => () => void
-  getPeerSystemPrompt?: (messages: readonly Message[]) => string | undefined
+  getPeerContext?: ToolUseContext['getPeerContext']
   getAdmittedGoalTurn?: () => { goalId: string; automatic: boolean } | undefined
   onGoalTurnMessage?: (message: Message) => void
   peerCreatorAppSessionId?: ToolUseContext['peerCreatorAppSessionId']
@@ -854,7 +854,7 @@ export class QueryEngine {
       codeModeHost: this.codeModeHost,
       turnHandoff,
       goalTurn,
-      getPeerSystemPrompt: this.config.getPeerSystemPrompt,
+      getPeerContext: this.config.getPeerContext,
       pendingQuestions: this.questionRuntime?.registry,
       messages: this.mutableMessages,
       getCurrentAutoModeMessages: () => this.mutableMessages,
@@ -1216,7 +1216,7 @@ export class QueryEngine {
       interruptedToolRun: this.interruptedTools,
       turnHandoff,
       goalTurn,
-      getPeerSystemPrompt: this.config.getPeerSystemPrompt,
+      getPeerContext: this.config.getPeerContext,
       pendingQuestions: this.questionRuntime?.registry,
       messages,
       getCurrentAutoModeMessages: () => this.mutableMessages,

@@ -35,6 +35,7 @@ import { ASK_PARENT_SESSION_TOOL_NAME } from '../tools/AskParentSessionTool/prom
 import { CLAUDE_CLI_TOOL_NAME } from '../tools/ClaudeCliTool/constants.js'
 import { isTodoV2Enabled } from '../utils/tasks.js'
 import { getAPIProvider } from '../utils/model/providers.js'
+import { DESKTOP_PEER_TOOLS } from './peerTools.js'
 import { REPORT_HARNESS_FEEDBACK_TOOL_NAME } from './harnessFeedback.js'
 import {
   CRON_CREATE_TOOL_NAME,
@@ -63,11 +64,7 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set([
   // Desktop session tools, appended by the sidecar's session controller. They
   // act for the whole session, so only its conversational agent holds them; it
   // passes what a subagent needs to know in the subagent's prompt.
-  'ListPeers',
-  'Announce',
-  'CreatePeer',
-  'SendToPeer',
-  'ReadPeer',
+  ...DESKTOP_PEER_TOOLS,
   'ListProjects',
   'JumpToProject',
   'ListWorkspaces',

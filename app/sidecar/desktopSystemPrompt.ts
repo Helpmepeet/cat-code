@@ -1,7 +1,9 @@
+import { DESKTOP_PEER_TOOLS } from '../../src/constants/peerTools.js'
 import { readPeerIdentity, type PeerIdentity } from './peerHostRequester.js'
 import { join } from 'node:path'
 import type { PeerCoordinationStateAttachment } from '../../src/utils/attachments.js'
-import type { Message } from '../../src/types/message.js'
+import type { Message, UserMessage } from '../../src/types/message.js'
+import { safeParseJSON } from '../../src/utils/json.js'
 import { queuedCommandOrigin } from '../../src/utils/taskNotification.js'
 import type { HostRequestValues } from '../shared/protocol.js'
 
@@ -108,14 +110,35 @@ export function buildPeerDoctrine(identity: PeerIdentity, coordinating = true): 
 // A roster notice has no recipient or assignment. Its tool prompt carries scope guidance.
 const coordinationTools = new Set(['CreatePeer', 'SendToPeer'])
 
+// A hint only for fetching schemas early. Never infer a handoff or authority
+// from user prose. Indirect requests can still use ToolSearch in any language.
+const peerMention = /\b(?:peers?|ListPeers|CreatePeer|ReadPeer|SendToPeer|(?:new|other|separate) (?:Cat Code )?sessions?|workspace roster|session (?:list|roster))\b/i
+
+const tabMessage = /\b(?:ask|tell|notify|contact|message)\b[^.!?\n]{0,160}\btabs?\b/i
+
+function mentionsPeer(text: string, roster?: string): boolean {
+  if (peerMention.test(text) || tabMessage.test(text)) return true
+  if (!roster) return false
+  const snapshot = safeParseJSON(roster, false)
+  if (!snapshot || typeof snapshot !== 'object' || !('peers' in snapshot) || !Array.isArray(snapshot.peers)) {
+    return false
+  }
+  // Only match names. Titles and notices can contain arbitrary peer text.
+  const words = new Set(text.toLowerCase().split(/[^\p{L}\p{N}_-]+/u))
+  return snapshot.peers.some(peer => typeof peer?.name === 'string' && peer.name && words.has(peer.name.toLowerCase()))
+}
+
 export function readDesktopPeerActivity(messages: readonly Message[]) {
   let inbound: PeerCoordinationStateAttachment['inbound']
   let coordinating = false
-  let hasDirectInput = false
+  let hasPeerHistory = false
+  let latestRequest: UserMessage | undefined
+  let roster: string | undefined
   for (const message of messages) {
     if (message.type === 'user' && message.origin?.kind === 'peer') {
       const { name, creationPrompt } = message.origin
       inbound = { name, ...(creationPrompt === true && { creationPrompt }) }
+      hasPeerHistory = true
       coordinating ||= creationPrompt === true
     } else if (message.type === 'user' && !message.isMeta && !message.isCompactSummary &&
         !message.isVirtual && !message.sourceToolAssistantUUID &&
@@ -123,14 +146,18 @@ export function readDesktopPeerActivity(messages: readonly Message[]) {
         (typeof message.message.content === 'string' ||
           !message.message.content.some(block => block.type === 'tool_result'))) {
       // A new direct assignment supersedes the previous assignment's guidance.
-      hasDirectInput = true
+      latestRequest = message
       inbound = undefined
       coordinating = false
     } else if (message.type === 'attachment') {
       const { attachment } = message
       if (!attachment || typeof attachment !== 'object' || !('type' in attachment)) continue
-      if (attachment.type === 'peer_coordination_state') {
+      if (attachment.type === 'peer_roster_snapshot' && 'quotedRoster' in attachment &&
+          typeof attachment.quotedRoster === 'string') {
+        roster = attachment.quotedRoster
+      } else if (attachment.type === 'peer_coordination_state') {
         const state = attachment as PeerCoordinationStateAttachment
+        hasPeerHistory ||= !!state.inbound || !!state.peers?.length
         if (state.inbound && typeof state.inbound.name === 'string') inbound = state.inbound
         coordinating ||= inbound?.creationPrompt === true ||
           (Array.isArray(state.peers) && state.peers.some(peer =>
@@ -138,28 +165,41 @@ export function readDesktopPeerActivity(messages: readonly Message[]) {
       } else if (attachment.type === 'queued_command') {
         const origin = queuedCommandOrigin(attachment)
         if (origin?.kind === 'peer') {
+          hasPeerHistory = true
           const { name, creationPrompt } = origin
           inbound = { name, ...(creationPrompt === true && { creationPrompt }) }
           coordinating ||= creationPrompt === true
         }
       }
     } else if (message.type === 'assistant') {
-      coordinating ||= message.message.content.some(block =>
-        block.type === 'tool_use' && coordinationTools.has(block.name))
+      for (const block of message.message.content) {
+        if (block.type !== 'tool_use') continue
+        hasPeerHistory ||= DESKTOP_PEER_TOOLS.has(block.name)
+        coordinating ||= coordinationTools.has(block.name)
+      }
     }
   }
-  return { inbound, coordinating, hasDirectInput }
+  const content = latestRequest?.message.content
+  const loadTools = hasPeerHistory || (typeof content === 'string'
+    ? mentionsPeer(content, roster)
+    : !!content?.some(block => block.type === 'text' && mentionsPeer(block.text, roster)))
+  return { inbound, coordinating, hasDirectInput: !!latestRequest, loadTools }
 }
 
-export function createDesktopPeerPrompt(identity: PeerIdentity = readPeerIdentity()) {
+export function createDesktopPeerContext(identity: PeerIdentity = readPeerIdentity()) {
   let authorityPrompt: string | undefined
   let coordinationPrompt: string | undefined
   return (messages: readonly Message[]) => {
-    const { inbound, coordinating, hasDirectInput } = readDesktopPeerActivity(messages)
+    const { inbound, coordinating, hasDirectInput, loadTools } = readDesktopPeerActivity(messages)
     if (coordinating || (!hasDirectInput && (identity.createdById || identity.createdByName))) {
-      return coordinationPrompt ??= buildPeerDoctrine(identity)
+      coordinationPrompt ??= buildPeerDoctrine(identity)
+      return { guidance: coordinationPrompt, loadTools: true }
     }
-    if (inbound) return authorityPrompt ??= buildPeerDoctrine(identity, false)
+    if (inbound) {
+      authorityPrompt ??= buildPeerDoctrine(identity, false)
+      return { guidance: authorityPrompt, loadTools: true }
+    }
+    return { loadTools }
   }
 }
 

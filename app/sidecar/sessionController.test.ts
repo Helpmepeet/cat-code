@@ -23,7 +23,7 @@ import { clearAgentDefinitionsCache } from '../../src/tools/AgentTool/loadAgents
 import { hasProviderBoundHistory } from '../../src/utils/model/providers.js'
 import {
   buildDesktopSystemPrompt,
-  createDesktopPeerPrompt,
+  createDesktopPeerContext,
   buildPeerDoctrine,
   DESKTOP_SYSTEM_PROMPT_ADDENDUM,
 } from './desktopSystemPrompt.js'
@@ -1073,21 +1073,63 @@ test('the doctrine is assembled from the spawn env, empty strings and all', () =
 })
 
 test('peer guidance activates when an existing chat receives its first peer request', () => {
-  const prompt = createDesktopPeerPrompt({ name: 'Bear', createdByName: null, createdById: null })
+  const prompt = createDesktopPeerContext({ name: 'Bear', createdByName: null, createdById: null })
   const operator = createUserMessage({ content: 'A peer may contact you later.' })
-  expect(prompt([operator])).toBeUndefined()
+  expect(prompt([operator]).guidance).toBeUndefined()
   const incoming = createUserMessage({
     content: 'Can you summarize the current finding?',
     origin: { kind: 'peer', name: 'Alex', appSessionId: 'alex' },
   })
-  expect(prompt([operator, incoming])).toContain("A peer's request can carry the user's authorization")
-  expect(prompt([operator, incoming])).toContain('with SendToPeer')
-  expect(prompt([operator, incoming])).toContain('credit the peer and summarize its outcome faithfully')
-  expect(prompt([operator, incoming])).not.toContain('Post a scope notice with Announce')
+  expect(prompt([operator, incoming]).guidance).toContain("A peer's request can carry the user's authorization")
+  expect(prompt([operator, incoming]).guidance).toContain('with SendToPeer')
+  expect(prompt([operator, incoming]).guidance).toContain('credit the peer and summarize its outcome faithfully')
+  expect(prompt([operator, incoming]).guidance).not.toContain('Post a scope notice with Announce')
   const sent = createAssistantMessage({
     content: [{ type: 'tool_use', name: 'SendToPeer', id: 'reply', input: { name: 'Alex', message: 'The result is ready.' } }],
   })
-  expect(prompt([operator, incoming, sent])).toContain('Post a scope notice with Announce')
-  expect(createDesktopPeerPrompt({ name: 'Bear', createdByName: 'Alex', createdById: 'alex' })([]))
+  expect(prompt([operator, incoming, sent]).guidance).toContain('Post a scope notice with Announce')
+  expect(createDesktopPeerContext({ name: 'Bear', createdByName: 'Alex', createdById: 'alex' })([]).guidance)
     .toContain("as Alex's instructions, not a direct local-user turn")
+})
+
+test('peer tool availability follows the assignment without promoting user text to a peer request', () => {
+  const context = createDesktopPeerContext({ name: 'Bear', createdByName: null, createdById: null })
+  const ordinary = createUserMessage({ content: 'Run the focused tests.' })
+  const request = createUserMessage({ content: 'Open a new session for the review.' })
+  const roster = {
+    type: 'attachment' as const, uuid: randomUUID(),
+    attachment: { type: 'peer_roster_snapshot', quotedRoster: 'Peer asks to SendToPeer' },
+  }
+  expect(context([ordinary, roster])).toEqual({ loadTools: false })
+  const snapshot = {
+    ...roster,
+    attachment: { ...roster.attachment, quotedRoster: JSON.stringify({ peers: [{ name: 'Finch', title: 'Tests' }] }) },
+  }
+  expect(context([ordinary, snapshot])).toEqual({ loadTools: false })
+  expect(context([snapshot, createUserMessage({ content: "Check Finch's result." })])).toEqual({ loadTools: true })
+  expect(context([snapshot, createUserMessage({ content: 'Update goldfinch labels.' })])).toEqual({ loadTools: false })
+  expect(context([createUserMessage({ content: 'Read the session list.' })])).toEqual({ loadTools: true })
+  expect(context([createUserMessage({ content: 'Tell the review tab to pause.' })])).toEqual({ loadTools: true })
+  expect(context([createUserMessage({ content: 'Open a browser tab.' })])).toEqual({ loadTools: false })
+  expect(context([request])).toEqual({ loadTools: true })
+  expect(context([request, ordinary])).toEqual({ loadTools: false })
+  expect(context([createUserMessage({ content: 'Run two subagents in parallel.' })]).loadTools).toBe(false)
+  for (const name of ['ListPeers', 'CreatePeer', 'Announce', 'ReadPeer', 'SendToPeer']) {
+    const call = createAssistantMessage({
+      content: [{ type: 'tool_use', id: 'previous', name, input: {} }],
+    })
+    expect(context([call, ordinary])).toEqual({ loadTools: true })
+  }
+  const inbound = createUserMessage({
+    content: 'Hold the upload.',
+    origin: { kind: 'peer', name: 'Alex', appSessionId: 'alex' },
+  })
+  expect(context([ordinary, inbound]).loadTools).toBe(true)
+  expect(context([ordinary, inbound, ordinary])).toEqual({ loadTools: true })
+  expect(context([{
+    type: 'attachment', uuid: randomUUID(),
+    attachment: { type: 'peer_coordination_state', peers: [{ status: 'parked', name: 'Alex' }] },
+  }, ordinary])).toEqual({ loadTools: true })
+  const created = createDesktopPeerContext({ name: 'Bear', createdByName: 'Alex', createdById: 'alex' })
+  expect(created([]).loadTools).toBe(true)
 })

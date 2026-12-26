@@ -210,7 +210,10 @@ export type CodeModeShellWait = {
 export type ToolUseContext = {
   persistentClock?: import('./tools/PersistentClockTool/PersistentClockTool.js').PersistentClockContext
   skillScope?: import('./utils/skillMetadata.js').SkillScope
-  getPeerSystemPrompt?: (messages: readonly Message[]) => string | undefined
+  getPeerContext?: (messages: readonly Message[]) => {
+    guidance?: string
+    loadTools: boolean
+  }
   /** Captured from runtime turn admission, independent of the current goal. */
   goalTurn?: {
     goalId: string
