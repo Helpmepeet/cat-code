@@ -321,6 +321,24 @@ test('$ distinguishes real command failure, malformed shell input, and recovery'
   })
 }, TEST_TIMEOUT_MS)
 
+test('an unsupported literal in an interpolated command identifies the character and how to quote it', async () => {
+  await withFixture(`
+    const path = "one file";
+    let reason;
+    try { await $\`git diff --check HEAD^ HEAD -- \${path}\`; }
+    catch (error) { reason = error.message; }
+    const check = await $\`printf '%s ' 'HEAD^' \${path}\`;
+    output({reason, text: check.stdout});
+  `, async () => {}, async cell => {
+    expect(cell.status).toBe('completed')
+    expect(cell.calls).toHaveLength(1)
+    const { reason, text } = JSON.parse(selected(cell))
+    expect(reason).toContain('unquoted "^"')
+    expect(reason).toContain('Quote the literal word')
+    expect(text).toBe('HEAD^ one file ')
+  })
+}, TEST_TIMEOUT_MS)
+
 test('$ scopes env and cwd, keeps setup visible, and stops after failed setup', async () => {
   await withFixture(`
     const a = await $\`printf '%s:%s' "$PARITY_EXAMPLE" "$MORE"; cat path.txt\`

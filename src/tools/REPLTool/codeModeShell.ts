@@ -280,7 +280,9 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       } else {
         if (char === '(' || char === ')') unsupported('parenthesis syntax such as grouping, arrays, or process substitution')
         if (char === '[' || char === ']') unsupported('bracket syntax such as tests, globs, or subscripts')
-        if (!/[A-Za-z0-9_./%:@+,=*?~\-]/.test(char)) unsupported('unrecognized unquoted shell text')
+        if (!/[A-Za-z0-9_./%:@+,=*?~\-]/.test(char)) {
+          throw new RuntimeRequestError(`${tag} cannot verify argument positions with unquoted ${JSON.stringify(char)}. Quote the literal word if you mean it as text. Keep interpolated arguments outside quotes.`)
+        }
         word += char
       }
     }

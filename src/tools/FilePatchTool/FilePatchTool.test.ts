@@ -768,7 +768,7 @@ describe('FilePatchTool concurrent write safety', () => {
     writeFileSync(filePath, 'content\n')
     const readFileState = readInScript
       ? seedFullRead(filePath, 'content\n', { isWriteAuthorizedRead: false })
-      : validationContext().readFileState
+      : createFileStateCacheWithSizeLimit(10)
     const message = `Cannot delete ${filePath}. Delete File requires a complete, unbounded model-visible Read from the beginning with file identity recorded. Only a standalone Read qualifies. Repeating Read inside Script cannot satisfy this check.`
 
     const result = await validatePreparedPatch(
