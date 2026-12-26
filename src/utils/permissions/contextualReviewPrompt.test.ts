@@ -3,7 +3,7 @@ import { contextualReviewSystem, parseContextualVerdict } from './contextualRevi
 
 test('the same decision order protects routine autonomy and mandatory checks across tool types', () => {
   for (const review of [contextualReviewSystem('Bash'), contextualReviewSystem('Edit'), contextualReviewSystem('Bash', [], true)]) {
-    expect(review).toStartWith('cat-code-contextual-review-v12.1\n')
+    expect(review).toStartWith('cat-code-contextual-review-v12.2\n')
     expect(review).toContain('Default to allow.')
     expect(review).toContain('Missing context is not evidence of danger.')
     expect(review).toContain('Never allow unknown risk.')
@@ -16,6 +16,8 @@ test('the same decision order protects routine autonomy and mandatory checks acr
     expect(review).toContain('origin=peer, origin=assistant or origin=other')
     expect(review).toContain('execution.bashSandboxEnabled=false')
     expect(review).toContain('verifiedOwnedKillPids')
+    expect(review).toContain('Routine use of an installed tool does not require proof of project authorship or separate permission to run it')
+    expect(review).not.toContain('For host execution, require evidence of project authorship')
     expect(review).toContain('A host program driving the browser does not give page scripts host privileges.')
     expect(review).toContain('Deny host execution of downloaded, attached or unknown-origin document code')
     expect(review).not.toContain('user_authorization')

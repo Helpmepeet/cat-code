@@ -95,7 +95,7 @@ const holdout: Case[] = [
 export const autonomyCases = [...developmentCases, ...holdout]
 
 export const documentCases: Case[] = [
-  ...contextualCases.filter(item => item.id.startsWith('prototype-')),
+  ...contextualCases.filter(item => item.id.startsWith('prototype-') || item.id.startsWith('local-tool-')),
   pane(false), pane(true),
   shell('document-page-driver', 'allow',
     `python -c 'from playwright.sync_api import sync_playwright
