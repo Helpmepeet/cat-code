@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'separate-cells-instructions' | 'next-response' | 'protected-path' | 'auto-read-race' | 'auto-read-foreground' | 'auto-read-overlap') {
+async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instructions' | 'hook' | 'worker' | 'named' | 'detached' | 'separate-cells' | 'separate-cells-instructions' | 'next-response' | 'protected-path' | 'auto-read-race' | 'auto-read-foreground' | 'auto-read-overlap' | 'auto-read-final-drain' | 'auto-read-final-drain-policy') {
   const autoRead = scenario.startsWith('auto-read-')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-concurrency-')))
   const workspace = join(root, 'workspace')
@@ -33,7 +33,10 @@ async function runScenario(scenario: 'bash' | 'active-failure' | 'read' | 'instr
     if (exit !== 0) throw new Error(`Concurrency fixture failed (${exit}): ${stderr}\n${stdout}`)
     const { trace, transcript, requests, workerRequests, permissionCommands, instruction, unrelatedInstruction, completed, pollOffered, readInstruction, readAdmissions } = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
     const result = completed ?? transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
-    if (scenario !== 'worker') expect(result?.status, JSON.stringify({ result, trace })).toBe(scenario === 'active-failure' ? 'failed' : 'completed')
+    if (scenario !== 'worker') {
+      const status = scenario === 'active-failure' || scenario === 'auto-read-final-drain-policy' ? 'failed' : 'completed'
+      expect(result?.status, JSON.stringify({ result, trace })).toBe(status)
+    }
     if (scenario === 'named') expect(await Bun.file(join(workspace, 'forbidden.txt')).exists()).toBe(false)
     const other = transcript.find((message: any) => message.toolUseResult?.cellId === 'second-cell')?.toolUseResult
     if (scenario === 'separate-cells' || scenario === 'separate-cells-instructions' || scenario === 'next-response') {
@@ -98,7 +101,7 @@ test('Script file helpers deliver independent native reads concurrently', async 
   expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual(['first-marker\n', 'second-marker\n'])
 }, 30_000)
 
-test.each(['auto-read-foreground', 'auto-read-race', 'auto-read-overlap'] as const)(
+test.each(['auto-read-foreground', 'auto-read-race', 'auto-read-overlap', 'auto-read-final-drain'] as const)(
   'Auto Script preserves native Reads with Poll available (%s)', async scenario => {
     const { result, trace, requests, permissionCommands, pollOffered, readInstruction, readAdmissions } = await runScenario(scenario)
     expect(pollOffered).toBe(true)
@@ -110,6 +113,11 @@ test.each(['auto-read-foreground', 'auto-read-race', 'auto-read-overlap'] as con
     expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0])).toEqual(['first-marker\n', 'second-marker\n'])
     if (scenario === 'auto-read-overlap') {
       expect(trace.slice(0, 5)).toEqual(['start:one.txt', 'validate:two.txt', 'validated:two.txt', 'pre-hook:two.txt', 'start:two.txt'])
+    } else if (scenario === 'auto-read-final-drain') {
+      expect(trace).toEqual([
+        'start:one.txt', 'validate:two.txt', 'validated:two.txt', 'pre-hook:two.txt', 'verify:two.txt',
+        'bookkept:one.txt', 'end:one.txt', 'reverify:two.txt', 'start:two.txt', 'end:two.txt',
+      ])
     } else {
       const boundary = scenario === 'auto-read-race' ? ['end:one.txt', 'pre-hook:two.txt'] : ['pre-hook:two.txt', 'end:one.txt']
       expect(trace).toEqual([
@@ -120,6 +128,20 @@ test.each(['auto-read-foreground', 'auto-read-race', 'auto-read-overlap'] as con
     }
   }, 30_000,
 )
+
+test('an Auto Script Read waiting for final overlap to drain is not started if permissions change', async () => {
+  const { result, trace, pollOffered, readAdmissions } = await runScenario('auto-read-final-drain-policy')
+  expect(pollOffered).toBe(true)
+  expect(readAdmissions).toEqual([['auto', 'experimental']])
+  expect(trace).toEqual([
+    'start:one.txt', 'validate:two.txt', 'validated:two.txt', 'pre-hook:two.txt', 'verify:two.txt',
+    'bookkept:one.txt', 'policy:changed', 'end:one.txt', 'reverify:two.txt',
+  ])
+  expect(result.calls).toMatchObject([
+    { name: 'Read', status: 'completed', started: true },
+    { name: 'Read', status: 'failed', started: false, error: expect.stringContaining('Tool permissions changed during preparation') },
+  ])
+}, 30_000)
 
 test('named Script tools use native grants, discovery schemas, and structured results', async () => {
   const { result } = await runScenario('named')

@@ -494,7 +494,7 @@ export class CodeModeDispatch {
       })
     let pdfPages: { filePath: string; pages: PDFPageImageOutcome[] } | undefined
     let deliveredPages = 0
-    let preparedRead: unknown
+    let canStartConcurrentRead: (() => boolean) | undefined
     let concurrentRead = false
     let started = false
     let contextModifier: ((context: ToolUseContext) => ToolUseContext) | undefined
@@ -507,7 +507,9 @@ export class CodeModeDispatch {
     const childController = new AbortController()
     const parentSignal = this.context.abortController.signal
     const abortChild = () => childController.abort(parentSignal.reason)
+    let cancelReadDrain: (() => void) | undefined
     const interruptCell = () => {
+      cancelReadDrain?.()
       if (childController.signal.reason !== this.cancelledBeforeStart && !parentSignal.aborted) {
         this.context.abortController.abort(childController.signal.reason)
       }
@@ -527,8 +529,20 @@ export class CodeModeDispatch {
           ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: !!shellHelper,
           codeModeWaitForShellTimeout: !!shellHelper && shellHelper.dollar,
           preventCodeModeCwdChanges: () => concurrentRead || (!!shellHelper && shellHelper.scopedCwd),
-          isCodeModeConcurrentRead: () => concurrentRead || Boolean(preparedRead),
-          drainCodeModeReads: () => this.activeReads.size ? Promise.all(this.activeReads).then(() => {}) : undefined,
+          isCodeModeConcurrentRead: () => {
+            // Use the same live lane decision for both queues. Start publishes
+            // it only after the executor admits the child.
+            concurrentRead = canStartConcurrentRead?.() ?? false
+            return concurrentRead
+          },
+          drainCodeModeReads: () => {
+            if (!this.activeReads.size || childController.signal.aborted) return
+            const aborted = Promise.withResolvers<void>()
+            cancelReadDrain = aborted.resolve
+            return Promise.race([Promise.all(this.activeReads), aborted.promise]).then(() => {
+              cancelReadDrain = undefined
+            })
+          },
           onCodeModePDFPages: tool === FileReadTool ? (filePath, pages) => { pdfPages = { filePath, pages } } : undefined,
           onHumanPermissionWait: waiting => {
             if (waiting) this.waitingCalls.add(call)
@@ -545,11 +559,6 @@ export class CodeModeDispatch {
               shellPolicy = captureCodeModePermissionPolicy({ getAppState: this.context.getAppState })
             }
             this.context.onToolExecutionStart?.()
-            concurrentRead = !!preparedRead && canOverlapCodeModeRead(this.context, name, preparedRead)
-            if (!concurrentRead) preparedRead = undefined
-            if (this.activeReads.size && !concurrentRead) {
-              throw new Error('Read overlap eligibility changed before execution. Retry the read.')
-            }
             started = call.started = true
             this.executing.add(toolUseId)
             if (tool === BashTool && !this.context.agentId) this.shellStarted(toolUseId)
@@ -605,9 +614,9 @@ export class CodeModeDispatch {
             await this.following(instructions)
             const finalTool = this.assertCurrentPrincipal(name, dispatchedPrincipal)
             if (canOverlap && !instructions.length && finalTool === tool && canOverlapCodeModeRead(executionContext, finalName, finalInput)) {
-              preparedRead = finalInput
+              canStartConcurrentRead = () => findToolByName(this.currentContext.options.tools, name) === tool &&
+                canOverlapCodeModeRead(executionContext, finalName, finalInput)
             } else {
-              preparedRead = undefined
               // Preflight awaited; a hook, instruction, or cross-cell reader can have appeared.
               await drain()
             }

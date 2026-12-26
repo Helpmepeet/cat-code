@@ -11,6 +11,8 @@ const separateInstructions = mode === 'separate-cells-instructions'
 const separate = mode === 'separate-cells' || mode === 'next-response' || separateInstructions
 const autoRead = mode?.startsWith('auto-read-')
 const holdBeforeBookkeeping = mode === 'auto-read-overlap'
+const changePolicyDuringDrain = mode === 'auto-read-final-drain-policy'
+const releaseDuringVerification = mode === 'auto-read-final-drain' || changePolicyDuringDrain
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) {
   throw new Error('Isolated fixture required')
 }
@@ -27,7 +29,7 @@ await writeFile('test/retry policy.test.ts', 'retryPolicy()\n')
 const instruction = 'SHELL-SEARCH-NESTED-INSTRUCTION: Keep the wording exact.'
 const unrelatedInstruction = 'THE-SEARCH-PATTERN-IS-NOT-A-PATH'
 const readInstruction = 'NATIVE-READ-NESTED-INSTRUCTION: Keep the wording exact.'
-if ((autoRead && !holdBeforeBookkeeping) || separateInstructions) await writeFile('test/CLAUDE.md', readInstruction)
+if ((autoRead && !holdBeforeBookkeeping && !releaseDuringVerification) || separateInstructions) await writeFile('test/CLAUDE.md', readInstruction)
 if (mode === 'instructions') {
   await writeFile('src/CLAUDE.md', instruction)
   await mkdir('function retryPolicy(')
@@ -214,6 +216,47 @@ if (autoRead) {
   const firstBookkept = Promise.withResolvers<void>()
   const secondValidated = Promise.withResolvers<void>()
   const secondStarted = Promise.withResolvers<void>()
+  const firstIdentityReady = Promise.withResolvers<void>()
+  if (releaseDuringVerification) {
+    const files = await import('../utils/fileAuthorization.js')
+    const preparedFileIdentity = files.preparedFileIdentity
+    let firstIdentities = 0
+    let releaseFirstIdentity: (() => void) | undefined
+    spyOn(files, 'preparedFileIdentity').mockImplementation(prepared => {
+      const identity = preparedFileIdentity(prepared)
+      if (!prepared.originalPath.endsWith('/one.txt') || ++firstIdentities !== 2) return identity
+      // Hold the real post-I/O identity result, so resolving it lets FileRead
+      // publish its own trigger on the verifier's next microtask.
+      const held = Promise.withResolvers<Awaited<typeof identity>>()
+      void identity.then(result => {
+        releaseFirstIdentity = () => held.resolve(result)
+        firstIdentityReady.resolve()
+      }, error => {
+        firstIdentityReady.reject(error)
+        held.reject(error)
+      })
+      return held.promise
+    })
+    const authorization = await import('../utils/permissions/contextualAuthorization.js')
+    const createAttempt = authorization.createContextualAttempt
+    spyOn(authorization, 'createContextualAttempt').mockImplementation(async (...args) => {
+      const attempt = await createAttempt(...args)
+      if (attempt && String(args[1].file_path).endsWith('/two.txt')) {
+        const verify = attempt.verifyBeforeRelease.bind(attempt)
+        spyOn(attempt, 'verifyBeforeRelease').mockImplementation((...input) => {
+          if (releaseFirstIdentity) {
+            trace.push('verify:two.txt')
+            releaseFirstIdentity()
+            releaseFirstIdentity = undefined
+          } else {
+            trace.push('reverify:two.txt')
+          }
+          return verify(...input)
+        })
+      }
+      return attempt
+    })
+  }
   const hooks = await import('../services/tools/toolHooks.js')
   const preToolUse = hooks.runPreToolUseHooks
   spyOn(hooks, 'runPreToolUseHooks').mockImplementation((...args) => {
@@ -227,7 +270,8 @@ if (autoRead) {
     if (args[0].file_path.endsWith('/two.txt') && ++validations === 1) {
       trace.push('validate:two.txt')
       validatingSecond.resolve()
-      if (!holdBeforeBookkeeping) await firstBookkept.promise
+      if (releaseDuringVerification) await firstIdentityReady.promise
+      else if (!holdBeforeBookkeeping) await firstBookkept.promise
       trace.push('validated:two.txt')
       secondValidated.resolve()
     }
@@ -249,9 +293,15 @@ if (autoRead) {
       firstBookkept.resolve()
       if (!holdBeforeBookkeeping) {
         await secondValidated.promise
-        // Let validation resume while the first result is still held. The
-        // pipeline's pre-hook overlap decision is in that microtask turn.
+        // Keep the first tool active until the second crosses the tested
+        // boundary (pre-hook admission or final release verification).
         await new Promise<void>(resolve => setImmediate(resolve))
+        if (changePolicyDuringDrain) {
+          trace.push('policy:changed')
+          setAppState(state => ({
+            ...state, toolPermissionContext: { ...state.toolPermissionContext, alwaysDenyRules: { session: ['Read'] } },
+          }))
+        }
       }
       trace.push('end:one.txt')
       return result

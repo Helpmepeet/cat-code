@@ -1801,7 +1801,7 @@ async function checkPermissionsAndCallTool(
   // for this toolUseID (addToolResult runs before the PostToolUse hooks, which
   // can throw), and the error path emits its own.
   const preCallMessageCount = resultingMessages.length
-  const executionStarted = performance.now()
+  let executionStarted: number | undefined
   let executionEnded = false
   let toolExecutionEvidence: ToolExecutionEvidence | undefined
   let sessionActivityStarted = false
@@ -1818,9 +1818,9 @@ async function checkPermissionsAndCallTool(
     ? Array.from({ length: imageCount }, (_, i) => startImageId + i) : undefined
   const recordExecutionEnd = (
     outcome: ModelAttemptOutcome,
-    elapsedMs = performance.now() - executionStarted,
+    elapsedMs?: number,
   ): void => {
-    if (executionEnded) return
+    if (executionStarted === undefined || executionEnded) return
     executionEnded = true
     try {
       recordToolExecutionEnd(
@@ -1832,7 +1832,7 @@ async function checkPermissionsAndCallTool(
             0,
             Math.min(
               Number.MAX_SAFE_INTEGER,
-              Math.round(elapsedMs),
+              Math.round(elapsedMs ?? (performance.now() - executionStarted)),
             ),
           ),
         },
@@ -1841,14 +1841,6 @@ async function checkPermissionsAndCallTool(
     } catch {
       // Measurement must never change tool execution or cancellation.
     }
-  }
-  try {
-    recordToolExecutionStart(
-      { schema_version: 1, tool_use_id: toolUseID },
-      toolUseContext.agentId,
-    )
-  } catch {
-    // Measurement must never change tool execution or cancellation.
   }
   try {
     const executionContext = {
@@ -1874,22 +1866,11 @@ async function checkPermissionsAndCallTool(
     const writeTarget = tool.name === FILE_WRITE_TOOL_NAME && !tool.isMcp && !tool.mcpInfo && !assistantMessage.codeMode
       ? getPreparedFileMutation(executionContext, tool.name, callInput)
       : undefined
-    if (toolUseContext.onToolFinalInput || (writeTarget && !writeTarget.pathnameLimited)) {
-      const permissionPolicyIsCurrent = captureCodeModePermissionPolicy(toolUseContext)
+    const permissionPolicyIsCurrent = toolUseContext.onToolFinalInput || (writeTarget && !writeTarget.pathnameLimited)
+      ? captureCodeModePermissionPolicy(toolUseContext) : undefined
+    if (permissionPolicyIsCurrent) {
       if (toolUseContext.onToolFinalInput) {
         await toolUseContext.onToolFinalInput(toolUseID, tool.name, callInput, executionContext, () => slot?.waitForExclusive())
-      }
-      // Re-check overlap right after preflight awaits: a concurrent reader may
-      // have published a trigger on the resume turn, or preflight may have
-      // cleared overlap eligibility while readers remain active.
-      if (assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead &&
-          (!toolUseContext.isCodeModeConcurrentRead() || !canOverlapCodeModeRead(executionContext, tool.name, callInput))) {
-        const drainLocal = toolUseContext.drainCodeModeReads?.()
-        if (drainLocal) await drainLocal
-        const exclusive = slot?.waitForExclusive()
-        if (exclusive) await exclusive
-        const drainRemaining = toolUseContext.drainCodeModeReads?.()
-        if (drainRemaining) await drainRemaining
       }
       if (writeTarget && !writeTarget.pathnameLimited) {
         const instructions: Attachment[] = []
@@ -1903,10 +1884,27 @@ async function checkPermissionsAndCallTool(
           resultingMessages.push({ message: toolUseContext.codeModeHost?.canonicalMemoryMessage(message) ?? message })
         }
       }
-      // A preflight can await while the user stops work or workspace ownership changes.
-      if (toolUseContext.abortController.signal.aborted) throw new AbortError(CANCEL_MESSAGE)
+    }
+    const releaseAttempt = contextualAttempt?.mode === 'experimental' ? contextualAttempt : undefined
+    const checkOverlap = assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead
+    const signal = toolUseContext.abortController.signal
+    let concurrentRead = false
+    for (;;) {
+      if (releaseAttempt && !signal.aborted) await releaseAttempt.verifyBeforeRelease(callInput, executionContext)
+      if (signal.aborted) throw new AbortError(CANCEL_MESSAGE)
+      concurrentRead = checkOverlap?.() ?? false
+      if (!checkOverlap || concurrentRead) break
+      // A Read can publish an instruction trigger during release verification.
+      // Keep both preparation slots and wait for earlier readers, then recheck
+      // ownership and eligibility without replaying hooks or authorization.
+      const drain = toolUseContext.drainCodeModeReads?.() ?? slot?.waitForExclusive()
+      if (!drain) break
+      await drain
+    }
+    if (permissionPolicyIsCurrent || releaseAttempt) {
+      // Preflight, read draining, or ownership verification can yield.
+      // Recheck the final fences before consuming the contextual approval.
       if (isHandoffExecutionFenced(toolUseContext)) {
-        recordExecutionEnd('cancelled')
         endToolSpan()
         return [...resultingMessages, { message: createHandoffSkippedResult(toolUseID, assistantMessage) }]
       }
@@ -1914,17 +1912,15 @@ async function checkPermissionsAndCallTool(
       if (fence) throw new Error(fence)
       const refusal = toolPreparationRefusal(toolUseContext, tool, toolUseID, assistantMessage)
       if (refusal) {
-        recordExecutionEnd('cancelled')
         endToolSpan()
         return [...resultingMessages, refusal]
       }
       assertLidWorkAdmission()
-      if (!permissionPolicyIsCurrent()) {
+      if (permissionPolicyIsCurrent && !permissionPolicyIsCurrent()) {
         throw new Error('Tool permissions changed during preparation. Review the current permissions and try again.')
       }
     }
     if (authoringWorkspaceChanged(toolUseContext, tool)) {
-      recordExecutionEnd('cancelled')
       endToolSpan()
       return [...resultingMessages, { message: checkoutChangedResult(toolUseID, assistantMessage) }]
     }
@@ -1934,31 +1930,36 @@ async function checkPermissionsAndCallTool(
     if (scriptPolicyIsCurrent) bindCodeModeWrapperApproval(executionContext, callInput,
       () => scriptPolicyIsCurrent() && (contextualAttempt?.mode !== 'experimental' ||
         contextualAttempt.isCurrent(callInput, executionContext)))
-    toolUseContext.onToolExecutionStart?.()
-    startSessionActivity('tool_exec')
-    sessionActivityStarted = true
-    // The Script wrapper can wait for the interpreter after reaching this point.
-    if (!toolUseContext.agentId && !scriptPolicyIsCurrent) recordToolActivity(toolUseID, 'executing')
     if (!assistantMessage.isVirtual && !assistantMessage.codeMode) {
       toolExecutionEvidence = captureToolExecutionEvidence(
         toolUseID, parsedInput.data, callInput, userApprovalFeedback,
       )
     }
-    if (contextualAttempt?.mode === 'experimental') {
-      await contextualAttempt.verifyBeforeRelease(callInput, executionContext)
-    }
-    if (contextualAttempt?.mode === 'experimental' && !contextualAttempt.release(callInput, executionContext)) {
+    if (releaseAttempt && !releaseAttempt.release(callInput, executionContext)) {
       throw new Error('The approval no longer matches the current action, assignment or permissions.')
     }
-    if (contextualAttempt?.mode === 'experimental' && tool.name === BASH_TOOL_NAME && !isMcpTool(tool)) {
-      bindAutoReadExecution(permissionDecision, callInput as BashToolInput, executionContext, contextualAttempt)
+    if (releaseAttempt && tool.name === BASH_TOOL_NAME && !isMcpTool(tool)) {
+      bindAutoReadExecution(permissionDecision, callInput as BashToolInput, executionContext, releaseAttempt)
       toolExecutionEvidence = {
         ...toolExecutionEvidence, toolUseId: toolUseID,
         bashDispatch: { sandboxOverrideRequested: callInput.dangerouslyDisableSandbox === true },
       }
     }
-    slot?.beginExecution(Boolean(assistantMessage.codeMode && toolUseContext.isCodeModeConcurrentRead?.() &&
-      canOverlapCodeModeRead(executionContext, tool.name, callInput)))
+    slot?.beginExecution(concurrentRead)
+    toolUseContext.onToolExecutionStart?.()
+    executionStarted = performance.now()
+    try {
+      recordToolExecutionStart(
+        { schema_version: 1, tool_use_id: toolUseID },
+        toolUseContext.agentId,
+      )
+    } catch {
+      // Measurement must never change tool execution or cancellation.
+    }
+    startSessionActivity('tool_exec')
+    sessionActivityStarted = true
+    // The Script wrapper can wait for the interpreter after reaching this point.
+    if (!toolUseContext.agentId && !scriptPolicyIsCurrent) recordToolActivity(toolUseID, 'executing')
     const rawResult = await tool.call(
       callInput,
       executionContext,
