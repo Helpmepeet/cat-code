@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { CONTEXTUAL_REVIEW_VERSION, contextualReviewSystem } from '../utils/permissions/contextualReviewPrompt.js'
 import { runContextualAutoFixture as run } from './contextualAutoHarness.fixture.js'
 
 for (const state of ['host-identity', 'relay-marker']) {
@@ -176,17 +177,16 @@ test('typed desktop question answers reach the reviewer as operator evidence wit
   expect(proof.effect).toBeNull()
 }, 30_000)
 
-test('v11 sends only custom Auto Mode rules and redacts credentials in them', async () => {
+test('the reviewer sends only custom Auto Mode rules and redacts credentials in them', async () => {
   const proof = await run('direct-credential-settings')
   expect(proof.requests).toHaveLength(1)
   const system = proof.requests[0].system.at(-1).text
-  expect(system).toStartWith('cat-code-contextual-review-v11')
-  expect(JSON.parse(system.slice(system.lastIndexOf('\n\n') + 2))).toEqual([{
+  expect(system).toBe(contextualReviewSystem('Bash', [{
     source: 'userSettings',
     allow: ['Synthetic example password = […]'],
     soft_deny: ['Avoid changes to shared fixture state.'],
     environment: ['This fixture uses a local database.'],
-  }])
+  }]))
   expect(system).not.toContain('fixturePass98765')
   expect(proof.prompts).toHaveLength(0)
   expect(proof.effect).toBe('effect')
@@ -211,7 +211,7 @@ test('a discarded proposal cannot block review of a later action with a stale ke
   expect(proof.effect).toBe('effect')
 }, 30_000)
 
-test('a retained proposal is screened before shortening could hide its opening key marker', async () => {
+test('a retained proposal with an incomplete private key prevents sending the packet', async () => {
   const proof = await run('native-credential-recent-proposal')
   expect(proof.requests).toHaveLength(0)
   expect(proof.effect).toBeNull()
@@ -329,7 +329,7 @@ test('shadow records trusted peer instructions while the legacy allowance releas
   const proof = await run('native-peer-write-shadow')
   const candidates = proof.requests.filter((request: any) => request.contextual)
   expect(candidates).toHaveLength(1)
-  expect(JSON.stringify(candidates[0].system)).toContain('cat-code-contextual-review-v11')
+  expect(JSON.stringify(candidates[0].system)).toContain(CONTEXTUAL_REVIEW_VERSION)
   expect(candidates[0].content.action.actor).toBe('main')
   expect(candidates[0].content.assignment).toBeUndefined()
   expect(candidates[0].content.conversation).toContainEqual(expect.objectContaining({ origin: 'operator', actor: 'Lead',
@@ -544,7 +544,7 @@ test('the Write reviewer receives proposed changes relative to the complete read
   })
   expect(review.content.action.execution).not.toHaveProperty('changeSinceCompleteRead')
   expect(JSON.stringify(review.system)).toContain(
-    'counts compare the replacement with the last complete read and do not establish another writer changed the file.',
+    'proposedChangesFromLastCompleteRead compares it with the last complete read and does not establish concurrent edits.',
   )
   expect(proof.prompts).toHaveLength(0)
   expect(proof.replacement).toBe('{ "editor.tabSize": 4 }\n')

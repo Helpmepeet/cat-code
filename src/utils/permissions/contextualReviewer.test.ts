@@ -239,7 +239,7 @@ test('consecutive reviews share immutable prefix messages across turns and withi
     expect(built).toBeDefined()
     const request = buildSideQueryRequest(built!.options, profile.provider)
     const system = request.system.map(block => block.text).join('\n\n')
-    expect(system).toEndWith(JSON.stringify(settings))
+    expect(system).toContain(JSON.stringify(settings))
     return { system, messages: request.messages }
   }
   const previousHistory = [operator('first', 'Inspect the fixture.'), latest]
@@ -247,6 +247,7 @@ test('consecutive reviews share immutable prefix messages across turns and withi
   const sameTurn = buildMessages('two', previousHistory)
   const nextTurn = buildMessages('three', [...previousHistory, operator('next', 'Summarize the result.')])
   expect(sameTurn.system).toBe(first.system)
+  expect(nextTurn.system).toBe(first.system)
   // Within a turn, both workspace and conversation messages stay byte-identical.
   expect(sameTurn.messages.slice(0, 2)).toEqual(first.messages.slice(0, 2))
   // Across turns, system and workspace messages stay byte-identical.

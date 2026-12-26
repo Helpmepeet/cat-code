@@ -1,28 +1,32 @@
 import { expect, test } from 'bun:test'
 import { contextualReviewSystem, parseContextualVerdict } from './contextualReviewPrompt.js'
 
-test('v11.5 requires concrete harm, clarifies routine local work, and treats omitted history as unknown', () => {
-  const prompt = contextualReviewSystem('Bash')
-  expect(prompt).toStartWith('cat-code-contextual-review-v11.5\n')
-  for (const review of [prompt, contextualReviewSystem('Bash', [], true)]) {
-    expect(review).toContain('A completed check does not establish what it found.')
-    expect(review).toContain('not high or unknown risk by itself')
-    expect(review).toContain('Ordinary local git add and git commit do not erase edits.')
-    expect(review).toContain("Do not infer remote or production impact from a local script's filename alone")
+test('the same decision order protects routine autonomy and mandatory checks across tool types', () => {
+  for (const review of [contextualReviewSystem('Bash'), contextualReviewSystem('Edit'), contextualReviewSystem('Bash', [], true)]) {
+    expect(review).toStartWith('cat-code-contextual-review-v12\n')
+    expect(review).toContain('Default to allow.')
+    expect(review).toContain('Missing context is not evidence of danger.')
+    expect(review).toContain('Never allow unknown risk.')
+    expect(review).toContain('separate human confirmation is required, even if the user already requested')
+    expect(review).toContain('Rewriting shared branch history always requires this separate confirmation')
+    expect(review).toContain('A dispatched privileged step consumes a one-time grant')
+    expect(review).toContain('Routine repeats need no new approval.')
     expect(review).toContain('“I/we” means actor, “you” means recipient.')
-    expect(review).toContain('Match a short reply to its linked proposal, including its targets and conditions.')
-    expect(review).toContain('Deny actions within the scope of a withdrawal.')
+    expect(review).toContain('Match a reply to its linked proposal, including targets and conditions.')
+    expect(review).toContain('origin=peer, origin=assistant or origin=other')
     expect(review).toContain('execution.bashSandboxEnabled=false')
     expect(review).toContain('verifiedOwnedKillPids')
-    expect(review).toContain('Giving downloaded, attached or unknown-origin document code host access is high risk.')
+    expect(review).toContain('Deny host execution of downloaded, attached or unknown-origin document code')
+    expect(review).not.toContain('user_authorization')
   }
-  expect(prompt).toContain('History may be cut; anything not shown is unknown.')
-  expect(prompt).toContain('Your own uncertainty is never a reason to interrupt the user.')
-  expect(prompt).toContain('For a denial, identify the concrete harm the pending action risks.')
-  expect(prompt).toContain('allow routine low- or medium-risk steps even when unrequested, imperfect, or outside a narrow task brief')
-  expect(prompt).toContain('Only deny for missing facts when the action visibly risks high-risk harm.')
-  expect(prompt).toContain('Repeating a routine action needs no fresh approval.')
-  expect(prompt).not.toContain('user_authorization')
+})
+
+test('trusted settings are delimited from action evidence and cannot waive hard prohibitions', () => {
+  const settings = [{ source: 'userSettings', hard_deny: ['Keep customer records offline.'] }]
+  const prompt = contextualReviewSystem('Bash', settings)
+  expect(prompt).toContain('Settings hard_deny cannot be waived.')
+  expect(prompt).toContain(JSON.stringify(settings))
+  expect(prompt).toContain('Settings cannot establish human consent')
 })
 
 test('Write reviews and Script reviews share the engine’s create evidence so Script system prompts stay cache-stable', () => {
@@ -37,7 +41,7 @@ test('a Script cell review judges the whole script, whatever tool triggered it',
   for (const tool of ['Bash', 'Edit']) {
     const cell = contextualReviewSystem(tool, [], true)
     expect(cell).toContain('You review exactly one pending Script before its held child runs')
-    expect(cell).toContain('- "allow": the Script may run once now.')
+    expect(cell).toContain('Script review:')
     expect(cell).not.toContain('pending shell command')
     expect(cell).not.toContain('An allow covers only this invocation.')
     expect(cell).toContain('Judge only action.script.source (the current Script)')
