@@ -684,9 +684,8 @@ export class CodeModeHost {
     }
     this.backgroundCancellations.set(cellId, () => { cancel(); void task.cancel().catch(logError) })
     const deliver = () => task.deliver(async final => {
-      // Main queries flush their durable checkpoint before delivery. Worker
-      // queries already have the selected result and write sidechain receipts
-      // when their active recording loop ends.
+      // Wake the query before awaiting publication. A worker's receipt sink
+      // may wait for that query to pick up the selected result first.
       const wake = selectedReceipt && this.backgroundModelWakes.get(selectedReceipt.uuid)
       if (wake) {
         wake.ready = true
