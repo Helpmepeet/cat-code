@@ -4,14 +4,14 @@ import { SCRIPT_SH_INTERPOLATION_GUIDANCE } from './constants.js'
 
 export const shellGuidance = [
   'await $`cat -- ${path}` runs Bash. Interpolate outside quotes. Strings, finite numbers and booleans become single-quoted arguments, one per array item. Redirect with one path ($`wc -l < ${path}`). Use ${{raw: source}} only for trusted shell syntax. $.escape(s) quotes strings. $(command, timeoutMs?) runs shell source.',
-  'Set .cwd(dir), .env({KEY:"value"}), .timeout(ms) (default 600000 within Bash limits), .quiet(), .throws(boolean) or .nothrow() synchronously, inline or across tags. Tags start when you yield or call another tool. By default failures throw $.ShellError with stdout, stderr, exitCode and truncated. Use .nothrow() to inspect. Recognized negatives like no matches return exitCode 1 and note.',
-  'Results include stdout (command stdout and stderr merged), stderr (tool notices), exitCode, output, truncated and whole. Check error for tool failure. For background commands with running:{taskId,outputPath}, exitCode is null and readers throw.',
-  'On a promise like const cmd = $`command`, await cmd.text(), .lines() or .json() can read beyond the preview (8 MiB encoded max). Then check cmd.whole. After const out = await cmd, synchronous readers see only the stdout preview. For verified spills, await out.readRange(offset, maxBytes) returns {text,nextOffset}. Follow UTF-8 byte offsets from 0 to out.savedBytes (default chunk 327680). out.file is the saved path. If out.spillComplete is false, only a prefix was saved. Avoid rerunning for output.',
+  'Set .cwd(dir), .env({KEY:"value"}), .timeout(ms) (default 600000 within Bash limits), .quiet(), .throws(boolean) or .nothrow() synchronously before yielding or calling another tool, even across tags. Failures throw $.ShellError with stdout, stderr, exitCode and truncated unless you use .nothrow(). Recognized negatives like no matches return exitCode 1 and note.',
+  'const cmd = $`command`\nconst out = await cmd\nResults include stdout (command stdout and stderr merged), stderr (tool notices), exitCode, output, truncated and whole. Check out.error. For long commands check out.running before reading. Even after a timeout, running:{taskId,outputPath} means Bash continues, exitCode is null and readers throw. Keep the taskId.',
+  'Synchronous readers like out.text() see only the stdout preview. For more (8 MiB encoded max), use await cmd.text(), .lines() or .json() and check cmd.whole. For verified spills, await out.readRange(offset, maxBytes) returns {text,nextOffset}. Follow UTF-8 byte offsets from 0 to out.savedBytes (default chunk 327680). out.file is the saved path. If out.spillComplete is false, only a prefix was saved. Avoid rerunning for output.',
   SCRIPT_BASH_DIRECTORY_GUIDANCE,
   'Legacy await sh`command` returns a nonthrowing receipt. await sh`command`.text() requires successful complete inline text. ' + SCRIPT_SH_INTERPOLATION_GUIDANCE,
 ].join('\n')
 
-export const fileGuidance = 'file(path) has .name and rereads absolute or cwd-relative paths per call. Use await file(path).text() for exact text, .lines(), .json() or .exists(). For large files .slice(offset, limit) reads up to limit lines from 1-based offset. Use await Read({file_path:"shot.png"}) or await Read({file_path:"report.pdf", pages:"1-4"}). Success sends up to 8 images and 4 PDFs with the next model request. Uncaught errors drop them.'
+export const fileGuidance = 'file(path) has .name and rereads absolute or cwd-relative paths per call. Use await file(path).text() for exact text, .lines() for a string array, .json() or .exists(). For ranges, .slice(offset, limit) returns text for up to limit lines from a 1-based offset. Use await Read({file_path:"shot.png"}) or await Read({file_path:"report.pdf", pages:"1-4"}). Success sends up to 8 images and 4 PDFs with the next model request. Uncaught errors drop them.'
 export const writeGuidance = 'await write(path, content) writes a whole file, creates parents and returns bytes written.'
 export function editGuidance(batch: boolean): string {
   return [
@@ -51,7 +51,7 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
   return [
     'Run isolated JavaScript with top-level await. Use granted tools for I/O. Await dependencies and serialize overlapping edits.',
     workflow(grants),
-    'Variables, functions and results persist across cells. Use the last expression or return for a concise result. Promises in nested objects and arrays resolve automatically. Each output(value) appends one JSON value and suppresses the implicit result. Emit a batch summary once. log(...args) adds lines. preview(value, n=200) shortens text. Console logs stay private. Use console.tail(n) for recent lines, console.buffer() for retained text and console.dropped() for dropped line count.',
+    'Variables, functions and results persist across cells. Avoid helper names like output for saved values. Return a concise result or use the last expression. Promises in objects and arrays resolve automatically. Each output(value) appends one JSON value and suppresses the implicit result. Summarize batches once. log(...args) adds lines. preview(value, n=200) shortens text. Console logs stay private. Use console.tail(n) for recent lines, console.buffer() for retained text and console.dropped() for dropped line count.',
     'self is globalThis. sleep(ms), setTimeout, setInterval, clearTimeout, clearInterval, atob and btoa are available. Timers end with the cell.',
     'tools.list() lists callable names. await searchTools(query, max=5) gives names, descriptions and input types. await describeTool(name) gives description and JSON input schema. Use await tools[name](input) or call by name. Native tools return data or {error}. MCP errors throw and may carry .detail.',
     signatures.length && ['Granted coding tools', ...signatures].join('\n'),
@@ -70,13 +70,12 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
       'output(build.backgroundTaskId ?? build)',
       '```',
       'Keep the Bash task ID separate from the Script ID. The launching Script can finish while Bash runs. Continue independent work until Bash announces completion. Verify the exit code before relying on success.',
-      'A short .timeout(ms) on a $ command can also leave it running. Check result.running.',
     ].join('\n'),
     grants.hasBash && background && 'For servers and continuous watchers, use await Bash({command:"npm run dev", run_in_background:true, work_lifetime:"service"}). Keep its backgroundTaskId.',
     grants.hasRead && fileGuidance,
     grants.hasWrite && writeGuidance,
     grants.hasEdit && editGuidance(grants.hasRead),
-    grants.hasPatch && 'For the apply_patch({input:patch}) envelope format use await describeTool("apply_patch").',
+    grants.hasPatch && 'For apply_patch({input:patch}) use await describeTool("apply_patch"). Delete File requires a prior standalone Read outside Script.',
     grants.hasAgent && 'Agent({subagent_type, description, prompt}) launches a local worker with its own grants and interpreter. Standalone Agent also supports forks and teams.',
     'Detached rejections may go unreported. An uncaught error stops new tool work. Completed effects and assignments persist. Reassign unfinished names before use. Resume, restart, fork, workspace change or interpreter reset clears state without replay.',
     'Permissions and hooks apply to every operation. Contextual Auto reviews the cell when needed; a later notebook change can require fresh review. Legacy Auto checks admission separately. New file instructions arrive on the next model request.',

@@ -85,6 +85,10 @@ import {
   userFacingName,
 } from './UI.js'
 
+function missingDeleteReadMessage(path: string): string {
+  return `Cannot delete ${path}. Delete File requires a complete, unbounded model-visible Read from the beginning with file identity recorded. Only a standalone Read qualifies. Repeating Read inside Script cannot satisfy this check.`
+}
+
 export const FilePatchTool = buildTool({
   name: FILE_PATCH_TOOL_NAME,
   aliases: [LEGACY_FILE_PATCH_TOOL_NAME],
@@ -388,7 +392,7 @@ export const FilePatchTool = buildTool({
             return {
               result: false,
               behavior: 'ask',
-              message: `Cannot delete ${fullFilePath} without a complete, unbounded model-visible Read from the beginning that recorded its file identity. Read it completely before deleting it.`,
+              message: missingDeleteReadMessage(fullFilePath),
               errorCode: 7,
               meta: {
                 code: 'PATCH_DELETE_REQUIRES_FULL_READ',
@@ -627,7 +631,7 @@ export const FilePatchTool = buildTool({
         readState.fileIdentity === undefined
       ) {
         throw new FilePatchError(
-          `Cannot delete ${operation.path} without a complete, unbounded model-visible Read from the beginning that recorded its file identity. Read it completely before deleting it.`,
+          missingDeleteReadMessage(operation.path),
           {
             code: 'PATCH_DELETE_REQUIRES_FULL_READ',
             path: operation.path,

@@ -762,20 +762,36 @@ describe('FilePatchTool concurrent write safety', () => {
     expect(readFileSync(filePath, 'utf8')).toBe(external)
   })
 
-  test('requires a complete model-visible read for a bare delete', async () => {
+  test.each([false, true])('explains bare delete requirements with a prior Script Read: %s', async readInScript => {
     const dir = makeTempDir()
-    const filePath = join(dir, 'unread.txt')
+    const filePath = join(dir, 'read-in-script.txt')
     writeFileSync(filePath, 'content\n')
+    const readFileState = readInScript
+      ? seedFullRead(filePath, 'content\n', { isWriteAuthorizedRead: false })
+      : validationContext().readFileState
+    const message = `Cannot delete ${filePath}. Delete File requires a complete, unbounded model-visible Read from the beginning with file identity recorded. Only a standalone Read qualifies. Repeating Read inside Script cannot satisfy this check.`
 
     const result = await validatePreparedPatch(
       { ops: [{ type: 'delete', path: filePath }] },
-      validationContext(),
+      validationContext(readFileState),
     )
 
-    expect(result.result).toBe(false)
-    expect((result as { meta?: { code?: string } }).meta?.code).toBe(
-      'PATCH_DELETE_REQUIRES_FULL_READ',
-    )
+    expect(result).toMatchObject({
+      result: false,
+      errorCode: 7,
+      message,
+      meta: { code: 'PATCH_DELETE_REQUIRES_FULL_READ' },
+    })
+    await expect(
+      callPatch(
+        `*** Begin Patch\n*** Delete File: ${filePath}\n*** End Patch\n`,
+        readFileState,
+      ),
+    ).rejects.toMatchObject({
+      code: 'PATCH_DELETE_REQUIRES_FULL_READ',
+      message: `${message} No files were changed by this patch.`,
+    })
+    expect(readFileSync(filePath, 'utf8')).toBe('content\n')
   })
 
   test('rejects partial and stale bare-delete read identities', async () => {
