@@ -328,10 +328,9 @@ describe('assembled system prompt', () => {
     expect(sharedSections(luna)).toEqual(sharedSections(baseline))
     for (const gpt6Prompt of [astra, sol, replayedSol, luna]) {
       for (const calibration of [
-        'Once those checks pass, broaden or repeat them only',
         'Infer action intent from context',
         'Check whether a file or skill requirement applies',
-        'Build connected paragraphs',
+        'Use familiar language. Avoid invented jargon',
       ]) {
         expect(gpt6Prompt).toContain(calibration)
         expect(baseline).not.toContain(calibration)
@@ -348,6 +347,9 @@ describe('assembled system prompt', () => {
       expect(prompt).toContain('does not by itself authorize implementation')
       expect(prompt).toContain('Judge pushes and cleanup by their scope and effects.')
       expect(prompt).toContain('Prefer prose and light formatting')
+      expect(prompt).toContain('Run the relevant checks for changed behavior')
+      expect(prompt).toContain('Scale discretionary')
+      expect(prompt).not.toContain('Once those checks pass, broaden or repeat them only')
     }
   })
 

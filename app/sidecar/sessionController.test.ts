@@ -936,10 +936,10 @@ test('PEER-SESSIONS §5 — the doctrine names this session and its creator, or 
   // whole guideline, including the create-only-when-asked rule. Coordination
   // is judged by total time lost, so silence is not the goal in itself.
   expect(unnamed).toContain(
-    'Agree on a plan or contract once, then work independently, without restating it',
+    'Work independently. Agree on shared decisions only when needed',
   )
   expect(unnamed).toContain('you can go quiet until it messages you')
-  expect(unnamed).toContain("The goal isn't silence")
+  expect(unnamed).toContain("Tell affected peers promptly about blockers, awaited results")
   expect(unnamed).toContain(
     "Solve a peer's problem only if asked",
   )

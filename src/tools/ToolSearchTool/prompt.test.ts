@@ -11,9 +11,9 @@ describe('ToolSearchTool prompt', () => {
     const prompt = getPrompt()
 
     expect(prompt).toContain(
-      'If instructions mention a tool that is not directly callable but appears as deferred, load it with "select:<tool>" before treating it as unavailable.',
+      'Load a deferred tool with "select:<tool>" before calling it or treating it as unavailable.',
     )
-    expect(prompt).toContain('makes their full schemas available for subsequent calls')
+    expect(prompt).toContain('makes its schema available for subsequent calls')
     expect(prompt).not.toContain('<functions>')
     expect(prompt).not.toContain('<function>')
   })

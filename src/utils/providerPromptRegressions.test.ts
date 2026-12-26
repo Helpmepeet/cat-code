@@ -532,7 +532,7 @@ describe('provider and prompt regressions', () => {
 
   test('GPT retains bounded reading and Grep parameters without prescribing a reader', () => {
     const guidance = getGPTUsingToolsSection(new Set(['Grep', 'Read']))
-    expect(guidance).toContain('Read files systematically when the requested coverage requires it')
+    expect(guidance).not.toContain('Read files systematically')
     expect(guidance).toContain('Keep output bounded to what the task needs')
     expect(guidance).toContain("Keep Grep's default head_limit")
     expect(guidance).not.toContain('stays the default for whole-file reads')
@@ -656,7 +656,7 @@ describe('provider and prompt regressions', () => {
     // on the dump measured a prompt no session runs.
     expect(withTools).toContain('Work directly unless delegation has a concrete benefit')
     expect(withTools).toContain('When task tracking helps, use')
-    expect(withTools).toContain('Read files systematically when the requested coverage requires it')
+    expect(withTools).not.toContain('Read files systematically')
     expect(withTools).not.toContain('RULE — File mutations:')
     expect(withoutTools).not.toContain('Work directly unless delegation has a concrete benefit')
     expect(withoutTools).not.toContain(
@@ -689,7 +689,7 @@ describe('provider and prompt regressions', () => {
     // per file operation was deleted, so no arrow routing line may return.
     expect(restrictedSection).not.toContain('File editing →')
     // The rules that hold for any tool set still ship.
-    expect(restrictedSection).toContain('Read files systematically when the requested coverage requires it')
+    expect(restrictedSection).not.toContain('Read files systematically')
     expect(restrictedSection).toContain('Keep output bounded to what the task needs')
     expect(restrictedSection).not.toContain('show the resulting git diff before moving on')
     expect(restrictedSection).toContain('Issue independent tool calls together in one turn')

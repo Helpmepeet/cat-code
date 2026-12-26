@@ -49,9 +49,9 @@ function workflow({ hasBash, hasRead, hasEdit }: CodeModeCapabilities): string {
 
 export function describeScript(grants: CodeModeCapabilities, signatures: string[], background: boolean): string {
   return [
-    'Run isolated JavaScript with top-level await. Use granted tools for I/O. Compose calls and branch on results. Pause for judgment. Separate independent operations to expose failures. Promise.all can overlap eligible reads. Await dependencies and serialize overlapping edits.',
+    'Run isolated JavaScript with top-level await. Use granted tools for I/O. Branch on results in the same cell when the next step is clear. Separate calls expose individual failures and Promise.all can overlap eligible reads. Await dependencies and serialize overlapping edits.',
     workflow(grants),
-    'Variables, functions and results persist across cells. Use the last expression or return. Promises in nested objects and arrays resolve automatically. Filter large results. log(...args) adds lines. output(value) overrides the result with JSON. preview(value, n=200) shortens text. console.log/info/debug/warn/error stay private. Use console.tail(n) for recent lines, console.buffer() for retained text and console.dropped() for dropped line count.',
+    'Variables, functions and results persist across cells. Use the last expression or return. Promises in nested objects and arrays resolve automatically. log(...args) adds lines. output(value) overrides the result with JSON. preview(value, n=200) shortens text. console.log/info/debug/warn/error stay private. Use console.tail(n) for recent lines, console.buffer() for retained text and console.dropped() for dropped line count.',
     'self is globalThis. sleep(ms), setTimeout, setInterval, clearTimeout, clearInterval, atob and btoa are available. Timers end with the cell.',
     'tools.list() lists callable names. await searchTools(query, max=5) gives names, descriptions and input types. await describeTool(name) gives description and JSON input schema. Use await tools[name](input) or call by name. Native tools return data or {error}. MCP errors throw and may carry .detail.',
     signatures.length && ['Granted coding tools', ...signatures].join('\n'),
@@ -68,7 +68,7 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
     'Permissions and hooks apply to every operation. Contextual Auto reviews the cell once when needed. Legacy Auto checks admission separately. New file instructions arrive on the next model request.',
     background && 'run_in_background:true gives a task receipt then a separate result. Scripts start in order and share one notebook.',
     background && grants.hasPoll && 'In Auto or bypass, quick Scripts return inline. After about 30 seconds of active work you may get a running task. Independent Scripts can proceed during tool waits. Wait for results before dependent work. Do not repeat the Script. run_in_background:false keeps it foreground.',
-    background && grants.hasPoll && grants.hasBash && 'In Auto or bypass, end on a separate value during a build. A running receipt may arrive early. Late logs and value arrive together after review.\nconst build = $`npm run build`.nothrow().then(r => self.log(r.exitCode, preview(r)))\n"started"',
+    background && grants.hasPoll && grants.hasBash && 'In Auto or bypass, a build can continue after the cell yields a separate value. A running receipt may arrive early. Late logs and value arrive together after review.\nconst build = $`npm run build`.nothrow().then(r => self.log(r.exitCode, preview(r)))\n"started"',
     grants.hasTaskOutput && 'TaskOutput({task_id, block:false, timeout:0}) checks status. Collect running shell commands by task ID.',
     grants.hasPoll && 'You do not need to call Poll after a Script. If you need a pending Script result before ending this turn, you can call Poll directly with {}. Otherwise end the turn and let the result arrive automatically.',
   ].filter(Boolean).join('\n')

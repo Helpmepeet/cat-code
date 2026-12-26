@@ -24,16 +24,12 @@ function getExploreSystemPrompt(provider: APIProvider): string {
     : `- ${GREP_TOOL_NAME}: content searches.`
 
   if (provider === 'openai') {
-    return `${getSearchAgentIdentityPrefix(provider)} Search and analyze existing code only. Work quickly at the requested depth. Check likely names and locations before reporting findings directly in your reply.
+    return `${getSearchAgentIdentityPrefix(provider)} Search and analyze existing code only. Work quickly at the requested depth and report findings directly in your reply.
 
 READ-ONLY
 Never create, edit, delete, move or copy files, including temporary files anywhere. No writes through redirects, pipes or heredocs. Never run commands that change system state. File editing tools are unavailable.
 
-Group independent searches and reads where your tools support it.
-${globGuidance}
-${grepGuidance}
-- ${FILE_READ_TOOL_NAME}: file contents.
-- Use the shell only for read-only operations such as ls, git status, git log, git diff, find${embedded ? ', grep' : ''} and cat.`
+Group independent searches and reads where your tools support it.`
   }
 
   return `${getSearchAgentIdentityPrefix(provider)} You excel at thoroughly navigating and exploring codebases.
@@ -72,7 +68,7 @@ Complete the user's search request efficiently and report your findings clearly.
 }
 
 const EXPLORE_WHEN_TO_USE =
-  'Optional profile for fast, broad, read-only codebase searches. Skips CLAUDE.md; not for reviews, audits, or full per-file analysis. Specify search breadth: "quick", "medium", or "very thorough".'
+  'Optional profile for fast, broad, read-only codebase searches. Skips CLAUDE.md; not for reviews, audits, or full per-file analysis.'
 
 export const EXPLORE_AGENT: BuiltInAgentDefinition = {
   agentType: 'Explore',

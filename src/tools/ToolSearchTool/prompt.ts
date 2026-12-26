@@ -46,7 +46,7 @@ function getToolLocationHint(provider?: APIProvider): string {
     : 'Deferred tools appear by name in <available-deferred-tools> messages.'
 }
 
-const PROMPT_TAIL = ` Until fetched, only the name is known — there is no parameter schema, so the tool cannot be invoked. If instructions mention a tool that is not directly callable but appears as deferred, load it with "select:<tool>" before treating it as unavailable. This tool takes a query, matches it against the deferred tool list, returns matched tool names, and makes their full schemas available for subsequent calls. Use the provided schema to call each loaded tool.
+const PROMPT_TAIL = ` Load a deferred tool with "select:<tool>" before calling it or treating it as unavailable. The result makes its schema available for subsequent calls.
 
 Query forms:
 - "select:Read,Edit,Grep" — fetch these exact tools by name

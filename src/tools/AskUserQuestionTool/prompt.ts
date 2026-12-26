@@ -21,11 +21,11 @@ Use the optional \`preview\` field on options when presenting concrete artifacts
 Preview content is rendered as markdown in a monospace box. Multi-line text with newlines is supported. When any option has a preview, the UI switches to a side-by-side layout with a vertical option list on the left and preview on the right. Do not use previews for simple preference questions where labels and descriptions suffice. Note: previews are only supported for single-select questions (not multiSelect).
 `,
   html: `
-Use an option's \`preview\` only for single-select visual comparisons of mockups, code or diagrams. Show only what differs.
-- The highlighted preview appears in a static panel about 470px wide beside the option list or below it in narrow windows. Its height is capped at 240px or 25vh, whichever is smaller. Use fluid layouts, tight spacing and 12-14px text. Keep each preview under about 220px tall.
+Use an option's \`preview\` only for single-select visual comparisons of mockups, code or diagrams.
+- The highlighted preview appears in a static panel about 470px wide beside the option list or below it in narrow windows. Its height is capped at 240px or 25vh, whichever is smaller. For a preview under about 220px tall, allow for narrower windows.
 - A self-contained HTML fragment may contain at most ${MAX_HTML_PREVIEW_CHARS} characters. Wrap text in <div> or <pre>. Omit document tags, <script> and <style>.
 - Use inline style attributes only. No handlers, classes, HTML ids, links, iframes or external assets. Inline SVG allows local url(#id) references. Use only data:image/ sources for <img>. Draw control states explicitly.
-- Prefer theme colors like var(--fg), var(--muted), var(--surface), var(--panel), var(--border) and var(--accent).
+- Available theme colors include var(--fg), var(--muted), var(--surface), var(--panel), var(--border) and var(--accent).
 `,
 } as const
 
@@ -38,7 +38,6 @@ export const QUESTION_ANSWER_BOUNDARY = feature('NONBLOCKING_ASK_USER_QUESTION')
 
 export const ASK_USER_QUESTION_TOOL_PROMPT = `${feature('NONBLOCKING_ASK_USER_QUESTION') ? NONBLOCKING_QUESTION_MODEL_CONTRACT + '\n\n' : ''}Ask when an unresolved requirement, preference or tradeoff would materially change the work. Resolve routine choices from context or sensible defaults.
 - Use options: [] for free text when choices would constrain the answer. Otherwise give 2-4 choices, never one. "Other" is automatic. Set multiSelect: true for multiple answers.
-- If recommending an option, put it first and end its label with "(Recommended)".
 - Treat user answers as instructions within their scope. Never assume an answer grants permission to proceed. If asked to wait or explain first, do so.
 - In plan mode, clarify requirements or approaches before finalizing. Use ${EXIT_PLAN_MODE_TOOL_NAME} for approval. The user cannot see the plan until then, so do not refer to it in questions.
 `

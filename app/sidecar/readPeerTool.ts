@@ -780,7 +780,7 @@ export function createReadPeerTool(
         // worse than the tool that owns them. "Whether it is done" was routed
         // to ListPeers, which cannot answer it: that tool reports activity, and
         // a peer can go idle having failed.
-        'Whether it is still active is a ListPeers answer, but whether it is done comes from its own report or from the work itself. “When will it finish?” is answered by asking the peer, not by reading it.',
+        'Whether it is still active is a ListPeers answer, but whether it is done comes from its own report or from the work itself. Ask the peer for an estimate only if timing matters.',
         '',
         // Named plainly, because the alternative is not obvious and a model
         // that does not know it exists reaches for this tool instead.
@@ -788,14 +788,14 @@ export function createReadPeerTool(
         // without naming them, and there is no model-facing route to the file:
         // ListPeers drops ids on purpose, so a session holds none to resolve a
         // transcript by. The two routes that exist are the peer and the user.
-        'Finding out why something failed is not a job for this tool. It omits command output, so ask the peer what happened, or tell the user, who has its tab.',
+        'Command output is omitted. If a diagnosis needs that evidence, ask the peer or refer the user to its tab.',
         '',
         // The passivity guarantee, immediately followed by the thing it was
         // being read as licence for. A session that had created a peer sat
         // reading it in a loop waiting for it to finish, because nothing said
         // that was the wrong shape and "disturbs nobody" made each read look
         // free.
-        'This never opens or disturbs that peer. Polling is not how you wait for a peer. Ask it to report back, then stop. Replies arrive automatically.',
+        'This never opens or disturbs that peer. Do not poll. If you need a report, request it once. Replies arrive automatically.',
         '',
         // The paging mechanics that used to sit here said what the `before`
         // field already says, and both are billed on every turn. The fact the

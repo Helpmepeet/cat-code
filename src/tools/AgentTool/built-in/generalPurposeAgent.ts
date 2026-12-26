@@ -20,12 +20,9 @@ Guidelines:
 - ${COMPLETION_CHECK}
 - NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested.`
 
-const GPT_SHARED_GUIDELINES = `Working rules:
-1. ${MAP_ROUTING_GUIDANCE}
-2. If a search comes up empty, try another strategy before concluding the code is absent.
-3. ${FILE_PLACEMENT_GUIDANCE}
-4. ${COMPLETION_CHECK}
-5. Create documentation files, including READMEs, only on explicit request.`
+const GPT_SHARED_GUIDELINES = `${MAP_ROUTING_GUIDANCE}
+
+Check your conclusions against the evidence. Address material gaps within scope or report them to the caller. Create documentation files, including READMEs, only on explicit request.`
 
 // Note: absolute-path + emoji guidance is appended by enhanceSystemPromptWithEnvDetails.
 function getGeneralPurposeSystemPrompt(provider: APIProvider): string {

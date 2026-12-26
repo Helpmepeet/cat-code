@@ -13,12 +13,12 @@ import { lazySchema } from '../../utils/lazySchema.js';
 import { takeQuestionSelections } from '../../utils/questionSelections.js';
 import { ASK_USER_QUESTION_TOOL_NAME, ASK_USER_QUESTION_TOOL_PROMPT, DESCRIPTION, MAX_HTML_PREVIEW_CHARS, PREVIEW_FEATURE_PROMPT } from './prompt.js';
 const questionOptionSchema = lazySchema(() => z.object({
-  label: z.string().describe('The display text for this option that the user will see and select. Should be concise (1-5 words) and clearly describe the choice.'),
-  description: z.string().describe('Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.'),
+  label: z.string().describe('Short label, unique within this question.'),
+  description: z.string().describe('What choosing this option means.'),
   preview: z.string().optional().describe('Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.')
 }));
 const questionSchema = lazySchema(() => z.object({
-  question: z.string().describe('The complete question to ask the user. Should be clear, specific, and end with a question mark. Example: "Which library should we use for date formatting?" If multiSelect is true, phrase it accordingly, e.g. "Which features do you want to enable?"'),
+  question: z.string().describe('The question shown to the user. Each question in the request must be unique.'),
   options: z.union([z.array(questionOptionSchema()).length(0), z.array(questionOptionSchema()).min(2).max(4)]).describe(`Use an empty array for a free-text question, or provide 2-4 choices. Never provide exactly one option. Each option should be a distinct, mutually exclusive choice (unless multiSelect is enabled). There should be no 'Other' option, that will be provided automatically.`),
   multiSelect: z.boolean().default(false).describe('Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive.')
 }));

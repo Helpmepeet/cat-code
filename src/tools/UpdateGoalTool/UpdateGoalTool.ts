@@ -91,7 +91,7 @@ export const UpdateGoalTool = buildTool({
     return [
       'Use this tool to mark the current thread goal complete, or to report that it is blocked.',
       '',
-      'Before using this tool, verify that:',
+      'Before marking a goal complete, verify that:',
       '- every explicit requirement in the goal objective is satisfied',
       '- relevant files, command output, tests, logs, PR state, or other real evidence support completion',
       '- tests or green status actually cover the objective requirements',

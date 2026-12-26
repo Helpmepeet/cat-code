@@ -1,10 +1,7 @@
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
-import { hasEmbeddedSearchTools } from '../../utils/embeddedTools.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from '../../utils/envUtils.js'
 import { isTeammate } from '../../utils/teammate.js'
 import { isInProcessTeammate } from '../../utils/teammateContext.js'
-import { FILE_READ_TOOL_NAME } from '../FileReadTool/prompt.js'
-import { GREP_TOOL_NAME } from '../GrepTool/prompt.js'
 import { SEND_MESSAGE_TOOL_NAME } from '../SendMessageTool/constants.js'
 import { RESUME_AGENT_TOOL_NAME } from '../ResumeAgentTool/constants.js'
 import { TASK_OUTPUT_TOOL_NAME } from '../TaskOutputTool/constants.js'
@@ -94,8 +91,7 @@ export async function getPrompt(
 
   const delegationGuidance = `DELEGATION BOUNDARIES:
 - Delegate only as permitted. Profile descriptions do not override user intent, permissions or delegation rules.
-- When the selected worker is in the same capability tier or stronger for the task, let it investigate, synthesize findings, and choose its approach within that scope. Supply exact implementation steps when the user requires them or they are already decided.
-- For a weaker worker, narrow the assignment and provide more concrete guidance where needed. Do not infer capability from price alone; if relative capability is unknown, state what is known and provide enough context without inventing a model ranking.
+- Let workers choose how to achieve the objective within the constraints. Pass on required methods and decisions already made. Tailor scope and detail to the worker’s known capabilities.
 - Freedom to choose a method does not expand permissions or the assigned scope. Check findings against evidence and inspect actual changes before reporting completion. Resolve material doubts without routinely repeating the work.`
 
   const whenToForkSection = forkEnabled
@@ -247,31 +243,12 @@ ${verificationGuidance}`
     return `${shared}\n\n${delegationGuidance}${writingThePromptSection}`
   }
 
-  const embedded = hasEmbeddedSearchTools()
-  // The "class Foo" example is a content search, so both paths point at a
-  // content searcher: embedded builds have no dedicated Grep tool and use grep
-  // via Bash; everywhere else uses the Grep tool. Glob matches file names only.
-  const contentSearchHint = embedded
-    ? '`grep` via the Bash tool'
-    : `the ${GREP_TOOL_NAME} tool`
-  const whenNotToUseSection = forkEnabled
-    ? ''
-    : isGPTPromptStyle
-      ? `
-- Handle file reads and narrow searches yourself. If searching for a specific class definition like "class Foo", search directly (e.g., ${contentSearchHint}) through your available tools.`
-      : `
-When NOT to use the ${AGENT_TOOL_NAME} tool:
-- If you want to read a specific file path, read directly (e.g., ${FILE_READ_TOOL_NAME}) instead of using ${AGENT_TOOL_NAME}
-- If you are searching for a specific class definition like "class Foo", search directly (e.g., ${contentSearchHint}) instead
-- If you are searching for code within a specific file or set of 2-3 files, inspect directly (e.g., ${FILE_READ_TOOL_NAME}) instead of using ${AGENT_TOOL_NAME}
-`
-
   const usageHeader = isGPTPromptStyle ? 'USAGE RULES:' : 'Usage notes:'
 
   // Non-coordinator gets the full prompt with all sections
   return `${shared}
 
-${delegationGuidance}${whenNotToUseSection}
+${delegationGuidance}
 
 ${usageHeader}
 - The worker returns one message to you. Summarize relevant results for the user, who cannot see that reply.${
@@ -288,7 +265,7 @@ ${canStopTask ? `- To stop a running background agent, use ${TASK_STOP_TOOL_NAME
       ? `For stopped workers, use ${RESUME_AGENT_TOOL_NAME} with ID or name in \`agentId\` to keep context.`
       : `${RESUME_AGENT_TOOL_NAME} is unavailable. Replace stopped workers with a fresh ${AGENT_TOOL_NAME}.`
   }${canSendMessage ? ` ${SEND_MESSAGE_TOOL_NAME} targets running workers. Normal messages queue for their next model round without interrupting.` : ''}
-- When the user requests parallel launches, you must send a single message with multiple ${AGENT_TOOL_NAME} tool use content blocks. For example, launch build and test workers together.
+- When the user requests parallel launches, you must send a single message with multiple ${AGENT_TOOL_NAME} tool use content blocks. For example, independent searches can run together.
 - \`isolation: "worktree"\` creates a temporary git worktree. Unchanged worktrees are cleaned up automatically. Otherwise the result includes the path and branch.${
     process.env.USER_TYPE === 'ant'
       ? `\n- You can set \`isolation: "remote"\` to run the agent in a remote CCR environment. This is always a background task; you'll be notified when it completes. Use for long-running tasks that need a fresh sandbox.`

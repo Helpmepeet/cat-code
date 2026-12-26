@@ -148,21 +148,11 @@ describe('Agent tool prompt', () => {
     }
   })
 
-  test('routes the "class Foo" example to a content searcher, not Glob', async () => {
+  test('leaves the choice of search tool to the caller', async () => {
     for (const provider of ['openai', 'anthropic'] as const) {
-      const prompt = await getPrompt(
-        getBuiltInAgents(),
-        false,
-        undefined,
-        provider,
-      )
-
-      expect(prompt).toContain(
-        'searching for a specific class definition like "class Foo", search directly (e.g., the Grep tool)',
-      )
-      expect(prompt).not.toContain(
-        'searching for a specific class definition like "class Foo", use the Glob tool',
-      )
+      const prompt = await getPrompt(getBuiltInAgents(), false, undefined, provider)
+      expect(prompt).not.toContain('class Foo')
+      expect(prompt).toContain('Delegate only as permitted')
     }
   })
 
@@ -171,9 +161,9 @@ describe('Agent tool prompt', () => {
       for (const isCoordinator of [false, true]) {
         const prompt = await getPrompt([], isCoordinator, undefined, provider)
 
-        expect(prompt).toContain('same capability tier or stronger')
-        expect(prompt).toContain('For a weaker worker, narrow the assignment')
-        expect(prompt).toContain('Do not infer capability from price alone')
+        expect(prompt).toContain('Let workers choose how to achieve the objective')
+        expect(prompt).toContain('Pass on required methods and decisions already made')
+        expect(prompt).toContain('Tailor scope and detail to the worker’s known capabilities')
         expect(prompt).toContain('does not expand permissions or the assigned scope')
         expect(prompt).not.toContain('Never delegate understanding')
         expect(prompt).not.toContain('include file paths, line numbers, what specifically to change')

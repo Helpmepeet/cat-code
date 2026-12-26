@@ -1483,8 +1483,8 @@ test('the guidance says repeated reads are not how you wait for a peer', async (
   ).replace(/\s+/g, ' ')
 
   expect(guidance).toContain('never opens or disturbs that peer')
-  expect(guidance).toContain('not how you wait for a peer')
-  expect(guidance).toContain('Ask it to report back, then stop')
+  expect(guidance).toContain('Do not poll')
+  expect(guidance).toContain('If you need a report, request it once')
 })
 
 test('the guidance claims the question this tool answers and routes away the ones it does not', async () => {
@@ -1508,14 +1508,14 @@ test('the guidance claims the question this tool answers and routes away the one
     'whether it is done comes from its own report or from the work itself',
   )
   expect(guidance).not.toContain('Whether it is done is a ListPeers answer')
-  expect(guidance).toContain('answered by asking the peer, not by reading it')
+  expect(guidance).toContain('Ask the peer for an estimate only if timing matters')
   expect(guidance).toContain(
-    'Finding out why something failed is not a job for this tool',
+    'Command output is omitted',
   )
   // And the failure route names the two places that can answer. The old
   // "tools that read it in full" named none, and no model-facing route to the
   // transcript file exists: ListPeers drops the ids that would resolve one.
   expect(guidance).toContain(
-    'ask the peer what happened, or tell the user, who has its tab',
+    'ask the peer or refer the user to its tab',
   )
 })

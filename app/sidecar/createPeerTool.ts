@@ -51,7 +51,7 @@ const inputSchema = lazySchema(() =>
       // the same instruction files the creator does
       // (`docs/prompts/2026-09-06-peer-exchange-register.md`).
       .describe(
-        'What you would tell a colleague taking this on. Describe the work that remains after this CreatePeer call: omit orchestration the call already completed, and write from yourself to the recipient so the roles are unambiguous. Keep the brief at the user\'s level of specificity. State what the user authorized, what is off limits, and what still needs approval; do not invent a method, evaluation rubric, scope, or deliverable. For example, if the user says "debate the best feature to add," ask the peer to choose a position and debate it; do not prescribe repository inspection, scoring criteria, analysis of alternatives, or supporting evidence unless the user requested them. Convey the user\'s intent and constraints in your own words. Share your findings, reasons for decisions, open questions, and where to find supporting material. Leave out what it already has: it reads the same repository instructions you do, so restated rules, verification commands and commit conventions add nothing, and a step list or a report format turns a colleague into a worker. If you want to hear back, say what for.',
+        'What you would tell a colleague taking this on. Describe the work that remains after this CreatePeer call. Omit completed orchestration and address the peer directly. Preserve the user’s intent and level of specificity, including what the user authorized, what is off limits, and what still needs approval. Do not add a method, rubric, deliverable or report format the user did not request. Share relevant findings or prior attempts. The peer already has the repository instructions. If you want to hear back, say what for.',
       ),
     model: z
       .string()
@@ -194,7 +194,7 @@ export function createCreatePeerTool(
         // get for itself is what this session already found. The old version
         // demanded a report and told the creator to wait for it, which left a
         // creator deferring the clarifying question its peer needed answered.
-        "Describe the work that remains after this peer is created, not orchestration this call already completed. Write from yourself to the recipient so the roles are unambiguous. The peer gets your brief, not your chat. State what the user authorized, what is off limits, and what still needs approval. Convey the user's intent and constraints in your own words and share what you already know that would save it rediscovery, including prior attempts. Separate facts from assumptions. Leave the approach to it.",
+        "The peer gets your brief, not your chat. Describe the remaining work and share what you already know that would save it rediscovery. Distinguish facts from assumptions. Leave the approach to it unless the user specified one.",
         'If you or the user need results, say you want to hear back and what; otherwise do not ask. Asking once does not set up a standing arrangement. Review questions as they arrive and answer promptly if it is waiting on you. Reports arrive by message. Avoid polling. ListPeers shows only whether it is active, never whether it has finished.',
         '',
         "The peer uses the user's default permissions independently and may need separate approval.",

@@ -59,7 +59,7 @@ const inputSchema = lazySchema(() =>
     // advice applies.
     peers: z.array(z.string().trim().min(1).max(MAX_HOST_REQUEST_ARG_CHARS))
       .min(1).max(MAX_PEER_SEND_RECIPIENTS).describe('Peer names to message.'),
-    text: z.string().min(1).describe('What to say: only what changes what each recipient does next.'),
+    text: z.string().min(1).describe('Send what each recipient requested or needs to act on.'),
   }),
 )
 
@@ -443,15 +443,15 @@ export function createSendToPeerTool(
         'Use known names when answering a message, contacting the peer that created you or writing to one you created yourself. For any other name, use ListPeers first. Names can change hands.',
         '',
         'Each message interrupts. A working peer reads it at its next step. An idle peer starts a turn and must reprocess its whole conversation. Reopening a peer can block you for up to half a minute.',
-        "Don't be afraid to send a message. If the user changes the scope or permissions, tell affected peers promptly, especially if the user withdraws approval.",
+        "If the user changes the scope or permissions, tell affected peers promptly, especially if the user withdraws approval.",
         'Message it only when you need something from it, it is waiting on you, something it relies on changes, or when you find a problem in its work.',
-        'A smart message prevents the next message. Consider whether to ask, combine related questions and updates into one, save what can wait for the next necessary message, propose an answer and say whether you need a reply.',
-        "Don't tell a peer about a commit, staged files, an empty index, passing tests, progress or leaving its work alone. When you report a result, send the outcome. Keep evidence like counts and hashes in your tab unless requested.",
+        'Combine related questions and updates. Say whether you need a reply when unclear.',
+        "Skip routine progress and repository updates. When you report a result, send the outcome. Include details like test counts or commit hashes only if requested or necessary for the recipient to act.",
         'Peers are reached only here. SendMessage reaches your subagents and, with Agent Teams on, teammates, never a peer.',
         '',
         // What "queued" means lives in the queued result itself, where it is
         // read at the moment the sender decides whether to follow up.
-        'Check each result. queued means awaiting handoff. For not_delivered assume no receipt. An unconfirmed message may still arrive. Ask whether it reached them instead of resending.',
+        'Check each result. queued means awaiting handoff. For not_delivered assume no receipt. An unconfirmed message may still arrive. Check receipt only if necessary. Do not resend blindly.',
       ].join('\n')
     },
 

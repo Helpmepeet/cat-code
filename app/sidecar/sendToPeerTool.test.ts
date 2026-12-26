@@ -331,7 +331,7 @@ test('the argument descriptions do not send the model to the roster', async () =
   // survives where it applies, in the `no_such_peer` result. The same pull is
   // used on purpose for content: the text rule sits where the text is written.
   expect(shape.peers.description).toBe('Peer names to message.')
-  expect(shape.text.description).toBe('What to say: only what changes what each recipient does next.')
+  expect(shape.text.description).toBe('Send what each recipient requested or needs to act on.')
 
   const notFound = await send(
     failing({ code: 'session_not_found', message: 'no row' }).requestHost,
@@ -349,11 +349,10 @@ test('the prompt asks for smart messages without forbidding them, and points pee
   // question withdrawn 29 seconds later. "Say everything you need in one
   // message" once stood in three places and discouraged the clarifying exchange
   // a peer relationship runs on, so this asks for judgment and sets no limit.
-  expect(prompt).toContain("Don't be afraid to send a message")
+  expect(prompt).toContain('Check receipt only if necessary. Do not resend blindly.')
   expect(prompt).toContain('If the user changes the scope or permissions, tell affected peers promptly')
   expect(prompt).toContain('especially if the user withdraws approval')
-  expect(prompt).toContain('A smart message prevents the next message')
-  expect(prompt).toContain('combine related questions and updates into one')
+  expect(prompt).toContain('Combine related questions and updates')
   expect(prompt).toContain('whether you need a reply')
   expect(prompt).not.toContain('Say everything you need in one message')
 
@@ -375,8 +374,8 @@ test('the prompt separates status a peer can check from what it needs to be told
   // those sessions depended on, so both halves are pinned.
   // 2026-11-03: status also rode inside messages sent for a real reason, so
   // the skip list applies to every message and results travel as outcomes.
-  expect(prompt).toContain("Don't tell a peer about a commit")
-  expect(prompt).toContain('an empty index')
+  expect(prompt).toContain('Skip routine progress and repository updates')
+  expect(prompt).toContain('commit hashes only if requested or necessary for the recipient to act')
   expect(prompt).toContain('When you report a result, send the outcome')
   expect(prompt).toContain('Message it only when you need something from it')
   expect(prompt).toContain('when you find a problem in its work')

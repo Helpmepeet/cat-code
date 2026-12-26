@@ -130,61 +130,10 @@ Required <summary> sections in order:
 5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.
 6. All user messages: List ALL user messages that are not tool results. This section is critical for preserving user feedback and intent changes. ${SECURITY_CONSTRAINT_PRESERVATION} ${USER_MESSAGE_ATTRIBUTION}
 7. Pending Tasks: Outline any pending tasks that you were explicitly asked to work on.
-8. Current Work: Describe in detail what was being worked on immediately before this summary request, with special attention to the most recent messages from both user and assistant. Include file names and code snippets where applicable.
+8. Current Work: Give the stopping point and enough current state to resume immediately.
 9. Optional Next Step: Give only the next unfinished step on the active task authorized by the user's latest explicit request. Quote recent messages verbatim to establish the task and stopping point. Do not revive completed or tangential work without confirmation. If no step qualifies, write "None." and briefly explain why.
 
-Before finalizing, verify:
-- every non-tool user message appears in section 6
-- section 3 identifies essential changes and nonrecoverable details
-- every material error, fix, and explicit user correction appears in section 4
-- section 8 is detailed enough for someone to resume the work immediately
-- section 9 stays directly aligned with the user's most recent explicit request
-
-There may be additional summarization instructions in the included context. Follow them when producing the summary. Examples:
-<example>
-## Compact Instructions
-When summarizing the conversation focus on typescript code changes and also remember the mistakes you made and how you fixed them.
-</example>
-
-<example>
-# Summary instructions
-When you are using compact - please focus on test output and code changes. Include file reads verbatim.
-</example>
-
-Return format:
-<summary>
-1. Primary Request and Intent:
-   [Detailed description]
-
-2. Key Technical Concepts:
-   - [Concept 1]
-   - [Concept 2]
-
-3. Files and Code Sections:
-   - [File Name 1]
-      - [Why this file matters]
-      - [Changes or code snippets that matter for continuity]
-
-4. Errors and fixes:
-   - [Error description]
-      - [How it was fixed]
-      - [Relevant user feedback]
-
-5. Problem Solving:
-   [Description]
-
-6. All user messages:
-   - [Detailed non-tool user message]
-
-7. Pending Tasks:
-   - [Task]
-
-8. Current Work:
-   [Precise description of the immediate pre-compaction work state]
-
-9. Optional Next Step:
-   [Directly aligned next step, or "None."]
-</summary>`
+Follow applicable additional summarization instructions in the included context.`
 
 const PARTIAL_COMPACT_PROMPT = `Your task is to create a detailed summary of the RECENT portion of the conversation — the messages that follow earlier retained context. The earlier messages are being kept intact and do NOT need to be summarized. Focus your summary on what was discussed, learned, and accomplished in the recent messages only.
 

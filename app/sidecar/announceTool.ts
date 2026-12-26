@@ -78,7 +78,7 @@ export function createAnnounceTool(requestHost: PeerHostRequester = requestPeerH
     async description() { return 'Post or replace your scope notice on the peer roster' },
     async prompt() {
       return [
-        'Post a scope notice when it would save peers asking what you are doing. Post once you know the task. ListPeers shows the notice in this workspace without notifying anyone. Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details.',
+        'Post a scope notice only when it would save peers asking what you are doing. ListPeers shows the notice in this workspace without notifying anyone. Follow any instruction to keep the work private and omit credentials, personal data, and sensitive details.',
         'Describe the whole task, not your progress. Keep the notice within 1 KiB and replace it only when you are given a different one or need to edit a shared file outside the areas it names. Only the main agent posts. Subagents report scope to it.',
         PEER_SCOPE_GUIDANCE,
       ].join('\n\n')

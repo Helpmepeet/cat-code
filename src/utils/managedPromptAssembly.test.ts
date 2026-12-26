@@ -70,8 +70,13 @@ test('serialized provider instructions keep global guidance but exclude managed-
         userContext,
         systemContext: await getSystemContext(),
       })
+      const openAI = assembly.openAIInstructionAssembly
+      if (provider === 'openai') {
+        expect(openAI!.instructions).not.toContain('GLOBAL_GUIDANCE_MARKER')
+        expect(JSON.stringify(openAI!.inputMessages)).toContain('GLOBAL_GUIDANCE_MARKER')
+      }
       const serialized = provider === 'openai'
-        ? assembly.openAIInstructionAssembly!.instructions
+        ? JSON.stringify([openAI!.instructions, openAI!.developerContext, openAI!.inputMessages])
         : `${assembly.systemPrompt.join('\n')}\n${JSON.stringify(assembly.messages)}`
       expect(serialized).toContain('GLOBAL_GUIDANCE_MARKER')
       expect(serialized).not.toContain('PARENT_PROJECT_MARKER')

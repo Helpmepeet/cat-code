@@ -101,7 +101,7 @@ describe('GPT read discipline guidance', () => {
       const guidance = getGPTUsingToolsSection(new Set(['Grep', 'Read']))
 
       expect(guidance).not.toContain('Prefer Grep to locate')
-      expect(guidance).toContain('Read files systematically when the requested coverage requires it')
+      expect(guidance).toContain('Keep output bounded to what the task needs.')
       expect(guidance).not.toContain('do not sweep a directory file-by-file')
       expect(guidance).toContain('head_limit')
     } finally {
@@ -122,9 +122,9 @@ describe('GPT read discipline guidance', () => {
     try {
       const guidance = getGPTUsingToolsSection(new Set(['Bash', 'Read']))
 
-      expect(guidance).toContain('Read files systematically when the requested coverage requires it')
+      expect(guidance).toContain('Keep output bounded to what the task needs.')
       expect(guidance).not.toContain('do not sweep a directory file-by-file')
-      expect(guidance).toContain('Keep output bounded to what the task needs')
+      expect(guidance).not.toContain('Read files systematically')
       expect(guidance).not.toContain('Grep')
       expect(guidance).not.toContain('Glob')
       expect(guidance).not.toContain('head_limit')
@@ -272,7 +272,7 @@ describe('GPT section boundaries', () => {
     expect(actions).toContain('does not by itself authorize implementation')
 
     const usingTools = sectionNamed('# Using Your Tools')
-    expect(usingTools).toContain('Read files systematically when the requested coverage requires it')
+    expect(usingTools).toContain('Keep output bounded to what the task needs.')
     expect(usingTools).toContain('Work directly unless delegation has a concrete benefit')
 
     const sessionGuidance = sectionNamed('# Session-Specific Guidance')
@@ -296,7 +296,7 @@ describe('GPT section boundaries', () => {
     expect(prompt).toContain(
       'does not by itself authorize implementation',
     )
-    expect(prompt).toContain('Escalate to the user with')
+    expect(prompt).toContain('Ask a blocking question only when an assumption could make the work unsafe or useless')
   })
 
 })

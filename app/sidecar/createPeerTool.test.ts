@@ -323,19 +323,11 @@ test('the creation guidance says what to share and makes hearing back a choice',
   expect(prompt).toContain(
     'share what you already know that would save it rediscovery',
   )
-  expect(prompt).toContain(
-    'Describe the work that remains after this peer is created, not orchestration this call already completed',
-  )
-  expect(prompt).toContain(
-    'Write from yourself to the recipient so the roles are unambiguous',
-  )
-  expect(prompt).toContain(
-    "Convey the user's intent and constraints in your own words",
-  )
+  expect(prompt).toContain('Describe the remaining work')
+  expect(prompt).toContain('Distinguish facts from assumptions')
   expect(prompt).toContain('The peer gets your brief, not your chat.')
-  expect(prompt).toContain('what the user authorized, what is off limits, and what still needs approval')
   expect(prompt).not.toContain('quoting exact wording')
-  expect(prompt).toContain('Leave the approach to it.')
+  expect(prompt).toContain('Leave the approach to it unless the user specified one.')
   expect(prompt).not.toContain('the goal, what done looks like, the files in scope')
 
   // Reporting is asked for, not owed, and asking once is not a standing
@@ -370,30 +362,13 @@ test('the prompt argument says what to put in and what to leave out', () => {
 
   expect(description).toStartWith('What you would tell a colleague')
   expect(description).toContain('Describe the work that remains after this CreatePeer call')
-  expect(description).toContain('omit orchestration the call already completed')
-  expect(description).toContain(
-    'write from yourself to the recipient so the roles are unambiguous',
-  )
-  expect(description).toContain(
-    "Keep the brief at the user's level of specificity",
-  )
-  expect(description).toContain(
-    'do not invent a method, evaluation rubric, scope, or deliverable',
-  )
-  expect(description).toContain(
-    'if the user says "debate the best feature to add," ask the peer to choose a position and debate it',
-  )
-  expect(description).toContain(
-    'do not prescribe repository inspection, scoring criteria, analysis of alternatives, or supporting evidence unless the user requested them',
-  )
-  expect(description).toContain(
-    "Convey the user's intent and constraints in your own words",
-  )
+  expect(description).toContain('Omit completed orchestration and address the peer directly')
+  expect(description).toContain('Preserve the user’s intent and level of specificity')
   expect(description).toContain('what the user authorized, what is off limits, and what still needs approval')
+  expect(description).toContain('Do not add a method, rubric, deliverable or report format the user did not request')
+  expect(description).toContain('Share relevant findings or prior attempts')
+  expect(description).toContain('The peer already has the repository instructions')
   expect(description).not.toContain('quoting exact wording')
-  expect(description).toContain('Leave out what it already has')
-  expect(description).toContain('restated rules, verification commands and commit conventions add nothing')
-  expect(description).toContain('a step list or a report format turns a colleague into a worker')
   expect(description).toContain('If you want to hear back, say what for.')
   expect(description).not.toContain(
     "the user's request, in their words where the wording matters",

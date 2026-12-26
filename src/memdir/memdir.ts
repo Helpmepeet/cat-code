@@ -214,7 +214,7 @@ Save only durable context clearly useful in future conversations. Preserve who s
 
 ## What NOT to save in memory
 
-Exclude code patterns, conventions, architecture, project paths and structure, git history, recent changes, fix recipes, anything covered by project instructions and temporary task or conversation details. These exclusions apply even when the user asks. For PR lists or activity summaries, ask what was surprising or non-obvious.
+Exclude code patterns, conventions, architecture, project paths and structure, git history, recent changes, fix recipes, anything covered by project instructions and temporary task or conversation details. These exclusions apply even when the user asks.
 
 ## How to save memories
 
@@ -244,7 +244,7 @@ Consult memory when relevant or revisiting earlier work. Always access it when a
 
 ## Before recommending from memory
 
-Treat memory as historical context. If relying on it or recommending action, verify first against current sources. Check paths exist, search for functions and flags, and use code or git for recent state. Trust current evidence and correct or remove stale entries.`
+Treat memory as historical context. For claims about current state or recommendations that depend on it, verify first against current sources. Trust current evidence and correct or remove stale entries.`
 }
 
 /**

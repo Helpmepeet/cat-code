@@ -66,6 +66,8 @@ describe('UpdateGoalTool', () => {
     expect(prompt).toContain(
       'Use this tool to mark the current thread goal complete, or to report that it is blocked.',
     )
+    expect(prompt).toContain('Before marking a goal complete, verify that:')
+    expect(prompt).not.toContain('Before using this tool, verify that:')
     expect(prompt).toContain(
       '- every explicit requirement in the goal objective is satisfied',
     )

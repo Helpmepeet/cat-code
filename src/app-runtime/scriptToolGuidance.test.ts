@@ -52,7 +52,8 @@ for (const provider of ['claude', 'gpt'] as const) {
         expect(evidence[phase]!.prompt.includes(provider === 'gpt'
           ? 'Work directly unless delegation has a concrete benefit'
           : 'Use the Agent tool when the task clearly benefits from delegation.')).toBe(true)
-        expect(evidence[phase]!.resumePrompt).toContain('Use Agent to start a fresh subagent')
+        expect(evidence[phase]!.resumePrompt).toContain('Start a fresh Agent')
+        expect(evidence[phase]!.resumePrompt).toContain('if context is stale, irrelevant or too large')
         expect(evidence[phase]!.tools.filter(name => directTools.includes(name)).sort())
           .toEqual(phase === 'legacy' ? legacyTools : [])
       }
