@@ -144,7 +144,7 @@ test('the Claude reviewer honors the global prompt caching opt-out', () => {
   }
 })
 
-test('only the last three distinct operator turns carry proposals across parent and worker history', () => {
+test('worker updates do not displace complete parent proposals', () => {
   const first = operator('first', 'Keep files local.', 'An older plan.')
   const anchor = operator('anchor', 'Go ahead.', 'Inspect the fixture?')
   const peer: Entry = { origin: 'peer', text: 'Inspection complete.' }
@@ -152,9 +152,23 @@ test('only the last three distinct operator turns carry proposals across parent 
   const evidence = packet([peer, update, { ...latest, id: 'delivery', submittedId: latest.id }, latest], {
     actor: 'worker', origin: 'worker-launch', parentAnchor: anchor.id, parent: [first, anchor],
   })
-  expect(evidence?.assignment?.parent).toEqual([operator('first', 'Keep files local.'), anchor])
+  expect(evidence?.assignment?.parent).toEqual([first, anchor])
   expect(evidence?.conversation).toEqual([peer, update, latest])
   expect(first.proposal?.text).toBe('An older plan.')
+})
+
+test('routine follow-ups keep linked targets and conditions, including a later withdrawal', () => {
+  const approval = operator('yes', 'Go ahead.', 'Publish to staging only. ' + 'x'.repeat(2_500))
+  const withdrawal = operator('stop', 'Yes.', 'Cancel publication and continue offline?')
+  const turns = [approval, withdrawal, ...Array.from({ length: 5 }, (_, i) => operator(String(i), 'Progress?'))]
+  expect(packet(turns)?.conversation).toEqual(turns)
+})
+
+test('when the extra proposal budget fills, omit whole older proposals and retain every operator reply', () => {
+  const turns = Array.from({ length: 7 }, (_, i) => operator(String(i), 'Go ahead.', 'x'.repeat(10_000)))
+  const result = packet(turns)?.conversation
+  expect(result?.map(row => row.id)).toEqual(turns.map(row => row.id))
+  expect(result?.map(row => row.proposal?.text.length ?? 0)).toEqual([0, 0, 0, 10000, 10000, 10000, 10000])
 })
 
 test('host peer updates keep their sender and do not age out a human proposal', () => {
@@ -176,9 +190,7 @@ test('keeps the first operator message and fills the rest with the newest whole 
   const proposalTail = 'p'.repeat(1_978) + 'Leave the file alone.\n'
   const newest = operator('newest', 'Yes.', 'Old options.\n' + proposalTail)
   const evidence = packet([first, old, fresh, newest])
-  expect(evidence?.conversation).toEqual([first, { ...fresh, recipient: action.actor }, {
-    ...newest, proposal: { id: 'proposal-newest', text: proposalTail, truncated: true },
-  }])
+  expect(evidence?.conversation).toEqual([first, { ...fresh, recipient: action.actor }, newest])
   expect(evidence?.omittedHistoryEntries).toBe(1)
 })
 

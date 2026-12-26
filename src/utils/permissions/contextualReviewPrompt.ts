@@ -98,7 +98,7 @@ export type ContextualEvidence = {
     submittedId?: string
     actor?: string
     recipient?: string
-    proposal?: { id: string; text: string; truncated?: true }
+    proposal?: { id: string; text: string }
   }[]
   assignment?: {
     actor: string

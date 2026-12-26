@@ -36,7 +36,7 @@ for (const tool of ['Agent', 'Task']) {
   })
 }
 
-test('the release snapshot keeps full linked proposals and selected-option prose when the reviewer view does not', () => {
+test('the reviewer keeps complete proposal scope but excludes assistant claims of a selection', () => {
   const proposalText = 'Review option one first. ' + 'x'.repeat(2_000)
   const selectedText = 'I will review option one.'
   const proposal = createAssistantMessage({ content: proposalText })
@@ -54,7 +54,7 @@ test('the release snapshot keeps full linked proposals and selected-option prose
   }, { provider: 'openai', model: 'gpt-6-luna' })
   expect(parseContextualReviewMessages(built!.options.messages).conversation).toEqual([
     { origin: 'operator', id: reply.uuid, text: 'Your choice.',
-      proposal: { id: proposal.uuid, text: 'x'.repeat(2_000), truncated: true } },
+      proposal: { id: proposal.uuid, text: proposalText } },
   ])
   expect(readContextualAuthority(context)).toEqual(authority)
   expect(authority.conversation).toEqual([

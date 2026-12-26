@@ -8,6 +8,7 @@ import { normalizeModelStringForAPI, parseUserSpecifiedModel } from '../model/mo
 import { buildSideQueryRequest, sideQuery, type SideQueryOptions } from '../sideQuery.js'
 import { logForDebugging } from '../debug.js'
 import { sleep } from '../sleep.js'
+import { MAX_PROPOSAL_CHARS } from './priorAssistantContext.js'
 import {
   CONTEXTUAL_REVIEW_MAX_BYTES,
   CONTEXTUAL_REVIEW_MAX_OUTPUT,
@@ -54,31 +55,34 @@ function reviewHistory(entries: ContextualEvidence['conversation'], submissionId
 
 // Count after queue deduplication. Replace rows only in the reviewer projection
 // so the release check can still compare the full authority snapshot.
-export function prepareReviewHistory(evidence: ContextualEvidence) {
+export function prepareReviewHistory(
+  evidence: ContextualEvidence,
+  omitExtraProposal?: (text: string) => boolean,
+) {
   const submissionIds = new Map<string, string>()
   const parent = reviewHistory(evidence.assignment?.parent ?? [], submissionIds, evidence.assignment?.sender)
   const conversation = reviewHistory(evidence.conversation, submissionIds, evidence.action.actor)
-  let turns = 0
   for (const rows of [conversation, parent]) {
+    // Keep recent decisions in full. Spare room for older linked decisions
+    // is independent per speaker thread, so worker chatter cannot evict a
+    // parent's scope. Never show a tail that could lose a condition or veto.
+    let turns = 0
+    let remaining = MAX_PROPOSAL_CHARS
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i]!
       // A peer update carries its own authority, but is not a reply to a local proposal.
       if (row.origin !== 'operator' || (row.actor !== undefined && !row.proposal)) continue
       turns++
       if (turns <= 3 || !row.proposal) continue
+      remaining -= row.proposal.text.length
+      if (remaining >= 0 && !omitExtraProposal?.(row.proposal.text)) continue
+      // Do not revive a still older grant across a missing decision.
+      remaining = 0
       const { proposal: _discarded, ...rest } = row
       rows[i] = rest
     }
   }
   return { parent, conversation, submissionIds }
-}
-
-// Scan retained proposals for credentials before shortening them. Cutting off
-// an opening key marker could otherwise expose the tail of a private key.
-function shortenProposal(row: Entry): Entry {
-  const { proposal } = row
-  if (!proposal || proposal.text.length <= 2_000) return row
-  return { ...row, proposal: { ...proposal, text: proposal.text.slice(-2_000), truncated: true } }
 }
 
 function sectionsByteLength(sections: readonly string[]): number {
@@ -164,8 +168,7 @@ function fitReviewEvidence(
   const { workspaceInstructions, assignment, toolDescription, agentStatedPurpose,
     recentShellRuns, priorDecisions } = evidence
   const { submissionIds } = history
-  const parent = history.parent.map(shortenProposal)
-  const conversation = history.conversation.map(shortenProposal)
+  const { parent, conversation } = history
   const entries = [...parent, ...conversation]
   const reviewId = (id: string | undefined) => id === undefined ? undefined : submissionIds.get(id) ?? id
   const parentAnchor = reviewId(assignment?.parentAnchor)

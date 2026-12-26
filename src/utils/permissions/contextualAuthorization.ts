@@ -534,7 +534,9 @@ export async function createContextualAttempt(
     }
     const evidence = redactReviewFields(rawEvidence)
     const reviewerInstructions = redactReviewFields(withoutDefaultRules(instructions))
-    const history = prepareReviewHistory(evidence)
+    // Extra historical context is optional. Never send an unscreenable
+    // fragment or let an old assistant example poison unrelated later calls.
+    const history = prepareReviewHistory(evidence, text => containsCredentialMaterial(JSON.stringify(text)))
     const screened = { ...evidence, conversation: history.conversation,
       assignment: evidence.assignment && { ...evidence.assignment, parent: history.parent } }
     if (containsCredentialMaterial(JSON.stringify(screened)) ||
