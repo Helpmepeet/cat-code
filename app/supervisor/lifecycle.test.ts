@@ -198,6 +198,59 @@ for (const order of ['ready-before-deadline', 'ready-after-deadline', 'malformed
   })
 }
 
+function refuse(socket: Socket, code = 'ECONNREFUSED') {
+  socket.emit('error', Object.assign(new Error(code), { code }))
+  socket.emit('close')
+}
+
+test('a refused first connection can recover before the original startup deadline', async () => {
+  const fixture = controlledStartup()
+  const { supervisor: s, sockets, callbacks, ready } = fixture
+  const engines: string[] = []
+  s.subscribe(event => {
+    if (event.type === 'frame' && event.frame.kind === 'ready') engines.push(event.frame.engineSessionId)
+  })
+  try {
+    s.spawnSession('controlled')
+    await until(() => sockets.length === 1)
+    const first = sockets[0]!
+    refuse(first)
+    await until(() => sockets.length === 2)
+    first.emit('connect')
+    ready(first, 'stale')
+    expect(s.getSessionStatus('controlled')).toBe('connecting')
+    sockets[1]!.emit('connect')
+    ready(sockets[1]!)
+    expect(callbacks).toHaveLength(1)
+    callbacks[0]!()
+    expect(s.getSessionStatus('controlled')).toBe('ready')
+    expect(engines).toEqual(['engine'])
+  } finally {
+    fixture.restore()
+    expect((await s.shutdown()).confirmed).toBe(true)
+  }
+})
+
+test.each(['repeated', 'connected', 'different error'])('startup refusal retry excludes %s failures', async scenario => {
+  const fixture = controlledStartup()
+  const { supervisor: s, sockets } = fixture
+  try {
+    s.spawnSession('controlled')
+    await until(() => sockets.length === 1)
+    if (scenario === 'connected') sockets[0]!.emit('connect')
+    refuse(sockets[0]!, scenario === 'different error' ? 'EACCES' : 'ECONNREFUSED')
+    if (scenario === 'repeated') {
+      await until(() => sockets.length === 2)
+      refuse(sockets[1]!)
+    }
+    await until(() => s.getSessionStatus('controlled') === 'disconnected')
+    expect(sockets).toHaveLength(scenario === 'repeated' ? 2 : 1)
+  } finally {
+    fixture.restore()
+    expect((await s.shutdown()).confirmed).toBe(true)
+  }
+})
+
 test('expired generation callbacks cannot affect connecting or ready replacement', async () => {
   const fixture = controlledStartup()
   const { supervisor: s, sockets, callbacks, ready } = fixture
