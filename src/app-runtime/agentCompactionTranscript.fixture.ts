@@ -12,6 +12,7 @@ const background = scope === 'background'
 const sessionMemory = strategy === 'session-memory'
 const sessionMemorySummary = 'Isolated session memory summary.'
 const parentTurn = Promise.withResolvers<void>()
+const readPublished = Promise.withResolvers<void>()
 const model = 'claude-sonnet-4-5'
 const archiveDir = join(root, 'archive')
 const readFiles = ['oldest-read-evidence', 'newest-read-evidence']
@@ -55,10 +56,23 @@ function messageResponse(id: string, output: ToolCall | string, inputTokens = 10
     },
     { type: 'message_stop' },
   ]
-  return new Response(
-    events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
-    { headers: { 'Content-Type': 'text/event-stream', 'request-id': id } },
-  )
+  const frames = events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+  const headers = { 'Content-Type': 'text/event-stream', 'request-id': id }
+  if (strategy === 'late-usage' && tool?.name === 'Read') {
+    return new Response(new ReadableStream({
+      async start(controller) {
+        const encode = new TextEncoder()
+        const split = events.findIndex(event => event.type === 'message_delta')
+        controller.enqueue(encode.encode(frames.slice(0, split).join('')))
+        // Force a real transcript drain between the tool block and terminal usage.
+        await readPublished.promise
+        await flushSessionStorage()
+        controller.enqueue(encode.encode(frames.slice(split).join('')))
+        controller.close()
+      },
+    }), { headers })
+  }
+  return new Response(frames.join(''), { headers })
 }
 
 let parentRequestedAgent = false
@@ -139,7 +153,7 @@ const { GENERAL_PURPOSE_AGENT } = await import('../tools/AgentTool/built-in/gene
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { enableConfigs } = await import('../utils/config.js')
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
-const { flushSessionStorage } = await import('../utils/sessionStorage.js')
+const { flushSessionStorage, loadTranscriptFile } = await import('../utils/sessionStorage.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
 const { getCommandQueue } = await import('../utils/messageQueueManager.js')
@@ -169,6 +183,11 @@ const session = createQueryEngineAppSession({
   commands: [],
   mcpClients: [],
   agents: [GENERAL_PURPOSE_AGENT],
+  publishSubagentFrame(frame) {
+    if (frame.type === 'assistant' && frame.message.content.some(block =>
+      block && typeof block === 'object' && 'type' in block && block.type === 'tool_use' &&
+      'name' in block && block.name === 'Read')) readPublished.resolve()
+  },
   getAppState: () => state,
   setAppState: update => { state = update(state) },
   readFileCache: createFileStateCacheWithSizeLimit(20),
@@ -216,8 +235,13 @@ try {
     }
   }
   const archive = await readFile(transcript, 'utf8')
+  const replay = await loadTranscriptFile(transcript, { keepCompactedHistory: true, strict: true })
+  const recordedReads = [...replay.messages.values()].flatMap(row =>
+    row.type === 'assistant' && row.message.content.some(block => block.type === 'tool_use' && block.name === 'Read')
+      ? [{ outputTokens: row.message.usage?.output_tokens, stop: row.message.stop_reason }] : [])
   console.log(JSON.stringify({
     transcript,
+    recordedReads,
     recoveryPath,
     preservedRead,
     includedParentMemory,

@@ -107,7 +107,7 @@ import {
   isNonCustomOpusModel,
 } from '../../utils/model/model.js'
 import { getDenyRuleForTool } from '../../utils/permissions/permissions.js'
-import { recordRunFacts } from '../../utils/sessionStorage.js'
+import { recordRunFacts, trackWorkerTranscriptBlock } from '../../utils/sessionStorage.js'
 import { sleep } from '../../utils/sleep.js'
 import {
   asSystemPrompt,
@@ -2337,6 +2337,7 @@ async function* queryModel(
   let hasReportedUsage = false
   let reportedWorkerUsage: NonNullableUsage | undefined
   let finalWorkerOutputTokens: number | undefined
+  let finishWorkerBlock: (() => void) | undefined
   let costUSD = 0
   let stopReason: BetaStopReason | null = null
   let didFallBackToNonStreaming = false
@@ -2459,6 +2460,8 @@ async function* queryModel(
     stream = yield* createStreamingRequest()
 
     function resetStreamState(): void {
+      finishWorkerBlock?.()
+      finishWorkerBlock = undefined
       newMessages.length = 0
       ttftMs = 0
       partialMessage = undefined
@@ -2944,6 +2947,11 @@ async function* queryModel(
               ...(advisorModel && { advisorModel }),
             }
             noteFirstVisibleOutput('content_block_stop', contentBlock.type)
+            if (options.workerConversation && options.agentId) {
+              // Only the latest block can receive this response's final usage.
+              finishWorkerBlock?.()
+              finishWorkerBlock = trackWorkerTranscriptBlock(options.agentId, m)
+            }
             newMessages.push(m)
             yield m
             break
@@ -3003,6 +3011,10 @@ async function* queryModel(
               )
               lastMsg.message.usage = usage
               lastMsg.message.stop_reason = stopReason
+              if (stopReason != null && finishWorkerBlock) {
+                finishWorkerBlock()
+                finishWorkerBlock = undefined
+              }
             }
 
             if (!backgroundPreparation) {
@@ -3680,6 +3692,7 @@ async function* queryModel(
       return
     }
   } finally {
+    finishWorkerBlock?.()
     if (activeStreamingAttempt && !activeStreamingAttempt.isEnded()) {
       activeStreamingAttempt.end('cancelled')
     }

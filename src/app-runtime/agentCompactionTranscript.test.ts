@@ -10,7 +10,7 @@ const fixture = fileURLToPath(
 
 for (const scope of ['worker', 'main', 'background'] as const) {
   const strategies = scope === 'background' ? ['prefix'] : ['full', 'prefix', 'session-memory']
-  if (scope === 'worker') strategies.push('missing-output')
+  if (scope === 'worker') strategies.push('missing-output', 'late-usage')
   for (const strategy of strategies) {
     test(`${scope} ${strategy} compaction directs recovery to the archive that contains its earlier Read`, async () => {
       const root = await realpath(await mkdtemp(join(tmpdir(), 'compact-archive-')))
@@ -55,6 +55,7 @@ for (const scope of ['worker', 'main', 'background'] as const) {
             preservedRead: boolean
             includedParentMemory: boolean
             transcript: string
+            recordedReads: { outputTokens?: number; stop?: string }[]
             olderReadInArchive: boolean
             receiptUsage: Record<string, number>
             savedWorkerOutput?: number
@@ -67,6 +68,9 @@ for (const scope of ['worker', 'main', 'background'] as const) {
           expect(evidence.includedParentMemory).toBe(usesSessionMemory)
           expect(evidence.preservedRead).toBe(strategy === 'prefix' || usesSessionMemory)
           expect(evidence.recoveryPath).toBe(evidence.transcript)
+          if (strategy === 'late-usage') {
+            expect(evidence.recordedReads).toEqual([{ outputTokens: 15, stop: 'tool_use' }])
+          }
           if (scope === 'worker' && strategy !== 'session-memory') {
             // Read request(s), compaction summary request, and final response.
             const requests = strategy === 'prefix' ? 4 : 3

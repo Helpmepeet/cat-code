@@ -1431,6 +1431,7 @@ class Project {
     string,
     Array<{ entry: Entry; resolve: () => void }>
   >()
+  private pendingWorkerBlocks = new Map<string, PendingWorkerBlock>()
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private activeDrain: Promise<void> | null = null
   private appendFailure: unknown = null
@@ -1452,6 +1453,7 @@ class Project {
     this.activeDrain = null
     this.appendFailure = null
     this.writeQueues = new Map()
+    this.pendingWorkerBlocks.clear()
     this.fileOperationChains = new Map()
   }
 
@@ -1563,6 +1565,12 @@ class Project {
 
           for (const { entry, resolve } of batch) {
             const line = jsonStringify(entry) + '\n'
+            // The provider can finish a worker response after this drain. Mark
+            // the actual serialization point, before any asynchronous file IO.
+            if (entry.type === 'assistant' && entry.isSidechain) {
+              const queued = this.pendingWorkerBlocks.get(entry.uuid)?.queued
+              if (queued?.entry === entry) queued.serialized = true
+            }
 
             if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
               // Flush chunk and resolve its entries before starting a new one.
@@ -1782,6 +1790,29 @@ class Project {
         prRepository: this.currentSessionPrRepository,
         timestamp: new Date().toISOString(),
       })
+    }
+  }
+
+  trackWorkerBlock(agentId: AgentId, message: AssistantMessage): () => void {
+    const pending: PendingWorkerBlock = { agentId }
+    this.pendingWorkerBlocks.set(message.uuid, pending)
+    return () => {
+      if (this.pendingWorkerBlocks.get(message.uuid) !== pending) return
+      this.pendingWorkerBlocks.delete(message.uuid)
+      const { queued } = pending
+      if (!queued || message.message.stop_reason == null || project !== this) return
+      // Most queued rows observe the provider's writeback directly. Tools
+      // that expand observable input can instead have a separate message.
+      const { entry } = queued
+      if (!queued.serialized && entry.message === message.message) return
+      if (entry.sessionId !== getSessionId() || queued.filePath !== getAgentTranscriptPath(agentId) ||
+          this.shouldSkipPersistence()) return
+      const { usage, stop_reason, stop_sequence } = message.message
+      const body = { ...entry.message, usage, stop_reason, stop_sequence }
+      // As for resume checkpoints, replace a serialized row by UUID without
+      // advancing the chain or publishing a second tool step.
+      if (queued.serialized) void this.enqueueWrite(queued.filePath, { ...entry, message: body })
+      else entry.message = body
     }
   }
 
@@ -2239,6 +2270,12 @@ class Project {
           : sessionFile
         if (isAgentSidechain) {
           appendAutoModeCapabilityToPath(targetFile)
+          if (entry.type === 'assistant') {
+            const pending = this.pendingWorkerBlocks.get(entry.uuid)
+            if (pending && pending.agentId === entry.agentId) {
+              pending.queued = { filePath: targetFile, entry, serialized: false }
+            }
+          }
         }
 
         // For message entries, check if UUID already exists in current session.
@@ -2476,6 +2513,15 @@ export async function recordTranscript(
   // but nothing chains TO it (see isChainParticipant).
   const lastRecorded = newMessages.findLast(isChainParticipant)
   return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
+}
+
+type PendingWorkerBlock = {
+  agentId: AgentId
+  queued?: { filePath: string; entry: Extract<TranscriptMessage, { type: 'assistant' }>; serialized: boolean }
+}
+
+export function trackWorkerTranscriptBlock(agentId: AgentId, message: AssistantMessage): () => void {
+  return getProject().trackWorkerBlock(agentId, message)
 }
 
 export async function recordSidechainTranscript(

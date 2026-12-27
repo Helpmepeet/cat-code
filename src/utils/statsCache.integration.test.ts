@@ -178,6 +178,40 @@ describe('all-time stats cache integration', () => {
     expect(await run('2026-09-12T12:45:00.000Z')).toEqual(updated)
   })
 
+  test('keeps usage-only worker corrections when the cache advances', async () => {
+    install([
+      record('parent-one', '2026-09-11T10:00:00.000Z'),
+      record('parent-two', '2026-09-11T11:00:00.000Z'),
+    ])
+    const workerDir = join(config!, 'projects', 'fixture', 'cross-day-session', 'subagents')
+    mkdirSync(workerDir, { recursive: true })
+    const workerFile = join(workerDir, 'agent-worker.jsonl')
+    const opening = record('worker-response', '2026-09-12T10:00:00.000Z')
+    const read = {
+      ...opening,
+      isSidechain: true,
+      message: {
+        ...opening.message,
+        content: [{ type: 'tool_use', id: 'read-id', name: 'Read', input: { file_path: '/fixture/read' } }],
+        stop_reason: null,
+      },
+    }
+    writeFileSync(workerFile, `${JSON.stringify(read)}\n`)
+    cpSync(join(import.meta.dir, 'fixtures', 'stats-cache-v3-subagent.json'), join(config!, 'stats-cache.json'))
+    await run('2026-09-12T12:00:00.000Z')
+
+    const finished = { ...read, message: {
+      ...read.message, stop_reason: 'tool_use',
+      usage: { ...read.message.usage, output_tokens: 15 },
+    } }
+    writeFileSync(workerFile, `${JSON.stringify(read)}\n${JSON.stringify(finished)}\n`)
+    const summarized = await run('2026-09-13T12:00:00.000Z')
+    const saved = JSON.parse(readFileSync(join(config!, 'stats-cache-v4.json'), 'utf8'))
+    expect(saved.modelUsage[model]).toMatchObject({ inputTokens: 800, outputTokens: 15 })
+    expect(summarized.totalMessages).toBe(2)
+    expect(summarized.dailyActivity).toEqual([{ date: '2026-09-11', messageCount: 2, sessionCount: 1, toolCallCount: 0 }])
+  })
+
   test('adopts an actual-base v3 fixture without cross-day inflation', async () => {
     install([
       record('one', '2026-09-11T23:00:00.000Z'),

@@ -205,7 +205,7 @@ function createStatsAccumulator(options: ProcessOptions) {
       message: TranscriptMessage
       timestamp: Date
     }> = []
-    const observedRecordIds = new Set<string>()
+    const apiIdsByRecordUuid = new Map<string, string | null>()
     let messageIndex = 0
 
     // Process messages for tool usage and model stats
@@ -214,10 +214,15 @@ function createStatsAccumulator(options: ProcessOptions) {
         checkpoint !== undefined &&
         messageIndex < checkpoint.observedMessageCount
       messageIndex++
-      if (beforeCheckpoint) {
-        observedRecordIds.add(message.uuid)
-      } else if (checkpoint && observedRecordIds.has(message.uuid)) {
-        continue
+      const messageId = message.type === 'assistant' ? message.message?.id : undefined
+      const previousId = apiIdsByRecordUuid.get(message.uuid)
+      const repeated = previousId !== undefined
+      if (repeated) {
+        // A finalized assistant row can repeat its UUID with higher usage.
+        // Keep its API usage delta without replaying message or tool activity.
+        if (!messageId || messageId !== previousId) continue
+      } else if (message.uuid) {
+        apiIdsByRecordUuid.set(message.uuid, messageId || null)
       }
       const timestamp = new Date(message.timestamp)
       if (isNaN(timestamp.getTime())) {
@@ -230,7 +235,7 @@ function createStatsAccumulator(options: ProcessOptions) {
         (!toDate || !isDateBefore(toDate, dateKey)) &&
         !beforeCheckpoint
 
-      if (inRange) {
+      if (inRange && !repeated) {
         eligibleMainMessages.push({ message, timestamp })
         activeDates.add(dateKey)
         const activity = dailyActivityMap.get(dateKey) || {
@@ -248,7 +253,7 @@ function createStatsAccumulator(options: ProcessOptions) {
 
       if (message.type === 'assistant') {
         const content = message.message?.content
-        if (inRange && Array.isArray(content)) {
+        if (inRange && !repeated && Array.isArray(content)) {
           for (const block of content) {
             if (block.type === 'tool_use') {
               const activity = dailyActivityMap.get(dateKey)
@@ -271,7 +276,6 @@ function createStatsAccumulator(options: ProcessOptions) {
 
           // Dedup splits of one API response (see creditedUsageByMessageId).
           // Records without an id keep the plain summing behavior.
-          const messageId = message.message.id
           const credited = messageId
             ? creditedUsageByMessageId.get(messageId)
             : undefined
@@ -304,6 +308,8 @@ function createStatsAccumulator(options: ProcessOptions) {
           }
 
           if (!inRange) continue
+          if (repeated && inputTokens === 0 && outputTokens === 0 &&
+              cacheReadTokens === 0 && cacheCreationTokens === 0) continue
 
           if (!modelUsageAgg[model]) {
             modelUsageAgg[model] = {
@@ -824,7 +830,8 @@ export async function aggregateClaudeCodeStats(): Promise<ClaudeCodeStats> {
 
       if (
         newStats.sessionStats.length > 0 ||
-        newStats.dailyActivity.length > 0
+        newStats.dailyActivity.length > 0 ||
+        Object.keys(newStats.modelUsage).length > 0
       ) {
         result = mergeCacheWithNewStats(result, newStats, yesterday)
         await saveStatsCache(result)

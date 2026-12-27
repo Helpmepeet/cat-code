@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { _forTest } from './stats.js'
@@ -49,6 +49,52 @@ afterEach(() => {
 })
 
 describe('processSessionFiles token aggregation', () => {
+  for (const sidechain of [false, true]) {
+    for (const afterCheckpoint of [false, true]) {
+      const kind = sidechain ? 'worker' : 'main'
+      const scan = afterCheckpoint ? 'after a checkpoint' : 'from the start'
+      test(`credits late ${kind} usage without repeating the Read ${scan}`, async () => {
+        tempDir = mkdtempSync(join(tmpdir(), 'cat-code-stats-late-usage-'))
+        const directory = sidechain ? join(tempDir, 'session-abc', 'subagents') : tempDir
+        mkdirSync(directory, { recursive: true })
+        const file = join(directory, sidechain ? 'agent-child.jsonl' : 'session-abc.jsonl')
+        const first = assistantRecord('response-id', { input_tokens: 100, output_tokens: 0 }, 0)
+        const partial = assistantRecord('response-id', { input_tokens: 100, output_tokens: 2 }, 1)
+        const read = {
+          ...partial,
+          message: {
+            ...partial.message,
+            content: [{ type: 'tool_use', id: 'read-id', name: 'Read', input: { file_path: '/tmp/fixture' } }],
+            stop_reason: null,
+          },
+        }
+        const finalized = {
+          ...read,
+          message: {
+            ...read.message,
+            usage: { input_tokens: 100, output_tokens: 15 },
+            stop_reason: 'tool_use',
+          },
+        }
+        writeFileSync(file, [first, read, finalized, first]
+          .map(row => JSON.stringify({ ...row, isSidechain: sidechain })).join('\n'))
+        const sessionKey = sidechain ? 'session-abc/subagents/agent-child' : 'session-abc'
+        const stats = await _forTest.processSessionFiles([file], afterCheckpoint ? {
+          afterRecordBySession: new Map([[sessionKey, { observedMessageCount: 2 }]]),
+        } : {})
+
+        expect(stats.modelUsage[MODEL]).toMatchObject({
+          inputTokens: afterCheckpoint ? 0 : 100,
+          outputTokens: afterCheckpoint ? 13 : 15,
+        })
+        expect(stats.totalMessages).toBe(sidechain || afterCheckpoint ? 0 : 2)
+        expect(stats.dailyActivity.reduce((total, day) => total + day.toolCallCount, 0))
+          .toBe(afterCheckpoint ? 0 : 1)
+        expect(stats.recordCountsBySessionKey[sessionKey]).toBe(4)
+      })
+    }
+  }
+
   test('counts messages after legacy checkpoints, including in resumed sessions', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'cat-code-stats-legacy-'))
     const legacyFile = join(tempDir, 'legacy-session.jsonl')
@@ -204,10 +250,12 @@ describe('processSessionFiles token aggregation', () => {
     })
   })
 
-  test('sums records that carry no message id', async () => {
+  test('sums distinct records that carry no message id', async () => {
+    const first = assistantRecord(undefined, { input_tokens: 100, output_tokens: 20 }, 0)
     const sessionFile = writeSessionFile([
-      assistantRecord(undefined, { input_tokens: 100, output_tokens: 20 }, 0),
+      first,
       assistantRecord(undefined, { input_tokens: 100, output_tokens: 20 }, 1),
+      first,
     ])
 
     const stats = await _forTest.processSessionFiles([sessionFile])
@@ -238,8 +286,9 @@ describe('rolling range aggregation', () => {
       value.setDate(value.getDate() - daysAgo)
       return value
     }
+    let recordIndex = 0
     const record = (daysAgo: number, id: string, output: number, sidechain = false) => ({
-      ...assistantRecord(id, { input_tokens: 100, output_tokens: output }, 0),
+      ...assistantRecord(id, { input_tokens: 100, output_tokens: output }, recordIndex++),
       timestamp: date(daysAgo).toISOString(),
       isSidechain: sidechain,
     })

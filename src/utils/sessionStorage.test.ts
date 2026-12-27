@@ -229,6 +229,51 @@ describe('session storage', () => {
     switchSession(asSessionId(sessionId), tempDir)
   })
 
+  test('worker usage reaches a queued observable copy without overwriting its expanded input', async () => {
+    const { recordSidechainTranscript, trackWorkerTranscriptBlock } = await import('./sessionStorage.js')
+    const owner = asAgentId('owner')
+    const block = createAssistantMessage({ content: [
+      { type: 'tool_use', name: 'SendMessage', id: 'send', input: { to: 'lead', message: 'done' } },
+    ] })
+    block.message.stop_reason = null
+    const finish = trackWorkerTranscriptBlock(owner, block)
+    const observable = structuredClone(block)
+    const call = observable.message.content[0]!
+    if (call.type !== 'tool_use') throw new Error('Missing assistant call')
+    call.input = { to: 'lead', message: 'done', type: 'message', recipient: 'lead', content: 'done' }
+    await recordSidechainTranscript([observable], owner)
+    block.message.stop_reason = 'tool_use'
+    block.message.usage = { ...block.message.usage!, output_tokens: 17 }
+    finish()
+    await flushSessionStorage()
+    const replay = await loadTranscriptFile(getAgentTranscriptPath(owner))
+    expect(replay.messages.get(block.uuid as UUID)).toMatchObject({ message: {
+      stop_reason: 'tool_use', usage: { output_tokens: 17 }, content: [call],
+    } })
+    expect(observable.message.stop_reason).toBeNull()
+  })
+
+  test('late worker metadata follows the original worker only, even when a fork copies the block', async () => {
+    const { recordSidechainTranscript, trackWorkerTranscriptBlock } = await import('./sessionStorage.js')
+    const owner = asAgentId('owner')
+    const fork = asAgentId('fork')
+    const block = createAssistantMessage({ content: 'partial response' })
+    block.message.stop_reason = null
+    const finish = trackWorkerTranscriptBlock(owner, block)
+    await recordSidechainTranscript([block], owner)
+    await recordSidechainTranscript([block], fork)
+    await flushSessionStorage()
+    block.message.stop_reason = 'end_turn'
+    finish()
+    finish()
+    await flushSessionStorage()
+    const stops = async (agent: typeof owner) => (await Bun.file(getAgentTranscriptPath(agent)).text())
+      .trim().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.uuid === block.uuid).map(row => row.message.stop_reason)
+    expect(await stops(owner)).toEqual([null, 'end_turn'])
+    expect(await stops(fork)).toEqual([null])
+  })
+
   test('fresh rows use the running build while copied history keeps source provenance', async () => {
     const macroState = globalThis as typeof globalThis & {
       MACRO?: { VERSION: string }
