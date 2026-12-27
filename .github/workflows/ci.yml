@@ -29,17 +29,37 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &ci-checkout
+        with:
           persist-credentials: false
+          # PRs check out the merge commit. Its first parent is the lint base.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           # The rotation ships WebP. Keep both directly imported PNGs, and
           # leave the rest of the source artwork out of the four CI jobs.
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
+          sparse-checkout: &ci-paths |
             /*
             !/app/renderer/src/assets/mascot-exploration/
             !/app/renderer/src/assets/generated-welcome-cats/**/*.png
             /app/renderer/src/assets/generated-welcome-cats/launching-paper-airplane.png
             /app/renderer/src/assets/generated-welcome-cats/hiding-in-a-box-tail-gives-it-away.png
+
+      - name: Resolve the engine lint base
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git branch main HEAD^1
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            # A manual branch run has no synthetic merge. Fetch ancestry only.
+            git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" refs/heads/main:refs/heads/main
+          fi
+          git merge-base main HEAD
+
+      - name: Provide zsh for the Code Mode shell tests
+        run: |
+          if [[ ! -x /bin/zsh ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends zsh
+          fi
+          test -x /bin/zsh
 
       - name: Isolate test state
         run: printf 'CLAUDE_CONFIG_DIR=%s/cat-code-ci-state\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -101,7 +121,10 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *ci-checkout
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *ci-paths
 
       - name: Isolate test state
         run: printf 'CLAUDE_CONFIG_DIR=%s/cat-code-ci-state\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
