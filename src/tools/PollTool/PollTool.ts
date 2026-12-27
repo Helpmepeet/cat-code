@@ -5,6 +5,7 @@ import { getCodeModeActivityPhase, sameCodeModeOwner } from '../../tasks/CodeMod
 import { hasPendingLocalAgentMessage, subscribeToLocalAgentMessageQueue } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import type { TaskState } from '../../tasks/types.js'
 import { subscribeToCommandQueue } from '../../utils/messageQueueManager.js'
+import { subscribeToTaskTermination } from '../../utils/task/framework.js'
 import { waitForPersistentActivity } from '../PersistentClockTool/PersistentClockTool.js'
 import { isReplModeEnabled } from '../REPLTool/constants.js'
 import { getPollQuietWaitMs, POLL_TOOL_NAME } from './constants.js'
@@ -45,6 +46,8 @@ export async function pollCodeMode(
   if (!host || !poll || !owner) throw new Error('Poll requires an active Code Mode conversation.')
   const { agentId, agentRunId } = context
 
+  const watched = new Set<string>()
+
   const snapshot = () => {
     const currentOwner = host.getPollOwner(context)
     if (!currentOwner || !sameCodeModeOwner(owner, currentOwner)) return undefined
@@ -52,14 +55,21 @@ export async function pollCodeMode(
     const tasks = Object.values(taskState)
     const scripts = tasks.filter(task => task.type === 'code_mode' && sameCodeModeOwner(task.owner, owner) &&
       (!earlierScriptCalls.length || earlierScriptCalls.includes(task.cellId)))
-    // Normal task notifications stay in the queue. Inspect only whether one
-    // might still arrive and avoid exposing non-Script task metadata here.
-    const notificationSources = earlierScriptCalls.length ? 0 : tasks.filter(task => {
-      if ((task.status !== 'running' && task.status !== 'pending') || task.notified) return false
-      if (task.type === 'local_bash') return task.isBackgrounded && task.agentId === owner.agentId
-      return owner.agentId === undefined &&
-        ((task.type === 'local_agent' && task.isBackgrounded) || task.type === 'remote_agent')
-    }).length
+    // A worker can finish before its handoff is ready. Keep waiting through
+    // that gap only for tasks this Poll actually observed in flight.
+    let notificationSources = 0
+    if (!earlierScriptCalls.length) {
+      for (const task of tasks) {
+        if (task.notified) continue
+        const owned = task.type === 'local_bash'
+          ? task.isBackgrounded && task.agentId === owner.agentId
+          : owner.agentId === undefined &&
+            ((task.type === 'local_agent' && task.isBackgrounded) || task.type === 'remote_agent')
+        if (!owned) continue
+        if (task.status === 'running' || task.status === 'pending') watched.add(task.id)
+        if (watched.has(task.id)) notificationSources++
+      }
+    }
     const pendingScripts = scripts.filter(task =>
       !task.settled || task.delivery === 'pending' || task.delivery === 'delivering')
     const workerInput = agentId && agentRunId && hasPendingLocalAgentMessage(taskState[agentId], agentRunId)
@@ -106,6 +116,13 @@ export async function pollCodeMode(
       const unsubscribeQueue = subscribeToCommandQueue(listener)
       const unsubscribeOutput = host.subscribeBackgroundModelOutput(listener)
       const unsubscribeSession = onSessionSwitch(listener)
+      // Stops can suppress the queue notification that normally wakes Poll.
+      const unsubscribeStop = initial.notificationSources > 0
+        ? subscribeToTaskTermination(task => {
+          if (task.status === 'killed' && watched.has(task.id) &&
+              context.getAppState().tasks[task.id] === task) listener()
+        })
+        : undefined
       const unsubscribeWorker = agentId && agentRunId
         ? subscribeToLocalAgentMessageQueue((taskId, runId) => {
           if (taskId === agentId && runId === agentRunId) listener()
@@ -115,6 +132,7 @@ export async function pollCodeMode(
         unsubscribeQueue()
         unsubscribeOutput()
         unsubscribeSession()
+        unsubscribeStop?.()
         unsubscribeWorker?.()
       }
     },

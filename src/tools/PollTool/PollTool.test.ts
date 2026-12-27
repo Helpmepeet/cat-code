@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { ToolUseContext } from '../../Tool.js'
+import { createStore } from '../../state/store.js'
 import type { CodeModeOwner, CodeModeTaskState } from '../../tasks/CodeModeTask.js'
+import { killTask } from '../../tasks/LocalShellTask/killShellTasks.js'
 import type { TaskState } from '../../tasks/types.js'
 import { createSignal } from '../../utils/signal.js'
+import { updateTaskState } from '../../utils/task/framework.js'
 import { getPollQuietWaitMs, POLL_TOOL_NAME } from './constants.js'
 import { PollTool, pollCodeMode } from './PollTool.js'
 
@@ -10,13 +13,14 @@ function testContext(agentId?: string) {
   const output = createSignal()
   const abortController = new AbortController()
   let owner: CodeModeOwner | undefined = { sessionId: 'app-session', workerRunId: 'current-run', agentId }
-  const tasks: Record<string, TaskState> = {}
+  const store = createStore({ tasks: {} as Record<string, TaskState> })
   let ready: CodeModeOwner | undefined
   let event: 'input' | 'notification' | undefined
   let subscribers = 0
   const context = {
     abortController,
-    getAppState: () => ({ tasks }),
+    getAppState: store.getState,
+    setAppState: store.setState,
     codeModePoll: {
       getQueuedEvent: () => event,
       getQuietWaitMs: () => getPollQuietWaitMs(undefined),
@@ -40,11 +44,12 @@ function testContext(agentId?: string) {
       status: 'running', notified: false, settled: false, executionPhase: 'queued',
       delivery: 'pending', cancellationRequested: false, ...patch,
     }
-    tasks[id] = row
+    store.getState().tasks[id] = row
     return row
   }
   return {
-    context, tasks, scriptTask, subscribers: () => subscribers,
+    context, get tasks() { return store.getState().tasks },
+    scriptTask, subscribers: () => subscribers,
     ready(taskOwner = owner!) { ready = taskOwner; output.emit() },
     rotate() { owner = { ...owner!, workerRunId: 'new-run' }; output.emit() },
     event(next: typeof event) { event = next; output.emit() },
@@ -59,6 +64,9 @@ test('Poll takes an empty object and stays idle without owned work or a delivera
   f.scriptTask('foreign-session', { sessionId: 'foreign' })
   f.scriptTask('old-host', { sessionId: 'app-session', workerRunId: 'old' })
   f.scriptTask('worker-private', { sessionId: 'app-session', agentId: 'worker', workerRunId: 'current-run' })
+  f.tasks.previous = {
+    id: 'previous', type: 'local_agent', status: 'completed', isBackgrounded: true, notified: false,
+  } as TaskState
   f.ready({ sessionId: 'app-session', workerRunId: 'old' })
   expect(await pollCodeMode(f.context)).toEqual({ reason: 'idle', pending: [] })
   expect(f.subscribers()).toBe(0)
@@ -92,6 +100,55 @@ test.each(['input', 'notification'] as const)('Poll wakes for %s with an ordinar
   expect(await pending).toEqual({ reason, pending: [] })
   expect(f.context.codeModePoll?.getQueuedEvent()).toBe(reason)
   expect(f.subscribers()).toBe(0)
+})
+
+test.each(['main', 'worker'])('Poll returns idle when the last shell for %s is stopped without a notification', async owner => {
+  const agentId = owner === 'worker' ? owner : undefined
+  const f = testContext(agentId)
+  for (const id of ['first', 'last', 'sibling']) {
+    f.tasks[id] = {
+      id, type: 'local_bash', status: 'running', isBackgrounded: true, notified: false,
+      agentId: id === 'sibling' ? 'other-worker' : agentId,
+    } as TaskState
+  }
+  const pending = pollCodeMode(f.context, 1000)
+  expect(f.subscribers()).toBe(1)
+  killTask('first', f.context.setAppState)
+  expect(f.subscribers()).toBe(1)
+  killTask('last', f.context.setAppState)
+  // Idle must be observed at the stop, before the quiet timeout can fire.
+  expect(f.subscribers()).toBe(0)
+  expect(await pending).toEqual({ reason: 'idle', pending: [] })
+  expect(f.tasks.sibling?.status).toBe('running')
+})
+
+test('a shell stop during worker handoff still waits for the worker notification', async () => {
+  const f = testContext()
+  f.tasks.shell = {
+    id: 'shell', type: 'local_bash', status: 'running', isBackgrounded: true, notified: false,
+  } as TaskState
+  f.tasks.worker = {
+    id: 'worker', type: 'local_agent', status: 'running', isBackgrounded: true, notified: false,
+  } as TaskState
+  const pending = pollCodeMode(f.context, 1000)
+  updateTaskState('worker', f.context.setAppState, task => ({ ...task, status: 'completed' }))
+  killTask('shell', f.context.setAppState)
+  expect(f.subscribers()).toBe(1)
+  f.event('notification')
+  expect(await pending).toEqual({ reason: 'notification', pending: [] })
+})
+
+test('a stopped shell leaves Poll waiting for an owned Script', async () => {
+  const f = testContext()
+  f.tasks.shell = {
+    id: 'shell', type: 'local_bash', status: 'running', isBackgrounded: true, notified: false,
+  } as TaskState
+  f.scriptTask('active')
+  const pending = pollCodeMode(f.context, 1000)
+  killTask('shell', f.context.setAppState)
+  expect(f.subscribers()).toBe(1)
+  f.event('input')
+  expect(await pending).toMatchObject({ reason: 'input', pending: [{ task_id: 'active' }] })
 })
 
 test('a worker waits for its own notification and ignores other incarnations', async () => {
