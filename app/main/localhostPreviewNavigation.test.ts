@@ -46,7 +46,7 @@ function fixture(filePreviews: Pick<ReturnType<typeof createFilePreviewService>,
   const nested = frame('http://localhost:6006/nested', inner)
   const descriptor = { id: 'preview', revision: 1, path: outer.url }
   const bindings = new Map([[outer.frameTreeNodeId, { id: descriptor.id, revision: 1 }]])
-  const admission = createLocalhostPreviewService({ sessions: () => [], devOrigin: main.url, publish: () => {} })
+  const admission = createLocalhostPreviewService({ session: () => undefined, devOrigin: main.url, publish: () => {} })
   const localhostPreviews = {
     allowed: admission.allowed, has: (id: string) => id === descriptor.id,
     descriptor: (id: string, revision: number) => id === descriptor.id && revision === 1 ? descriptor : null,
@@ -160,7 +160,7 @@ test('other origins, own dev origin, and non-HTTP inner frames stay blocked and 
 
 test('file preview root-relative links pass request guards and navigate to workspace files', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'cat-preview-navigation-')))
-  const service = createFilePreviewService({ sessions: () => [sessionDescriptorFixture({ appSessionId: 's1', cwd: root })], publish: () => {} })
+  const service = createFilePreviewService({ session: () => sessionDescriptorFixture({ appSessionId: 's1', cwd: root }), publish: () => {} })
   try {
     await mkdir(join(root, 'pages'))
     await writeFile(join(root, 'pages/report.html'), '<a href="/next%20%23.html">Next</a>')
@@ -199,7 +199,7 @@ test('file-page navigation retains source authority when a lexical target is an 
   const outside = join(base, 'private')
   await mkdir(root)
   await mkdir(outside)
-  const service = createFilePreviewService({ sessions: () => [sessionDescriptorFixture({ appSessionId: 's1', cwd: root })], publish: () => {} })
+  const service = createFilePreviewService({ session: () => sessionDescriptorFixture({ appSessionId: 's1', cwd: root }), publish: () => {} })
   try {
     await writeFile(join(root, 'report.html'), '<script>location.href="/escape.md"</script>')
     await writeFile(join(outside, 'secret.md'), '# Private notes')

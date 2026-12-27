@@ -16,11 +16,13 @@ concurrency:
 
 jobs:
   checks:
-    name: macOS checks
-    runs-on: macos-15
+    name: Engine and desktop checks
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CI: 'true'
+      # The engine graph outgrew the 2 GiB heap on the macOS runners.
+      NODE_OPTIONS: --max-old-space-size=4096
     defaults:
       run:
         shell: bash
@@ -29,6 +31,35 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # PRs check out the merge commit. Its first parent is the lint base.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          # The rotation ships WebP. Keep both directly imported PNGs, and
+          # leave the rest of the source artwork out of the four CI jobs.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &ci-paths |
+            /*
+            !/app/renderer/src/assets/mascot-exploration/
+            !/app/renderer/src/assets/generated-welcome-cats/**/*.png
+            /app/renderer/src/assets/generated-welcome-cats/launching-paper-airplane.png
+            /app/renderer/src/assets/generated-welcome-cats/hiding-in-a-box-tail-gives-it-away.png
+
+      - name: Resolve the engine lint base
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git branch main HEAD^1
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            # A manual branch run has no synthetic merge. Fetch ancestry only.
+            git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" refs/heads/main:refs/heads/main
+          fi
+          git merge-base main HEAD
+
+      - name: Provide zsh for the Code Mode shell tests
+        run: |
+          if [[ ! -x /bin/zsh ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends zsh
+          fi
+          test -x /bin/zsh
 
       - name: Isolate test state
         run: printf 'CLAUDE_CONFIG_DIR=%s/cat-code-ci-state\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -42,23 +73,23 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install desktop dependencies
+        # This job uses Electron's declarations. The test shards run Electron.
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: bun install --frozen-lockfile
         working-directory: app
 
-      - name: Check and build the engine
-        run: bun run build:dev:full
-
-      - name: Exercise Code Mode through the compiled CLI
-        run: bun run scripts/packaged-code-mode-smoke.ts cli ./cli-dev
+      - name: Check the engine
+        run: bun run check:engine
 
       - name: Check Code Mode in the real engine
         run: >-
           bun test --isolate
-          src/app-runtime/codeMode.test.ts
-          src/app-runtime/codeModeLifecycle.test.ts
-          src/app-runtime/codeModeResume.test.ts
-          src/app-runtime/codeModeMcp.test.ts
-          src/app-runtime/codeModeMcpGeneration.test.ts
+          ./src/app-runtime/codeMode.test.ts
+          ./src/app-runtime/codeModeLifecycle.test.ts
+          ./src/app-runtime/codeModeResume.test.ts
+          ./src/app-runtime/codeModeMcp.test.ts
+          ./src/app-runtime/codeModeMcpGeneration.test.ts
 
       - name: Verify Auto Mode input qualification offline
         run: bun --feature=TRANSCRIPT_CLASSIFIER --feature=AUTO_MODE_UPSTREAM_PORT scripts/auto-mode-eval/run.ts --offline --verify-qualification
@@ -70,7 +101,8 @@ jobs:
         run: bun run --cwd app typecheck:sidecar
 
       - name: Build the renderer
-        run: bun run --cwd app renderer:build
+        # Desktop typecheck already ran lint:fast-refresh on this checkout.
+        run: bun run --cwd app renderer:bundle
 
   tests:
     name: macOS tests ${{ matrix.shard }}/3
@@ -91,6 +123,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *ci-paths
 
       - name: Isolate test state
         run: printf 'CLAUDE_CONFIG_DIR=%s/cat-code-ci-state\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -106,6 +140,14 @@ jobs:
       - name: Install desktop dependencies
         run: bun install --frozen-lockfile
         working-directory: app
+
+      # The image runtime requires macOS. Share a test runner rather than
+      # reserving a fourth Apple Silicon machine for the build and smoke.
+      - name: Build the macOS CLI and exercise Code Mode
+        if: matrix.shard == 2
+        run: |
+          bun run bundle:dev:full
+          bun run scripts/packaged-code-mode-smoke.ts cli ./cli-dev
 
       - name: Install the pinned layout browser
         env:

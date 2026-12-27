@@ -80,7 +80,7 @@ describe('live frame eligibility', () => {
   })
 
   test('accounts exact UTF-8 JSON bytes including multibyte content', () => {
-    const frame = base('🐈')
+    const frame = base('猫🐈"\n\ud800')
     expect(serializedServerFrameUtf8Bytes(frame)).toBe(new TextEncoder().encode(JSON.stringify(frame)).byteLength)
   })
 })
