@@ -155,7 +155,7 @@ test('host routes read, describe and screenshot through CDP/capture and wires ge
     startup: async () => {},
     create: async () => ({
       setHooks: value => { hooks = value },
-      navigate: async value => { url = value; hooks.navigated() },
+      navigate: async value => { url = value; hooks.navigated(true); hooks.loaded() },
       getURL: () => url,
       back: async () => {}, forward: async () => {}, reload: async () => {}, destroy: () => {}, clearData: async () => {},
       capturePage: async maxPixels => { captures++; expect(maxPixels).toBe(2_000_000); onCapture?.(); return frame },

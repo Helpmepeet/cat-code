@@ -55,9 +55,10 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
       let hooks: BrowserPaneViewHooks | undefined
       let ignoreBeforeUnload = false
       wc.on('input-event', (_event, input) => hooks?.input(input as typeof input & { _modifiers?: number }))
-      wc.on('did-navigate', () => hooks?.navigated())
+      wc.on('did-navigate', () => hooks?.navigated(true))
+      wc.on('did-finish-load', () => hooks?.loaded())
       wc.on('page-title-updated', () => hooks?.titleUpdated?.())
-      wc.on('did-navigate-in-page', (_event, _url, isMainFrame) => { if (isMainFrame) hooks?.navigated() })
+      wc.on('did-navigate-in-page', (_event, _url, isMainFrame) => { if (isMainFrame) hooks?.navigated(false) })
       wc.on('will-prevent-unload', event => {
         if (ignoreBeforeUnload) event.preventDefault()
         else hooks?.beforeUnload()

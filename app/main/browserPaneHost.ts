@@ -7,7 +7,8 @@ import { BrowserPaneCdp, BrowserScreenshotUnavailable, isUserBrowserInput, type 
 export type BrowserNavigationOptions = { ignoreBeforeUnload?: boolean }
 export interface BrowserPaneViewHooks {
   input(input: { type: string; _modifiers?: number }): void
-  navigated(): void
+  navigated(replacedDocument: boolean): void
+  loaded(): void
   titleUpdated?(): void
   nativeDialog(open: boolean): void
   beforeUnload(): void
@@ -35,7 +36,7 @@ export interface BrowserPaneAdapter {
   startup(): Promise<void>
   create(id: string, policy: BrowserPanePolicy): Promise<BrowserPaneView>
 }
-export type BrowserPaneRecord = { id: string; view: BrowserPaneView; url: string; visible: boolean; controller: 'agent' | 'user'; lastUsed: number; agentUseSequence: number; cdp?: BrowserPaneCdp; automationReady?: boolean; nativeDialog: boolean }
+export type BrowserPaneRecord = { id: string; view: BrowserPaneView; url: string; visible: boolean; controller: 'agent' | 'user'; lastUsed: number; agentUseSequence: number; documentVersion: number; documentLoaded: boolean; cdp?: BrowserPaneCdp; automationReady?: boolean; nativeDialog: boolean }
 class BrowserUnavailable extends Error {}
 export class BrowserPaneHost {
   readonly records = new Map<string, BrowserPaneRecord>()
@@ -185,7 +186,7 @@ export class BrowserPaneHost {
             }
             const view = await this.deps.adapter.create(id, this.policy)
             try { gate() } catch (error) { view.destroy(); await view.clearData(); throw error }
-            record = { id, view, url: '', visible: false, controller: 'agent', lastUsed: ++this.clock, agentUseSequence: 0, nativeDialog: false }
+            record = { id, view, url: '', visible: false, controller: 'agent', lastUsed: ++this.clock, agentUseSequence: 0, documentVersion: 0, documentLoaded: true, nativeDialog: false }
             this.records.set(id, record)
             const owned = record
             const nativeDialog = (open: boolean) => {
@@ -204,7 +205,21 @@ export class BrowserPaneHost {
             }
             view.setHooks?.({
               input: event => { if (this.records.get(id) === owned && isUserBrowserInput(event)) this.takeOver(id) },
-              navigated: () => { if (this.records.get(id) !== owned) return; owned.cdp?.navigated(); owned.url = view.getURL?.() || owned.url; this.publish(id) },
+              navigated: replacedDocument => {
+                if (this.records.get(id) !== owned) return
+                if (replacedDocument) {
+                  owned.documentVersion++
+                  owned.documentLoaded = false
+                }
+                owned.cdp?.navigated()
+                owned.url = view.getURL?.() || owned.url
+                this.publish(id)
+              },
+              loaded: () => {
+                if (this.records.get(id) !== owned || owned.documentLoaded) return
+                owned.documentLoaded = true
+                this.publish(id)
+              },
               titleUpdated: () => { if (this.records.get(id) === owned) this.publish(id) },
               nativeDialog,
               beforeUnload: () => { if (this.records.get(id) === owned) this.active.get(id)?.('The page prevented navigation') },

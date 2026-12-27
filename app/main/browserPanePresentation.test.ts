@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserPanePresentation } from './browserPanePresentation.js'
-import { BrowserPaneHost } from './browserPaneHost.js'
+import { BrowserPaneHost, type BrowserPaneViewHooks } from './browserPaneHost.js'
 import type { BrowserPaneEvent, BrowserPaneLayout } from '../shared/browserPanePresentation.js'
 
 function fixture(folders: readonly string[] = []) {
@@ -14,11 +14,13 @@ function fixture(folders: readonly string[] = []) {
   const opened: string[] = []
   const errors: unknown[] = []
   const sessions = new Set(['a', 'b'])
+  const hooks = new Map<string, BrowserPaneViewHooks>()
   const lookups: string[] = []
   let timer!: () => void
   let capture: () => Promise<string> = async () => 'data:image/png;base64,cGlj'
   const host = new BrowserPaneHost({ folders: () => folders, devOrigin: null, adapter: {
     startup: async () => {}, create: async id => ({
+      setHooks: value => { hooks.set(id, value) },
       navigate: async () => {}, back: async options => { native.push(`back:${id}:${options?.ignoreBeforeUnload}`) },
       forward: async () => {}, reload: async () => {}, destroy: () => {}, clearData: async () => {},
       history: () => ({ canGoBack: true, canGoForward: false }),
@@ -41,7 +43,7 @@ function fixture(folders: readonly string[] = []) {
   })
   const open = async (id: string, target = 'http://localhost:3000/') => { await host.navigate(id, { action: 'navigate', target }); await presentation.onHostChange(host.get(id), id) }
   const layout = (id = 'a', overlay = false): BrowserPaneLayout => ({ appSessionId: id, rect: { x: 10, y: 20, width: 200, height: 100 }, overlay, accent: { r: 100, g: 120, b: 140 } })
-  return { host, presentation, open, layout, native, events, opened, errors, sessions, lookups, advance: (ms: number) => { now += ms; timer() }, expire: () => { now += 1500; timer() }, capture: (value: () => Promise<string>) => { capture = value } }
+  return { host, presentation, open, layout, native, events, opened, errors, sessions, lookups, hooks, advance: (ms: number) => { now += ms; timer() }, expire: () => { now += 1500; timer() }, capture: (value: () => Promise<string>) => { capture = value } }
 }
 
 test('navigation review follows the session pane without opening it', async () => {
@@ -160,6 +162,77 @@ test('overlay capture swaps to still; takeover happens before showing live view;
   f.presentation.rendererLost(); resolve('data:image/png;base64,bGF0ZQ=='); await swap
   expect(f.presentation.snapshots()[0]!.still).toBeNull()
   expect(f.host.get('a')!.visible).toBe(false)
+  f.presentation.dispose(); await f.host.dispose()
+})
+
+test('same-URL document replacement clears its still until the main page has loaded', async () => {
+  const f = fixture(); await f.open('a'); await f.open('b')
+  const record = f.host.get('a')!
+  const hooks = f.hooks.get('a')!
+  const update = () => f.presentation.onHostChange(record, 'a')
+  const layout = f.layout('a', true)
+  const still = () => f.presentation.snapshots().find(state => state.appSessionId === 'a')!.still
+  const original = 'data:image/png;base64,b2xk'
+  const replacement = 'data:image/png;base64,bmV3'
+  let captures = 0
+  f.capture(async () => ++captures === 1 ? original : replacement)
+  await f.presentation.layout(f.layout())
+  await f.presentation.layout(layout)
+  expect(still()).toBe(original)
+
+  hooks.navigated(true)
+  await update()
+  expect(still()).toBeNull()
+  await f.presentation.layout(layout)
+  expect(captures).toBe(1)
+  expect(f.native.at(-1)).toBe('visible:a:false')
+  hooks.loaded()
+  await update()
+  expect(still()).toBe(replacement)
+
+  hooks.navigated(false)
+  f.host.takeOver('a')
+  await update()
+  await f.open('b', 'http://localhost:3000/other')
+  await f.presentation.layout(layout)
+  expect(still()).toBe(replacement)
+  expect(captures).toBe(2)
+  f.presentation.dispose(); await f.host.dispose()
+})
+
+test('a superseded capture and rejected status projection leave the current view alone', async () => {
+  const f = fixture(); await f.open('a')
+  const hooks = f.hooks.get('a')!
+  const record = f.host.get('a')!
+  const update = () => f.presentation.onHostChange(record, 'a')
+  await f.presentation.layout(f.layout())
+  let finish!: (still: string) => void
+  f.capture(() => new Promise(resolve => { finish = resolve }))
+  const oldCapture = f.presentation.layout(f.layout('a', true))
+  let reject!: (error: Error) => void
+  record.view.historyEntry = () => new Promise((_resolve, fail) => { reject = fail })
+  const oldStatus = update()
+  await Promise.resolve()
+  expect(reject).toBeDefined()
+
+  hooks.navigated(true)
+  record.view.historyEntry = async () => 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:2'
+  await update()
+  expect(f.presentation.snapshots()[0]!.still).toBeNull()
+  const replacement = 'data:image/png;base64,bmV3'
+  f.capture(async () => replacement)
+  hooks.loaded()
+  await update()
+  expect(f.presentation.snapshots()[0]!.still).toBe(replacement)
+  finish('data:image/png;base64,b2xk')
+  await oldCapture
+  expect(f.presentation.snapshots()[0]!.still).toBe(replacement)
+  await f.presentation.layout(f.layout())
+  reject(new Error('Old history request failed'))
+  await oldStatus
+  expect(f.presentation.snapshots()[0]!.still).toBeNull()
+  expect(f.native.at(-1)).toBe('visible:a:true')
+  expect(f.errors).toEqual([])
   f.presentation.dispose(); await f.host.dispose()
 })
 

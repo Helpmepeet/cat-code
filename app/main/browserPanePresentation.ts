@@ -35,12 +35,13 @@ function validLayout(value: unknown): value is BrowserPaneLayout {
 export class BrowserPanePresentation {
   private readonly records = new Map<string, BrowserPaneRecord>()
   private readonly states = new Map<string, BrowserPaneSnapshot>()
+  private readonly projectedDocuments = new Map<string, number>()
   private readonly versions = new Map<string, number>()
   private readonly attached = new Map<BrowserPaneView, unknown>()
   private selected: BrowserPaneLayout | null = null
   private reportedAt = 0
   private epoch = 0
-  private pendingCapture: { record: BrowserPaneRecord; epoch: number; promise: Promise<void> } | undefined
+  private pendingCapture: { record: BrowserPaneRecord; epoch: number; documentVersion: number; promise: Promise<void> } | undefined
   private cancelTimer: (() => void) | undefined
   private disposed = false
   constructor(private readonly deps: BrowserPanePresentationDependencies) {}
@@ -60,25 +61,35 @@ export class BrowserPanePresentation {
     const version = (this.versions.get(id) ?? 0) + 1
     this.versions.set(id, version)
     const previous = this.records.get(id)
-    if (previous && previous !== record) this.release(previous)
+    if (previous && previous !== record) {
+      this.release(previous)
+      this.projectedDocuments.delete(id)
+    }
     if (!record || !this.known(id)) {
       if (previous === record && previous) this.release(previous)
-      this.records.delete(id); this.states.delete(id)
+      this.records.delete(id); this.states.delete(id); this.projectedDocuments.delete(id)
       this.emit(id)
       return
     }
     this.records.set(id, record)
+    const documentVersion = record.documentVersion
+    const current = () => !this.disposed && this.versions.get(id) === version && this.records.get(id) === record
     try {
+      if (this.projectedDocuments.get(id) !== documentVersion) {
+        this.clearStill(id)
+        if (this.selected?.appSessionId === id && this.selected.overlay) this.deps.native.visible(record.view, false)
+      }
       const url = record.view.getURL?.() || record.url
       const local = await this.deps.host.policy.localPath(id, url)
-      if (this.disposed || this.versions.get(id) !== version || this.records.get(id) !== record) return
+      if (!current()) return
       const history = record.view.history?.() ?? { canGoBack: false, canGoForward: false }
       const historyEntry = await record.view.historyEntry?.()
-      if (this.disposed || this.versions.get(id) !== version || this.records.get(id) !== record) return
+      if (!current()) return
+      this.projectedDocuments.set(id, documentVersion)
       this.states.set(id, { appSessionId: id, url, displayUrl: local ?? url, title: record.view.getTitle?.().slice(0, 8192), controller: record.controller, ...history, historyEntry, still: this.states.get(id)?.still ?? null, agentUseSequence: record.agentUseSequence })
       this.emit(id)
       await this.reconcile()
-    } catch (error) { this.hide(record); this.report(error) }
+    } catch (error) { if (current()) { this.hide(record); this.report(error) } }
   }
   private hide(record: BrowserPaneRecord): void {
     record.visible = false
@@ -107,7 +118,7 @@ export class BrowserPanePresentation {
     this.rendererLost()
     this.disposed = true
     for (const record of this.records.values()) this.release(record)
-    this.records.clear(); this.states.clear()
+    this.records.clear(); this.states.clear(); this.projectedDocuments.clear()
   }
   private armTimer(): void {
     this.cancelTimer?.()
@@ -160,25 +171,31 @@ export class BrowserPanePresentation {
       this.deps.native.visible(record.view, true)
       return
     }
-    if (this.states.get(record.id)?.still) { this.deps.native.visible(record.view, false); return }
-    if (this.pendingCapture?.record === record && this.pendingCapture.epoch === this.epoch) return this.pendingCapture.promise
+    const documentVersion = record.documentVersion
+    if (!record.documentLoaded || this.projectedDocuments.get(record.id) !== documentVersion || this.states.get(record.id)?.still) {
+      this.deps.native.visible(record.view, false)
+      return
+    }
+    if (this.pendingCapture?.record === record && this.pendingCapture.epoch === this.epoch && this.pendingCapture.documentVersion === documentVersion) return this.pendingCapture.promise
     const epoch = this.epoch
+    const current = () => this.epoch === epoch && this.records.get(record.id) === record && record.documentVersion === documentVersion &&
+      this.selected?.appSessionId === record.id && this.selected.overlay
     const promise = (async () => {
       try {
         const still = await this.deps.native.capture(record.view)
-        if (this.epoch !== epoch || this.records.get(record.id) !== record || this.selected?.appSessionId !== record.id || !this.selected.overlay) return
+        if (!current()) return
         if (this.now() - this.reportedAt >= 1500 || this.deps.window() !== window || !this.known(record.id)) { this.rendererLost(); return }
         if (still === undefined) return
         if (!still.startsWith(PNG_DATA_URL_PREFIX) || still.length <= PNG_DATA_URL_PREFIX.length || still.length > 4_000_000) throw new Error('Invalid browser still capture')
         const state = this.states.get(record.id)
         if (state) { state.still = still; this.emit(record.id) }
-      } catch (error) { this.report(error) }
+      } catch (error) { if (current()) this.report(error) }
       finally {
         // Never let an old capture hide a newer session or a newly shown live view.
-        if (this.epoch === epoch && this.records.get(record.id) === record && this.selected?.overlay) this.deps.native.visible(record.view, false)
+        if (current()) this.deps.native.visible(record.view, false)
       }
     })()
-    this.pendingCapture = { record, epoch, promise }
+    this.pendingCapture = { record, epoch, documentVersion, promise }
     await promise
     if (this.pendingCapture?.promise === promise) this.pendingCapture = undefined
   }

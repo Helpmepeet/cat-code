@@ -71,9 +71,14 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
     const { BrowserPanePolicy } = await import(${JSON.stringify(new URL('./browserPanePolicy.ts', import.meta.url).pathname)});
     const view = await createBrowserPaneElectronAdapter().create('probe', new BrowserPanePolicy({ folders: () => null, devOrigin: null }));
     const hookEvents = [];
-    view.setHooks({ navigated: () => hookEvents.push('navigation'), titleUpdated: () => hookEvents.push('title') });
+    view.setHooks({ navigated: replacedDocument => hookEvents.push('navigation:' + replacedDocument),
+      loaded: () => hookEvents.push('loaded'), titleUpdated: () => hookEvents.push('title') });
     view.nativeView.webContents.emit('page-title-updated');
-    assert.deepEqual(hookEvents, ['title']);
+    view.nativeView.webContents.emit('did-navigate-in-page', {}, 'about:blank#child', false);
+    view.nativeView.webContents.emit('did-navigate-in-page', {}, 'about:blank#main', true);
+    view.nativeView.webContents.emit('did-navigate');
+    view.nativeView.webContents.emit('did-finish-load');
+    assert.deepEqual(hookEvents, ['title', 'navigation:false', 'navigation:true', 'loaded']);
     const firstEntry = await view.historyEntry();
     activeIndex = 1;
     const secondEntry = await view.historyEntry();
