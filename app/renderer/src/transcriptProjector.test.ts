@@ -798,6 +798,7 @@ test('projects thinking deltas immediately and reconciles their stable identity 
 })
 
 test('reconciles concurrent raw and summary reasoning against their own block indexes', () => {
+  projectionClock = spyOn(Date, 'now').mockReturnValue(100000)
   const frames: ServerFrame[] = [
     ready('session-1'),
     ...S1_CONCURRENT_REASONING_TURN.messages.map(message =>
@@ -6664,6 +6665,7 @@ test('projection preserves source identities and publishes no-op deliveries', ()
 })
 
 test('a recovered typed assistant error without a frame id is retained', () => {
+  projectionClock = spyOn(Date, 'now').mockReturnValue(100000)
   const frame = {
     ...messageFrame('session-1', {
       type: 'assistant',
@@ -6780,6 +6782,7 @@ test('a mid-turn reload replays the open stream, so the turn’s second block st
 })
 
 test('assistant frame with error produces a provider_error system notice', () => {
+  projectionClock = spyOn(Date, 'now').mockReturnValue(100000)
   const frame = messageFrame('session-1', {
     type: 'assistant',
     error: 'invalid_request',
