@@ -17,11 +17,10 @@ import { AbortError } from '../../utils/errors.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { extractTextContent } from '../../utils/messages.js';
 import { semanticBoolean } from '../../utils/semanticBoolean.js';
-import { sleep } from '../../utils/sleep.js';
 import { jsonParse } from '../../utils/slowOperations.js';
 import { countCharInString } from '../../utils/stringUtils.js';
 import { getTaskOutput } from '../../utils/task/diskOutput.js';
-import { updateTaskState } from '../../utils/task/framework.js';
+import { subscribeToTaskTermination, updateTaskState } from '../../utils/task/framework.js';
 import { formatTaskOutput } from '../../utils/task/outputFormatting.js';
 import type { ThemeName } from '../../utils/theme.js';
 import { AgentPromptDisplay, AgentResponseDisplay } from '../AgentTool/UI.js';
@@ -194,32 +193,52 @@ async function getTaskOutputData(task: TaskState): Promise<TaskOutput> {
   return baseOutput;
 }
 
-// Wait for task to complete
-async function waitForTaskCompletion(taskId: string, getAppState: () => {
+function waitForTaskCompletion(taskId: string, getAppState: () => {
   tasks?: Record<string, TaskState>;
-}, timeoutMs: number, abortController?: AbortController): Promise<TaskState | null> {
-  const startTime = Date.now();
-  while (Date.now() - startTime < timeoutMs) {
-    // Check abort signal
-    if (abortController?.signal.aborted) {
-      throw new AbortError();
+}, timeoutMs: number, signal: AbortSignal): Promise<TaskState | null> {
+  const deadline = performance.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    function cleanup() {
+      clearTimeout(timer);
+      unsubscribe?.();
+      signal.removeEventListener('abort', cancel);
     }
-    const state = getAppState();
-    const task = state.tasks?.[taskId] as TaskState | undefined;
-    if (!task) {
-      return null;
+    function cancel() {
+      cleanup();
+      reject(new AbortError());
     }
-    if (task.status !== 'running' && task.status !== 'pending') {
-      return task;
+    function check(published?: TaskState) {
+      let task: TaskState | undefined;
+      try {
+        task = getAppState().tasks?.[taskId];
+      } catch (error) {
+        cleanup();
+        reject(error);
+        return;
+      }
+      // A worker can be resumed under the same ID, or belong to another store.
+      if (published && published !== task) return;
+      const remaining = deadline - performance.now();
+      if (!task || isTerminalTaskStatus(task.status) || remaining <= 0) {
+        cleanup();
+        resolve(task ?? null);
+        return;
+      }
+      if (!unsubscribe) {
+        unsubscribe = subscribeToTaskTermination(row => {
+          if (row.id === taskId) check(row);
+        });
+        signal.addEventListener('abort', cancel, { once: true });
+      }
+      // Keep the old fallback for removals, direct store updates and workers
+      // whose notification is still waiting for handoff review.
+      timer = setTimeout(check, Math.min(100, Math.ceil(remaining)));
     }
-
-    // Wait before polling again
-    await sleep(100);
-  }
-
-  // Timeout - return current state
-  const finalState = getAppState();
-  return finalState.tasks?.[taskId] as TaskState ?? null;
+    if (signal.aborted) cancel();
+    else check();
+  });
 }
 export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool({
   name: TASK_OUTPUT_TOOL_NAME,
@@ -354,7 +373,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
         current.cellId === task.cellId && current.generation === task.generation &&
         sameCodeModeOwner(current.owner, task.owner) ? current : null;
     } else {
-      completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, abortController);
+      completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, abortController.signal);
     }
     if (!completedTask) {
       return {

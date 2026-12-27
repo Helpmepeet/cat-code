@@ -4,6 +4,7 @@ import type { TaskState } from '../../tasks/types.js'
 import { randomUUID } from 'crypto'
 import { hasPendingTaskNotification } from '../messageQueueManager.js'
 import { enqueueSdkEvent } from '../sdkEventQueue.js'
+import { createSignal } from '../signal.js'
 import { registerLidWorkTask } from '../../services/lidClosedWork.js'
 
 // Duration to display killed tasks before eviction
@@ -13,6 +14,12 @@ export const STOPPED_DISPLAY_MS = 3_000
 export const PANEL_GRACE_MS = 30_000
 
 type SetAppState = (updater: (prev: AppState) => AppState) => void
+
+// Terminal status can precede worker handoff or remote result processing.
+// Wake readers after the store commits both terminal status and notification
+// ownership, including stops where delivery was deliberately suppressed.
+const taskTermination = createSignal<[task: TaskState]>()
+export const subscribeToTaskTermination = taskTermination.subscribe
 
 /**
  * Update a task's state in AppState.
@@ -24,6 +31,7 @@ export function updateTaskState<T extends TaskState>(
   setAppState: SetAppState,
   updater: (task: T) => T,
 ): void {
+  let terminal: T | undefined
   setAppState(prev => {
     const task = prev.tasks?.[taskId] as T | undefined
     if (!task) {
@@ -35,6 +43,10 @@ export function updateTaskState<T extends TaskState>(
       // spread so s.tasks subscribers don't re-render on unchanged state.
       return prev
     }
+    if (
+      updated.notified && isTerminalTaskStatus(updated.status) &&
+      (!task.notified || !isTerminalTaskStatus(task.status))
+    ) terminal = updated
     return {
       ...prev,
       tasks: {
@@ -43,6 +55,7 @@ export function updateTaskState<T extends TaskState>(
       },
     }
   })
+  if (terminal) taskTermination.emit(terminal)
 }
 
 /**

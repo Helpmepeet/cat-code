@@ -12,11 +12,35 @@ import {
   applyTaskEvictions,
   evictTerminalTask,
   generateTaskAttachments,
+  subscribeToTaskTermination,
+  updateTaskState,
 } from './framework.js'
 import { markAgentMessageDeliveriesReported } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 
 afterEach(() => {
   resetCommandQueue()
+})
+
+test('termination wakes readers once, after both status and notification are committed', () => {
+  let state = {
+    tasks: { job: { id: 'job', type: 'local_agent', status: 'running', notified: false } },
+  } as AppState
+  const setAppState = (update: (prev: AppState) => AppState) => { state = update(state) }
+  let wakes = 0
+  const unsubscribe = subscribeToTaskTermination(task => {
+    expect(state.tasks[task.id]).toBe(task)
+    wakes++
+  })
+  try {
+    updateTaskState('job', setAppState, task => ({ ...task, outputOffset: 1 }))
+    updateTaskState('job', setAppState, task => ({ ...task, status: 'completed' }))
+    expect(wakes).toBe(0)
+    updateTaskState('job', setAppState, task => ({ ...task, notified: true }))
+    updateTaskState('job', setAppState, task => ({ ...task, outputOffset: 2 }))
+    expect(wakes).toBe(1)
+  } finally {
+    unsubscribe()
+  }
 })
 
 // The scan used to decide eviction inside a switch over every status, with the

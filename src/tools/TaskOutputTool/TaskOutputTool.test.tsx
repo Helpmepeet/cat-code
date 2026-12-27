@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test'
+import { getEventListeners } from 'node:events'
 
 import type { AppState } from '../../state/AppStateStore.js'
 import { getDefaultAppState } from '../../state/AppStateStore.js'
@@ -21,7 +22,7 @@ import {
 } from '../../utils/task/diskOutput.js'
 import { TaskOutputTool } from './TaskOutputTool.js'
 import * as diskOutput from '../../utils/task/diskOutput.js'
-import { applyTaskEvictions, evictTerminalTask, generateTaskAttachments } from '../../utils/task/framework.js'
+import { applyTaskEvictions, evictTerminalTask, generateTaskAttachments, updateTaskState } from '../../utils/task/framework.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import type { CodeModeTaskState } from '../../tasks/CodeModeTask.js'
 
@@ -136,7 +137,75 @@ function makeRunningLocalAgentTask(): LocalAgentTaskState {
   }
 }
 
+function waitForRunningWorker(timeout = 1000) {
+  const task = makeRunningLocalAgentTask()
+  const initial = { ...getDefaultAppState(), tasks: { [task.id]: task } }
+  const context = makeContext({ current: initial })
+  const reads = spyOn(context, 'getAppState')
+  const reading = TaskOutputTool.call(
+    { task_id: task.id, block: true, timeout },
+    context as never, undefined as never, undefined as never,
+  )
+  const listeners = () => getEventListeners(context.abortController.signal, 'abort')
+  const publishElsewhere = () => updateTaskState(task.id, makeContext({ current: initial }).setAppState,
+    current => ({ ...current, status: 'killed', notified: true }))
+  return { task, context, reads, reading, listeners, publishElsewhere }
+}
+
 describe('TaskOutputTool', () => {
+  test('a blocked reader wakes on its own worker notification before the fallback tick', async () => {
+    resetCommandQueue()
+    try {
+      const { task, context, reads, reading, listeners, publishElsewhere } = waitForRunningWorker()
+      const result = { ...makeCompletedLocalAgentTask().result!, agentId: task.id }
+      completeAgentTask(result, context.setAppState)
+      // Even an identical ID in an unrelated store cannot preempt the handoff.
+      publishElsewhere()
+      expect(listeners()).toHaveLength(1)
+      enqueueAgentNotification({
+        taskId: task.id, description: task.description, status: 'completed',
+        finalMessage: 'Handoff report', setAppState: context.setAppState,
+      })
+      // Synchronous cleanup distinguishes an event wake from a later timer.
+      expect(listeners()).toHaveLength(0)
+      expect((await reading).data.task?.result).toBe('Clean final answer from the subagent.')
+      expect(dequeue()?.value).toContain('Handoff report')
+      reads.mockClear()
+      publishElsewhere()
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      resetCommandQueue()
+    }
+  })
+
+  test.each(['abort', 'timeout'] as const)('%s ends a short wait before the polling interval', async action => {
+    const { task, context, reads, reading, listeners, publishElsewhere } = waitForRunningWorker(action === 'timeout' ? 2 : 1000)
+    const outcome = reading.then(result => result.data.retrieval_status, error => error.name)
+    if (action === 'abort') context.abortController.abort('stop')
+    expect(await Promise.race([outcome, Bun.sleep(50).then(() => 'late')]))
+      .toBe(action === 'abort' ? 'AbortError' : 'timeout')
+    expect(listeners()).toHaveLength(0)
+    expect(context.getAppState().tasks[task.id]?.notified).toBe(false)
+    reads.mockClear()
+    publishElsewhere()
+    expect(reads).not.toHaveBeenCalled()
+  })
+
+  test('a task removed without a terminal event releases the waiter', async () => {
+    const { context, reading, listeners } = waitForRunningWorker(10_000)
+    context.setAppState(state => ({ ...state, tasks: {} }))
+    expect((await reading).data).toEqual({ retrieval_status: 'timeout', task: null })
+    expect(listeners()).toHaveLength(0)
+  })
+
+  test('a failed store read rejects just the waiter without disrupting the task publisher', async () => {
+    const { context, task, reading, reads, listeners } = waitForRunningWorker()
+    reads.mockImplementationOnce(() => { throw new Error('Store closed') })
+    updateTaskState(task.id, context.setAppState, row => ({ ...row, status: 'killed', notified: true }))
+    await expect(reading).rejects.toThrow('Store closed')
+    expect(listeners()).toHaveLength(0)
+  })
+
   test('consumed shell completion remains retrievable after eager and lazy task GC', async () => {
     const id = 'bash-consumed-output'
     const ref = { current: {
