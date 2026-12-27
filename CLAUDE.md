@@ -13,20 +13,11 @@ workflows. Document concrete reasons for deviations. For Code Mode, start with
 
 ## Commands (§3)
 
-Run what covers the change. On a shared change, have workers test their own
-paths and assign one owner to run each broad check on the integrated result.
-Share the result and rerun when inputs change or an independent check is
-needed. In Bash or zsh, use `set -o pipefail` before piping checks to `tail`
-so a failed check reaches the caller.
-
-If agent slots fill up, reuse a worker or queue the next batch.
-When Mac runners are backed up, stagger CI updates across PRs. After a
-runner outage, retry only the affected jobs once capacity returns.
+Run what covers the change.
 
 ```bash
 bun run build:dev:full                 # engine build and lint gates
 bun test ./path/to/file.test.ts
-bun run test:bounded -- bun test ./path/to/file.test.ts  # macOS, suspected runaway
 bun run --cwd app test
 bun run --cwd app typecheck
 bun run --cwd app typecheck:sidecar
