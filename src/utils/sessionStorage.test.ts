@@ -142,7 +142,7 @@ describe('strict transcript reads', () => {
     const strict = await loadTranscriptFile(path, { strict: true })
     expect(strict).toEqual(await loadTranscriptFile(path))
     expect([...strict.messages.keys()]).toEqual(expectedUuids.slice(0, 2))
-    expect(strict.messages.get(first.uuid)).toMatchObject({ message: updated.message })
+    expect(strict.messages.get(expectedUuids[0]!)).toMatchObject({ message: updated.message })
     expect(strict.archived.get(sessionId)).toBe(true)
   })
 
