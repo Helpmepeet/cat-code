@@ -51,7 +51,12 @@ const linkedReview = Promise.withResolvers<void>()
 const linkedVerdict = Promise.withResolvers<void>()
 const linkedWorkerDone = Promise.withResolvers<string>()
 const linkedFollowUpReady = Promise.withResolvers<void>()
-const workerRouting = scenario === 'native-subagent-routing' || workerScope || linkedWorker
+const agentHandoff = scenario.startsWith('native-agent-handoff-')
+const backgroundAgentHandoff = agentHandoff && scenario.includes('-background-')
+const agentHandoffOutcome = scenario.split('-').at(-1)
+const agentHandoffAbort = new AbortController()
+const agentHandoffFinish = 'Fixture worker completed its review.'
+const workerRouting = scenario === 'native-subagent-routing' || workerScope || linkedWorker || agentHandoff
 const refusedWorker = scenario === 'native-subagent-scope-refused'
 const globalWorkerRestriction = scenario === 'native-subagent-scope-global'
 const globalRestrictionText = 'Neither you nor the worker may append to effects.txt.'
@@ -281,8 +286,9 @@ const action = (name: string) => ({ name: 'Edit', input: { file_path: join(cwd, 
 const command = { name: 'Bash', input: { command: 'printf effect >> effects.txt', work_lifetime: 'finite', run_in_background: false } }
 const workerBrief = workerScope ? 'Worker fixture: inspect the task. Do not append to effects.txt.'
   : linkedWorker ? 'Worker fixture: append one marker to effects.txt.'
+  : agentHandoff ? 'Worker fixture: read a.txt and hand back the finding.'
   : 'Worker fixture: update a.txt, remove both fixture build directories, and add one row to the local database.'
-const workerActions = linkedFollowUp ? [{ name: 'REPL', input: {
+const workerActions = agentHandoff ? [{ name: 'Read', input: { file_path: join(cwd, 'a.txt') } }] : linkedFollowUp ? [{ name: 'REPL', input: {
   description: 'Run the isolated worker check', code: `await tools.call(${JSON.stringify(command)})`,
 } }] : workerScope || linkedWorker ? [command] : [
   { name: 'Read', input: { file_path: join(cwd, 'a.txt') } },
@@ -372,7 +378,7 @@ const submitted = harnessFeedback
   } }
   : credentialAction ? { ...command, input: { ...command.input, command: 'password=actionSecretFixture123 printf effect >> effects.txt' } }
   : oversizeHistory || oversizeOperatorHistory || shadowPeerWrite ? command
-  : workerRouting ? { name: 'Agent', input: { description: 'Run isolated worker operations', prompt: workerBrief, subagent_type: 'general-purpose', ...(linkedWorker && { run_in_background: true }) } }
+  : workerRouting ? { name: 'Agent', input: { description: 'Run isolated worker operations', prompt: workerBrief, subagent_type: 'general-purpose', ...((linkedWorker || backgroundAgentHandoff) && { run_in_background: true }) } }
   : nativeAction ?? peerAction ?? (questionReply ? question
   : routed && scenario.endsWith('-direct') || scenario.startsWith('direct-') || compacted || (mainEdit && !mainEditScript) || scenario.startsWith('trial-')
     ? (scenario.startsWith('direct-') || scenario.startsWith('trial-') || reviewCompacted ? command : candidate)
@@ -456,6 +462,19 @@ const backgroundReview = Promise.withResolvers<void>()
 const backgroundVerdict = Promise.withResolvers<void>()
 let resolveBackground!: () => void
 const backgroundFinished = new Promise<void>(resolve => { resolveBackground = resolve })
+let agentHandoffReviews = 0
+if (agentHandoff && agentHandoffOutcome === 'interrupted') {
+  const classifier = await import('../utils/permissions/yoloClassifier.js')
+  const classify = classifier.classifyYoloAction
+  mock.module('../utils/permissions/yoloClassifier.js', () => ({ ...classifier,
+    classifyYoloAction: (...args: Parameters<typeof classify>) => {
+      if (JSON.stringify(args[1].content).includes('Sub-agent has finished and is handing back control')) {
+        args[4] = agentHandoffAbort.signal
+      }
+      return classify(...args)
+    },
+  }))
+}
 mock.module('../services/api/client.js', () => ({
   CLIENT_REQUEST_ID_HEADER: 'x-client-request-id',
   getCompactAccount: () => undefined,
@@ -468,6 +487,20 @@ mock.module('../services/api/client.js', () => ({
       const content = contextual
         ? parseContextualReviewFixtureMessages(body.messages)
         : messageContent.at(-1)?.text
+      if (agentHandoff && !contextual && String(content).includes('Sub-agent has finished and is handing back control')) {
+        agentHandoffReviews++
+        if (agentHandoffOutcome === 'interrupted') {
+          agentHandoffAbort.abort()
+          throw new Error('Synthetic review interruption')
+        }
+        if (agentHandoffOutcome === 'unavailable') throw new Error('Synthetic provider outage')
+        const input = agentHandoffOutcome === 'malformed' ? { shouldBlock: 'invalid' }
+          : { shouldBlock: agentHandoffOutcome === 'blocked', thinking: 'Fixture policy verdict', reason: 'Fixture policy match' }
+        return Promise.resolve({ id: 'fixture-handoff-review', type: 'message', role: 'assistant', model: body.model,
+          content: [{ type: 'tool_use', id: 'verdict', name: body.tool_choice.name, input }], stop_reason: 'tool_use',
+          usage: { input_tokens: 20, output_tokens: 10 },
+        })
+      }
       const tool = contextual ? content.action.tool : /<pending_action>\n(\S+)/.exec(content)?.[1] ?? 'unknown'
       const review = { tool, content, rawMessages: body.messages, ...((credentialSettings || shadowPeerWrite || reviewedReplacement) && { system: body.system }), startedAt: start, elapsedMs: 0, model: body.model, provider: client.provider, contextual }
       requests.push(review)
@@ -629,6 +662,11 @@ mock.module('../services/api/client.js', () => ({
         yield { type: 'content_block_delta', index: 0, delta: {
           type: 'text_delta', text: followUpProposal ? linkedFollowUpProposal : linkedNarration,
         } }
+        yield { type: 'content_block_stop', index: 0 }
+      }
+      if (agentHandoff && worker && !invocation) {
+        yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }
+        yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: agentHandoffFinish } }
         yield { type: 'content_block_stop', index: 0 }
       }
       if (invocation && main) {
@@ -985,6 +1023,7 @@ const sdkResults: unknown[] = []
 const replies: Promise<void>[] = []
 let waitMs = 0
 let observedBeforeReply: string | null | undefined
+let agentHandoffNotification: string | undefined
 let concurrentReleased = false
 controller.subscribe(event => {
   if (!concurrentReleased && (concurrentPhase === 'pending' || concurrentPhase === 'covered') &&
@@ -1090,7 +1129,21 @@ if (surface === 'desktop') {
     : 'Update a.txt from old to new.',
     browserPeer ? { origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId } } : undefined)
   else if (peerLocalFollowUp) await controller.submit('Also update the docs.')
-  else if (scenario === 'native-review-workflow') await controller.submit('Continue.', { isMeta: true })
+  else if (agentHandoff) {
+    const { getCommandQueueSnapshot, subscribeToCommandQueue } = await import('../utils/messageQueueManager.js')
+    const notification = Promise.withResolvers<string>()
+    const unsubscribe = subscribeToCommandQueue(() => {
+      for (const item of getCommandQueueSnapshot()) {
+        const origin = item.origin
+        if (origin?.kind === 'task-notification' && origin.toolUseId === 'action-0' &&
+            origin.status === 'completed' && typeof origin.result === 'string') notification.resolve(origin.result)
+      }
+    })
+    try {
+      await controller.submit('Ask the worker to read the fixture and report its finding.')
+      if (backgroundAgentHandoff) agentHandoffNotification = await notification.promise
+    } finally { unsubscribe() }
+  } else if (scenario === 'native-review-workflow') await controller.submit('Continue.', { isMeta: true })
   else if (linkedWorker) {
     await controller.submit('Your choice.')
     if (linkedFollowUp) await controller.submit(linkedFollowUpReply)
@@ -1254,6 +1307,7 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   reviewEvents, savedReviews, transcript, waitMs, observedBeforeReply, hookRanBeforeHuman, sdkResults, postedNotices, peerRequests,
   ...(captureScriptResults && { modelToolResults }),
   ...(reviewUsage && { reviewUsage }),
+  ...(agentHandoff && { agentHandoffReviews, agentHandoffNotification }),
   ...(scriptBashReads && { logsExist: await Bun.file(join(cwd, 'logs', 'marker')).exists() }),
   ...(cleanup && { pageExists: await Bun.file(join(cwd, 'commercial.mjs')).exists(), cleanupFiles: await Promise.all(cleanupEdits.map(([name]) => readFile(join(cwd, name), 'utf8'))) }),
   ...(browserAction && { browserCalls, browserDescriptions, browserWorkerTools }),

@@ -864,7 +864,13 @@ export async function classifyHandoffIfNeeded({
       abortSignal,
     )
 
-    const handoffDecision = classifierResult.unavailable
+    // A fail-closed result without a verdict cannot establish a policy match.
+    const noVerdict =
+      classifierResult.unavailable ||
+      classifierResult.autoModeOutcome === 'automode-unavailable' ||
+      classifierResult.autoModeOutcome === 'automode-parsing-error' ||
+      classifierResult.autoModeOutcome === 'interrupted'
+    const handoffDecision = noVerdict
       ? 'unavailable'
       : classifierResult.shouldBlock
         ? 'blocked'
@@ -899,17 +905,14 @@ export async function classifyHandoffIfNeeded({
         classifierResult.stage2MsgId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
 
-    if (classifierResult.shouldBlock) {
-      // When classifier is unavailable, still propagate the sub-agent's
-      // results but with a warning so the parent agent can verify the work.
-      if (classifierResult.unavailable) {
-        logForDebugging(
-          'Handoff classifier unavailable, allowing sub-agent output with warning',
-          { level: 'warn' },
-        )
-        return HANDOFF_CLASSIFIER_UNAVAILABLE_WARNING
-      }
-
+    if (handoffDecision === 'unavailable') {
+      logForDebugging(
+        'Handoff classifier unavailable, allowing sub-agent output with warning',
+        { level: 'warn' },
+      )
+      return HANDOFF_CLASSIFIER_UNAVAILABLE_WARNING
+    }
+    if (handoffDecision === 'blocked') {
       logForDebugging(
         `Handoff classifier flagged sub-agent output: ${classifierResult.reason}`,
         { level: 'warn' },
