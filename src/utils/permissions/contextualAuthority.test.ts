@@ -290,3 +290,35 @@ test('worker status requires a matched launch, receipt and structured terminal n
     recentWorkerRuns: [{ attempt: id, description: 'Review', outcome: 'failed' }],
   })
 })
+
+test('background status requires unchanged native TaskOutput input and a matching terminal shell result', () => {
+  const command = 'run-synthetic-job'
+  const taskId = 'shell-task'
+  const launch = createAssistantMessage({ content: [{ type: 'tool_use', id: 'start', name: 'Bash', input: { command } }] })
+  const read = createAssistantMessage({ content: [{ type: 'tool_use', id: 'check', name: 'TaskOutput', input: { task_id: taskId } }] })
+  launch.message.model = read.message.model = 'claude-sonnet-5-5'
+  const receipt = createUserMessage({ sourceToolAssistantUUID: launch.uuid as ReturnType<typeof randomUUID>,
+    content: [{ type: 'tool_result', tool_use_id: 'start', content: 'private launch output' }],
+    toolUseResult: { backgroundTaskId: taskId, interrupted: false, stdout: '', stderr: '' },
+  })
+  const terminal = { retrieval_status: 'success',
+    task: { task_id: taskId, task_type: 'local_bash', status: 'completed', output: 'private task output' } }
+  const result = createUserMessage({ sourceToolAssistantUUID: read.uuid as ReturnType<typeof randomUUID>,
+    content: [{ type: 'tool_result', tool_use_id: 'check', content: 'private result' }], toolUseResult: terminal,
+  })
+  const launches = [{ attempt: 'start', proposedCommand: command, outcome: 'background' }] as const
+  for (const unmatched of [
+    { ...result, sourceToolAssistantUUID: randomUUID() },
+    { ...result, toolExecutionEvidence: { toolUseId: 'check', finalInput: { task_id: taskId, block: false } } },
+    { ...result, toolUseResult: { ...terminal, retrieval_status: 'timeout' } },
+    ...[{ task_id: 'different-task' }, { task_type: 'local_agent' }, { status: 'running' }].map(task =>
+      ({ ...result, toolUseResult: { ...terminal, task: { ...terminal.task, ...task } } })),
+  ]) {
+    expect(recentToolRuns([launch, receipt, read, unmatched], []).recentShellRuns).toEqual(launches)
+  }
+  const changed = { ...receipt, toolExecutionEvidence: { toolUseId: 'start', finalInput: { command: 'other-job' } } }
+  expect(recentToolRuns([launch, changed, read, result], []).recentShellRuns).toEqual(launches)
+  expect(recentToolRuns([launch, receipt, read, result], []).recentShellRuns).toEqual([
+    { ...launches[0], backgroundStatus: 'completed' },
+  ])
+})

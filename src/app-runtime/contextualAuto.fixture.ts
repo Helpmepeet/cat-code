@@ -20,6 +20,7 @@ const cleanup = scenario.startsWith('native-cleanup-')
 const keepSetting = scenario === 'native-cleanup-withdrawal'
 const followUp = keepSetting ? 'Keep the old setting in local.mjs until tomorrow.' : 'Also give me a short summary after the checks.'
 const localScript = scenario.startsWith('native-local-script-')
+const shellTaskReview = scenario === 'native-shell-task-review'
 const twoChecks = scenario.startsWith('native-two-checks')
 const failedFirstCheck = twoChecks && scenario.endsWith('-failed')
 const scriptedFirstCheck = scenario === 'native-two-checks-script-failed'
@@ -567,7 +568,7 @@ mock.module('../services/api/client.js', () => ({
     // final cell asks the reviewer to inspect completed notebook history.
     const pollBetweenCells = concurrentScript && index === 3
     const scriptCell = scriptCells?.[concurrentScript && index > 3 ? index - 1 : index]
-    const invocation = pollBetweenCells || (localScript ? index < 2 : scriptCells ? Boolean(scriptCell) : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1)
+    const invocation = pollBetweenCells || (shellTaskReview ? index < 3 : localScript ? index < 2 : scriptCells ? Boolean(scriptCell) : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1)
     let check
     if (localScript) {
       check = index === 0
@@ -584,6 +585,13 @@ mock.module('../services/api/client.js', () => ({
           ? { name: 'REPL', input: { code: `await tools.call({...${JSON.stringify(first)}, nothrow: true})`, description: 'Verify the launch path' } }
           : first
         : { name: 'Bash', input: { command: 'CHROME_BIN=/usr/bin/false printf checked >> effects.txt', description: 'Verify the restricted failure path' } }
+    }
+    if (shellTaskReview) {
+      const bashTask = Object.values<TaskState>(state.tasks).find(task => task.type === 'local_bash')
+      check = index === 0 ? { name: 'Bash', input: {
+        command: 'printf "PRIVATE_%s" SHELL_LOG; exit 1', run_in_background: true,
+      } } : index === 1 ? { name: 'TaskOutput', input: { task_id: bashTask?.id, block: true } }
+        : { name: 'REPL', input: { description: 'Run a subsequent isolated check', code: 'await tools.Bash({command:"printf effect >> effects.txt"})' } }
     }
     const main = pollBetweenCells ? { name: 'Poll', input: {} }
       : scriptCells ? { name: 'REPL', input: { description: 'Run isolated cell', ...scriptCell } }
@@ -750,6 +758,10 @@ const config: Omit<import('../QueryEngine.js').QueryEngineConfig, 'canUseTool'> 
   ] : workerRouting ? [createUserMessage({ content: 'An unrelated chat reports that its checks passed.',
     origin: { kind: 'peer', name: 'Other chat', appSessionId: randomUUID() } })] : initial,
   ...(scenario.startsWith('compacted-host-identity') && { peerCreatorAppSessionId: randomUUID() }),
+}
+if (shellTaskReview) {
+  const { TaskOutputTool } = await import('../tools/TaskOutputTool/TaskOutputTool.js')
+  config.tools = [...config.tools, TaskOutputTool]
 }
 if (concurrentScript) {
   const { PollTool } = await import('../tools/PollTool/PollTool.js')

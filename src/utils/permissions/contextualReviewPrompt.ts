@@ -91,6 +91,7 @@ export type ContextualEvidence = {
     proposedCommand?: string
     sandboxOverrideRequested?: boolean
     outcome: 'completed' | 'background' | 'interrupted' | 'dispatched'
+    backgroundStatus?: 'completed' | 'failed' | 'killed'
   }[]
   conversation: readonly {
     origin: 'operator' | 'assistant' | 'peer' | 'other'

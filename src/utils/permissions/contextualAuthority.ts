@@ -8,6 +8,7 @@ import { wasTurnStopped } from '../abortController.js'
 import { isAgentOutcomeOrigin, queuedCommandOrigin } from '../taskNotification.js'
 import { isRelayedOrigin } from '../messageOrigin.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../../tools/AskUserQuestionTool/prompt.js'
+import { TASK_OUTPUT_TOOL_NAME } from '../../tools/TaskOutputTool/constants.js'
 import { askUserQuestionAnswerText, positionPermissionDecisionContexts } from './permissionDecisionContext.js'
 import { MAX_PROPOSAL_CHARS, parsePriorAssistantContext, readAssistantProposal } from './priorAssistantContext.js'
 import type { ContextualEvidence } from './contextualReviewPrompt.js'
@@ -166,11 +167,13 @@ export function recentToolRuns(
   type Run = NonNullable<ContextualEvidence['recentShellRuns']>[number]
   type WorkerRun = NonNullable<ContextualEvidence['recentWorkerRuns']>[number]
   type Call = { row: AssistantMessage } & (
-    | { worker: true; metadata: Pick<WorkerRun, 'attempt' | 'afterOperatorId'> }
-    | { worker: false; metadata: Omit<Run, 'outcome'> }
+    | { kind: 'worker'; metadata: Pick<WorkerRun, 'attempt' | 'afterOperatorId'> }
+    | { kind: 'shell'; metadata: Omit<Run, 'outcome'> }
+    | { kind: 'task-output'; taskId: string }
   )
   const calls = new Map<string, Call>()
   const launches = new Map<string, { taskId: string; metadata: Omit<WorkerRun, 'outcome'> }>()
+  const backgroundRuns = new Map<string, Run>()
   const workers: WorkerRun[] = []
   const runs: Run[] = []
   let afterOperatorId: string | undefined
@@ -181,14 +184,18 @@ export function recentToolRuns(
       for (const block of row.message.content) {
         if (block.type !== 'tool_use') continue
         if (block.name === 'Agent' || block.name === 'Task') {
-          calls.set(block.id, { row, worker: true, metadata: { attempt: block.id, afterOperatorId } })
+          calls.set(block.id, { row, kind: 'worker', metadata: { attempt: block.id, afterOperatorId } })
           continue
         }
-        if (block.name !== 'Bash') continue
         const input = block.input
-        if (!input || typeof input !== 'object' || !('command' in input) || typeof input.command !== 'string') continue
-        calls.set(block.id, { row, worker: false, metadata: { attempt: block.id, afterOperatorId,
-          ...(input.command.length <= 2048 && { proposedCommand: input.command }) } })
+        if (!input || typeof input !== 'object') continue
+        if (block.name === TASK_OUTPUT_TOOL_NAME && !row.isVirtual && !row.codeMode &&
+            'task_id' in input && typeof input.task_id === 'string') {
+          calls.set(block.id, { row, kind: 'task-output', taskId: input.task_id })
+        } else if (block.name === 'Bash' && 'command' in input && typeof input.command === 'string') {
+          calls.set(block.id, { row, kind: 'shell', metadata: { attempt: block.id, afterOperatorId,
+            ...(input.command.length <= 2048 && { proposedCommand: input.command }) } })
+        }
       }
     }
     // Only pair structured outcomes with a matching launch. Neither the
@@ -217,7 +224,22 @@ export function recentToolRuns(
           Boolean(call.row.isVirtual) !== Boolean(row.isVirtual) ||
           call.row.codeMode?.cellId !== row.codeMode?.cellId ||
           call.row.codeMode?.generation !== row.codeMode?.generation) continue
-      if (call.worker) {
+      const evidence = row.toolExecutionEvidence
+      if (call.kind === 'task-output') {
+        calls.delete(block.tool_use_id)
+        const run = backgroundRuns.get(call.taskId)
+        // A matched native read establishes the task state. Descendants may still be running.
+        if (!run || block.is_error || (evidence && (evidence.toolUseId !== block.tool_use_id || evidence.finalInput !== undefined)) ||
+            !result || typeof result !== 'object' || !('retrieval_status' in result) || result.retrieval_status !== 'success' ||
+            !('task' in result) || !result.task || typeof result.task !== 'object') continue
+        const task = result.task
+        if ('task_id' in task && task.task_id === call.taskId && 'task_type' in task && task.task_type === 'local_bash' &&
+            'status' in task && (task.status === 'completed' || task.status === 'failed' || task.status === 'killed')) {
+          run.backgroundStatus ??= task.status
+        }
+        continue
+      }
+      if (call.kind === 'worker') {
         calls.delete(block.tool_use_id)
         if (!block.is_error && result && typeof result === 'object' &&
             'status' in result && result.status === 'async_launched' &&
@@ -228,19 +250,24 @@ export function recentToolRuns(
         }
         continue
       }
-      const evidence = row.toolExecutionEvidence
       const requested = evidence?.toolUseId === block.tool_use_id ? evidence.bashDispatch?.sandboxOverrideRequested : undefined
       const dispatched = typeof requested === 'boolean'
       // Older result rows have no dispatch marker. A typed Bash result still
       // supports the old receipt, including its outcome when marked interrupted.
       if (!dispatched && (!bashResult || (block.is_error && !bashResult.interrupted))) continue
-      runs.push({ ...call.metadata,
+      const taskId = bashResult && 'backgroundTaskId' in bashResult && typeof bashResult.backgroundTaskId === 'string'
+        ? bashResult.backgroundTaskId : undefined
+      const run: Run = { ...call.metadata,
         sandboxOverrideRequested: dispatched ? requested
           : bashResult && 'dangerouslyDisableSandbox' in bashResult && typeof bashResult.dangerouslyDisableSandbox === 'boolean'
             ? bashResult.dangerouslyDisableSandbox : undefined,
         outcome: bashResult?.interrupted ? 'interrupted'
-          : bashResult && 'backgroundTaskId' in bashResult && bashResult.backgroundTaskId ? 'background'
-          : block.is_error || !bashResult ? 'dispatched' : 'completed' })
+          : taskId ? 'background' : block.is_error || !bashResult ? 'dispatched' : 'completed' }
+      runs.push(run)
+      if (run.outcome === 'background' && taskId && !block.is_error &&
+          (!evidence || (evidence.toolUseId === block.tool_use_id && evidence.finalInput === undefined))) {
+        backgroundRuns.set(taskId, run)
+      }
       calls.delete(block.tool_use_id)
     }
   }
