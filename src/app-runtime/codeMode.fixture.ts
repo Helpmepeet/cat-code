@@ -414,6 +414,9 @@ printf %s \${file}\`,
    output(results.map(result => result.data?.stdout ?? result.content));`,
 ] : scenario === 'shell-rejected-result' ? [
   `output("before"); const invalid = await sh\`printf \${"x"}'y'\`; output(invalid); output("after");`,
+] : scenario === 'export-script' ? [
+  'let count = 0; function page() { return async () => { count += await Promise.resolve(2); return count } }',
+  'await write("preview.mjs", "let count = 5;\\n" + page.toString() + "\\nconsole.log(await page()());\\n")',
 ] : scenario === 'shell-shadow' ? [
   `var sh = value => value + "-local"; output(sh("fixture"));`,
   `const result = await sh\`printf restored\`; output(result.data?.stdout);`,

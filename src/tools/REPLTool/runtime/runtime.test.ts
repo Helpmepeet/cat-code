@@ -44,6 +44,46 @@ test.each([
   } finally { h.runtime.dispose() }
 })
 
+test('exporting notebook functions preserves authored source and executing them still tracks writes', async () => {
+  const h = harness()
+  const change = 'function change(value) { /* view */ current = JSON.parse(value) }'
+  const step = '() => ++current'
+  const render = 'async function render() {\n  await Promise.resolve()\n  return typeof current\n}'
+  try {
+    expect(await h.run('let current = 0')).toMatchObject({ status: 'ok' })
+    expect(await h.run(`output(change.toString()); ${change}
+const step = (${step}), renderPage = ${render};`)).toMatchObject({ status: 'ok' })
+    expect(await h.run(`const saved = step
+output([String(step), step.name, step(), Object.getPrototypeOf(step).toString.call(renderPage), await renderPage()])`)).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(o => o.value)).toEqual([change, [step, 'step', 1, render, 'number']])
+    expect(await h.run('const step = () => 10; output([saved.toString(), step(), Object.hasOwn(saved, "toString")])')).toMatchObject({ status: 'ok' })
+    expect(h.outputs.at(-1)?.value).toEqual([step, 10, false])
+    expect((await h.run('change("invalid")')).status).toBe('error')
+    expect((await h.run('output(current)')).error).toContain('Unfinished assignment to current')
+    expect((await h.run('change("7"); output(current)')).status).toBe('ok')
+    expect(h.outputs.at(-1)?.value).toBe(7)
+  } finally { h.runtime.dispose() }
+})
+
+test('exporting a page builder preserves nested writes, line numbers and native toString behavior', async () => {
+  const h = harness()
+  const builder = '() => {\n  const label = "__cmWrites"\u2028  return () => view = label\n}'
+  try {
+    expect(await h.run(`let view = "original"; const build = ${builder}
+const asSource = Object.getPrototypeOf(build).toString
+let rejected = false
+try { asSource.call({}) } catch (error) { rejected = error instanceof TypeError }
+output([asSource.call(build), rejected, asSource.call(Math.max).includes("[native code]")])
+build.toString = () => "custom"
+output([String(build), asSource.call(build), build()(), view])`)).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(o => o.value)).toEqual([
+      [builder, true, true],
+      ['custom', builder, '__cmWrites', '__cmWrites'],
+    ])
+    expect(h.outputs.map(o => o.line)).toEqual([8, 10])
+  } finally { h.runtime.dispose() }
+})
+
 test('redeclared functions are available from the start of a cell, including to retained helpers', async () => {
   const h = harness()
   try {

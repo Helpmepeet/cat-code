@@ -739,6 +739,18 @@ async function initialize(l: RuntimeLimits) {
     const writeShortcut = () => canWrite ? writeFile : undefined;
     shortcut('write', writeShortcut);
     const completions = new WeakMap(), put = WeakMap.prototype.set, lookup = WeakMap.prototype.get;
+    // QuickJS sees the lowered program. Only substitute source for the exact
+    // notebook function, leaving native, bound and unrelated functions alone.
+    const sources = new WeakMap(), functionPrototype = getPrototype(disabled);
+    const nativeSource = functionPrototype.toString;
+    const rememberSource = (fn, source) => {
+      apply(put, sources, [fn, source]);
+      return fn;
+    };
+    const printSource = {
+      toString() { return apply(lookup, sources, [this]) ?? apply(nativeSource, this, []); }
+    }.toString;
+    define(functionPrototype, 'toString', { value: rememberSource(printSource, apply(nativeSource, nativeSource, [])) });
     // Inspect the actual settled envelope (including finally overrides)
     // before another guest job can dispatch work after a selected rejection.
     let bodyPromise, rejectedSelection;
@@ -769,7 +781,7 @@ async function initialize(l: RuntimeLimits) {
       canEdit = hasEdit;
       canWrite = hasWrite;
       return {
-        track, preflight, typeofName, sh: hasBash ? shellTag : undefined, $: hasBash ? dollarTag : undefined,
+        track, preflight, typeofName, rememberSource, sh: hasBash ? shellTag : undefined, $: hasBash ? dollarTag : undefined,
         tools: activeNamedTools,
         output,
         console: debugConsole,

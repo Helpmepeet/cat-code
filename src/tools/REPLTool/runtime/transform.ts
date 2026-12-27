@@ -25,11 +25,16 @@ export function reservationReferences(source: string): string {
 }
 
 // Native async assimilation must remain visible to the continuation fence.
-function instrument(source: string, ast: ReturnType<typeof parse>): { source: string; asyncAssignments: boolean } {
+function instrument(source: string, ast: ReturnType<typeof parse>) {
   const inserts = new Map<number, string[]>()
   const replaces = new Map<number, number>()
+  const changedFunctions = new Set<number>()
+  let revision = 0
   let asyncAssignments = false
-  function add(at: number, text: string) { inserts.set(at, [...(inserts.get(at) ?? []), text]) }
+  function add(at: number, text: string) {
+    revision++
+    inserts.set(at, [...(inserts.get(at) ?? []), text])
+  }
   function wrap(expression: { start: number; end: number }, helper: string) {
     // The original operand may touch a keyword (return{}, await[], of[]).
     add(expression.start, ` ${helper}((`)
@@ -39,6 +44,12 @@ function instrument(source: string, ast: ReturnType<typeof parse>): { source: st
   function walk(value: unknown, scope: 'cell' | 'sync' | 'async' = 'cell', labels?: Labels, aliases?: Map<string, string>): void {
     if (!value || typeof value !== 'object') return
     const node = value as Record<string, any>
+    const before = revision
+    // Scope resolution happens after lowering. Include possible notebook
+    // writes and typeof guards here, even when nested in another function.
+    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression' ||
+      node.type === 'ForOfStatement' || node.type === 'ForInStatement' ||
+      (node.type === 'UnaryExpression' && node.operator === 'typeof')) revision++
     if (node.type === 'WithStatement') throw new Error('Dynamic scope is not supported by the continuation-fenced runtime')
     if (node.type === 'Identifier' && (node.name.startsWith('__cm') || node.name === '__cellBindings')) throw new Error('Reserved runtime identifier')
     let closeLoop = ''
@@ -92,10 +103,11 @@ function instrument(source: string, ast: ReturnType<typeof parse>): { source: st
       }
     }
     if (closeLoop) add(node.end, closeLoop)
+    if (isFunction && revision !== before) changedFunctions.add(node.start)
   }
   walk(ast)
   for (const [at, texts] of [...inserts].sort((a, b) => b[0] - a[0])) source = source.slice(0, at) + texts.join('') + source.slice(replaces.get(at) ?? at)
-  return { source, asyncAssignments }
+  return { source, asyncAssignments, changedFunctions }
 }
 
 // Stage the yielded value in a local before assigning the original pattern.
@@ -144,6 +156,7 @@ function lowerAsyncAssignments(source: string, ast: AnyNode): string {
 // active host owner; unresolved continuations prevent another cell's admission.
 // No guest program is replayed.
 export function transform(source: string, hasBash = false, hasRead = false, hasEdit = false, hasWrite = false): string {
+  const original = source
   const program = parse(source, { ...cellSyntax, ranges: true })
   const instrumented = instrument(source, program)
   source = instrumented.source
@@ -162,10 +175,19 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
     declarations.add(name)
     return `__cmWrites.done(${JSON.stringify(name)},(${expression}))`
   }
+  // Top-level declarations survive across cells. Keep their original text
+  // separate from the code that tracks writes and awaits when they execute.
+  function remember(expression: string, node: AnyNode): string {
+    if (!instrumented.changedFunctions.has(node.start)) return expression
+    const text = JSON.stringify(original.slice(node.start, node.end))
+      .replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
+    return `__cmBindings.rememberSource((${expression}),${text})`
+  }
   let strict = false
   let directiveEnd = 0
   const last = ast.body.findLast(node => node.type !== 'EmptyStatement')
-  for (const node of ast.body) {
+  for (const [position, node] of ast.body.entries()) {
+    const authored = program.body[position]
     if (node.type === 'ExpressionStatement') {
       const directive = node.directive !== undefined
       if (directive) {
@@ -189,7 +211,13 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
         if (initialized) {
           for (const { node } of bindingTargets(d.id)) if (persistent(node.name)) declarations.add(node.name)
         }
-        const expression = initialized ? source.slice(d.start, d.end) + (d.init ? '' : ' = undefined') : 'void 0'
+        let expression = initialized ? source.slice(d.start, d.end) + (d.init ? '' : ' = undefined') : 'void 0'
+        const init = authored?.type === 'VariableDeclaration' ? authored.declarations[index]?.init : undefined
+        if (d.id.type === 'Identifier' && init && d.init?.type === init.type &&
+          (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')) {
+          // Wrap the assignment, preserving native name inference on the RHS.
+          expression = remember(expression, init)
+        }
         const next = node.declarations[index + 1]
         const separator = source.slice(d.end, next?.start ?? node.end)
         return `(${setup}${expression})${separator}`
@@ -200,7 +228,9 @@ export function transform(source: string, hasBash = false, hasRead = false, hasE
       // named function body on its original lines and its binding in the notebook.
       const factory = `__cmFunction${edits.length}`
       hoisted.set(node.id.name, factory)
-      edits.push({ start: node.start, end: node.end, text: `function ${factory}(){return ${source.slice(node.start, node.end)};}` })
+      const fn = source.slice(node.start, node.end)
+      const value = authored?.type === 'FunctionDeclaration' ? remember(fn, authored) : fn
+      edits.push({ start: node.start, end: node.end, text: `function ${factory}(){return ${value};}` })
     } else if (node.type === 'ClassDeclaration' && node.id) {
       const expression = `${notebookBinding(node.id.name)} = ${source.slice(node.start, node.end)}`
       edits.push({ start: node.start, end: node.end, text: declared(node.id.name, expression) + ';' })

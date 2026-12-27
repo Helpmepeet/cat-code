@@ -356,6 +356,21 @@ test('sh returns a rejected template as a result and the Script continues', asyn
   })
 }, 35_000)
 
+test('a Script export runs as a standalone file without notebook helpers', async () => {
+  await withCodingEvidence('export-script', async (_, workspace) => {
+    const path = join(workspace, 'preview.mjs')
+    expect(await readFile(path, 'utf8')).toBe(`let count = 5;
+function page() { return async () => { count += await Promise.resolve(2); return count } }
+console.log(await page()());
+`)
+    const child = Bun.spawn([process.execPath, path], {
+      cwd: workspace, env: { HOME: workspace }, stdout: 'pipe', stderr: 'pipe',
+    })
+    expect(await child.exited, await new Response(child.stderr).text()).toBe(0)
+    expect(await new Response(child.stdout).text()).toBe('7\n')
+  })
+}, 35_000)
+
 test('a guest variable named sh works locally and the built-in returns in the next cell', async () => {
   await withCodingEvidence('shell-shadow', async evidence => {
     expect(scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')).toStartWith('fixture-local')
