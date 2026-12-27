@@ -196,6 +196,15 @@ testRelayedRefusal('bridge')
 testRelayedRefusal('bridge', 'Use a different file')
 if (feature('KAIROS_CHANNELS') || feature('KAIROS')) testRelayedRefusal('channel')
 
+test('absent and malformed permission decisions are ignored', () => {
+  expect(readPermissionDecisionContext(undefined)).toBeNull()
+  expect(readPermissionDecisionContext(null)).toBeNull()
+  expect(readPermissionDecisionContext({
+    version: 1, toolUseId: 'tool-use', assistantUuid: 'assistant-uuid', toolName: 'Read',
+    input: {}, outcome: 'unknown',
+  })).toBeNull()
+})
+
 test.each([undefined, 'skip', 'correction'])('persisted v1 permission history reads disposition %s', humanDisposition => {
   const record = {
     version: 1, toolUseId: 'tool-use', assistantUuid: 'assistant-uuid', toolName: 'Read',

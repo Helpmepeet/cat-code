@@ -77,6 +77,9 @@ const permissionDecisionContextSchema = z.strictObject({
 export type PermissionDecisionContext = z.infer<typeof permissionDecisionContextSchema>
 
 export function readPermissionDecisionContext(value: unknown): PermissionDecisionContext | null {
+  // Most user and tool-result rows have no decision. Avoid creating a schema
+  // error for each of them every time we reconstruct permission history.
+  if (value === undefined) return null
   const parsed = permissionDecisionContextSchema.safeParse(value)
   return parsed.success ? parsed.data : null
 }
