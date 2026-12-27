@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Run the Electron mock in a child so its module binding cannot leak into other suites.
-async function fixture() {
+async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
   const root = await mkdtemp(join(tmpdir(), 'browser-renderer-start-'))
   const source = `
     import { mock } from 'bun:test';
@@ -16,6 +16,7 @@ async function fixture() {
     let failBounds = false, failVisible = false;
     let started = false;
     let activeIndex = 0;
+    let finishHistory = true;
     const historyEntries = [{ id: 11, url: 'http://localhost:3000/same' }, { id: 12, url: 'http://localhost:3000/same' }];
     class Image {
       constructor(width, height, scale = 1) { this.width = width; this.height = height; this.scale = scale; }
@@ -40,8 +41,9 @@ async function fixture() {
         },
       });
       async loadURL(url) { events.push('load:' + url); started = true; }
+      reload() { events.push('reload'); }
       navigationHistory = {
-        goToIndex: index => { events.push('index:' + index); activeIndex = index; this.emit('did-finish-load'); },
+        goToIndex: index => { events.push('index:' + index); activeIndex = index; if (finishHistory) this.emit('did-finish-load'); },
         canGoBack: () => activeIndex > 0,
         canGoForward: () => activeIndex < historyEntries.length - 1,
       };
@@ -81,6 +83,51 @@ async function fixture() {
     assert.equal(events.at(-1), 'index:0');
     await view.restoreHistoryEntry(secondEntry);
     assert.equal(activeIndex, 1);
+    const navigationWait = ${JSON.stringify(navigationWait)};
+    if (navigationWait) {
+      const contents = view.nativeView.webContents;
+      const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+      const completesThisTurn = navigation => Promise.race([navigation.then(() => true), nextTurn().then(() => false)]);
+      const pageUrl = 'http://localhost:3000/same#state';
+      const inPage = mainFrame => contents.emit('did-navigate-in-page', {}, pageUrl, mainFrame);
+      const navEvents = ['did-start-navigation', 'did-navigate-in-page', 'did-finish-load', 'did-fail-load', 'will-prevent-unload'];
+      const listenerCounts = () => navEvents.map(event => contents.listenerCount(event));
+      const idleListeners = listenerCounts();
+      if (navigationWait === 'reload') {
+        const reloading = view.reload();
+        inPage(true);
+        const finishedBeforeLoad = await completesThisTurn(reloading);
+        contents.emit('did-finish-load');
+        await reloading;
+        assert.equal(finishedBeforeLoad, false, 'reload resolved before the main page finished loading');
+      } else {
+        finishHistory = false;
+        const restoring = view.restoreHistoryEntry(firstEntry);
+        await nextTurn();
+        assert.equal(events.at(-1), 'index:0');
+        let finishedOnSubframe = false;
+        if (navigationWait === 'history-load') {
+          contents.emit('did-start-navigation', {}, pageUrl, false, true);
+        } else {
+          inPage(false);
+          finishedOnSubframe = await completesThisTurn(restoring);
+        }
+        inPage(true);
+        const finishedOnMainFrame = await completesThisTurn(restoring);
+        contents.emit('did-finish-load');
+        await restoring;
+        assert.equal(finishedOnSubframe, false, 'child frame resolved the main history navigation');
+        assert.equal(finishedOnMainFrame, navigationWait === 'history', 'history must only end early for a same-document navigation');
+        activeIndex = 1;
+      }
+      assert.deepEqual(listenerCounts(), idleListeners);
+      const failing = view.reload();
+      contents.emit('did-fail-load', {}, -2, 'subframe failed', pageUrl, false);
+      const observedFailure = assert.rejects(failing, { message: 'Navigation failed (-3): main frame failed' });
+      contents.emit('did-fail-load', {}, -3, 'main frame failed', pageUrl, true);
+      await observedFailure;
+      assert.deepEqual(listenerCounts(), idleListeners);
+    }
     historyEntries.pop();
     await assert.rejects(view.restoreHistoryEntry(secondEntry), /no longer available/);
     await assert.rejects(view.restoreHistoryEntry('different-view:11'), /no longer available/);
@@ -148,4 +195,16 @@ test('Retina screenshots are capped in encoded pixels with matching image dimens
   const { capture, pixels } = await fixture()
   expect(pixels).toEqual({ width: capture.width, height: capture.height })
   expect(pixels.width * pixels.height).toBeLessThanOrEqual(2_000_000)
+})
+
+test('reload waits for the document load even when the page updates history during startup', async () => {
+  await fixture('reload')
+})
+
+test('restoring main-frame history ignores same-document events from child frames', async () => {
+  await fixture('history')
+})
+
+test('restoring history across documents waits for the document load', async () => {
+  await fixture('history-load')
 })

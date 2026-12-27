@@ -82,22 +82,33 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
         await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true })
       } catch (error) { wc.close({ waitForBeforeUnload: false }); throw error }
       // An intercepted chooser is intentionally never fulfilled with file paths.
-      const historyNavigation = (action: () => void) => new Promise<void>((resolve, reject) => {
+      const historyNavigation = (action: () => void, { reload = false } = {}) => new Promise<void>((resolve, reject) => {
+        let waitForLoad = reload
         const cleanup = () => {
           clearTimeout(timer)
           wc.removeListener('did-finish-load', finished)
-          wc.removeListener('did-navigate-in-page', finished)
+          wc.removeListener('did-start-navigation', started)
+          wc.removeListener('did-navigate-in-page', finishedInPage)
           wc.removeListener('did-fail-load', failed)
           wc.removeListener('will-prevent-unload', prevented)
         }
         const finished = () => { cleanup(); resolve() }
+        const started = (_event: Electron.Event, _url: string, inPlace: boolean, mainFrame: boolean) => {
+          if (mainFrame && !inPlace) waitForLoad = true
+        }
+        const finishedInPage = (_event: Electron.Event, _url: string, mainFrame: boolean) => {
+          if (mainFrame && !waitForLoad) finished()
+        }
         const failed = (_event: Electron.Event, code: number, description: string, _url: string, mainFrame: boolean) => {
           if (mainFrame) { cleanup(); reject(new Error(`Navigation failed (${code}): ${description}`)) }
         }
         const prevented = () => { if (!ignoreBeforeUnload) { cleanup(); reject(new Error('The page prevented navigation')) } }
         const timer = setTimeout(() => { cleanup(); reject(new Error('Browser navigation timed out')) }, 30_000)
         wc.once('did-finish-load', finished)
-        wc.once('did-navigate-in-page', finished)
+        if (!reload) {
+          wc.on('did-start-navigation', started)
+          wc.on('did-navigate-in-page', finishedInPage)
+        }
         wc.on('did-fail-load', failed)
         wc.once('will-prevent-unload', prevented)
         try { action() } catch (error) { cleanup(); reject(error) }
@@ -163,7 +174,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
           requested = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() + 1).url
           try { await historyNavigation(() => wc.navigationHistory.goForward()) } finally { requested = undefined }
         }, options),
-        reload: options => navigation(() => historyNavigation(() => wc.reload()), options),
+        reload: options => navigation(() => historyNavigation(() => wc.reload(), { reload: true }), options),
         destroy: () => { if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }) },
         clearData: () => ses.clearData(),
       }
