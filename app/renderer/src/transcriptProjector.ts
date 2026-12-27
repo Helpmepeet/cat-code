@@ -812,21 +812,26 @@ export function selectTranscriptRows(
       })
     }
   }
-  const projected = visible.flatMap((row): TranscriptRow[] => {
+  const projected: TranscriptRow[] = []
+  for (const row of visible) {
     if (row.kind === 'task-notification') {
       // LocalShellTask's BACKGROUND_BASH_SUMMARY_PREFIX identifies internal
       // command notices. Keep them in stored state, never in a display view,
       // including revealed and replayed history.
-      if (row.summary?.startsWith('Background command ')) return []
+      if (row.summary?.startsWith('Background command ')) continue
       // A resumed run owns an independent card, including its result. Original
       // background launches use the completion for state only; their result
       // stays here in arrival order.
       const merged = row.toolUseId !== null && resumedToolUseIds.has(row.toolUseId)
-      return merged ? [] : [revealHidden && hidden[row.frameId] ? markHidden(row) : row]
+      if (!merged) projected.push(revealHidden && hidden[row.frameId] ? markHidden(row) : row)
+      continue
     }
     const isHidden = revealHidden && hidden[row.frameId] === true
-    if (row.kind !== 'tool-use') return [isHidden ? markHidden(row) : row]
-    if (row.toolName === POLL_TOOL_NAME) return []
+    if (row.kind !== 'tool-use') {
+      projected.push(isHidden ? markHidden(row) : row)
+      continue
+    }
+    if (row.toolName === POLL_TOOL_NAME) continue
     const rawResult = session.toolResultsByUseId[row.toolUseId] ?? null
     let storedResult: ToolResultProjection | null = rawResult?.codeModeCompletionPending ? null : rawResult
     if (row.toolName === 'REPL' && storedResult?.codeMode?.taskId &&
@@ -872,7 +877,10 @@ export function selectTranscriptRows(
         cached.agentCompletion === agentCompletion &&
         cached.resumedAgentId === resumedAgentId &&
         cached.agentName === resumedIdentity?.agentName &&
-        cached.agentUsage === resumedIdentity?.agentUsage) return [cached.row]
+        cached.agentUsage === resumedIdentity?.agentUsage) {
+      projected.push(cached.row)
+      continue
+    }
     const result: ToolResultProjection | null =
       storedResult === null ||
       resumedIdentity === undefined ||
@@ -904,7 +912,8 @@ export function selectTranscriptRows(
       source.activity === activity &&
       source.agentCompletion === agentCompletion
     ) {
-      return [source]
+      projected.push(source)
+      continue
     }
     const joined = { ...source, status, result, agentCompletion, autoModeReview, ...(activity ? { activity } : {}) }
     joinedToolRows.set(row, {
@@ -915,8 +924,8 @@ export function selectTranscriptRows(
         row: joined,
       },
     })
-    return [joined]
-  })
+    projected.push(joined)
+  }
   return projected
 }
 
@@ -2024,14 +2033,28 @@ function ensureOwnedHiddenFrameIds(draft: SessionDraft): void {
   draft.hiddenFrameIdsOwned = true
 }
 
-function draftRowIndexes(draft: SessionDraft): Map<string, number> {
-  if (draft.rowIndexes) return draft.rowIndexes
+function draftRowIndex(draft: SessionDraft, id: string): number | undefined {
+  if (draft.rowIndexes) return draft.rowIndexes.get(id)
+  // Most live deltas replace the tail. It is also the last match the index
+  // would return, so it can be used without indexing the rest of the chat.
+  const rows = draft.session.rows
+  if (rows.at(-1)?.id === id) return rows.length - 1
   const indexes = new Map<string, number>()
-  for (let index = 0; index < draft.session.rows.length; index += 1) {
-    indexes.set(draft.session.rows[index]!.id, index)
+  for (let index = 0; index < rows.length; index += 1) {
+    indexes.set(rows[index]!.id, index)
   }
   draft.rowIndexes = indexes
-  return indexes
+  return indexes.get(id)
+}
+
+function appendRows(draft: SessionDraft, rows: TranscriptRow[]): void {
+  ensureOwnedRows(draft)
+  const start = draft.session.rows.length
+  draft.session.rows.push(...rows)
+  if (!draft.rowIndexes) return
+  for (let index = 0; index < rows.length; index += 1) {
+    draft.rowIndexes.set(rows[index]!.id, start + index)
+  }
 }
 
 function markFrameSeen(draft: SessionDraft, frameId: string): void {
@@ -2101,13 +2124,7 @@ function appendFrameRows(
     insertRecoveredRows(draft, rows, recoveryInsertAt)
     return true
   }
-  ensureOwnedRows(draft)
-  const indexes = draftRowIndexes(draft)
-  const start = draft.session.rows.length
-  draft.session.rows.push(...rows)
-  for (let index = 0; index < rows.length; index += 1) {
-    indexes.set(rows[index]!.id, start + index)
-  }
+  appendRows(draft, rows)
   return true
 }
 
@@ -2124,7 +2141,6 @@ function upsertFrameRows(
 ): number {
   if (rows.length === 0) return 0
   ensureOwnedRows(draft)
-  const indexes = draftRowIndexes(draft)
   const added: TranscriptRow[] = []
   for (const row of rows) {
     const pendingIndex = draft.recoveredRows?.indexes.get(row.id)
@@ -2132,17 +2148,13 @@ function upsertFrameRows(
       draft.recoveredRows!.rows[pendingIndex] = row
       continue
     }
-    const index = indexes.get(row.id)
+    const index = draftRowIndex(draft, row.id)
     if (index === undefined) added.push(row)
     else draft.session.rows[index] = row
   }
   if (added.length === 0) return 0
   if (recoveryInsertAt === null) {
-    const start = draft.session.rows.length
-    draft.session.rows.push(...added)
-    for (let index = 0; index < added.length; index += 1) {
-      indexes.set(added[index]!.id, start + index)
-    }
+    appendRows(draft, added)
     return added.length
   }
   insertRecoveredRows(draft, added, recoveryInsertAt)
@@ -2153,16 +2165,14 @@ function upsertStreamingRow(
   draft: SessionDraft,
   replacement: AssistantTextRow | ThinkingRow,
 ): void {
-  ensureOwnedRows(draft)
-  const indexes = draftRowIndexes(draft)
-  const index = indexes.get(replacement.id)
+  const index = draftRowIndex(draft, replacement.id)
   if (index === undefined) {
-    indexes.set(replacement.id, draft.session.rows.length)
-    draft.session.rows.push(replacement)
+    appendRows(draft, [replacement])
     return
   }
   const existing = draft.session.rows[index]
   if (existing && isMatchingStreamingRow(existing, replacement)) {
+    ensureOwnedRows(draft)
     draft.session.rows[index] = replacement
   }
 }
@@ -4436,16 +4446,33 @@ function optionalStringArray(value: unknown): string[] | null | undefined {
   return value === undefined ? undefined : stringArray(value)
 }
 
+function isVisibleWork(session: TranscriptSessionState, row: TranscriptRow): boolean {
+  return !session.hiddenFrameIds[row.frameId] &&
+    !('parentToolUseId' in row && row.parentToolUseId) && row.kind !== 'redacted-thinking' &&
+    !('content' in row && typeof row.content === 'string' && !row.content.trim())
+}
+
 /** Empty reasoning frames carry no visible work and must not restart the quiet clock. */
 function visibleWorkChanged(previous: TranscriptSessionState | undefined, next: TranscriptSessionState): boolean {
   if (!previous) return true
   if (previous.activities !== next.activities || previous.preparing !== next.preparing || previous.toolResultsByUseId !== next.toolResultsByUseId) return true
   if (previous.rows === next.rows) return false
-  const visible = (session: TranscriptSessionState) => session.rows.filter(row => !session.hiddenFrameIds[row.frameId] &&
-    !('parentToolUseId' in row && row.parentToolUseId) && row.kind !== 'redacted-thinking' &&
-    !(('content' in row) && typeof row.content === 'string' && !row.content.trim()))
-  const before = visible(previous), after = visible(next)
-  return before.length !== after.length || after.some((row, index) => row !== before[index])
+  // A shared prefix with the same hidden tier is already known to agree.
+  // Compare only the remaining visible rows, without materializing two lists.
+  let before = 0
+  if (previous.hiddenFrameIds === next.hiddenFrameIds) {
+    const length = Math.min(previous.rows.length, next.rows.length)
+    while (before < length && previous.rows[before] === next.rows[before]) before++
+  }
+  let after = before
+  while (before < previous.rows.length || after < next.rows.length) {
+    while (before < previous.rows.length && !isVisibleWork(previous, previous.rows[before]!)) before++
+    while (after < next.rows.length && !isVisibleWork(next, next.rows[after]!)) after++
+    if (previous.rows[before] !== next.rows[after]) return true
+    before++
+    after++
+  }
+  return false
 }
 
 export function selectPollWaitStartedAt(state: TranscriptState, sessionId: SessionId | null): number | null {
