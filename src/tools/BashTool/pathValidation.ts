@@ -879,6 +879,9 @@ function validateCommandPaths(
   }
 
   let pendingAsk: PermissionAskDecision | undefined
+  // The credential check covers every operand. Share its result only within
+  // this synchronous validation, keeping each path's permission rules separate.
+  let outsideReadAllowed: boolean | undefined
   for (const path of paths) {
     const { allowed, resolvedPath, decisionReason } = validatePath(
       path,
@@ -888,12 +891,16 @@ function validateCommandPaths(
     )
 
     if (!allowed) {
-      const recursive = command === 'rg' || command === 'find' ||
-        (['grep', 'ls', 'diff'].includes(command) && args.some(arg => /^--recursive$|^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(arg)))
-      if (onOutsideRead && operationType === 'read' && !decisionReason &&
-          paths.every(path => !touchesCredentialPath(path, cwd, recursive))) {
-        onOutsideRead()
-        continue
+      if (onOutsideRead && operationType === 'read' && !decisionReason) {
+        if (outsideReadAllowed === undefined) {
+          const recursive = command === 'rg' || command === 'find' ||
+            (['grep', 'ls', 'diff'].includes(command) && args.some(arg => /^--recursive$|^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(arg)))
+          outsideReadAllowed = paths.every(candidate => !touchesCredentialPath(candidate, cwd, recursive))
+        }
+        if (outsideReadAllowed) {
+          onOutsideRead()
+          continue
+        }
       }
       const workingDirs = Array.from(
         allWorkingDirectories(toolPermissionContext),

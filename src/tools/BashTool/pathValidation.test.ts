@@ -1,8 +1,12 @@
-import { beforeAll, describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { z } from 'zod/v4'
 import type { ToolPermissionContext } from '../../Tool.js'
+import { getFsImplementation } from '../../utils/fsOperations.js'
 import type { BashTool } from './BashTool.js'
-import { PATH_EXTRACTORS, checkPathConstraints } from './pathValidation.js'
+import { PATH_EXTRACTORS, checkPathConstraints, createPathChecker } from './pathValidation.js'
 
 // filesystem.ts reads MACRO.VERSION when it builds the bundled-skills root,
 // and that global only exists in a built bundle.
@@ -31,6 +35,58 @@ function decide(command: string, compoundCommandHasCd = false) {
     compoundCommandHasCd,
   )
 }
+
+describe.skipIf(process.platform === 'win32')('outside-workspace read checks', () => {
+  test('a recursive read scans each root once and rechecks all roots on the next call', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cat-path-check-')))
+    const roots = ['first', 'second', 'last'].map(name => join(root, name))
+    const check = createPathChecker('rg')
+    const policy = permissionContext()
+    const args = ['needle', ...roots]
+    let outsideReads = 0
+    const search = () => check(args, process.cwd(), policy, false, () => { outsideReads++ })
+    const exists = spyOn(getFsImplementation(), 'existsSync')
+    // Each credential check resolves its root's symlink chain.
+    const checkedRoots = () => exists.mock.calls.flat().filter(path => roots.includes(path))
+    try {
+      for (const dir of roots) mkdirSync(dir)
+      expect(search().behavior).toBe('passthrough')
+      expect(outsideReads).toBe(roots.length)
+      expect(checkedRoots()).toEqual(roots)
+
+      writeFileSync(join(root, 'credentials.txt'), 'fixture')
+      symlinkSync('../credentials.txt', join(roots[2]!, 'alias'))
+      outsideReads = 0
+      exists.mockClear()
+      expect(search()).toMatchObject({ behavior: 'ask', blockedPath: roots[0] })
+      expect(outsideReads).toBe(0)
+      expect(checkedRoots()).toEqual(roots)
+    } finally {
+      exists.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('a later explicit ask or deny still takes precedence over an ordinary outside read', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cat-path-check-')))
+    try {
+      const paths = ['first', 'second', 'last'].map(name => join(root, name))
+      const check = createPathChecker('cat')
+      const policy = { ...permissionContext(), alwaysAskRules: { session: [`Read(/${paths[1]})`] } }
+      const onOutsideRead = () => {}
+      expect(check(paths, process.cwd(), policy, false, onOutsideRead)).toMatchObject({
+        behavior: 'ask', blockedPath: paths[1], decisionReason: { type: 'rule' },
+      })
+      expect(check(paths, process.cwd(), {
+        ...policy, alwaysDenyRules: { session: [`Read(/${paths[2]})`] },
+      }, false, onOutsideRead)).toMatchObject({
+        behavior: 'deny', decisionReason: { type: 'rule', rule: { ruleBehavior: 'deny' } },
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
 
 // `cd build && make > /dev/null` prompted on every run: the compound-cd guard
 // returned 'ask' for any redirection at all, ahead of the /dev/null exemption
