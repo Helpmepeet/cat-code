@@ -87,11 +87,16 @@ const WS_BETA_HEADER = 'responses_websockets=2026-02-06'
 const IDLE_TIMEOUT_MS =
   parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || '', 10) || 90_000
 
+const METADATA_EVENTS = new Set([
+  'codex.rate_limits',
+  'codex.response.metadata',
+  'response.metadata',
+])
+
 // Only protocol literals belong in the default interruption log.
 const STREAM_DIAGNOSTIC_EVENT_TYPES = new Set([
   'error',
-  'codex.rate_limits',
-  'codex.response.metadata',
+  ...METADATA_EVENTS,
   'response.created',
   'response.in_progress',
   'response.output_item.added',
@@ -114,9 +119,7 @@ function streamDiagnosticEventType(type: unknown): string {
 // Only status frames can safely share an adapter with a replacement response.
 // In particular, an empty tool header already opens a downstream content block.
 const RETRY_SAFE_EVENTS = new Set([
-  'codex.rate_limits',
-  'codex.response.metadata',
-  'response.metadata',
+  ...METADATA_EVENTS,
   'response.created',
   'response.queued',
   'response.in_progress',
@@ -1992,7 +1995,9 @@ async function* _streamTurnAttempt(
         if (event.type === 'response.completed' || event.type === 'response.failed' || event.type === 'response.incomplete') {
           terminalEvent = event.type
         }
-        resetIdle()
+        // Account and routing metadata can keep arriving after a response
+        // stalls. Forward it without extending the response's idle deadline.
+        if (typeof event.type !== 'string' || !METADATA_EVENTS.has(event.type)) resetIdle()
         yield event
 
         // After yielding response.completed, record state and stop.

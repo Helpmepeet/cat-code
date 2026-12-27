@@ -1658,6 +1658,49 @@ describe('streamTurnViaWebSocket', () => {
     expect((err as Error).message).toContain('websocket closed by server before response.completed')
   })
 
+  test('metadata alone cannot extend a partial response past its idle deadline', async () => {
+    const socket = installFakeWs()
+    await ensureWebSocketSession(CONV_ID, AUTH)
+    socket.responses = [{ type: 'response.output_text.delta', delta: 'Started' }]
+    const turn = streamTurnViaWebSocket(CONV_ID, { instructions: 'sys', input: [] }, AUTH, 0)
+    const start = globalThis.setTimeout
+    const cancel = globalThis.clearTimeout
+    const timers = new Map<number, () => void>()
+    let id = 0
+    globalThis.setTimeout = ((fn: () => void) => {
+      timers.set(++id, fn)
+      return id
+    }) as unknown as typeof setTimeout
+    globalThis.clearTimeout = ((key: number) => { timers.delete(key) }) as unknown as typeof clearTimeout
+    try {
+      expect((await turn.next()).value).toMatchObject({ delta: 'Started' })
+      const next = async (type: string) => {
+        socket.deliver({ type, delta: 'more' })
+        expect((await turn.next()).value).toMatchObject({ type })
+        expect(timers.size).toBe(1)
+      }
+      for (const type of ['response.output_text.delta', 'response.reasoning_text.delta', 'response.function_call_arguments.delta']) {
+        const previous = id
+        await next(type)
+        expect(timers.has(previous)).toBe(false)
+      }
+      const deadline = id
+      for (const type of ['codex.rate_limits', 'response.metadata', 'codex.response.metadata']) {
+        await next(type)
+        expect(timers.has(deadline)).toBe(true)
+      }
+      timers.get(deadline)!()
+      await expect(turn.next()).rejects.toBeInstanceOf(CodexWebSocketIdleTimeoutError)
+      expect(socket.getSent()).toHaveLength(1)
+      expect(socket.readyState).toBe(FakeWebSocket.CLOSED)
+      expect(timers.size).toBe(0)
+    } finally {
+      await turn.return(undefined)
+      globalThis.setTimeout = start
+      globalThis.clearTimeout = cancel
+    }
+  })
+
   test('idle timeout surfaces timeout error instead of a synthetic close error', async () => {
     installFakeWs()
     await ensureWebSocketSession(CONV_ID, AUTH)
