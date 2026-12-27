@@ -89,6 +89,27 @@ export type AgentSessionStateTracking = {
 }
 
 /**
+ * Listen once for the transfer. Racing every next() against the same pending
+ * promise keeps the settled race results (including shell output) alive until
+ * the worker finishes or moves to the background.
+ */
+export function createAgentMessageWaiter(backgroundSignal: Promise<void>) {
+  let backgrounded = false
+  let wake: ((value: 'background') => void) | undefined
+  void backgroundSignal.then(() => {
+    backgrounded = true
+    wake?.('background')
+  })
+  return (next: Promise<IteratorResult<MessageType, void>>) => {
+    const step = Promise.withResolvers<IteratorResult<MessageType, void> | 'background'>()
+    wake = step.resolve
+    if (backgrounded) wake('background')
+    void next.then(step.resolve, step.reject)
+    return step.promise
+  }
+}
+
+/**
  * Transfer ownership of a live synchronous agent iterator to its detached
  * background consumer. `firstResult` is the `next()` already in flight when the
  * background signal won the race, so consuming it first preserves every message
@@ -1532,12 +1553,7 @@ export const AgentTool = buildTool({
         // worker and when background tasks are disabled — no lease is
         // registered on that path at all.
         let syncLeaseAccount: CodexLeaseAccount | undefined;
-        // Create the background race promise once outside the loop — otherwise
-        // each iteration adds a new .then() reaction to the same pending
-        // promise, accumulating callbacks for the lifetime of the agent.
-        let backgroundPromise: Promise<{
-          type: 'background';
-        }> | undefined;
+        let waitForMessage: ReturnType<typeof createAgentMessageWaiter> | undefined;
         let cancelAutoBackground: (() => void) | undefined;
         if (!isBackgroundTasksDisabled) {
           const registration = registerAgentForeground({
@@ -1588,9 +1604,7 @@ export const AgentTool = buildTool({
               parentSignal.removeEventListener('abort', forwardParentAbort);
             };
           }
-          backgroundPromise = registration.backgroundSignal.then(() => ({
-            type: 'background' as const
-          }));
+          waitForMessage = createAgentMessageWaiter(registration.backgroundSignal);
           cancelAutoBackground = registration.cancelAutoBackground;
         }
 
@@ -1673,18 +1687,10 @@ export const AgentTool = buildTool({
             // Race between next message and background signal
             // If background tasks are disabled, just await the next message directly
             const nextMessagePromise = agentIterator.next();
-            const raceResult = backgroundPromise ? await Promise.race([nextMessagePromise.then(r => ({
-              type: 'message' as const,
-              result: r
-            })), backgroundPromise]) : {
-              type: 'message' as const,
-              result: await nextMessagePromise
-            };
+            const result = await (waitForMessage ? waitForMessage(nextMessagePromise) : nextMessagePromise);
 
             // Check if we were backgrounded via backgroundAll()
-            // foregroundTaskId is guaranteed to be defined if raceResult.type is 'background'
-            // because backgroundPromise is only defined when foregroundTaskId is defined
-            if (raceResult.type === 'background' && foregroundTaskId) {
+            if (result === 'background' && foregroundTaskId) {
               const appState = toolUseContext.getAppState();
               const task = appState.tasks[foregroundTaskId];
               if (isLocalAgentTask(task) && task.isBackgrounded) {
@@ -1713,10 +1719,14 @@ export const AgentTool = buildTool({
                     for (const existingMsg of agentMessages) {
                       updateProgressFromMessage(tracker, existingMsg, resolveActivity2, toolUseContext.options.tools);
                     }
+                    let firstBackgroundMessage = true;
                     await continueAgentIterator(agentIterator, nextMessagePromise, msg => {
-                      agentMessages.push(msg);
+                      if (msg.type !== 'progress') agentMessages.push(msg);
 
-                      // Track progress for backgrounded agents
+                      // Publish the inherited counters once even if the first
+                      // background step is a tool result or progress tick.
+                      if (!firstBackgroundMessage && msg.type !== 'assistant') return;
+                      firstBackgroundMessage = false;
                       updateProgressFromMessage(tracker, msg, resolveActivity2, toolUseContext.options.tools);
                       updateAsyncAgentProgress(
                         backgroundedTaskId,
@@ -1983,17 +1993,11 @@ export const AgentTool = buildTool({
               }
             }
 
-            // Process the message from the race result
-            if (raceResult.type !== 'message') {
-              // This shouldn't happen - background case handled above
-              continue;
-            }
-            const {
-              result
-            } = raceResult;
-            if (result.done) break;
+            if (result === 'background') continue;
+            if (result.done === true) break;
             const message = result.value;
-            agentMessages.push(message);
+            // Forward live progress below without retaining it for handoff.
+            if (message.type !== 'progress') agentMessages.push(message);
 
             // Emit task_progress for the VS Code subagent panel
             updateProgressFromMessage(syncTracker, message, syncResolveActivity, toolUseContext.options.tools);
