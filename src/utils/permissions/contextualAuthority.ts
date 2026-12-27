@@ -42,10 +42,7 @@ function isLiveAssistant(message: AssistantMessage): boolean {
 function conversationEvidence(
   messages: readonly Message[],
   worker?: Pick<ContextualWorkerAssignment, 'excluded' | 'history'>,
-  { includeCoordinator = false, unselectedLaunchAnchor }: {
-    includeCoordinator?: boolean
-    unselectedLaunchAnchor?: string
-  } = {},
+  { includeCoordinator = false }: { includeCoordinator?: boolean } = {},
 ): ConversationEntry[] {
   const proposals = new Map<string, ReturnType<typeof readAssistantProposal>>()
   const askedQuestions = new Map<string, { assistantUuid: string; questions: unknown }>()
@@ -62,7 +59,7 @@ function conversationEvidence(
         // Keep the selected option in the full snapshot compared at release.
         // The reviewer packet projects it out separately.
         const reply = evidence.at(-1)
-        if (reply?.proposal && reply.id !== unselectedLaunchAnchor) {
+        if (reply?.proposal) {
           const response = proposals.get(message.uuid)
           if (response) evidence.push({ origin: 'assistant', id: message.uuid, text: response.text })
         }
@@ -327,14 +324,13 @@ export function readContextualAuthority(context: ToolUseContext, conversationVie
   }
   const parentMessages = worker?.parentMessages()
   const anchor = worker?.anchor
-  // Later narration cannot become the selection behind an already launched
-  // worker. Keep reading any actual launch-time selection and all operator
-  // evidence live; a stale or compacted-away anchor cannot establish authority.
-  const parentEvidence = parentMessages ? conversationEvidence(parentMessages, worker?.parentWorker, {
-    unselectedLaunchAnchor: worker?.anchorHadSelection === false ? anchor : undefined,
-  }) : undefined
-  const parent = anchor && parentEvidence?.some(record => record.id === anchor && record.origin === 'operator')
-    ? parentEvidence : undefined
+  const parentEvidence = anchor && parentMessages ? conversationEvidence(parentMessages, worker?.parentWorker) : []
+  const anchorIndex = parentEvidence.findIndex(record => record.id === anchor && record.origin === 'operator')
+  // Compare pre-launch selections and an actual launch-time selection. Later
+  // parent prose cannot change an assignment without a new operator reply.
+  const parent = anchorIndex < 0 ? undefined : parentEvidence.filter((record, index) =>
+    record.origin !== 'assistant' || index < anchorIndex ||
+    (index === anchorIndex + 1 && worker?.anchorHadSelection === true))
   const delegated = Boolean(context.agentId)
   const assignment: ContextualEvidence['assignment'] = delegated ? {
     actor, origin: 'worker-launch',

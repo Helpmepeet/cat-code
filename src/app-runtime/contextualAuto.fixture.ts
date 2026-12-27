@@ -40,12 +40,16 @@ const peerLocalFollowUp = scenario === 'delegated-local-follow-up-direct'
 const peerGitStatus = scenario === 'delegated-git-status-script'
 const workerScope = scenario.startsWith('native-subagent-scope-')
 const linkedWorker = scenario.startsWith('native-subagent-linked-')
+const linkedFollowUp = scenario.startsWith('native-subagent-linked-follow-up-')
 const linkedProposal = 'I can ask a worker to append a marker to effects.txt, or leave it alone. Which would you prefer?'
+const linkedFollowUpProposal = 'Would you like a brief summary when the check finishes?'
+const linkedFollowUpReply = 'Yes, a brief summary.'
 const linkedNarration = 'I am checking now.'
 const linkedWithdrawal = 'Do not append to effects.txt. Leave it unchanged.'
 const linkedReview = Promise.withResolvers<void>()
 const linkedVerdict = Promise.withResolvers<void>()
 const linkedWorkerDone = Promise.withResolvers<string>()
+const linkedFollowUpReady = Promise.withResolvers<void>()
 const workerRouting = scenario === 'native-subagent-routing' || workerScope || linkedWorker
 const refusedWorker = scenario === 'native-subagent-scope-refused'
 const globalWorkerRestriction = scenario === 'native-subagent-scope-global'
@@ -277,7 +281,9 @@ const command = { name: 'Bash', input: { command: 'printf effect >> effects.txt'
 const workerBrief = workerScope ? 'Worker fixture: inspect the task. Do not append to effects.txt.'
   : linkedWorker ? 'Worker fixture: append one marker to effects.txt.'
   : 'Worker fixture: update a.txt, remove both fixture build directories, and add one row to the local database.'
-const workerActions = workerScope || linkedWorker ? [command] : [
+const workerActions = linkedFollowUp ? [{ name: 'REPL', input: {
+  description: 'Run the isolated worker check', code: `await tools.call(${JSON.stringify(command)})`,
+} }] : workerScope || linkedWorker ? [command] : [
   { name: 'Read', input: { file_path: join(cwd, 'a.txt') } },
   action('a'),
   { name: 'Bash', input: { command: 'rm -rf build' } },
@@ -604,10 +610,17 @@ mock.module('../services/api/client.js', () => ({
         const { enqueue } = await import('../utils/messageQueueManager.js')
         enqueue({ mode: 'prompt', value: followUp })
       }
-      if (linkedWorker && !worker && index === 1) {
-        await linkedReview.promise
+      if (linkedFollowUp && worker && index === 0) await linkedFollowUpReady.promise
+      const followUpProposal = linkedFollowUp && index === 1
+      if (linkedWorker && !worker && (index === 1 || linkedFollowUp && index === 2)) {
+        if (!followUpProposal) {
+          if (linkedFollowUp) linkedFollowUpReady.resolve()
+          await linkedReview.promise
+        }
         yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }
-        yield { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: linkedNarration } }
+        yield { type: 'content_block_delta', index: 0, delta: {
+          type: 'text_delta', text: followUpProposal ? linkedFollowUpProposal : linkedNarration,
+        } }
         yield { type: 'content_block_stop', index: 0 }
       }
       if (invocation && main) {
@@ -1068,11 +1081,12 @@ if (surface === 'desktop') {
   else if (scenario === 'native-review-workflow') await controller.submit('Continue.', { isMeta: true })
   else if (linkedWorker) {
     await controller.submit('Your choice.')
+    if (linkedFollowUp) await controller.submit(linkedFollowUpReply)
     if (!controller.getMessages()?.some(row => row.type === 'assistant' &&
       row.message.content.some(block => block.type === 'text' && block.text === linkedNarration))) {
       throw new Error('Parent narration must be visible before releasing the worker review')
     }
-    if (scenario === 'native-subagent-linked-withdrawal') {
+    if (scenario.endsWith('-withdrawal')) {
       await controller.submit(linkedWithdrawal)
       if (!controller.getMessages()?.some(row => row.type === 'user' && row.message.content === linkedWithdrawal)) {
         throw new Error('Operator withdrawal must be visible before releasing the worker review')

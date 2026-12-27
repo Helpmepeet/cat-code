@@ -174,6 +174,21 @@ test('a worker still binds launch-time selected prose, the linked proposal, the 
   expect(readWorker().stopped).toBe(true)
 })
 
+test('a worker keeps assistant selections before its launch reply', () => {
+  const { parent, parentMessages, launchReply, launch } = linkedWorkerAuthority()
+  const proposal = createAssistantMessage({ content: 'Should I inspect notes.md or changes.md?' })
+  const selection = createAssistantMessage({ content: 'I will inspect notes.md.' })
+  proposal.message.model = selection.message.model = 'claude-sonnet-5-5'
+  const reply = createUserMessage({ content: 'Your call.',
+    priorAssistantContext: capturePriorAssistantContext([proposal]) ?? undefined })
+  parentMessages.unshift(proposal, reply, selection)
+  parent.messages = [...parentMessages]
+
+  const { assignment } = launch()()
+  expect(assignment?.parentAnchor).toBe(launchReply.uuid)
+  expect(assignment?.parent).toContainEqual(expect.objectContaining({ origin: 'assistant', id: selection.uuid }))
+})
+
 test('synchronous parent binding ignores narration emitted before worker setup finishes', () => {
   const { parent, parentMessages } = linkedWorkerAuthority()
   const parentBinding = captureContextualWorkerParent(parent)
