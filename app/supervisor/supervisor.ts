@@ -788,7 +788,7 @@ export class SidecarSupervisor {
 
   private connectWhenReady(record: SidecarRecord, attempt = 0): void {
     const MAX_ATTEMPTS = 200 // ~10s at 50ms
-    if (this.registry.get(record.sessionId) !== record) {
+    if (this.closed || this.registry.get(record.sessionId) !== record) {
       return // session was killed/replaced while we were waiting
     }
     if (record.status === 'exited' || record.status === 'failed') {
@@ -810,6 +810,9 @@ export class SidecarSupervisor {
       return
     }
 
+    // bind() makes a Unix socket visible just before listen() can accept a
+    // connection. Only the first attach may retry that gap, never a live stream.
+    let canRetryRefusal = record.status === 'spawning'
     this.setStatus(record, 'connecting')
 
     // Keep the local writable half open until the explicit `end` handler runs.
@@ -817,15 +820,18 @@ export class SidecarSupervisor {
     const socket = this.options.connectSocket?.(record.socketPath) ??
       connect({ path: record.socketPath, allowHalfOpen: true })
     record.socket = socket
+    const current = () => record.socket === socket && this.registry.get(record.sessionId) === record &&
+      record.status !== 'failed' && record.status !== 'exited' && !this.closed
 
     socket.on('connect', () => {
-      if (this.registry.get(record.sessionId) !== record || record.status === 'failed' || record.status === 'exited' || this.closed) { socket.destroy(); return }
+      canRetryRefusal = false
+      if (!current()) { socket.destroy(); return }
       this.setStatus(record, 'connecting')
       this.operational('sidecar.socket.connected', 'info', record.sessionId)
     })
 
     socket.on('data', chunk => {
-      if (this.registry.get(record.sessionId) !== record || record.status === 'failed' || record.status === 'exited' || this.closed) return
+      if (!current()) return
       const results = record.decoder.push(chunk)
       for (const result of results) {
         if (result.kind === 'error') {
@@ -893,7 +899,13 @@ export class SidecarSupervisor {
       }
     })
 
-    socket.on('error', error => {
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (canRetryRefusal && error.code === 'ECONNREFUSED' && current() && record.status === 'connecting') {
+        record.socket = null
+        socket.destroy()
+        setTimeout(() => this.connectWhenReady(record, attempt + 1), 50)
+        return
+      }
       this.log(`[supervisor] socket error for ${record.sessionId}: ${error.message}`)
     })
 
