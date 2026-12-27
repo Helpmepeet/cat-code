@@ -378,7 +378,8 @@ export async function createContextualAttempt(
   function denyReview(reason: string, outcome: 'blocked' | 'inconclusive' = 'blocked'): PermissionDecision {
     emit(outcome, reason)
     if (mode === 'experimental') {
-      recordAutoModeOutcome(toolUseId, outcome === 'inconclusive' ? 'automode-unavailable' : 'automode-blocked')
+      const failure = reviewFailure === 'invalid_response' ? 'automode-parsing-error' : 'automode-unavailable'
+      recordAutoModeOutcome(toolUseId, outcome === 'inconclusive' ? failure : 'automode-blocked')
     }
     return { behavior: 'deny', message: reason, decisionReason: { type: 'classifier', classifier: 'auto-mode', reason } }
   }
@@ -591,6 +592,11 @@ export async function createContextualAttempt(
             malformed: 'Auto Mode could not read the review decision after retrying.',
           }[result.exhausted]
           return askForOneAction(evidence.action, reason)
+        }
+        if (result.status === 'invalid') {
+          return denyReview(scriptChild
+            ? 'Auto Mode could not read the Script review decision.'
+            : 'Auto Mode could not read the review decision.', 'inconclusive')
         }
       }
       return denyReview(scriptChild

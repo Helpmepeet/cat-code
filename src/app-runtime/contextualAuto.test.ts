@@ -767,19 +767,22 @@ for (const outcome of ['allow', 'mutated']) {
   }, 30_000)
 }
 
-for (const [outcome, cause] of [
-  ['unavailable', 'unavailable'],
-  ['invalid', 'invalid_response'],
-  ['denied', undefined],
+for (const [outcome, cause, recorded, reason] of [
+  ['unavailable', 'unavailable', 'automode-unavailable', 'Retry or report the blocker in chat'],
+  ['invalid', 'invalid_response', 'automode-parsing-error', 'Auto Mode could not read the review decision.'],
+  ['denied', undefined, 'automode-blocked', 'Isolated review decision.'],
 ] as const) {
   test(`desktop fails closed without a prompt when review is ${outcome}`, async () => {
     const proof = await run(`direct-${outcome}`)
     expect(proof.requests).toHaveLength(1)
     expect(proof.prompts).toHaveLength(0)
     expect(proof.effect).toBeNull()
-    expect(proof.reviewEvents).toContainEqual(expect.objectContaining(cause
-      ? { outcome: 'inconclusive', reason: expect.stringContaining('Retry or report the blocker in chat') }
-      : { outcome: 'blocked', reason: 'Isolated review decision.' }))
+    expect(proof.reviewEvents).toContainEqual(expect.objectContaining({
+      outcome: cause ? 'inconclusive' : 'blocked', reason: expect.stringContaining(reason),
+    }))
+    expect(proof.transcript).toContainEqual(expect.objectContaining({
+      permissionDecision: expect.objectContaining({ outcome: recorded }),
+    }))
     expect(proof.reviewUsage.ends).toEqual([expect.objectContaining({
       raw_result: 'deny', route: 'contextual',
       disposition: cause ? 'operational_error' : 'policy_blocked',
@@ -791,6 +794,19 @@ for (const [outcome, cause] of [
     })
   }, 30_000)
 }
+
+test('a Script child identifies an unreadable review decision and remains held', async () => {
+  const proof = await run('direct-invalid', {
+    CONTEXTUAL_AUTO_TEST_SCRIPT_CELLS: JSON.stringify([{ code: 'await tools.Bash({ command: "printf effect >> effects.txt" });' }]),
+  })
+  expect(proof.requests).toHaveLength(1)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.effect).toBeNull()
+  expect(proof.transcript).toContainEqual(expect.objectContaining({
+    permissionDecision: expect.objectContaining({ outcome: 'automode-parsing-error' }),
+  }))
+  expect(proof.scripts[0].output).toContain('Auto Mode could not read the Script review decision.')
+}, 30_000)
 
 test('a computed Script edit uses the rewritten target for review and leaves it untouched on denial', async () => {
   const result = await run('hook-edit')
