@@ -22,7 +22,10 @@ export function hasTypecheckInfrastructureFailure(
 if (import.meta.main) {
   const repoRoot = new URL('../..', import.meta.url).pathname
   const result = Bun.spawnSync(
-    ['bunx', 'tsc', '--noEmit', '-p', 'app/sidecar/tsconfig.json', '--pretty', 'false'],
+    [
+      'bunx', 'tsc', '--noEmit', '-p', 'app/sidecar/tsconfig.json', '--pretty', 'false',
+      '--incremental', '--tsBuildInfoFile', '.cache/checks/sidecar.tsbuildinfo',
+    ],
     {
       cwd: repoRoot,
       stdout: 'pipe',

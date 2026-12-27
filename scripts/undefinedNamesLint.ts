@@ -55,7 +55,10 @@ if (import.meta.main) {
   const repoRoot = resolve(process.argv[2] ?? process.cwd())
   const tsc = spawnSync(
     'bunx',
-    ['tsc', '-p', 'tsconfig.json', '--noEmit', '--pretty', 'false'],
+    [
+      'tsc', '-p', 'tsconfig.json', '--noEmit', '--pretty', 'false',
+      '--incremental', '--tsBuildInfoFile', '.cache/checks/engine.tsbuildinfo',
+    ],
     { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )
   const output = [tsc.stdout, tsc.stderr].filter(Boolean).join('\n')
