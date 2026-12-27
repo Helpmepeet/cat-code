@@ -15,6 +15,16 @@ export function activeDeadline(durationMs: number, onExpiry: () => void) {
     dispose()
     onExpiry()
   }
+  function schedule(delayMs: number) {
+    const scheduled = setTimeout(() => {
+      if (timer !== scheduled || began === undefined) return
+      // Check the runnable clock again when the event loop delivers the timer.
+      const left = remaining - (performance.now() - began)
+      if (left <= 0) expire()
+      else schedule(left)
+    }, Math.max(1, Math.ceil(delayMs)))
+    timer = scheduled
+  }
   return {
     expireIfActive() {
       if (began !== undefined) expire()
@@ -40,7 +50,7 @@ export function activeDeadline(durationMs: number, onExpiry: () => void) {
     resume() {
       if (ended || began !== undefined) return
       began = performance.now()
-      timer = setTimeout(() => { if (began !== undefined) expire() }, remaining)
+      schedule(remaining)
     },
     dispose,
   }
