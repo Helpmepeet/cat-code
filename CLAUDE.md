@@ -18,7 +18,10 @@ paths and assign one owner to run each broad check on the integrated result.
 Share the result and rerun when inputs change or an independent check is
 needed. In Bash or zsh, use `set -o pipefail` before piping checks to `tail`
 so a failed check reaches the caller.
+
 If agent slots fill up, reuse a worker or queue the next batch.
+When Mac runners are backed up, stagger CI updates across PRs. After a
+runner outage, retry only the affected jobs once capacity returns.
 
 ```bash
 bun run build:dev:full                 # engine build and lint gates
