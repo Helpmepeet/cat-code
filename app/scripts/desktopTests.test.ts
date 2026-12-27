@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +41,27 @@ test('full-suite lanes cover every file once and native checks wait for the work
   expect(workspace).toEqual({ name: 'workspace', args: ['test', ...slowDesktopTests.workspace.map(path => `./${path}`)] })
   expect(native).toEqual({ name: 'native', args: ['test', ...slowDesktopTests.native.map(path => `./${path}`)], after: 'routine' })
   expect([4, 8, 12, 32].map(cores => fullSuiteWorkers(cores))).toEqual([1, 3, 5, 5])
+})
+
+test('Bun filters skip root tmp copies while explicit paths and CLI overrides still work', () => {
+  const root = mkdtempSync(join(tmpdir(), 'test-discovery-'))
+  roots.push(root)
+  copyFileSync(new URL('../../bunfig.toml', import.meta.url), join(root, 'bunfig.toml'))
+  const live = 'app/unit.test.ts', nested = 'app/tmp/unit.test.ts', copy = 'tmp/copy/app/unit.test.ts'
+  for (const path of [live, nested, copy]) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), `import { test } from 'bun:test'; test('fixture', () => console.log('${path}'))`)
+  }
+  const selected = (...args: string[]) => {
+    const child = Bun.spawnSync([process.execPath, 'test', ...args], { cwd: root, timeout: 5000 })
+    expect(child.exitCode, child.stderr.toString()).toBe(0)
+    return child.stdout.toString().split(/\r?\n/).filter(line => line.endsWith('.test.ts')).sort()
+  }
+  expect(selected(live)).toEqual([live])
+  expect(selected('unit')).toEqual([nested, live])
+  expect(selected('./app')).toEqual([nested, live])
+  expect(selected(`./${copy}`)).toEqual([copy])
+  expect(selected('--path-ignore-patterns', 'app', 'unit')).toEqual([copy])
 })
 
 test('real Bun discovery partitions fast and slow, full retains both, and copied tmp tests never run', async () => {
