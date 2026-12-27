@@ -481,6 +481,36 @@ test('rewind lifecycle and error interruptions flush buffered frames', () => {
   }
 })
 
+test('lazy replay reuses the ring measurement and still sizes unretained frames', () => {
+  const frame = tracedReplayFrame(1)
+  const gate = new AttachmentGate(new FrameReplayBuffer(), {
+    maxFrames: 10,
+    maxBytes: serializedBytes(frame),
+  })
+  let measurements = 0
+  Object.defineProperty(frame, 'toJSON', {
+    value: () => {
+      measurements++
+      return { ...frame }
+    },
+  })
+  gate.onRendererReady()
+  gate.startReplayCoalescing(SID)
+  expect(gate.onFrame(SID, frame)).toEqual([])
+  expect(measurements).toBe(1)
+  // A replayed message_stop is compacted without a ring measurement. It
+  // still costs bytes in the gate, where the previous frame exactly fit.
+  const stop: ServerFrame = {
+    kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId: SID, replay: true,
+    event: { type: 'message', message: {
+      type: 'stream_event', event: { type: 'message_stop' },
+    } as never },
+  }
+  expect(gate.onFrame(SID, stop)).toEqual([frame])
+  expect(gate.flushReplayCoalescing(SID)).toEqual([stop])
+  expect(gate.snapshotSession(SID)).toEqual([frame])
+})
+
 test('lazy replay coalescing enforces frame and byte caps', () => {
   const countBounded = new AttachmentGate(new FrameReplayBuffer(), {
     maxFrames: 2,

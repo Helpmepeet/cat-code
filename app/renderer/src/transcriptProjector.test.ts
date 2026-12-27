@@ -688,6 +688,58 @@ test('accumulates text deltas into an in-progress assistant row and reconciles t
   ])
 })
 
+test('tail deltas and finalization skip settled row IDs and text, and late deltas cannot replace the final row', () => {
+  const sessionId = 'session-1'
+  const stream = S1_STREAMING_TEXT_TURN.messages.map(message => messageFrame(sessionId, message))
+  const initial = projectPerFrame([
+    ready(sessionId), userTextFrame(HIDDEN.first, 'prompt'), ...stream.slice(0, 3),
+  ])
+  const session = initial.sessions[sessionId]!
+  const prompt = session.rows[0]!
+  if (prompt.kind !== 'user-text') throw new Error('expected a user prompt')
+  let reads = 0
+  const observed = {
+    ...prompt,
+    get id() { reads++; return prompt.id },
+    get content() { reads++; return prompt.content },
+  }
+  const first = session.rows[1]!
+  const state = { sessions: { [sessionId]: { ...session, rows: [observed, first] } } }
+  const streamed = projectServerFrame(state, stream[2]!)
+  const finished = projectServerFrame(streamed, stream[3]!)
+  const late = projectServerFrame(finished, stream[2]!)
+
+  expect(reads).toBe(0)
+  expect(first).toMatchObject({ content: 'Streaming preview', isStreaming: true })
+  expect(streamed.sessions[sessionId]!.rows[1]).toMatchObject({ content: 'Streaming previewStreaming preview' })
+  const rows = finished.sessions[sessionId]!.rows
+  expect(rows[0]).toBe(observed)
+  expect(rows[1]).toMatchObject({ content: 'Streaming preview final.' })
+  expect(late.sessions[sessionId]!.rows).toBe(rows)
+})
+
+test('quiet clock skips hidden inserts and worker rows but notices a non-tail reasoning update', () => {
+  let now = 10
+  projectionClock = spyOn(Date, 'now').mockImplementation(() => now)
+  const sessionId = 'session-1'
+  const stream = S1_CONCURRENT_REASONING_TURN.messages.map(message => messageFrame(sessionId, message))
+  const initial = projectPerFrame([ready(sessionId), ...stream.slice(0, 5)])
+  const [summary, raw] = initial.sessions[sessionId]!.rows
+  now = 20
+  const quiet = projectServerFrames(initial, [
+    { ...userTextFrame(HIDDEN.hidden, 'bookkeeping', true), replay: true, recovered: true },
+    agentChildFrame(sessionId, 'worker', 1),
+  ])
+  expect(quiet.sessions[sessionId]!.lastVisibleChangeAt).toBe(10)
+  expect(quiet.sessions[sessionId]!.rows[1]).toBe(summary)
+  now = 30
+  const updated = projectServerFrame(quiet, stream[2]!).sessions[sessionId]!
+  expect(updated.lastVisibleChangeAt).toBe(30)
+  expect(updated.rows[1]).toMatchObject({ content: 'SummarySummary' })
+  expect(updated.rows[2]).toBe(raw)
+  expect(updated.rows[3]).toBe(quiet.sessions[sessionId]!.rows[3])
+})
+
 test('projects thinking deltas immediately and reconciles their stable identity before block stop', () => {
   let state = createTranscriptState()
   state = projectServerFrame(state, ready('session-1'))
@@ -746,6 +798,7 @@ test('projects thinking deltas immediately and reconciles their stable identity 
 })
 
 test('reconciles concurrent raw and summary reasoning against their own block indexes', () => {
+  projectionClock = spyOn(Date, 'now').mockReturnValue(100000)
   const frames: ServerFrame[] = [
     ready('session-1'),
     ...S1_CONCURRENT_REASONING_TURN.messages.map(message =>
@@ -6612,6 +6665,7 @@ test('projection preserves source identities and publishes no-op deliveries', ()
 })
 
 test('a recovered typed assistant error without a frame id is retained', () => {
+  projectionClock = spyOn(Date, 'now').mockReturnValue(100000)
   const frame = {
     ...messageFrame('session-1', {
       type: 'assistant',
@@ -6728,6 +6782,7 @@ test('a mid-turn reload replays the open stream, so the turn’s second block st
 })
 
 test('assistant frame with error produces a provider_error system notice', () => {
+  projectionClock = spyOn(Date, 'now').mockReturnValue(100000)
   const frame = messageFrame('session-1', {
     type: 'assistant',
     error: 'invalid_request',
