@@ -184,8 +184,9 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
   const external: Array<{ path: string; target?: string; location?: unknown }> = []
   const sessions = [sessionDescriptorFixture({ appSessionId: sessionId, cwd: root }), sessionDescriptorFixture({ appSessionId: otherSession, cwd: root })]
   const publish = (event: FilePreviewEvent) => { events.forEach(callback => callback(event)) }
-  const service = createFilePreviewService({ sessions: () => sessions, publish })
-  const localhost = createLocalhostPreviewService({ sessions: () => sessions, publish,
+  const session = (id: string) => sessions.find(row => row.appSessionId === id)
+  const service = createFilePreviewService({ session, publish })
+  const localhost = createLocalhostPreviewService({ session, publish,
     isLive: id => !!document.querySelector(`iframe[name*="${id}"]`), findSnapshot: () => [...local?.snapshots?.values() ?? []].at(-1) ?? null, getSnapshot: id => local?.snapshots?.get(id) ?? null })
   const captures: Array<{ id: string; connected: boolean }> = []
   let captureGate: Promise<void> | null = null
@@ -202,7 +203,7 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
     ? Promise.resolve({ applications: [{ target: 'chrome' as const, label: 'Google Chrome' }, { target: 'safari' as const, label: 'Safari' }], selected: 'chrome' as const })
     : trackIO(applications.list({ appSessionId, path }))
   const applications = createPreviewApplications({
-    session: id => sessions.find(row => row.appSessionId === id), userData: root, installed: async () => true,
+    session, userData: root, installed: async () => true,
     open: async (path, target) => { external.push({ path, target }); return true },
   })
   const previous = Object.getOwnPropertyDescriptor(window, 'catcode')
@@ -675,7 +676,8 @@ test('a retained file removal survives a failed different-file candidate without
   const { pane, sessionId, firstPath, service } = setup()
   const tree = await harness.mount(pane())
   await click(tree.container, 'Open ./notes.md:12')
-  const retained = getFilePaneSession(sessionId).file!
+  await paintedMarkdown(tree.container, sessionId, firstPath)
+  const retained = getFilePaneSession(sessionId).committedFile!
   await click(tree.container, 'Open broken.png')
   expect(await staged(tree.container, '.file-pane-staging.file-pane-image img') !== null).toBe(true)
   // A successful refresh may paint during image preparation. The identity

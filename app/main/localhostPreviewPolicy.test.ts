@@ -22,7 +22,7 @@ test('accepts only literal HTTP loopback authorities before URL canonicalization
 })
 
 test('inner frames require the preview origin and the existing localhost admission check', () => {
-  const service = createLocalhostPreviewService({ sessions: () => [], devOrigin: 'http://localhost:5173', publish: () => {} })
+  const service = createLocalhostPreviewService({ session: () => undefined, devOrigin: 'http://localhost:5173', publish: () => {} })
   const check = (page: string, target: string) => localhostPreviewInnerFrameAllowed(page, target, service.allowed)
   try {
     expect(check('http://localhost:6006/?path=/story/button', 'http://localhost:6006/iframe.html?id=button')).toBe(true)

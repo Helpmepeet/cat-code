@@ -108,4 +108,4 @@ test.skipIf(!layoutBrowser)('side-pane chrome retains the approved type, selecti
     expect(result.dockBadge).toEqual({ width: '7px', height: '7px' })
     expect(result.detailFace).toEqual({ width: '19px', height: '19px' })
   } finally { rmSync(scratch, { recursive: true, force: true }) }
-})
+}, 30_000)

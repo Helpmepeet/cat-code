@@ -7,10 +7,9 @@ import type { Tool, ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { findTeammateTaskByAgentId } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
 import {
-  isLocalAgentTask,
+  isPanelAgentTask,
   queuePendingMessageIfRunning,
 } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
-import { isMainSessionTask } from '../../tasks/LocalMainSessionTask.js'
 import { generateRequestId } from '../../utils/agentId.js'
 import {
   isAgentSwarmsEnabled,
@@ -61,6 +60,8 @@ import {
 } from '../../utils/teammateMessage.js'
 import { parseLocalRecipient, recipientNameKey } from '../../utils/recipientIdentity.js'
 import {
+  contextStatsForAgent,
+  displayNameForAgent,
   formatContextSizeHint,
   resolveAgentTarget,
 } from '../AgentTool/resolveAgentTarget.js'
@@ -315,13 +316,22 @@ async function routeToLocalWorker(
   if (!resolved) return null
 
   const { agentId } = resolved
-  // Re-read state after resolution: resolveAgentTarget may have awaited
-  // I/O, during which another SendMessage/ResumeAgent call could have
-  // changed this task's status. Route the running/stopped decision off
-  // fresh state, not the snapshot captured before resolution.
-  const freshAppState = context.getAppState()
-  const task = freshAppState.tasks[agentId]
-  if (isLocalAgentTask(task) && !isMainSessionTask(task)) {
+  const current = context.getAppState()
+  const candidate = current.tasks[agentId]
+  const options = { ...resolved, appState: current }
+  const readHint = () => Promise.all([
+    displayNameForAgent(options),
+    contextStatsForAgent(options),
+  ])
+  // A running worker needs no transcript read. For a stopped worker, load
+  // the resume hint before the final status check in case it starts meanwhile.
+  const hintReady = isPanelAgentTask(candidate) &&
+    candidate.status === 'running' && candidate.acceptingMessages !== false
+    ? null
+    : await readHint()
+
+  const task = context.getAppState().tasks[agentId]
+  if (isPanelAgentTask(task)) {
     const queued = queuePendingMessageIfRunning(
       agentId,
       message,
@@ -338,29 +348,25 @@ async function routeToLocalWorker(
       }
     }
   }
+  const [displayName, stats] = hintReady ?? await readHint()
+  const resumeTarget = displayName.startsWith('@') ? displayName : displayInput.trim()
+  const hint = formatContextSizeHint(stats.contextTokens, stats.contextWindowTokens)
   if (
-    isLocalAgentTask(task) &&
-    !isMainSessionTask(task) &&
+    isPanelAgentTask(task) &&
     task.status === 'running' &&
     task.acceptingMessages === false
   ) {
-    const resumeTarget = resolved.displayName.startsWith('@')
-      ? resolved.displayName
-      : displayInput.trim()
     return {
       data: {
         success: false,
-        message: `Agent "${resolved.displayName}" is finishing and no longer accepts messages. Use ResumeAgent({ agentId: "${resumeTarget}", prompt }) after it stops to send this instruction.${formatContextSizeHint(resolved.contextTokens, resolved.contextWindowTokens)}`,
+        message: `Agent "${displayName}" is finishing and no longer accepts messages. Use ResumeAgent({ agentId: "${resumeTarget}", prompt }) after it stops to send this instruction.${hint}`,
       },
     }
   }
-  const resumeTarget = resolved.displayName.startsWith('@')
-    ? resolved.displayName
-    : displayInput.trim()
   return {
     data: {
       success: false,
-      message: `Agent "${resolved.displayName}" is stopped. Use ResumeAgent({ agentId: "${resumeTarget}", prompt }) to restart it.${formatContextSizeHint(resolved.contextTokens, resolved.contextWindowTokens)}`,
+      message: `Agent "${displayName}" is stopped. Use ResumeAgent({ agentId: "${resumeTarget}", prompt }) to restart it.${hint}`,
     },
   }
 }

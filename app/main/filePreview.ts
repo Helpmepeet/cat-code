@@ -3,10 +3,9 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, normalize, relative, resolve as resolvePath, sep } from 'node:path'
-import { resolveWorkspaceFile } from './openWorkspaceFile.js'
+import { resolveWorkspaceFile, type WorkspaceFileSessionLookup } from './openWorkspaceFile.js'
 import { BinaryPreviewError, credentialPreviewPath, readTextPreview, type TextSnapshot } from './filePreviewText.js'
 import { FILE_PREVIEW_SCHEME, filePreviewKind, type FilePreviewDescriptor, type FilePreviewEvent, type FilePreviewPrepareResult, type FilePreviewTextWindowSide } from '../shared/filePreview.js'
-import type { SessionDescriptor } from '../shared/hostApi.js'
 import { MAX_REGISTRY_SESSIONS } from '../host/registry.js'
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -147,7 +146,7 @@ function resourcePath(preview: Preview, parsed: ParsedFilePreviewUrl): string | 
 }
 
 export function createFilePreviewService(deps: {
-  sessions: () => readonly SessionDescriptor[]
+  session: WorkspaceFileSessionLookup
   publish: (event: FilePreviewEvent) => void
   home?: string
   isVisible?: (appSessionId: string) => boolean
@@ -177,8 +176,9 @@ export function createFilePreviewService(deps: {
     const bytes = await read(path)
     return { bytes, ...(kind === 'markdown' ? { text: bytes.toString('utf8') } : {}) }
   }
-  function authorized(preview: Preview): boolean {
-    return deps.sessions().some(session => session.appSessionId === preview.appSessionId && session.cwd === preview.authorityCwd && !session.moving)
+  function authorized({ appSessionId, authorityCwd }: Pick<Preview, 'appSessionId' | 'authorityCwd'>): boolean {
+    const session = deps.session(appSessionId)
+    return session?.appSessionId === appSessionId && session.cwd === authorityCwd && !session.moving
   }
   const home = deps.home ?? homedir()
   function descriptor(preview: Preview, snapshot: Snapshot): FilePreviewDescriptor {
@@ -235,7 +235,7 @@ export function createFilePreviewService(deps: {
     preview.timer.unref?.()
   }
   async function resolve(preview: Pick<Preview, 'appSessionId' | 'assetRoot'>, path: string) {
-    const resolved = await resolveWorkspaceFile({ appSessionId: preview.appSessionId, path }, deps.sessions())
+    const resolved = await resolveWorkspaceFile({ appSessionId: preview.appSessionId, path }, deps.session)
     // Clicking a file grants a preview, not page-script access to the whole disk.
     return resolved && isWithin(preview.assetRoot, resolved.path) ? resolved : null
   }
@@ -337,17 +337,17 @@ export function createFilePreviewService(deps: {
         }
         const sourceCurrent = () => !source || source.preview.appSessionId === appSessionId &&
           previews.get(source.preview.id) === source.preview && source.preview.snapshots.has(source.revision) && authorized(source.preview)
-        const authority = deps.sessions().find(session => session.appSessionId === appSessionId)
-        if (!authority || authority.moving || !sourceCurrent()) return { ok: false, reason: 'refused' }
+        const authority = deps.session(appSessionId)
+        if (!authority || authority.appSessionId !== appSessionId || authority.moving || !sourceCurrent()) return { ok: false, reason: 'refused' }
         const authorityCwd = authority.cwd
         const workspaceRoot = await realpath(authorityCwd)
-        const resolved = await resolveWorkspaceFile({ appSessionId, path }, deps.sessions())
+        const resolved = await resolveWorkspaceFile({ appSessionId, path }, deps.session)
         // Page navigation retains its source scope, even though explicit clicks
         // may open any local file. Resolve symlinks before applying that scope.
         if (!resolved) return { ok: false, reason: 'missing' }
         if (!sourceCurrent() || source && !isWithin(source.preview.assetRoot, resolved.path)) return { ok: false, reason: 'refused' }
         if (await credentialPreviewPath(resolved.path, home)) return { ok: false, reason: source ? 'refused' : 'external' }
-        if (!sourceCurrent() || !deps.sessions().some(session => session.appSessionId === appSessionId && session.cwd === authorityCwd && !session.moving)) return { ok: false, reason: 'refused' }
+        if (!sourceCurrent() || !authorized({ appSessionId, authorityCwd })) return { ok: false, reason: 'refused' }
         const kind = filePreviewKind(resolved.path)
         if (!kind) return { ok: false, reason: source ? 'refused' : 'external' }
         const side = resolved.location ? 'start' : textWindow ?? (extname(resolved.path).toLowerCase() === '.log' ? 'end' : 'start')
@@ -360,7 +360,7 @@ export function createFilePreviewService(deps: {
         if (previews.size >= MAX_PREVIEWS || sessionHandles() >= MAX_PREVIEWS_PER_SESSION) return { ok: false, reason: 'busy' }
         const content = await readContent(resolved.path, kind, side)
         const { bytes } = content
-        if (await credentialPreviewPath(resolved.path, home) || !sourceCurrent() || !deps.sessions().some(session => session.appSessionId === appSessionId && session.cwd === authorityCwd && !session.moving)) return { ok: false, reason: 'refused' }
+        if (await credentialPreviewPath(resolved.path, home) || !sourceCurrent() || !authorized({ appSessionId, authorityCwd })) return { ok: false, reason: 'refused' }
         const raced = [...previews.values()].find(preview => preview.appSessionId === appSessionId && preview.path === resolved.path && preview.assetRoot === assetRoot && (kind !== 'text' || preview.textSide === side))
         if (raced) return success(descriptor(raced, raced.snapshots.get(raced.committed)!))
         if (cachedBytes + bytes.length > MAX_CACHE_BYTES || previews.size >= MAX_PREVIEWS || sessionHandles() >= MAX_PREVIEWS_PER_SESSION) return { ok: false, reason: 'busy' }
