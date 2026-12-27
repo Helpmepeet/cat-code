@@ -1,0 +1,3 @@
+[test]
+# Skip copied checkouts during discovery. "tmp/**" would also block explicit ./tmp/... tests.
+pathIgnorePatterns = ["tmp"]
