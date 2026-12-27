@@ -7,7 +7,7 @@ import { BrowserPanePresentation } from './browserPanePresentation.js'
 import { BrowserPaneHost, type BrowserPaneViewHooks } from './browserPaneHost.js'
 import type { BrowserPaneEvent, BrowserPaneLayout } from '../shared/browserPanePresentation.js'
 
-function fixture(folders: readonly string[] = []) {
+function fixture(folders: readonly string[] = [], prepareHidden?: () => () => void) {
   let now = 0
   const events: BrowserPaneEvent[] = []
   const native: string[] = []
@@ -35,7 +35,7 @@ function fixture(folders: readonly string[] = []) {
   const presentation = new BrowserPanePresentation({ host, hasSession: id => { lookups.push(id); return sessions.has(id) },
     window: () => 'window', publish: event => { events.push(event) }, openExternal: async url => { opened.push(url) },
     now: () => now, schedule: callback => { timer = callback; return () => {} }, onError: error => { errors.push(error) },
-    native: { attach: (_window, view) => { native.push(`attach:${view === host.get('a')?.view ? 'a' : 'b'}`) },
+    native: { prepareHidden, attach: (_window, view) => { native.push(`attach:${view === host.get('a')?.view ? 'a' : 'b'}`) },
       detach: () => { native.push('detach') }, visible: (view, visible) => { native.push(`visible:${view === host.get('a')?.view ? 'a' : 'b'}:${visible}`) },
       bounds: (_view, rect) => { native.push(`bounds:${rect.x},${rect.y},${rect.width},${rect.height}`) },
       capture: () => capture(),
@@ -113,6 +113,32 @@ test('identical layout heartbeats renew freshness but still fail closed after re
   await f.presentation.layout(f.layout())
   expect(f.host.get('a')!.visible).toBe(true)
   f.presentation.dispose(); await f.host.dispose()
+})
+
+test('the first document renders in a hidden surface until a live layout claims it', async () => {
+  let hidden = 0
+  const f = fixture([], () => { hidden++; return () => { hidden-- } })
+  await f.presentation.layout(f.layout())
+  await f.open('a')
+  expect(f.native).not.toContain('attach:a')
+  const hooks = f.hooks.get('a')!
+  hooks.navigated(true)
+  hooks.loaded()
+  await f.presentation.layout(f.layout('a', true))
+  await f.presentation.onHostChange(f.host.get('a'), 'a')
+  expect(f.presentation.snapshots()[0]!.still).toBe('data:image/png;base64,cGlj')
+  expect(f.native).not.toContain('attach:a')
+  expect(hidden).toBe(1)
+  await f.presentation.layout(f.layout())
+  expect(hidden).toBe(0)
+  expect(f.native.slice(-3)).toEqual(['attach:a', 'bounds:12,22,196,96', 'visible:a:true'])
+  await f.open('b')
+  expect(hidden).toBe(1)
+  expect(f.host.get('a')!.visible).toBe(true)
+  expect(f.host.get('b')!.visible).toBe(false)
+  f.presentation.dispose()
+  expect(hidden).toBe(0)
+  await f.host.dispose()
 })
 
 test('publishes opening state before layout; only selected view is attached and inset; stale/lost renderer hides all', async () => {

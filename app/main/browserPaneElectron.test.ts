@@ -11,6 +11,7 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
     import { strict as assert } from 'node:assert';
     import { EventEmitter } from 'node:events';
     const events = [];
+    const surfaces = [];
     const bounds = [];
     const visibility = [];
     let failBounds = false, failVisible = false;
@@ -61,8 +62,18 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
       protocol: { registerSchemesAsPrivileged() {} },
       session: { fromPartition: () => partition },
       nativeImage: { createFromBuffer: (png, options) => new Image(png.readUInt32BE(16), png.readUInt32BE(20), options?.scaleFactor ?? 1) },
+      BaseWindow: class {
+        constructor(options) { this.options = options; surfaces.push(this); }
+        contentView = {
+          addChildView: child => { this.child = child; },
+          removeChildView: child => { assert.equal(this.child, child); this.child = undefined; },
+        }
+        isDestroyed() { return !!this.destroyed; }
+        destroy() { assert(!this.destroyed && !this.child); this.destroyed = true; }
+      },
       WebContentsView: class {
         webContents = new Contents();
+        getBounds() { return bounds.at(-1); }
         setBounds(rect) { bounds.push(rect); if (failBounds) throw new Error('bounds failed'); }
         setVisible(value) { visibility.push(value); if (failVisible) throw new Error('visible failed'); }
       },
@@ -140,6 +151,24 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
     const capture = await view.capturePage(2000000);
     const png = Buffer.from(capture.data, 'base64');
     const presentation = createBrowserPanePresentationNative();
+    const owner = new EventEmitter();
+    const unmount = presentation.prepareHidden(owner, view);
+    const initial = surfaces[0];
+    assert.equal(initial.options.show, false);
+    assert.equal(initial.options.focusable, false);
+    assert.equal(initial.child, view.nativeView);
+    presentation.visible(view, false);
+    assert.equal(visibility.at(-1), true);
+    view.nativeView.webContents.emit('did-navigate');
+    assert.deepEqual(bounds.at(-1), { x: 0, y: 0, width: 1024, height: 768 });
+    unmount();
+    assert.equal(visibility.at(-1), false);
+    assert(initial.isDestroyed());
+    assert.equal(owner.listenerCount('closed'), 0);
+    const release = presentation.prepareHidden(owner, view);
+    owner.emit('closed');
+    assert(surfaces[1].isDestroyed());
+    release();
     let zoom = 1.1;
     const window = { isDestroyed: () => false, contentView: { addChildView() {}, removeChildView() {} }, webContents: { getZoomFactor: () => zoom } };
     presentation.attach(window, view);
@@ -174,6 +203,9 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
     presentation.bounds(view, { ...rect, x: 101 });
     presentation.visible(view, false);
     assert.deepEqual([bounds.length, visibility.length], reattachCounts.map(n => n + 1));
+    view.nativeView.webContents = undefined;
+    presentation.visible(view, true);
+    assert.equal(visibility.at(-1), false);
     console.log(JSON.stringify({ events, capture, pixels: { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }, bounds: converted }));
   `
   try {

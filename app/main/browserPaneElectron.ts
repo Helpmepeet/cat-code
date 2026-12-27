@@ -1,4 +1,4 @@
-import { app, nativeImage, protocol, session, WebContentsView } from 'electron'
+import { app, BaseWindow, nativeImage, protocol, session, WebContentsView } from 'electron'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -193,6 +193,40 @@ export function createBrowserPanePresentationNative(): BrowserPanePresentationNa
     return view.nativeView as Electron.WebContentsView
   }
   return {
+    prepareHidden: (window, view) => {
+      const owner = window as Electron.BrowserWindow
+      const content = native(view)
+      const wc = content.webContents
+      // An unattached WebContentsView can report native bounds while the
+      // document sees 0×0. Give it a surface without selecting the user's pane.
+      const rect = content.getBounds()
+      const surface = new BaseWindow({ show: false, frame: false, focusable: false, skipTaskbar: true, width: rect.width, height: rect.height })
+      const refresh = () => {
+        // The first swap from about:blank can leave Chromium without a
+        // capturable surface until the native bounds change.
+        if (surface.isDestroyed() || wc.isDestroyed()) return
+        content.setBounds({ ...rect, width: rect.width - 1 })
+        content.setBounds(rect)
+      }
+      const release = () => {
+        owner.off('closed', release)
+        wc.off('destroyed', release)
+        wc.off('did-navigate', refresh)
+        if (surface.isDestroyed()) return
+        try {
+          if (!wc.isDestroyed()) content.setVisible(false)
+          surface.contentView.removeChildView(content)
+        } finally { surface.destroy() }
+      }
+      try {
+        surface.contentView.addChildView(content)
+        content.setVisible(true)
+        wc.once('did-navigate', refresh)
+        wc.once('destroyed', release)
+        owner.once('closed', release)
+      } catch (error) { release(); throw error }
+      return release
+    },
     attach: (window, view) => {
       const target = window as Electron.BrowserWindow
       if (target.isDestroyed()) throw new Error('Browser window is closed')
@@ -225,8 +259,9 @@ export function createBrowserPanePresentationNative(): BrowserPanePresentationNa
       bounds.set(view, next)
     },
     visible: (view, visible) => {
+      if (!owners.has(view)) return
       const target = native(view)
-      if (target.webContents.isDestroyed()) { visibility.delete(view); return }
+      if (!target.webContents || target.webContents.isDestroyed()) { visibility.delete(view); return }
       if (visibility.get(view) === visible) return
       visibility.delete(view)
       target.setVisible(visible)

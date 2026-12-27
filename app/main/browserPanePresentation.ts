@@ -3,6 +3,7 @@ import type { BrowserPaneHost, BrowserPaneRecord, BrowserPaneView } from './brow
 import type { BrowserPaneSnapshot, BrowserPaneEvent, BrowserPaneLayout, BrowserPaneCommand, BrowserPaneCommandResult } from '../shared/browserPanePresentation.js'
 
 export interface BrowserPanePresentationNative {
+  prepareHidden?(window: unknown, view: BrowserPaneView): () => void
   attach(window: unknown, view: BrowserPaneView): void
   detach(window: unknown, view: BrowserPaneView): void
   bounds(view: BrowserPaneView, rect: { x: number; y: number; width: number; height: number }): void
@@ -38,6 +39,7 @@ export class BrowserPanePresentation {
   private readonly projectedDocuments = new Map<string, number>()
   private readonly versions = new Map<string, number>()
   private readonly attached = new Map<BrowserPaneView, unknown>()
+  private readonly hidden = new Map<BrowserPaneView, () => void>()
   private selected: BrowserPaneLayout | null = null
   private reportedAt = 0
   private epoch = 0
@@ -75,6 +77,10 @@ export class BrowserPanePresentation {
     const documentVersion = record.documentVersion
     const current = () => !this.disposed && this.versions.get(id) === version && this.records.get(id) === record
     try {
+      if (previous !== record && this.deps.native.prepareHidden) {
+        const window = this.deps.window()
+        if (window) this.hidden.set(record.view, this.deps.native.prepareHidden(window, record.view))
+      }
       if (this.projectedDocuments.get(id) !== documentVersion) {
         this.clearStill(id)
         if (this.selected?.appSessionId === id && this.selected.overlay) this.deps.native.visible(record.view, false)
@@ -97,11 +103,18 @@ export class BrowserPanePresentation {
   }
   private release(record: BrowserPaneRecord): void {
     this.hide(record)
+    try { this.releaseHidden(record.view) } catch (error) { this.report(error) }
     const window = this.attached.get(record.view)
     if (window !== undefined) {
       try { this.deps.native.detach(window, record.view) } catch (error) { this.report(error) }
       this.attached.delete(record.view)
     }
+  }
+  private releaseHidden(view: BrowserPaneView): void {
+    const release = this.hidden.get(view)
+    if (!release) return
+    this.hidden.delete(view)
+    release()
   }
   private clearStill(id: string): void {
     const state = this.states.get(id)
@@ -156,13 +169,23 @@ export class BrowserPanePresentation {
     const width = Math.floor(rect.x + rect.width - 2) - x, height = Math.floor(rect.y + rect.height - 2) - y
     if (width <= 0 || height <= 0) { this.hide(record); this.clearStill(record.id); return }
     const previousWindow = this.attached.get(record.view)
-    if (previousWindow !== window) {
-      this.hide(record)
-      if (previousWindow !== undefined) this.deps.native.detach(previousWindow, record.view)
-      this.deps.native.attach(window, record.view)
-      this.attached.set(record.view, window)
+    // Moving about:blank between windows during its first navigation can leave
+    // the document stuck at the old size even after the live bounds are set.
+    if (this.hidden.has(record.view) && record.documentVersion === 0) {
+      record.visible = true
+      return
     }
-    this.deps.native.bounds(record.view, { x, y, width, height })
+    // An initial overlay can take its still without covering the renderer.
+    if (!input.overlay || !this.hidden.has(record.view)) {
+      if (previousWindow !== window) {
+        this.hide(record)
+        this.releaseHidden(record.view)
+        if (previousWindow !== undefined) this.deps.native.detach(previousWindow, record.view)
+        this.deps.native.attach(window, record.view)
+        this.attached.set(record.view, window)
+      }
+      this.deps.native.bounds(record.view, { x, y, width, height })
+    }
     record.cdp?.setAccent(input.accent)
     // A selected browser remains LRU-protected while an overlay shows its still.
     record.visible = true
