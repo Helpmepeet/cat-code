@@ -24,11 +24,11 @@ async function buildOne(
   entry: string,
   format: 'esm' | 'cjs',
   ext: 'js' | 'cjs',
-  options: { name?: string; define?: Record<string, string> } = {},
+  options: { outdir: string; name?: string; define?: Record<string, string> },
 ): Promise<void> {
   const result = await Bun.build({
     entrypoints: [entry],
-    outdir: appRoot,
+    outdir: options.outdir,
     target: 'node',
     format,
     external: ['electron'],
@@ -61,23 +61,28 @@ function stampDefines(): Record<string, string> {
   return stamp
 }
 
-async function build(): Promise<void> {
-  buildLidHelper()
+export async function buildElectronBundles(outdir: string): Promise<void> {
   // main as ESM .js (package is type:module); preload as CJS .cjs (sandboxed
   // preload must be CommonJS, and .cjs opts out of the package's ESM default).
   await buildOne(join(appRoot, 'main', 'main.ts'), 'esm', 'js', {
+    outdir,
     define: { ...stampDefines(), __CATCODE_LID_ASSET_SHA256__: JSON.stringify(Object.fromEntries(
       ['helper', 'install.sh', 'uninstall.sh'].map(name => [name,
-        createHash('sha256').update(readFileSync(join(appRoot, 'native/lid-closed/dist', name))).digest('hex')]),
+        createHash('sha256').update(readFileSync(join(outdir, 'native/lid-closed/dist', name))).digest('hex')]),
     )) },
   })
   await buildOne(join(appRoot, 'preload', 'preload.ts'), 'cjs', 'cjs', {
+    outdir,
     define: { __CATCODE_DEV_HARNESS__: 'false' },
   })
   await buildOne(join(appRoot, 'preload', 'preload.ts'), 'cjs', 'cjs', {
+    outdir,
     name: '[dir]/[name].dev.cjs',
     define: { __CATCODE_DEV_HARNESS__: 'true' },
   })
 }
 
-void build()
+if (import.meta.main) {
+  buildLidHelper()
+  await buildElectronBundles(appRoot)
+}
