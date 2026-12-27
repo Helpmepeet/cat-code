@@ -54,6 +54,7 @@ import {
   type SessionId,
 } from '../shared/protocol.js'
 import { MAX_OUTBOUND_FRAME_BYTES } from '../shared/limits.js'
+import { serializedServerFrameUtf8Bytes } from './serverFrameBytes.js'
 
 /**
  * Default cap on retained `ring` frames per session (`head`/`sticky` are
@@ -251,6 +252,11 @@ export const STICKY_FRAME_KINDS: readonly ServerFrame['kind'][] = (
   Object.keys(FRAME_RETENTION) as ServerFrame['kind'][]
 ).filter(kind => FRAME_RETENTION[kind] === 'sticky')
 
+// Keep a number per finished frame. Only partials need a stream key, and
+// only until the stream stops. Both are captured at admission because the
+// caller can reuse a frame object and snapshots expose the original frames.
+type RingCharge = number | { bytes: number; streamKey: string }
+
 type SessionEntry = {
   ready: ServerFrame | null
   questionSnapshot: ServerFrame | null
@@ -263,15 +269,10 @@ type SessionEntry = {
    */
   sticky: Map<ServerFrame['kind'], ServerFrame>
   recent: ServerFrame[]
+  /** One charge per recent frame, kept in the same order. */
+  charges: RingCharge[]
   recentBytes: number
-  /**
-   * Retained `stream_event` partials of streams that have NOT stopped yet, in
-   * arrival order, keyed by stream (see `streamPartialOf`). References into
-   * `recent`, so a `message_stop` can drop exactly its own stream's partials
-   * and nothing else; an entry is removed when its frame is evicted, which is
-   * what keeps this map bounded by the ring rather than by the session.
-   */
-  openStreamPartials: Map<string, ServerFrame[]>
+  partialCount: number
   previews: Map<
     string,
     { frame: Extract<ServerFrame, { kind: 'generated-image-preview' }>; bytes: number }
@@ -293,9 +294,10 @@ export class FrameReplayBuffer {
 
   /**
    * Record one frame. The `ready` head and each once-per-attach snapshot kind
-   * replace their own slot; everything else ring-buffers.
+   * replace their own slot; everything else ring-buffers. Return the measured
+   * JSON size when available for the gate's synchronous replay budget.
    */
-  record(sessionId: SessionId, frame: ServerFrame): void {
+  record(sessionId: SessionId, frame: ServerFrame): number | undefined {
     let entry = this.sessions.get(sessionId)
     if (!entry) {
       entry = {
@@ -304,8 +306,9 @@ export class FrameReplayBuffer {
         turnRest: null,
         sticky: new Map(),
         recent: [],
+        charges: [],
         recentBytes: 0,
-        openStreamPartials: new Map(),
+        partialCount: 0,
         previews: new Map(),
         previewBytes: 0,
         truncated: false,
@@ -335,8 +338,9 @@ export class FrameReplayBuffer {
       entry.sticky.delete('history.availability')
       entry.sticky.delete('inline-command.snapshot')
       entry.recent = []
+      entry.charges = []
       entry.recentBytes = 0
-      entry.openStreamPartials.clear()
+      entry.partialCount = 0
       entry.truncated = false
       entry.previews.clear()
       entry.previewBytes = 0
@@ -356,7 +360,7 @@ export class FrameReplayBuffer {
     }
     if (retention === 'preview') {
       if (frame.kind !== 'generated-image-preview') return
-      const frameBytes = serializedUtf8Bytes(frame)
+      const frameBytes = serializedServerFrameUtf8Bytes(frame)
       const existing = entry.previews.get(frame.toolUseId)
       if (existing) {
         entry.previewBytes -= existing.bytes
@@ -364,7 +368,7 @@ export class FrameReplayBuffer {
       }
       if (frameBytes > this.maxPreviewBytes) {
         entry.previewTruncated = true
-        return
+        return frameBytes
       }
       entry.previews.set(frame.toolUseId, { frame, bytes: frameBytes })
       entry.previewBytes += frameBytes
@@ -379,7 +383,7 @@ export class FrameReplayBuffer {
         entry.previewBytes -= retained.bytes
         entry.previewTruncated = true
       }
-      return
+      return frameBytes
     }
     // B2 (decisions/HISTORY-LOAD-EARLIER.md). Recovered history is NOT retained.
     //
@@ -445,22 +449,16 @@ export class FrameReplayBuffer {
     // what the boundary row reports.
     const partial = streamPartialOf(frame)
     if (partial?.stopsStream) {
-      dropStreamPartials(entry, [partial.streamKey])
+      dropStreamPartials(entry, partial.streamKey)
       return
     }
     const resultKey = turnResultStreamKey(frame)
     if (resultKey !== null) {
-      dropStreamPartials(
-        entry,
-        // A top-level result ends the whole turn, subagent streams included; a
-        // subagent's result ends only its own.
-        resultKey === TOP_LEVEL_STREAM_KEY
-          ? Array.from(entry.openStreamPartials.keys())
-          : [resultKey],
-      )
+      // A top-level result ends the whole turn, subagent streams included.
+      dropStreamPartials(entry, resultKey === TOP_LEVEL_STREAM_KEY ? null : resultKey)
     }
 
-    const frameBytes = serializedUtf8Bytes(frame)
+    const frameBytes = serializedServerFrameUtf8Bytes(frame)
     if (frameBytes > this.maxRecentBytes) {
       // Drop ONLY the oversized frame. `MAX_OUTBOUND_FRAME_BYTES` (32 MiB) is
       // deliberately four times this ring's default budget so a base64 image or
@@ -469,26 +467,25 @@ export class FrameReplayBuffer {
       // entire session's replayable transcript (and, via `persistTranscriptCache`,
       // its at-rest preview) because one frame was big.
       entry.truncated = true
-      return
+      return frameBytes
     }
 
     entry.recent.push(frame)
+    entry.charges.push(partial ? { bytes: frameBytes, streamKey: partial.streamKey } : frameBytes)
     entry.recentBytes += frameBytes
-    if (partial) {
-      const open = entry.openStreamPartials.get(partial.streamKey)
-      if (open) open.push(frame)
-      else entry.openStreamPartials.set(partial.streamKey, [frame])
-    }
+    if (partial) entry.partialCount++
     while (
       entry.recent.length > this.maxRecent ||
       entry.recentBytes > this.maxRecentBytes
     ) {
-      const evicted = entry.recent.shift()
-      if (!evicted) break
-      entry.recentBytes -= serializedUtf8Bytes(evicted)
-      forgetEvictedStreamPartial(entry, evicted)
+      const charge = entry.charges.shift()
+      if (charge === undefined) break
+      entry.recent.shift()
+      entry.recentBytes -= typeof charge === 'number' ? charge : charge.bytes
+      if (typeof charge !== 'number') entry.partialCount--
       entry.truncated = true
     }
+    return frameBytes
   }
 
   /**
@@ -661,50 +658,28 @@ function turnResultStreamKey(frame: ServerFrame): string | null {
 }
 
 /**
- * Drop every retained partial of the named streams from the ring, in one pass,
- * and forget the streams. Identity-based: a partial already evicted is simply
- * not found, so bytes are subtracted exactly once.
+ * Compact in place, preserving arrival order. A null key closes all streams.
+ * Only retained entries carry a charge, so eviction and a later stop cannot
+ * subtract the same partial twice.
  */
-function dropStreamPartials(
-  entry: SessionEntry,
-  streamKeys: readonly string[],
-): void {
-  const doomed = new Set<ServerFrame>()
-  for (const streamKey of streamKeys) {
-    const open = entry.openStreamPartials.get(streamKey)
-    if (!open) continue
-    for (const partial of open) doomed.add(partial)
-    entry.openStreamPartials.delete(streamKey)
-  }
-  if (doomed.size === 0) return
-  const kept: ServerFrame[] = []
-  for (const frame of entry.recent) {
-    if (doomed.has(frame)) {
-      entry.recentBytes -= serializedUtf8Bytes(frame)
+function dropStreamPartials(entry: SessionEntry, streamKey: string | null): void {
+  if (entry.partialCount === 0) return
+  let kept = 0
+  for (let i = 0; i < entry.recent.length; i++) {
+    const charge = entry.charges[i]
+    if (typeof charge !== 'number' && (streamKey === null || charge.streamKey === streamKey)) {
+      entry.recentBytes -= charge.bytes
+      entry.partialCount--
       continue
     }
-    kept.push(frame)
+    if (kept !== i) {
+      entry.recent[kept] = entry.recent[i]
+      entry.charges[kept] = charge
+    }
+    kept++
   }
-  entry.recent = kept
-}
-
-/**
- * Ring eviction removed a frame; if it was an open stream's partial, stop
- * tracking it. Eviction is oldest-first and each stream's list is in arrival
- * order, so an evicted partial can only ever be the head of its own list —
- * which is what makes this O(1) and keeps `openStreamPartials` bounded by the
- * ring instead of growing with a stream that never stops.
- */
-function forgetEvictedStreamPartial(
-  entry: SessionEntry,
-  evicted: ServerFrame,
-): void {
-  const partial = streamPartialOf(evicted)
-  if (!partial) return
-  const open = entry.openStreamPartials.get(partial.streamKey)
-  if (!open || open[0] !== evicted) return
-  open.shift()
-  if (open.length === 0) entry.openStreamPartials.delete(partial.streamKey)
+  entry.recent.length = kept
+  entry.charges.length = kept
 }
 
 /**
@@ -782,8 +757,4 @@ function previewReplayTruncationFrame(sessionId: SessionId): ServerFrame {
     message: 'Some earlier generated image previews are no longer available.',
     retryable: false,
   }
-}
-
-function serializedUtf8Bytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength
 }
