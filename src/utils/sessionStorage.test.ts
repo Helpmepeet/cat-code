@@ -121,6 +121,51 @@ function createRewindContinuationFixture(
   }
 }
 
+describe('strict transcript reads', () => {
+  let dir: string
+  let path: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'strict-transcript-'))
+    path = join(dir, 'history.jsonl')
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  test('keeps Unicode, blank lines, duplicate order and an unterminated final record', async () => {
+    const sessionId = randomUUID()
+    const { entries, expectedUuids } = createRewindContinuationFixture(sessionId, dir, '旧')
+    const first = entries[0]!
+    const updated = { ...first, message: { role: 'user', content: 'ก'.repeat(25_000) + '\n🐈' } }
+    const rows = [first, entries[1], updated, { type: 'archived', sessionId, archived: true }]
+    const text = rows.map(row => JSON.stringify(row)).join('\r\n \t\n')
+    writeFileSync(path, text)
+    const strict = await loadTranscriptFile(path, { strict: true })
+    expect(strict).toEqual(await loadTranscriptFile(path))
+    expect([...strict.messages.keys()]).toEqual(expectedUuids.slice(0, 2))
+    expect(strict.messages.get(expectedUuids[0]!)).toMatchObject({ message: updated.message })
+    expect(strict.archived.get(sessionId)).toBe(true)
+  })
+
+  test('a strict prefix stops at its proven newline and tolerant recovery still skips bad JSON', async () => {
+    const sessionId = randomUUID()
+    const prefix = JSON.stringify({ type: 'custom-title', sessionId, customTitle: '🐈' }) + '\n'
+    const prefixBytes = Buffer.byteLength(prefix)
+    writeFileSync(path, prefix + '{broken\n' + JSON.stringify({ type: 'custom-title', sessionId, customTitle: 'later' }))
+    const loaded = await loadTranscriptFile(path, { strict: true, prefixBytes })
+    expect(loaded.customTitles.get(sessionId)).toBe('🐈')
+    await expect(loadTranscriptFile(path, { strict: true, prefixBytes: prefixBytes - 1 })).rejects.toThrow('not newline aligned')
+    await expect(loadTranscriptFile(path, { strict: true })).rejects.toThrow(SyntaxError)
+    expect((await loadTranscriptFile(path)).customTitles.get(sessionId)).toBe('later')
+  })
+
+  test('rejects non-objects and malformed records anywhere in a strict read', async () => {
+    for (const invalid of ['[]', 'null', '1', 'true', '"string"', '\uFEFF{}', '{} {}', '{"torn":']) {
+      writeFileSync(path, '{}\n' + invalid + '\n{}\n')
+      await expect(loadTranscriptFile(path, { strict: true })).rejects.toThrow()
+    }
+  })
+})
+
 describe('session archive flag', () => {
   const originalSessionId = getSessionId()
   const originalProjectDir = getSessionProjectDir()

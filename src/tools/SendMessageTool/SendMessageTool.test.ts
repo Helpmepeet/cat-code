@@ -21,6 +21,7 @@ import {
   readMailbox,
 } from '../../utils/teammateMailbox.js'
 import { getTranscriptPathForSession } from '../../utils/sessionStorage.js'
+import * as sessionStorage from '../../utils/sessionStorage.js'
 import { createAgentId } from '../../utils/uuid.js'
 import { isDeferredTool } from '../ToolSearchTool/prompt.js'
 import * as resumeAgentModule from '../AgentTool/resumeAgent.js'
@@ -261,6 +262,7 @@ describe('SendMessageTool durable worker handle fallback', () => {
   })
 
   test('queues messages to a running local subagent by displayed @name', async () => {
+    const read = spyOn(sessionStorage, 'getAgentTranscript')
     let state = {
       agentNameRegistry: new Map([['worker-one', 'agent-running']]),
       tasks: {
@@ -296,6 +298,7 @@ describe('SendMessageTool durable worker handle fallback', () => {
     )
 
     expect(result.data.success).toBe(true)
+    expect(read).not.toHaveBeenCalled()
     expect(state.tasks['agent-running'].pendingMessages).toMatchObject([
       { message: 'go deeper', status: 'pending' },
     ])
@@ -338,7 +341,7 @@ describe('SendMessageTool durable worker handle fallback', () => {
     expect(resumeAgentBackground).not.toHaveBeenCalled()
   })
 
-  test('re-reads state after resolution so a message queues to a target that started running mid-resolve', async () => {
+  test.each(['identity lookup', 'context lookup'])('queues once to a worker that started during %s', async phase => {
     let state = {
       agentNameRegistry: new Map([['worker-one', 'agent-race']]),
       tasks: {
@@ -359,24 +362,23 @@ describe('SendMessageTool durable worker handle fallback', () => {
       },
     } as never
 
-    // Hold resolveAgentTarget's return open behind a deferred promise (a
-    // barrier, never a timer) so the tool call is suspended after resolving
-    // the target but before it re-checks status. While suspended, flip the
-    // target to 'running' — simulating a concurrent ResumeAgent completing
-    // — then release. The re-read fix must see the fresh 'running' status,
-    // not the 'completed' snapshot that existed when resolution began.
-    const resolveGate = deferred<void>()
-    const realResolveAgentTarget = resolveAgentTargetModule.resolveAgentTarget
-    const resolveSpy = spyOn(
-      resolveAgentTargetModule,
-      'resolveAgentTarget',
-    ).mockImplementation(
-      mock(async args => {
-        const real = await realResolveAgentTarget(args)
-        await resolveGate.promise
-        return real
-      }) as never,
-    )
+    const started = deferred<void>()
+    const release = deferred<void>()
+    if (phase === 'identity lookup') {
+      const resolve = resolveAgentTargetModule.resolveAgentTarget
+      spyOn(resolveAgentTargetModule, 'resolveAgentTarget').mockImplementation(async args => {
+        const target = await resolve(args)
+        started.resolve()
+        await release.promise
+        return target
+      })
+    } else {
+      spyOn(sessionStorage, 'getAgentTranscript').mockImplementation(async () => {
+        started.resolve()
+        await release.promise
+        return null
+      })
+    }
 
     const resultPromise = SendMessageTool.call(
       { to: 'worker-one', summary: 'follow up', message: 'go deeper' },
@@ -385,6 +387,7 @@ describe('SendMessageTool durable worker handle fallback', () => {
       { requestId: 'req-race' } as never,
     )
 
+    await started.promise
     state = {
       ...state,
       tasks: {
@@ -392,7 +395,7 @@ describe('SendMessageTool durable worker handle fallback', () => {
         'agent-race': { ...state.tasks['agent-race'], status: 'running' },
       },
     }
-    resolveGate.resolve()
+    release.resolve()
 
     const result = await resultPromise
     expect(result.data).toMatchObject({
@@ -403,7 +406,6 @@ describe('SendMessageTool durable worker handle fallback', () => {
       { message: 'go deeper', status: 'pending' },
     ])
     expect(resumeAgentBackground).not.toHaveBeenCalled()
-    resolveSpy.mockRestore()
   })
 
   test('falls through to teammate mailbox when Agent Teams are enabled and target is unresolved', async () => {
@@ -521,6 +523,7 @@ describe('SendMessageTool durable worker handle fallback', () => {
   })
 
   test('returns ResumeAgent guidance for a stopped in-memory local subagent', async () => {
+    const read = spyOn(sessionStorage, 'getAgentTranscript')
     let state = {
       agentNameRegistry: new Map([['worker-one', 'agent-persistent']]),
       tasks: {
@@ -541,13 +544,17 @@ describe('SendMessageTool durable worker handle fallback', () => {
       },
     } as never
 
+    const input = { to: '@worker-one', summary: 'follow up', message: 'continue' }
+    expect(await SendMessageTool.validateInput?.(input, context)).toEqual({ result: true })
+    expect(read).not.toHaveBeenCalled()
     const result = await SendMessageTool.call(
-      { to: 'worker-one', summary: 'follow up', message: 'continue' },
+      input,
       context,
       undefined as never,
       { requestId: 'req-stopped' } as never,
     )
 
+    expect(read).toHaveBeenCalledTimes(1)
     expect(resumeAgentBackground).not.toHaveBeenCalled()
     expect(result).toMatchObject({
       data: {
@@ -556,6 +563,32 @@ describe('SendMessageTool durable worker handle fallback', () => {
           'Agent "@worker-one" is stopped. Use ResumeAgent({ agentId: "@worker-one", prompt }) to restart it.',
       },
     })
+  })
+
+  test('uses live progress for a finishing worker without loading its transcript', async () => {
+    const read = spyOn(sessionStorage, 'getAgentTranscript')
+    const state = {
+      agentNameRegistry: new Map([['worker-one', 'agent-finishing']]),
+      tasks: {
+        'agent-finishing': {
+          id: 'agent-finishing', type: 'local_agent', agentId: 'agent-finishing',
+          status: 'running', acceptingMessages: false, model: 'claude-3-haiku',
+          progress: { contextTokenCount: 53_000 },
+        },
+      },
+    }
+    const context = {
+      getAppState: () => state,
+      setAppState: (update: (prev: typeof state) => typeof state) => expect(update(state)).toBe(state),
+    } as never
+    const result = await SendMessageTool.call(
+      { to: '@worker-one', summary: 'follow up', message: 'continue' },
+      context, undefined as never, undefined as never,
+    )
+    expect(result.data.success).toBe(false)
+    expect(result.data.message).toContain('is finishing')
+    expect(result.data.message).toContain('~53k / 200k tokens (27%)')
+    expect(read).not.toHaveBeenCalled()
   })
 
 })

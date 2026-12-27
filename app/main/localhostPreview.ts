@@ -5,7 +5,7 @@ import {
   normalizeLocalhostPreviewUrl, localhostPreviewHostPort,
   type FilePreviewDescriptor, type FilePreviewEvent, type FilePreviewScroll, type LocalhostPreviewResult, type LocalhostPreviewNote,
 } from '../shared/filePreview.js'
-import type { SessionDescriptor } from '../shared/hostApi.js'
+import type { WorkspaceFileSessionLookup } from './openWorkspaceFile.js'
 
 export type LocalhostRoute = {
   key: string
@@ -77,7 +77,7 @@ async function head(url: string): Promise<{ status: number; location?: string } 
 }
 
 export function createLocalhostPreviewService(deps: {
-  sessions: () => readonly SessionDescriptor[]
+  session: WorkspaceFileSessionLookup
   devOrigin?: string | null
   publish: (event: FilePreviewEvent) => void
   isLive?: (id: string) => boolean
@@ -94,8 +94,9 @@ export function createLocalhostPreviewService(deps: {
     const url = normalizeLocalhostPreviewUrl(value)
     return url && new URL(url).origin !== ownOrigin ? url : null
   }
-  function authorized(record: Preview): boolean {
-    return deps.sessions().some(session => session.appSessionId === record.appSessionId && session.cwd === record.authorityCwd && !session.moving)
+  function authorized({ appSessionId, authorityCwd }: Pick<Preview, 'appSessionId' | 'authorityCwd'>): boolean {
+    const session = deps.session(appSessionId)
+    return session?.appSessionId === appSessionId && session.cwd === authorityCwd && !session.moving
   }
   async function probe(value: string): Promise<Probe> {
     if (activeProbes >= 4) {
@@ -222,15 +223,15 @@ export function createLocalhostPreviewService(deps: {
     async prepare(input: unknown): Promise<LocalhostPreviewResult> {
       if (!exactObject(input, ['appSessionId', 'url']) || typeof input.appSessionId !== 'string') return { ok: false, reason: 'refused' }
       const url = allowed(input.url)
-      const session = deps.sessions().find(session => session.appSessionId === input.appSessionId && !session.moving)
-      if (!url || !session) return { ok: false, reason: 'refused' }
+      const session = deps.session(input.appSessionId)
+      if (!url || !session || session.appSessionId !== input.appSessionId || session.moving) return { ok: false, reason: 'refused' }
       for (const [id, record] of records) if (!authorized(record)) release(id)
       const existing = [...records.values()].find(record => record.appSessionId === input.appSessionId && record.path === url)
       if (existing) return { ok: true, descriptor: { ...existing.descriptors.get(existing.committed)!, ...(existing.stopped ? { serverStopped: true } : {}), ...(existing.blockedUrl ? { blockedHost: new URL(existing.blockedUrl).host } : {}), browserNote: existing.browserNotes.get(existing.path) } }
       const priorRoute = [...routes.values()].reverse().find(route => route.appSessionId === input.appSessionId && route.url === url)
       const authorityCwd = session.cwd
       const result = await probe(priorRoute?.baseUrl ?? url)
-      if (!deps.sessions().some(session => session.appSessionId === input.appSessionId && session.cwd === authorityCwd && !session.moving)) return { ok: false, reason: 'refused' }
+      if (!authorized({ appSessionId: input.appSessionId, authorityCwd })) return { ok: false, reason: 'refused' }
       const frozen = result.status === 'unavailable' ? deps.findSnapshot?.(input.appSessionId, url) : null
       if (result.status === 'unavailable' && !frozen) return { ok: false, reason: 'unavailable', hostPort: localhostPreviewHostPort(url)! }
       if (result.status === 'refused') {
