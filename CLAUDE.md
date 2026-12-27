@@ -13,11 +13,15 @@ workflows. Document concrete reasons for deviations. For Code Mode, start with
 
 ## Commands (§3)
 
-Run what covers the change.
+Run what covers the change. On a shared change, have workers test their own
+paths and assign one owner to run each broad check on the integrated result.
+Repeat it when its inputs change or an independent check is needed.
+If agent slots fill up, reuse a worker or queue the next batch.
 
 ```bash
 bun run build:dev:full                 # engine build and lint gates
 bun test ./path/to/file.test.ts
+bun run test:bounded -- bun test ./path/to/file.test.ts  # macOS, suspected runaway
 bun run --cwd app test
 bun run --cwd app typecheck
 bun run --cwd app typecheck:sidecar
