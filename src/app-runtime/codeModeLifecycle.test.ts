@@ -386,6 +386,7 @@ test('worker retries an unsuccessful sidechain sync before releasing the receipt
   expect(evidence.workerDuplicateRows).toBe(0)
   expect(evidence.workerChainHitCycle).toBe(false)
   expect(evidence.workerPublishedSelectedRows).toHaveLength(1)
+  expect(evidence.workerFinalizedRows).toEqual([{ stopReason: 'end_turn', outputTokens: 12 }])
 }, 30_000)
 
 test('worker saves each background Script receipt once when its query loop already recorded it', async () => {

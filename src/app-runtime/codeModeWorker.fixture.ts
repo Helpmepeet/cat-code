@@ -1,8 +1,10 @@
 import { mock, spyOn } from 'bun:test'
 import * as fsPromises from 'fs/promises'
 import type { TaskState } from '../tasks/types.js'
+import type { UUID } from 'node:crypto'
 import { writeFile, readFile, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { mkdirSync } from 'node:fs'
 import { YOLO_CLASSIFIER_TOOL_NAME } from '../utils/permissions/classifierShared.js'
 const root = process.env.CODE_MODE_TEST_ROOT!
@@ -214,7 +216,12 @@ evidence.workerForbidden = await readFile(join(root, 'workspace', 'worker-forbid
 function isSelectedReceipt(row: any): boolean {
   return !!row.codeModeReceipt && typeof row.message.content === 'string' && row.message.content.includes('<background-code-mode-data>')
 }
+function withoutFinalAssistantMetadata(row: any) {
+  const { usage, stop_reason, stop_sequence, ...message } = row.message
+  return { ...row, message }
+}
 let workerDuplicateRows: number | undefined
+const workerFinalizedRows: Array<{ stopReason?: string | null; outputTokens?: number }> = []
 let workerChainHitCycle: boolean | undefined
 let recoveredLegacyWorkerLaunch: boolean | undefined
 if (workerBackground) {
@@ -224,8 +231,33 @@ if (workerBackground) {
   await storage.flushSessionStorage()
   const archived = await readFile(path, 'utf8')
   const rows = archived.split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.isSidechain && row.agentId === task.owner.agentId && row.uuid)
-  const byId = new Map<string, any>(rows.map(row => [row.uuid, row] as [string, any]))
-  workerDuplicateRows = rows.length - byId.size
+  const byId = new Map<string, any>()
+  const finalizedIds: UUID[] = []
+  workerDuplicateRows = 0
+  for (const row of rows) {
+    const earlier = byId.get(row.uuid)
+    if (earlier) {
+      // A sync can flush the assistant before the provider adds its final metadata.
+      if (earlier.type === 'assistant' && row.type === 'assistant' &&
+          earlier.message.stop_reason == null && row.message.stop_reason != null &&
+          isDeepStrictEqual(withoutFinalAssistantMetadata(earlier), withoutFinalAssistantMetadata(row))) {
+        finalizedIds.push(row.uuid)
+      } else {
+        workerDuplicateRows++
+      }
+    }
+    byId.set(row.uuid, row)
+  }
+  if (workerCheckpointRetry) {
+    const loaded = await storage.loadTranscriptFile(path, { keepAllLeaves: true, strict: true })
+    for (const uuid of finalizedIds) {
+      const row = loaded.messages.get(uuid)
+      if (row?.type === 'assistant') workerFinalizedRows.push({
+        stopReason: row.message.stop_reason,
+        outputTokens: row.message.usage?.output_tokens,
+      })
+    }
+  }
   let cursor = rows.at(-1)?.uuid
   const seen = new Set<string>()
   while (cursor && !seen.has(cursor)) {
@@ -249,7 +281,7 @@ if (workerBackground) {
 }
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
   ...evidence, failedWorkerArchive, selectedDeliveries, workerDuplicateRows, workerChainHitCycle, recoveredLegacyWorkerLaunch, workerMidRunTasks,
-  workerMidRunReceipts, failedCheckpoint, checkpointAttempts, workerPublishedAuditRows, workerPublishedSelectedRows,
+  workerMidRunReceipts, failedCheckpoint, checkpointAttempts, workerPublishedAuditRows, workerPublishedSelectedRows, workerFinalizedRows,
   workerEffects: await readFile(join(root, 'workspace', 'worker-effects.txt'), 'utf8').catch(() => null),
 }))
 session.dispose?.()
