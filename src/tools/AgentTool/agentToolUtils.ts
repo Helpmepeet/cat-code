@@ -1128,8 +1128,10 @@ export async function runAsyncAgentLifecycle({
           stopSummarization = stop
         }
       : undefined
+    let firstMessage = true
     for await (const message of makeStream(onCacheSafeParams)) {
-      agentMessages.push(message)
+      // Only live observers consume transient progress rows.
+      if (message.type !== 'progress') agentMessages.push(message)
       // Append immediately when UI holds the task (retain). Bootstrap reads
       // disk in parallel and UUID-merges the prefix — disk-write-before-yield
       // means live is always a suffix of disk, so merge is order-correct.
@@ -1151,6 +1153,10 @@ export async function runAsyncAgentLifecycle({
           },
         }
       })
+      // Only assistant messages advance the tracker. Keep the initial snapshot
+      // but don't wake every store subscriber on each tool progress tick.
+      if (!firstMessage && message.type !== 'assistant') continue
+      firstMessage = false
       updateProgressFromMessage(
         tracker,
         message,

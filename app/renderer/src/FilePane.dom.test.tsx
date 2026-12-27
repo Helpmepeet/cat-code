@@ -167,8 +167,9 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
   const external: Array<{ path: string; target?: string; location?: unknown }> = []
   const sessions = [sessionDescriptorFixture({ appSessionId: sessionId, cwd: root }), sessionDescriptorFixture({ appSessionId: otherSession, cwd: root })]
   const publish = (event: FilePreviewEvent) => { events.forEach(callback => callback(event)) }
-  const service = createFilePreviewService({ sessions: () => sessions, publish })
-  const localhost = createLocalhostPreviewService({ sessions: () => sessions, publish,
+  const session = (id: string) => sessions.find(row => row.appSessionId === id)
+  const service = createFilePreviewService({ session, publish })
+  const localhost = createLocalhostPreviewService({ session, publish,
     isLive: id => !!document.querySelector(`iframe[name*="${id}"]`), findSnapshot: () => [...local?.snapshots?.values() ?? []].at(-1) ?? null, getSnapshot: id => local?.snapshots?.get(id) ?? null })
   const captures: Array<{ id: string; connected: boolean }> = []
   let captureGate: Promise<void> | null = null
@@ -185,7 +186,7 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
     ? Promise.resolve({ applications: [{ target: 'chrome' as const, label: 'Google Chrome' }, { target: 'safari' as const, label: 'Safari' }], selected: 'chrome' as const })
     : applications.list({ appSessionId, path })
   const applications = createPreviewApplications({
-    session: id => sessions.find(row => row.appSessionId === id), userData: root, installed: async () => true,
+    session, userData: root, installed: async () => true,
     open: async (path, target) => { external.push({ path, target }); return true },
   })
   const previous = Object.getOwnPropertyDescriptor(window, 'catcode')
@@ -655,7 +656,8 @@ test('a retained file removal survives a failed different-file candidate without
   const { pane, sessionId, firstPath, service } = setup()
   const tree = await harness.mount(pane())
   await click(tree.container, 'Open ./notes.md:12')
-  const retained = getFilePaneSession(sessionId).file!
+  await paintedMarkdown(tree.container, sessionId, firstPath)
+  const retained = getFilePaneSession(sessionId).committedFile!
   await click(tree.container, 'Open broken.png')
   expect(await staged(tree.container, '.file-pane-staging.file-pane-image img') !== null).toBe(true)
   // A successful refresh may paint during image preparation. The identity
@@ -1499,9 +1501,13 @@ test('a text file retains its mounted search through updates, re-jumps a repeate
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'value')
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
+  const previous = getFilePaneSession(sessionId).file!
   writeFileSync(path, Array.from({ length: 601 }, (_, index) => `const value${index + 1} = ${index + 1}`).join('\n'))
-  await act(async () => { await service.refresh(getFilePaneSession(sessionId).file!.id) })
-  await settle()
+  await act(async () => { await service.refresh(previous.id) })
+  await probeState(() => {
+    const current = getFilePaneSession(sessionId).committedFile
+    return current?.id === previous.id && current.revision > previous.revision
+  }, 'refreshed text revision')
   expect(tree.container.querySelector('[aria-label="Search file"]')).toBe(input)
   expect(input.value).toBe('value')
   expect(tree.container.textContent).toContain('1/601')

@@ -59,9 +59,10 @@ import { getRetiredBuiltInAgentForResume } from './builtInAgents.js'
 import { AGENT_TOOL_NAME } from './constants.js'
 import { FORK_AGENT, isForkSubagentEnabled } from './forkSubagent.js'
 import { isBuiltInAgent } from './loadAgentsDir.js'
+import { contextStatsForAgent, type ContextStats } from './resolveAgentTarget.js'
 import { runAgent } from './runAgent.js'
 
-export type ResumeAgentResult = {
+export type ResumeAgentResult = ContextStats & {
   agentId: string
   description: string
   outputFile: string
@@ -169,6 +170,12 @@ async function resumeAgentBackgroundLocked(
   if (!transcript) {
     throw new TranscriptNotFoundError(agentId)
   }
+  const previousContext = await contextStatsForAgent({
+    agentId,
+    appState,
+    sourceSessionId: sourceSession,
+    messages: transcript.messages,
+  })
   if (meta?.parentWorktreePath !== undefined &&
       (!meta.assignedCwd || meta.parentWorktreePath !== getCurrentWorktreeSession()?.worktreePath)) {
     throw new Error('Resume the worker from the worktree where it started.')
@@ -532,5 +539,6 @@ async function resumeAgentBackgroundLocked(
     agentId,
     description: uiDescription,
     outputFile: getTaskOutputPath(agentId),
+    ...previousContext,
   }
 }

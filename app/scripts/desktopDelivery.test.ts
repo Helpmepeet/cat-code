@@ -61,6 +61,24 @@ function accepts(overrides: Record<string, unknown> = {}, repository = 'owner/ca
   }) as boolean
 }
 
+test('CI runs the engine gates and builds and smokes the CLI on one macOS shard', () => {
+  const { checks, tests } = parse(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')).jobs
+  const gates = (checks.steps as Step[]).find(entry => entry.run === 'bun run check:engine')
+  expect(gates).toBeDefined()
+  expect(gates?.if).toBeUndefined()
+  expect(tests['runs-on']).toMatch(/^macos-/)
+  const builds = (tests.steps as Step[]).filter(entry => entry.run?.includes('bun run bundle:dev:full'))
+  expect(builds).toHaveLength(1)
+  const build = builds[0]!
+  const shard = Number(build.if?.match(/^matrix\.shard == (\d+)$/)?.[1])
+  expect(tests.strategy.matrix.shard.filter((id: number) => id === shard)).toHaveLength(1)
+  expect(build.run?.trim().split('\n')).toEqual([
+    'bun run bundle:dev:full',
+    'bun run scripts/packaged-code-mode-smoke.ts cli ./cli-dev',
+  ])
+  expect(build['continue-on-error']).toBeUndefined()
+})
+
 test('delivery accepts only successful same-repository main CI runs', () => {
   expect(workflow.on).toEqual({
     workflow_run: { workflows: ['CI'], types: ['completed'], branches: ['main'] },
