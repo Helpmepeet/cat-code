@@ -98,8 +98,16 @@ export class BrowserPanePolicy {
     const path = await this.resolveLocal(id, url)
     if (!path) return new Response(null, { status: 403 })
     const mime: Record<string, string> = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2' }
-    try { return new Response(await readFile(path), { headers: { 'Content-Type': mime[extname(path)] ?? 'application/octet-stream', 'Content-Security-Policy': "connect-src 'self'; form-action 'self'; frame-src 'self'", 'X-Content-Type-Options': 'nosniff' } }) }
-    catch { return new Response(null, { status: 404 }) }
+    try {
+      return new Response(await readFile(path), { headers: {
+        // Local previews change in place. Chromium can reuse an iframe's
+        // previous script even across a reload of the top-level document.
+        'Cache-Control': 'no-store',
+        'Content-Type': mime[extname(path)] ?? 'application/octet-stream',
+        'Content-Security-Policy': "connect-src 'self'; form-action 'self'; frame-src 'self'",
+        'X-Content-Type-Options': 'nosniff',
+      } })
+    } catch { return new Response(null, { status: 404 }) }
   }
   forget(id: string): void { this.directories.delete(id) }
 }

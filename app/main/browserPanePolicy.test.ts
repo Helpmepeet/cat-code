@@ -81,6 +81,27 @@ test('read reports only bounded, credential-free destinations allowed for the so
   ]) expect(await policy.readLinkDestination('a', target, source)).toBeUndefined()
 })
 
+test('local previews and their shared assets stay fresh at the same URL', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'browser-preview-'))
+  try {
+    const policy = new BrowserPanePolicy({ folders: () => [root], devOrigin: null })
+    const page = join(root, 'index.html')
+    await writeFile(page, '<script src="preview.js"></script>')
+    const url = await policy.navigate('a', page)
+    expect((await policy.respond('a', url)).headers.get('cache-control')).toBe('no-store')
+    const asset = new URL('preview.js', url).href
+    for (const revision of ['original', 'updated']) {
+      await writeFile(join(root, 'preview.js'), revision)
+      const response = await policy.respond('a', asset)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.get('content-type')).toBe('text/javascript')
+      expect(await response.text()).toBe(revision)
+    }
+    policy.forget('a')
+    expect((await policy.respond('a', asset)).status).toBe(403)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('local origin is per canonical directory and reads cannot escape or reach network', async () => {
   const root = await mkdtemp(join(tmpdir(), 'browser-policy-'))
   try {
