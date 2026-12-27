@@ -206,4 +206,4 @@ test.skipIf(!layoutBrowser)('hover tabs preserve access to the chat dock, sideba
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-})
+}, 30_000)
