@@ -1,11 +1,22 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, jest, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { setImmediate } from 'node:timers/promises'
 import { LidClosedMode } from './lidClosedMode.js'
 import { LidSetupCancelled, type LidNativeSnapshot, type LidNativeReply } from './lidClosedNative.js'
 import { WORK_COMPLETION_GRACE_MS, type LidWorkAggregate } from './lidWorkObserver.js'
+
+beforeEach(() => { jest.useFakeTimers() })
+afterEach(() => { jest.useRealTimers() })
+
+async function advance(ms: number) {
+  jest.advanceTimersByTime(ms)
+  // Let the controller's queued commands and their promise handlers settle
+  // before advancing to another heartbeat or retry.
+  await setImmediate()
+}
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done }); return { promise, resolve } }
 function fixture() {
@@ -152,7 +163,10 @@ function fixture() {
     async cleanup() { failRestore = false; transitionPending = false; pulseGate?.resolve(); verifyGate?.resolve(); installGate?.resolve(); startGate?.resolve(); hardwareGate?.resolve(); presenceGate?.resolve(); await mode.shutdown(); rmSync(directory, { recursive: true, force: true }) },
   }
 }
-async function until(check: () => boolean) { const end = Date.now() + 4000; while (!check() && Date.now() < end) await Bun.sleep(10); expect(check()).toBe(true) }
+async function until(check: () => boolean) {
+  for (let elapsed = 0; !check() && elapsed < 4000; elapsed += 10) await advance(10)
+  expect(check()).toBe(true)
+}
 
 test('timed targets start, pulse, adjust without restarting, and expire', async () => {
   const f = fixture()
@@ -161,7 +175,10 @@ test('timed targets start, pulse, adjust without restarting, and expire', async 
     await f.mode.command({ action: 'set', target: 30 })
     expect(f.mode.read()).toMatchObject({ phase: 'active', mode: 'timed', allowance: 30, remainingSeconds: 1800 })
     expect(f.workStarted).toBe(false)
-    await until(() => f.calls.includes('pulse'))
+    await advance(999)
+    expect(f.calls).not.toContain('pulse')
+    await advance(1)
+    expect(f.calls).toContain('pulse')
     await f.mode.command({ action: 'set', target: 60 })
     expect(f.calls.filter(call => call === 'start')).toHaveLength(1)
     expect(f.calls).toContain('adjust')
@@ -400,8 +417,11 @@ test('fresh empty work ends only after grace and final verification', async () =
     await f.mode.command({ action: 'start' })
     const emptyAt = performance.now()
     f.workState({ hasUnfinishedWork: false })
-    await until(() => f.calls.includes('finish-work'))
-    expect(f.verificationStartedAt! - emptyAt).toBeGreaterThanOrEqual(WORK_COMPLETION_GRACE_MS - 10)
+    await advance(WORK_COMPLETION_GRACE_MS - 1)
+    expect(f.verificationStarted).toBe(false)
+    await advance(1)
+    expect(f.calls).toContain('finish-work')
+    expect(f.verificationStartedAt! - emptyAt).toBe(WORK_COMPLETION_GRACE_MS)
     expect(f.mode.read()).toMatchObject({ phase: 'ended', reason: 'work-finished' })
     expect(JSON.parse(readFileSync(f.marker, 'utf8')).pending).toBe(false)
     expect(f.workStarted).toBe(false)
@@ -476,7 +496,7 @@ test('new admission during final verification cancels finish-work', async () => 
     f.mode.onAdmissionStarted()
     f.workState({ hasUnfinishedWork: true })
     gate.resolve()
-    await Bun.sleep(20)
+    await advance(20)
     expect(f.calls).not.toContain('finish-work')
     expect(f.mode.read().phase).toBe('active')
   } finally { await f.cleanup() }
@@ -491,7 +511,9 @@ test('native renewals continue while final verification waits', async () => {
     f.blockVerify(gate)
     f.workState({ hasUnfinishedWork: false })
     await until(() => f.verificationStarted)
-    await until(() => f.calls.includes('renew-work'))
+    const renewals = f.calls.filter(call => call === 'renew-work').length
+    await advance(1000)
+    expect(f.calls.filter(call => call === 'renew-work')).toHaveLength(renewals + 1)
     expect(f.mode.read().phase).toBe('active')
     gate.resolve()
     await until(() => f.calls.includes('finish-work'))
@@ -667,7 +689,9 @@ for (const action of ['stop', 'sleep'] as const) {
       await f.mode.initialize(); await f.mode.command({ action: 'start' })
       f.transitionPending(true)
       const from = f.phases.length
-      await f.mode.command({ action })
+      const ending = f.mode.command({ action })
+      await until(() => f.mode.read().phase === 'unresolved')
+      await ending
       expect(f.mode.read()).toMatchObject({
         phase: 'unresolved', reason: action === 'sleep' ? 'sleep-requested' : 'stopped',
         sleepRequested: action === 'sleep', error: 'Normal sleep has not been restored. Retry recovery.',
@@ -701,7 +725,9 @@ test('stop intent prevents an in-flight pulse reply from readmitting active work
     f.transitionPending(true)
     const from = f.phases.length
     const stop = f.mode.command({ action: 'stop' })
-    gate.resolve(); await stop
+    gate.resolve()
+    await until(() => f.mode.read().phase === 'unresolved')
+    await stop
     expect(f.phases.slice(from)).not.toContain('active')
     expect(f.mode.read().phase).toBe('unresolved')
     await until(() => f.calls.includes('status'))
@@ -859,7 +885,9 @@ test('a stop refused while the helper is busy is retried and restores sleep', as
   try {
     await f.mode.initialize(); await f.mode.command({ action: 'set', target: 30 })
     f.busyOnce('stop')
-    await f.mode.command({ action: 'set', target: 'off' })
+    const stop = f.mode.command({ action: 'set', target: 'off' })
+    await until(() => f.calls.filter(call => call === 'stop').length === 2)
+    await stop
     expect(f.mode.read()).toMatchObject({ phase: 'ended', reason: 'stopped' })
     expect(f.mode.read().error).toBeUndefined()
     expect(f.calls.filter(call => call === 'stop')).toHaveLength(2)

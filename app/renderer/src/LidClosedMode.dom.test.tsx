@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, afterEach, test, expect } from 'bun:test'
+import { beforeAll, afterAll, beforeEach, afterEach, jest, test, expect } from 'bun:test'
 import { act, StrictMode } from 'react'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { LidClosedProvider, LidClosedNotice } from './LidClosedMode.js'
@@ -9,8 +9,14 @@ import type { LidModeView, LidModeCommand } from '../../shared/lidClosed.js'
 import { lidFill, lidPreview, nextLidTarget } from './lidClosedState.js'
 let harness: DomTestHarness
 beforeAll(async () => { harness = await createDomTestHarness() })
-afterEach(async () => { await harness.unmountAll() })
+beforeEach(() => { jest.useFakeTimers() })
+afterEach(async () => {
+  try { await harness.unmountAll() } finally { jest.useRealTimers() }
+})
 afterAll(async () => { await harness.teardown() })
+async function advance(ms: number) {
+  await act(async () => { jest.advanceTimersByTime(ms) })
+}
 const initial = (phase: LidModeView['phase'] = 'active', overrides: Partial<LidModeView> = {}): LidModeView => ({
   phase, mode: 'work', allowance: 0, remainingSeconds: 0, workAvailable: true, activeSessions: 2, activeSubagents: 1, waitingForApproval: false, installed: true, sleepRequested: false, ...overrides,
 })
@@ -89,10 +95,12 @@ test('clicks preview the cycle immediately and send only the last target after a
   expect(tree.container.querySelector('.lid-digits')).toBeNull()
   await act(async () => { cup.click() })
   expect(tree.container.querySelector('.lid-digit:not(.lid-digit-out)')?.textContent).toBe('15')
+  await advance(500)
   await act(async () => { cup.click() })
   expect(tree.container.querySelector('.lid-digit:not(.lid-digit-out)')?.textContent).toBe('30')
+  await advance(999)
   expect(commands).toEqual([])
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1)
   expect(commands).toEqual([{ action: 'set', target: 30 }])
   view = initial()
   await act(async () => { receive(view) })
@@ -188,12 +196,12 @@ test('a refused start leaves the cup able to try again', async () => {
   expect(cup.title).toBe(error)
   expect(cup.getAttribute('aria-disabled')).toBe('false')
   await act(async () => { cup.click() })
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1100)
   expect(commands).toEqual([{ action: 'set', target: 15 }])
   await act(async () => { receive({ ...view, phase: 'unavailable', error: 'Charge above 20% before starting.' }) })
   expect(cup.getAttribute('aria-disabled')).toBe('false')
   await act(async () => { cup.click() })
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1100)
   expect(commands).toEqual([{ action: 'set', target: 15 }, { action: 'set', target: 15 }])
 })
 
@@ -321,7 +329,7 @@ test('timed mode renders remaining minutes, four ticks, draining fill, and a fiv
   expect(bridge.commands).toEqual([])
   await act(async () => { bridge.publish(initial('active', { mode: 'timed', allowance: 30, remainingSeconds: 5 * 60 })) })
   expect(tree.container.querySelector('.lid-digit:not(.lid-digit-out)')?.textContent).toBe('35')
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1100)
   await act(async () => { bridge.publish(initial('active', { mode: 'timed', allowance: 30, remainingSeconds: 5 * 60 })) })
   expect(tree.container.querySelector('.lid-digits.warn')).not.toBeNull()
   await act(async () => { bridge.publish(initial('ended', { mode: 'timed', allowance: 30, remainingSeconds: 0, reason: 'expired' })) })
@@ -354,7 +362,7 @@ test('safety restoration failure cancels an unsent selection instead of starting
   const tree = await harness.mount(<LidClosedProvider><LidClosedCup faceProps={{ 'data-composer-face': 'lid', tabIndex: 0, onFocus() {} }} /></LidClosedProvider>)
   await act(async () => { tree.container.querySelector<HTMLButtonElement>('.lid-cup')!.click() })
   await act(async () => { bridge.publish(initial('unresolved', { error: 'Normal sleep has not been restored.' })) })
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1100)
   expect(bridge.commands).toEqual([])
   expect(tree.container.querySelector('.lid-unresolved')).not.toBeNull()
 })
@@ -382,10 +390,10 @@ test('a late reply cannot overwrite a newer confirmed target', async () => {
   const tree = await harness.mount(<LidClosedProvider><LidClosedCup faceProps={{ 'data-composer-face': 'lid', tabIndex: 0, onFocus() {} }} /></LidClosedProvider>)
   const cup = tree.container.querySelector<HTMLButtonElement>('.lid-cup')!
   await act(async () => { cup.click() })
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1100)
   await act(async () => { cup.click() })
   await act(async () => { cup.click() })
-  await act(async () => { await Bun.sleep(1100) })
+  await advance(1100)
   expect(commands).toEqual([{ action: 'set', target: 'work' }, { action: 'set', target: 30 }])
   await act(async () => { finishFirst(initial('active')) })
   expect(tree.container.querySelector('.lid-digit:not(.lid-digit-out)')?.textContent).toBe('30')
