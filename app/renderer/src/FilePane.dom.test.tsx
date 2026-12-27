@@ -26,6 +26,7 @@ const nativeFetch = globalThis.fetch.bind(globalThis)
 let harness: DomTestHarness
 const originalConsoleError = console.error
 const releases: Array<() => void> = []
+const pendingIO = new Set<Promise<unknown>>()
 beforeAll(async () => {
   harness = await createDomTestHarness()
   // Electron owns the custom protocol. Frame loads are driven explicitly here.
@@ -40,13 +41,29 @@ beforeAll(async () => {
 afterEach(async () => {
   await harness.unmountAll()
   for (const release of releases.splice(0)) release()
+  pendingIO.clear()
   window.localStorage.clear()
 })
 afterAll(async () => { console.error = originalConsoleError; await harness.teardown() })
 
+// Track only real service work. Tests can deliberately hold a bridge reply
+// until after inspecting the pending UI.
+function trackIO<T>(request: Promise<T>) {
+  pendingIO.add(request)
+  return request.finally(() => pendingIO.delete(request))
+}
 async function settle() {
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 130)) })
-  await act(async () => { await harness.nextFrame(); await harness.nextFrame() })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Preview service did not settle')), 3000)
+  })
+  try {
+    do {
+      await act(async () => { await Promise.race([Promise.allSettled(pendingIO), timeout]) })
+      // Painting can start another refresh or a lookup for the new file.
+      await act(async () => { await harness.nextFrame(); await harness.nextFrame() })
+    } while (pendingIO.size)
+  } finally { clearTimeout(timer) }
 }
 async function probeState(ready: () => boolean, label: string, deadline = performance.now() + 3000) {
   // The producer may need React effects to flush. Never await its promise
@@ -104,7 +121,7 @@ async function dispatchStaged(root: ParentNode, selector: string, type: string) 
 async function click(root: ParentNode, label: string) {
   const button = root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
   expect(button, `Missing ${label}: ${[...root.querySelectorAll('a,button')].map(node => node.outerHTML).join('\n')}`).not.toBeNull()
-  await act(async () => { button!.click(); await new Promise(resolve => setTimeout(resolve, 70)) })
+  await act(async () => { button!.click() })
   await settle()
   for (let frame = 0; frame < 30 && root.querySelector('.file-pane-staging.file-pane-markdown, .file-pane-staging.file-pane-text'); frame++) {
     await act(async () => { await harness.nextFrame() })
@@ -181,10 +198,10 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
   const positions = new Map<string, { x: number; y: number }>()
   const currentDescriptor = (id: string, revision: number) => localhost.descriptor(id, revision) ?? service.descriptor(id, revision)
   const releasePreview = (id: string) => { if (localhost.has(id)) localhost.release(id); else service.release(id) }
-  const refreshPreview = (id: string) => localhost.has(id) ? localhost.refresh(id) : service.refresh(id)
+  const refreshPreview = (id: string) => trackIO(localhost.has(id) ? localhost.refresh(id) : service.refresh(id))
   const applicationsFor = (appSessionId: string, path: string) => normalizeLocalhostPreviewUrl(path)
     ? Promise.resolve({ applications: [{ target: 'chrome' as const, label: 'Google Chrome' }, { target: 'safari' as const, label: 'Safari' }], selected: 'chrome' as const })
-    : applications.list({ appSessionId, path })
+    : trackIO(applications.list({ appSessionId, path }))
   const applications = createPreviewApplications({
     session, userData: root, installed: async () => true,
     open: async (path, target) => { external.push({ path, target }); return true },
@@ -220,12 +237,15 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
       const gate = prepareGate
       prepareGate = null
       if (gate) await gate
-      const result = await service.prepare({ appSessionId, path, ...(source ? { source } : {}), ...(textWindow ? { textWindow } : {}) })
+      const result = await trackIO(service.prepare({ appSessionId, path, ...(source ? { source } : {}), ...(textWindow ? { textWindow } : {}) }))
       if (result.ok) ids.add(result.descriptor.id)
       return result
     },
-    openWorkspaceFile: (appSessionId: string, path: string) => openWorkspaceFile({ appSessionId, path }, sessions, async (resolved, target, location) => { external.push({ path: resolved, target, ...(location ? { location } : {}) }); return true }),
-    prepareLocalhostPreview: (appSessionId: string, url: string) => localhost.prepare({ appSessionId, url }),
+    openWorkspaceFile: (appSessionId: string, path: string) => trackIO(openWorkspaceFile({ appSessionId, path }, sessions, async (resolved, target, location) => {
+      external.push({ path: resolved, target, ...(location ? { location } : {}) })
+      return true
+    })),
+    prepareLocalhostPreview: (appSessionId: string, url: string) => trackIO(localhost.prepare({ appSessionId, url })),
     captureLocalhostPreview: async (id: string) => {
       captures.push({ id, connected: !!document.querySelector(`iframe[name*="${id}"]`) })
       const waiting = captureGate
@@ -245,7 +265,7 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
     },
     readFilePreviewScroll: async (id: string, revision: number) => positions.get(`${id}:${revision}`) ?? { x: 0, y: 0 },
     restoreFilePreviewScroll: async (id: string, revision: number, scroll: { x: number; y: number }) => { positions.set(`${id}:${revision}`, scroll) },
-    checkWorkspaceFileAvailability: async (appSessionId: string, path: string) => await workspaceFileAvailability({ appSessionId, path }, sessions) ? 'available' : 'unavailable',
+    checkWorkspaceFileAvailability: async (appSessionId: string, path: string) => await trackIO(workspaceFileAvailability({ appSessionId, path }, sessions)) ? 'available' : 'unavailable',
     refreshFilePreview: refreshPreview,
     commitFilePreview: async (id: string, revision: number) => {
       const gate = commitGates.shift()
@@ -260,7 +280,7 @@ function setup(withOutput = false, local?: { url: string; snapshots?: Map<string
     chooseFilePreviewApplication: (appSessionId: string, path: string, target: string) => {
       const url = normalizeLocalhostPreviewUrl(path)
       if (url) { external.push({ path: url, target }); return Promise.resolve(true) }
-      return applications.choose({ appSessionId, path, target })
+      return trackIO(applications.choose({ appSessionId, path, target }))
     },
     getExternalAppIcon: async () => null,
   } })
@@ -585,12 +605,12 @@ test('closing during an in-flight history request stays hidden and retains only 
   const resume = pauseNextPrepare()
   await act(async () => { tree.container.querySelector<HTMLButtonElement>('[aria-label="Back"]')!.click() })
   await click(tree.container, 'Close file')
-  await act(async () => { resume(); await new Promise(resolve => setTimeout(resolve, 100)) })
+  await act(async () => { resume() })
   await settle()
   expect(getFilePaneSession(sessionId).visible).toBeNull()
   expect(getFilePaneSession(sessionId).open).toBe(true)
   expect(service.has(getFilePaneSession(sessionId).file!.id)).toBe(true)
-  disposeFilePaneSession(sessionId)
+  await act(async () => { disposeFilePaneSession(sessionId) })
   expect([...ids].filter(id => service.has(id))).toEqual([])
 })
 
@@ -817,15 +837,15 @@ test('Cmd-click opens the resolved whole file in the chosen app without forwardi
   const tree = await harness.mount(pane())
   await act(async () => {
     tree.container.querySelector('[aria-label="Open ./notes.md:12"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
-    await new Promise(resolve => setTimeout(resolve, 80))
   })
+  await settle()
   expect(external).toEqual([{ path: firstPath, target: 'default' }])
   expect(tree.container.querySelector('.file-pane')).toBeNull()
   await click(tree.container, 'Open ./notes.md:12')
   await act(async () => {
     tree.container.querySelector('.file-pane-markdown-link')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
-    await new Promise(resolve => setTimeout(resolve, 80))
   })
+  await settle()
   expect(external.at(-1)).toEqual({ path: secondPath, target: 'default' })
   expect(tree.container.querySelector('.file-pane-path')?.getAttribute('title')).toBe(firstPath)
 })
@@ -1224,14 +1244,18 @@ test('a reply click preflights real HTTP and unifies SPA route receipts with fil
     expect(menu.textContent).not.toContain('Finder')
     await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     const resumeCapture = pauseNextCapture()
-    await act(async () => { tree.container.querySelector<HTMLButtonElement>('[aria-label="Open ./notes.md:12"]')!.click(); await new Promise(resolve => setTimeout(resolve, 90)) })
+    releases.push(resumeCapture)
+    const previousCaptures = captures.length
+    await click(tree.container, 'Open ./notes.md:12')
+    await probeState(() => captures.length > previousCaptures, 'outgoing localhost capture')
     expect(getFilePaneSession(sessionId).file?.kind).toBe('localhost')
     expect(frame.isConnected).toBe(true)
-    resumeCapture()
+    await act(async () => { resumeCapture() })
     await settle()
     expect(getFilePaneSession(sessionId).file?.kind).toBe('markdown')
     const localLink = [...tree.container.querySelectorAll<HTMLButtonElement>('.file-pane-markdown-link')].find(link => link.textContent === 'Local app')!
-    await act(async () => { localLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })); await new Promise(resolve => setTimeout(resolve, 70)) })
+    await act(async () => { localLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })) })
+    await settle()
     expect(external.at(-1)).toEqual({ path: web.url, target: 'chrome' })
     expect(getFilePaneSession(sessionId).file?.kind).toBe('markdown')
     expect(captures.some(capture => capture.id === initial.id && capture.connected)).toBe(true)
@@ -1385,13 +1409,12 @@ test.each([false, true])('overlapping canonical file opens keep the winning capa
     await new Promise<void>(resolve => { replies.push({ id: descriptor.ok ? descriptor.descriptor.id : 'refused', resume: resolve }) })
     return descriptor
   }
-  const button = tree.container.querySelector<HTMLButtonElement>('[aria-label="Open ./notes.md:12"]')!
-  await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 70)) })
+  await click(tree.container, 'Open ./notes.md:12')
   if (closeBetween) await act(async () => { closeFilePane(sessionId) })
-  await act(async () => { button.click(); await new Promise(resolve => setTimeout(resolve, 70)) })
+  await click(tree.container, 'Open ./notes.md:12')
   expect(replies).toHaveLength(2)
   expect(replies[0]!.id).toBe(replies[1]!.id)
-  await act(async () => { replies[0]!.resume(); await new Promise(resolve => setTimeout(resolve, 10)) })
+  await act(async () => { replies[0]!.resume() })
   await act(async () => { replies[1]!.resume() })
   await settle()
   expect(getFilePaneSession(sessionId).open).toBe(true)
@@ -1435,7 +1458,8 @@ test('a delayed application choice for one type cannot overwrite the newly displ
   await dispatchStaged(tree.container, '.file-pane-staging.file-pane-image img', 'load')
   await settle()
   expect(tree.container.querySelector('.file-pane-open-app')?.getAttribute('title')).toBe('Open in Default application')
-  await act(async () => { resume(); await new Promise(resolve => setTimeout(resolve, 80)) })
+  await act(async () => { resume() })
+  await settle()
   expect(tree.container.querySelector('.file-pane-open-app .external-app-icon')?.getAttribute('data-app-target')).toBe('default')
   expect(tree.container.querySelector('.file-pane-open-app')?.getAttribute('title')).toBe('Open in Default application')
 })
@@ -1474,12 +1498,13 @@ test('late actual localhost refresh events and replies cannot downgrade the newe
     expect(localhost.descriptor(id, newest.revision)).not.toBeNull()
     await act(async () => { deliverOlderEvent!() })
     expect(getFilePaneSession(sessionId).file?.revision).toBe(newest.revision)
-    await act(async () => { resume(); await new Promise(resolve => setTimeout(resolve, 50)) })
+    await act(async () => { resume() })
+    await settle()
     expect(getFilePaneSession(sessionId).file?.revision).toBe(newest.revision)
     const frame = await paintLocalFrame(tree.container)
     expect(tree.container.querySelector('iframe.file-pane-content:not(.file-pane-staging)')).toBe(frame)
     expect(tree.container.querySelector('.file-pane-staging')).toBeNull()
-  } finally { await act(async () => { resume(); await new Promise(resolve => setTimeout(resolve, 20)) }); await web.server.stop(true) }
+  } finally { await act(async () => { resume() }); await web.server.stop(true) }
 })
 
 test('a text file retains its mounted search through updates, re-jumps a repeated citation, and remembers its position after close', async () => {
@@ -1569,7 +1594,7 @@ test('switching a large log window and citing its start retains the new live cap
   expect(getFilePaneSession(sessionId).committedFile?.id).toBe(start.id)
   expect(windowAction()!.textContent).toBe('End')
   expect(windowAction()!.title).toContain('Showing the first')
-  await act(async () => { windowAction()!.click(); await new Promise(resolve => setTimeout(resolve, 70)) })
+  await act(async () => { windowAction()!.click() })
   await settle()
   const secondTail = getFilePaneSession(sessionId).committedFile!
   expect(secondTail.textWindow?.side).toBe('end')
