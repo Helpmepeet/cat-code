@@ -137,28 +137,29 @@ export function reduceServerFrameWithLimits(
   }
 
   const messageBytes = serializedUtf8Bytes(frame.event.message)
-  let messages = [...session.messages, frame.event.message]
-  let sizes = [...session.messageBytes, messageBytes]
-  let retainedBytes = session.retainedBytes + messageBytes
-  let truncated = session.truncated
-
-  while (
-    messages.length > limits.maxMessages ||
-    retainedBytes > limits.maxBytes
-  ) {
-    messages = messages.slice(1)
-    const removedBytes = sizes[0] ?? 0
-    sizes = sizes.slice(1)
-    retainedBytes -= removedBytes
-    truncated = true
+  if (messageBytes > limits.maxBytes || limits.maxMessages < 1) {
+    return updateSession(state, frame.sessionId, {
+      ...session, messages: [], messageBytes: [], retainedBytes: 0, truncated: true,
+    })
   }
 
+  // One large live result can evict thousands of messages. Find the surviving
+  // suffix first so each array needs only one slice.
+  let head = 0
+  let retainedBytes = session.retainedBytes + messageBytes
+  while (session.messages.length + 1 - head > limits.maxMessages || retainedBytes > limits.maxBytes) {
+    retainedBytes -= session.messageBytes[head++]!
+  }
+  const messages = session.messages.slice(head)
+  const sizes = session.messageBytes.slice(head)
+  messages.push(frame.event.message)
+  sizes.push(messageBytes)
   return updateSession(state, frame.sessionId, {
     ...session,
     messages,
     messageBytes: sizes,
     retainedBytes,
-    truncated,
+    truncated: session.truncated || head > 0,
   })
 }
 

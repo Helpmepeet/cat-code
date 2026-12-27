@@ -13,7 +13,8 @@ macTest('native lifecycle persists before effects and recovers interrupted autho
   const source = fileURLToPath(new URL('.', import.meta.url))
   try {
     const binary = join(scratch, 'lifecycle-tests')
-    const compiled = spawnSync('/usr/bin/swiftc', ['-module-cache-path', join(scratch, 'cache'),
+    // Share Swift SDK modules with the display test. The binary and journal stay private to this run.
+    const compiled = spawnSync('/usr/bin/swiftc', ['-module-cache-path', join(source, 'dist', 'test-module-cache'),
       join(source, 'LidCore.swift'), join(source, 'LidCoreTests.swift'), '-o', binary], { encoding: 'utf8', timeout: 60_000 })
     if (compiled.error || compiled.status !== 0) throw new Error(compiled.stderr || 'Native compilation failed')
     expect(compiled.status).toBe(0)
