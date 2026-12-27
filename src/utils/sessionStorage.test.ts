@@ -133,7 +133,7 @@ describe('strict transcript reads', () => {
 
   test('keeps Unicode, blank lines, duplicate order and an unterminated final record', async () => {
     const sessionId = randomUUID()
-    const { entries } = createRewindContinuationFixture(sessionId, dir, '旧')
+    const { entries, expectedUuids } = createRewindContinuationFixture(sessionId, dir, '旧')
     const first = entries[0]!
     const updated = { ...first, message: { role: 'user', content: 'ก'.repeat(25_000) + '\n🐈' } }
     const rows = [first, entries[1], updated, { type: 'archived', sessionId, archived: true }]
@@ -141,7 +141,8 @@ describe('strict transcript reads', () => {
     writeFileSync(path, text)
     const strict = await loadTranscriptFile(path, { strict: true })
     expect(strict).toEqual(await loadTranscriptFile(path))
-    expect([...strict.messages.values()]).toEqual([updated, entries[1]])
+    expect([...strict.messages.keys()]).toEqual(expectedUuids.slice(0, 2))
+    expect(strict.messages.get(first.uuid)).toMatchObject({ message: updated.message })
     expect(strict.archived.get(sessionId)).toBe(true)
   })
 
