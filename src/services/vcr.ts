@@ -86,6 +86,22 @@ async function withFixture<T>(
   return result
 }
 
+function messageFixtureName(input: readonly unknown[]): string {
+  // Keep existing fixtures addressable. The 36th six-digit segment would
+  // make the basename 256 bytes, one over the usual filesystem limit.
+  if (input.length <= 35) {
+    const parts = input.map(message =>
+      createHash('sha1').update(jsonStringify(message)).digest('hex').slice(0, 6),
+    )
+    return `${parts.join('-')}.json`
+  }
+  const hash = createHash('sha256')
+  for (const message of input) {
+    hash.update(jsonStringify(message)).update('\n')
+  }
+  return `conversation-${hash.digest('hex')}.json`
+}
+
 export async function withVCR(
   messages: Message[],
   f: () => Promise<(AssistantMessage | StreamEvent | SystemAPIErrorMessage | SystemTransportRecoveryMessage)[]>,
@@ -112,7 +128,8 @@ export async function withVCR(
   )
   const filename = join(
     process.env.CLAUDE_CODE_TEST_FIXTURES_ROOT ?? getCwd(),
-    `fixtures/${dehydratedInput.map(_ => createHash('sha1').update(jsonStringify(_)).digest('hex').slice(0, 6)).join('-')}.json`,
+    'fixtures',
+    messageFixtureName(dehydratedInput),
   )
 
   // Fetch cached fixture
