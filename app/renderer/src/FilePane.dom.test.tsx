@@ -1499,9 +1499,13 @@ test('a text file retains its mounted search through updates, re-jumps a repeate
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'value')
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
+  const previous = getFilePaneSession(sessionId).file!
   writeFileSync(path, Array.from({ length: 601 }, (_, index) => `const value${index + 1} = ${index + 1}`).join('\n'))
-  await act(async () => { await service.refresh(getFilePaneSession(sessionId).file!.id) })
-  await settle()
+  await act(async () => { await service.refresh(previous.id) })
+  await probeState(() => {
+    const current = getFilePaneSession(sessionId).committedFile
+    return current?.id === previous.id && current.revision > previous.revision
+  }, 'refreshed text revision')
   expect(tree.container.querySelector('[aria-label="Search file"]')).toBe(input)
   expect(input.value).toBe('value')
   expect(tree.container.textContent).toContain('1/601')
