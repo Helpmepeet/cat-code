@@ -975,9 +975,7 @@ function sessionTranscriptPath(
   appSessionId: SessionId,
   engineSessionId: string,
 ): string | null {
-  const row = host
-    ?.listSessions()
-    .find(session => session.appSessionId === appSessionId)
+  const row = getListedSession(appSessionId)
   if (!row) return null
   // The row's id must be the one the frames carry. Pairing this row's `cwd`
   // with a DIFFERENT engine session's id would read a neighbouring transcript
@@ -1141,10 +1139,7 @@ async function backfillTranscriptCaches(): Promise<void> {
         const persisted = persistTranscriptBackfillResult(
           {
             cacheDir: TRANSCRIPT_CACHE_DIR,
-            getCurrentSession: appSessionId =>
-              currentHost
-                .listSessions()
-                .find(session => session.appSessionId === appSessionId),
+            getCurrentSession: id => currentHost.getListedSession(id),
             transcriptExists: session =>
               session.engineSessionId !== null &&
               existsSync(defaultTranscriptPath(session.cwd, session.engineSessionId)),
@@ -1154,9 +1149,7 @@ async function backfillTranscriptCaches(): Promise<void> {
           result,
         )
         if (persisted === 'written') {
-          const session = currentHost
-            .listSessions()
-            .find(row => row.appSessionId === result.appSessionId)
+          const session = currentHost.getListedSession(result.appSessionId)
           if (session?.restorable) {
             // Reuse the existing outbound host stream. The unchanged descriptor
             // is a cache-ready nudge; PL-A performs the existing read-only
@@ -1583,7 +1576,7 @@ const readinessLatch = createReadinessLatch(() => {
 })
 
 const filePreviews = createFilePreviewService({
-  sessions: () => host?.listSessions() ?? [],
+  session: getListedSession,
   isVisible: id => id === visiblePreviewSessionId,
   publish: event => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.mainFrame.send(CH_FILE_PREVIEW_EVENT, event)
@@ -1611,7 +1604,7 @@ let localhostSnapshots: ReturnType<typeof createLocalhostSnapshots> | null = nul
 const localFrameBindings = new Map<number, { id: string; revision: number }>()
 const restoringLocalRoutes = new Map<number, string>()
 const localhostPreviews = createLocalhostPreviewService({
-  sessions: () => host?.listSessions() ?? [], devOrigin: IS_DEV ? APP_ORIGIN_DEV : null,
+  session: getListedSession, devOrigin: IS_DEV ? APP_ORIGIN_DEV : null,
   findSnapshot: (sessionId, url) => localhostSnapshots?.find(sessionId, url) ?? null,
   getSnapshot: id => localhostSnapshots?.get(id) ?? null,
   publish: event => {
@@ -4322,7 +4315,7 @@ function registerHostControlPlane(): void {
         if (!currentHost?.canPreview(descriptor.appSessionId)) return
         persistTranscriptBackfillResult({
           cacheDir: TRANSCRIPT_CACHE_DIR,
-          getCurrentSession: id => currentHost.listSessions().find(row => row.appSessionId === id),
+          getCurrentSession: id => currentHost.getListedSession(id),
           transcriptExists: row => row.engineSessionId !== null &&
             existsSync(defaultTranscriptPath(row.cwd, row.engineSessionId)),
         }, workerResult)
