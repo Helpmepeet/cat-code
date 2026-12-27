@@ -15,7 +15,9 @@ workflows. Document concrete reasons for deviations. For Code Mode, start with
 
 Run what covers the change. On a shared change, have workers test their own
 paths and assign one owner to run each broad check on the integrated result.
-Repeat it when its inputs change or an independent check is needed.
+Share the result and rerun when inputs change or an independent check is
+needed. In Bash or zsh, use `set -o pipefail` before piping checks to `tail`
+so a failed check reaches the caller.
 If agent slots fill up, reuse a worker or queue the next batch.
 
 ```bash
