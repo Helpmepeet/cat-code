@@ -175,7 +175,7 @@ test('strict streamed Read decodes a split UTF-8 character and rejects an incomp
 })
 
 test('Script file methods read independently and preserve exact UTF-8 and line ranges', async () => {
-  await withFileHelpers('file-parity-reads', (result, _workspace, evidence) => {
+  await withFileHelpers('file-parity-reads', (result, workspace, evidence) => {
     expect(result.error ?? result.status).toBe('completed')
     expect(JSON.parse(result.output.split('\n\n[Code Mode]')[0]!)).toEqual({
       name: 'exact.txt',
@@ -194,6 +194,12 @@ test('Script file methods read independently and preserve exact UTF-8 and line r
     expect(result.calls.map(call => call.name)).toEqual([
       'Read', 'Write', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read', 'Read',
     ])
+    const missing = evidence.transcript.find(row => row.type === 'user' &&
+      row.toolUseResult && typeof row.toolUseResult === 'object' &&
+      'type' in row.toolUseResult && row.toolUseResult.type === 'not_found')
+    expect(missing).toMatchObject({
+      message: { content: [{ type: 'tool_result', content: `File does not exist: ${JSON.stringify(join(workspace, 'missing.txt'))}` }] },
+    })
     expect(evidence.permissionRequests).toEqual([])
   })
 }, 35_000)

@@ -1060,6 +1060,9 @@ export const FileReadTool = buildTool({
       case 'file_exists':
         return { tool_use_id: toolUseID, type: 'tool_result', content: `File exists: ${data.requestedPath}` }
       case 'not_found':
+        if (getCodeModeFileRead(toolUseID)?.op === 'exists') {
+          return { tool_use_id: toolUseID, type: 'tool_result', content: `File does not exist: ${JSON.stringify(data.requestedPath)}` }
+        }
         return {
           tool_use_id: toolUseID,
           type: 'tool_result',
