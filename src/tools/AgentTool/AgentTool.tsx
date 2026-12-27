@@ -121,7 +121,7 @@ export async function continueAgentIterator(
   onMessage: (message: MessageType) => void,
 ): Promise<void> {
   let result = await firstResult
-  while (!result.done) {
+  while (result.done !== true) {
     onMessage(result.value)
     result = await iterator.next()
   }
@@ -2021,7 +2021,12 @@ export const AgentTool = buildTool({
 
             // Forward bash_progress events from sub-agent to parent so the SDK
             // receives tool_progress events just as it does for the main agent.
-            if (message.type === 'progress' && (message.data.type === 'bash_progress' || message.data.type === 'powershell_progress') && onProgress) {
+            if (
+              message.type === 'progress' && onProgress &&
+              'toolUseID' in message && typeof message.toolUseID === 'string' &&
+              message.data && typeof message.data === 'object' && 'type' in message.data &&
+              (message.data.type === 'bash_progress' || message.data.type === 'powershell_progress')
+            ) {
               onProgress({
                 toolUseID: message.toolUseID,
                 data: message.data
@@ -2042,6 +2047,7 @@ export const AgentTool = buildTool({
             }
             const normalizedNew = normalizeMessages([message]);
             for (const m of normalizedNew) {
+              if (typeof m.message.content === 'string') continue;
               for (const content of m.message.content) {
                 if (content.type !== 'tool_use' && content.type !== 'tool_result') {
                   continue;
