@@ -22,6 +22,7 @@
  */
 
 import { FrameReplayBuffer } from './replayBuffer.js'
+import { serializedServerFrameUtf8Bytes } from './serverFrameBytes.js'
 import {
   HISTORY_REPLAY_TRUNCATION_REQUEST_ID,
   type ServerFrame,
@@ -74,7 +75,7 @@ export class AttachmentGate {
    */
   onFrame(sessionId: SessionId, frame: ServerFrame): ServerFrame[] {
     if (frame.recoveryViewId !== undefined && frame.recoveryViewId !== this.documentId) return []
-    this.buffer.record(sessionId, frame)
+    const recordedBytes = this.buffer.record(sessionId, frame)
     if (!this.attached) return []
 
     const entry = this.replayCoalescing.get(sessionId)
@@ -111,9 +112,9 @@ export class AttachmentGate {
       frame.requestId === HISTORY_REPLAY_TRUNCATION_REQUEST_ID
     if (replay) {
       const frameBytes =
-        entry.mode === 'rewind'
+        entry.mode === 'rewind' && frame.deliveryTrace !== undefined
           ? serializedBareServerFrameUtf8Bytes(frame)
-          : serializedUtf8Bytes(frame)
+          : recordedBytes ?? serializedServerFrameUtf8Bytes(frame)
       if (frameBytes > this.replayLimits.maxBytes) {
         this.replayCoalescing.delete(sessionId)
         return [...entry.frames, frame]
@@ -301,15 +302,11 @@ export class AttachmentGate {
   }
 }
 
-function serializedUtf8Bytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength
-}
-
 // Sidecar applies history caps before its socket envelope adds `deliveryTrace`.
 // Matching that bare payload keeps a sidecar-valid rewind within the same caps.
 function serializedBareServerFrameUtf8Bytes(frame: ServerFrame): number {
   const { deliveryTrace: _deliveryTrace, ...bareFrame } = frame
-  return serializedUtf8Bytes(bareFrame)
+  return serializedServerFrameUtf8Bytes(bareFrame)
 }
 
 function isSuccessfulEditFromMessageResult(frame: ServerFrame): boolean {
