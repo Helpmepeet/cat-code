@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Run the Electron mock in a child so its module binding cannot leak into other suites.
-async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
+async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 'navigate') {
   const root = await mkdtemp(join(tmpdir(), 'browser-renderer-start-'))
   const source = `
     import { mock } from 'bun:test';
@@ -109,7 +109,27 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load') {
       const navEvents = ['did-start-navigation', 'did-navigate-in-page', 'did-finish-load', 'did-fail-load', 'will-prevent-unload'];
       const listenerCounts = () => navEvents.map(event => contents.listenerCount(event));
       const idleListeners = listenerCounts();
-      if (navigationWait === 'reload') {
+      if (navigationWait === 'navigate') {
+        // The outgoing page's iframe changes history while the main request
+        // is pending. Electron resolves loadURL on this child-frame event.
+        contents.loadURL = async () => {
+          contents.emit('did-start-navigation', {}, pageUrl, false, true);
+          inPage(false);
+        };
+        const opening = view.navigate(pageUrl);
+        assert.equal(await completesThisTurn(opening), false, 'iframe resolved direct navigation');
+        inPage(true);
+        assert.equal(await completesThisTurn(opening), false, 'startup hash change resolved direct navigation');
+        contents.emit('did-finish-load');
+        await opening;
+        contents.loadURL = async () => {
+          contents.emit('did-start-navigation', {}, pageUrl, true, true);
+          inPage(true);
+        };
+        await view.navigate(pageUrl);
+        contents.loadURL = async () => { throw new Error('direct load rejected') };
+        await assert.rejects(view.navigate(pageUrl), /direct load rejected/);
+      } else if (navigationWait === 'reload') {
         const reloading = view.reload();
         inPage(true);
         const finishedBeforeLoad = await completesThisTurn(reloading);
@@ -236,6 +256,10 @@ test('Retina screenshots are capped in encoded pixels with matching image dimens
 
 test('reload waits for the document load even when the page updates history during startup', async () => {
   await fixture('reload')
+})
+
+test('direct navigation waits past an outgoing subframe history update and propagates load failures', async () => {
+  await fixture('navigate')
 })
 
 test('restoring main-frame history ignores same-document events from child frames', async () => {

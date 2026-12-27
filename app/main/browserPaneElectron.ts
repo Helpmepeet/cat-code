@@ -83,7 +83,9 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
         await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true })
       } catch (error) { wc.close({ waitForBeforeUnload: false }); throw error }
       // An intercepted chooser is intentionally never fulfilled with file paths.
-      const historyNavigation = (action: () => void, { reload = false } = {}) => new Promise<void>((resolve, reject) => {
+      // loadURL can resolve on an outgoing iframe's same-document navigation.
+      // Its rejection is authoritative, but only the main frame signals success.
+      const waitForNavigation = (action: () => void | Promise<void>, { reload = false } = {}) => new Promise<void>((resolve, reject) => {
         let waitForLoad = reload
         const cleanup = () => {
           clearTimeout(timer)
@@ -112,7 +114,8 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
         }
         wc.on('did-fail-load', failed)
         wc.once('will-prevent-unload', prevented)
-        try { action() } catch (error) { cleanup(); reject(error) }
+        const rejected = (error: unknown) => { cleanup(); reject(error) }
+        try { action()?.catch(rejected) } catch (error) { rejected(error) }
       })
       const navigation = async (action: () => Promise<void>, options?: BrowserNavigationOptions) => {
         ignoreBeforeUnload = options?.ignoreBeforeUnload === true
@@ -139,7 +142,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
           if (index < 0) throw new Error('This browser history entry is no longer available')
           if (index === history.currentIndex) return
           requested = history.entries[index]!.url
-          try { await historyNavigation(() => wc.navigationHistory.goToIndex(index)) } finally { requested = undefined }
+          try { await waitForNavigation(() => wc.navigationHistory.goToIndex(index)) } finally { requested = undefined }
         }, options),
         capturePage: async maxPixels => {
           const frame = await wc.capturePage(undefined, { stayHidden: true })
@@ -164,18 +167,21 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
           const result = { data, width, height }
           return hasBrowserFrame(result) ? result : undefined
         },
-        navigate: (url, options) => navigation(async () => { requested = url; try { await wc.loadURL(url) } finally { requested = undefined } }, options),
+        navigate: (url, options) => navigation(async () => {
+          requested = url
+          try { await waitForNavigation(() => wc.loadURL(url)) } finally { requested = undefined }
+        }, options),
         back: options => navigation(async () => {
           if (!wc.navigationHistory.canGoBack()) return
           requested = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() - 1).url
-          try { await historyNavigation(() => wc.navigationHistory.goBack()) } finally { requested = undefined }
+          try { await waitForNavigation(() => wc.navigationHistory.goBack()) } finally { requested = undefined }
         }, options),
         forward: options => navigation(async () => {
           if (!wc.navigationHistory.canGoForward()) return
           requested = wc.navigationHistory.getEntryAtIndex(wc.navigationHistory.getActiveIndex() + 1).url
-          try { await historyNavigation(() => wc.navigationHistory.goForward()) } finally { requested = undefined }
+          try { await waitForNavigation(() => wc.navigationHistory.goForward()) } finally { requested = undefined }
         }, options),
-        reload: options => navigation(() => historyNavigation(() => wc.reload(), { reload: true }), options),
+        reload: options => navigation(() => waitForNavigation(() => wc.reload(), { reload: true }), options),
         destroy: () => { if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }) },
         clearData: () => ses.clearData(),
       }
