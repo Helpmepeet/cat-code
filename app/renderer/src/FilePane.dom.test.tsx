@@ -655,7 +655,8 @@ test('a retained file removal survives a failed different-file candidate without
   const { pane, sessionId, firstPath, service } = setup()
   const tree = await harness.mount(pane())
   await click(tree.container, 'Open ./notes.md:12')
-  const retained = getFilePaneSession(sessionId).file!
+  await paintedMarkdown(tree.container, sessionId, firstPath)
+  const retained = getFilePaneSession(sessionId).committedFile!
   await click(tree.container, 'Open broken.png')
   expect(await staged(tree.container, '.file-pane-staging.file-pane-image img') !== null).toBe(true)
   // A successful refresh may paint during image preparation. The identity
