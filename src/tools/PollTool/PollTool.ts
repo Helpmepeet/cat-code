@@ -116,11 +116,11 @@ export async function pollCodeMode(
       const unsubscribeQueue = subscribeToCommandQueue(listener)
       const unsubscribeOutput = host.subscribeBackgroundModelOutput(listener)
       const unsubscribeSession = onSessionSwitch(listener)
-      // Stops can suppress the queue notification that normally wakes Poll.
-      const unsubscribeStop = initial.notificationSources > 0
+      // A stop or a concurrent TaskOutput read can consume the last result
+      // without a queue event. The final snapshot still prefers a queued notice.
+      const unsubscribeTermination = initial.notificationSources > 0
         ? subscribeToTaskTermination(task => {
-          if (task.status === 'killed' && watched.has(task.id) &&
-              context.getAppState().tasks[task.id] === task) listener()
+          if (watched.has(task.id) && context.getAppState().tasks[task.id] === task) listener()
         })
         : undefined
       const unsubscribeWorker = agentId && agentRunId
@@ -132,7 +132,7 @@ export async function pollCodeMode(
         unsubscribeQueue()
         unsubscribeOutput()
         unsubscribeSession()
-        unsubscribeStop?.()
+        unsubscribeTermination?.()
         unsubscribeWorker?.()
       }
     },
