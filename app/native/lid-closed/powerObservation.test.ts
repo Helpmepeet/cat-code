@@ -28,7 +28,8 @@ func lidBoolean(_ entry: io_registry_entry_t, _ key: String) -> Bool? { nil }
  }
 }`)
     const binary = join(scratch, 'tests')
-    const compiled = spawnSync('/usr/bin/swiftc', ['-module-cache-path', join(scratch, 'cache'), source, tests, '-o', binary], { encoding: 'utf8', timeout: 60_000 })
+    const compiled = spawnSync('/usr/bin/swiftc', ['-module-cache-path', join(import.meta.dir, 'dist', 'test-module-cache'),
+      source, tests, '-o', binary], { encoding: 'utf8', timeout: 60_000 })
     if (compiled.error || compiled.status !== 0) throw new Error(compiled.stderr || String(compiled.error))
     const result = spawnSync(binary, [], { encoding: 'utf8', timeout: 5000 })
     expect(result.status).toBe(0)
