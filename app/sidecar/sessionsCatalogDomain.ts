@@ -15,10 +15,10 @@
  * (undefined on the lite/enriched path) are NOT populated by this loader — the
  * catalog renders truth (0 / null) and the page flags those chips (C3
  * render-truth precedent).
- * Archive-return evidence gets a separate bounded backwards JSONL read stopping
- * at the latest genuine conversation entry, combined with the engine's durable
- * active lease acquisition marker. Arbitrary metadata timestamps remain only
- * in the existing ordering semantics.
+ * One bounded backwards JSONL read finds the latest genuine conversation entry
+ * and the newest recorded model independently. Archive-return evidence combines
+ * the conversation timestamp with the engine's durable active lease acquisition
+ * marker. Arbitrary metadata timestamps remain only in the ordering semantics.
  *
  * The enrich limit is the RETURNED count, so the pre-#16 default of 50 hid the
  * operator's real terminal history behind the newest ~day of dev/test sessions.
@@ -113,21 +113,18 @@ export async function enumerateSessionsCatalog(): Promise<SessionsCatalogSnapsho
 
 /**
  * Walk a transcript's JSONL lines newest-first under fixed read and record
- * budgets. `visit` gets each non-blank line and returns `undefined` to keep
- * walking, or the result (null included) to stop. Complete lines are decoded
- * locally and never cross the boundary. Large records can span chunks, but both
- * record memory and total per-file I/O are capped. Any unreadable, over-limit
- * or exhausted walk is null, never a guess.
+ * budgets. `visit` gets only complete non-blank lines and returns true to stop.
+ * A short read or exhausted budget leaves earlier findings intact.
  */
-async function walkTranscriptLinesBackwards<T>(
+async function walkTranscriptLinesBackwards(
   fullPath: string,
-  visit: (line: string) => T | null | undefined,
-): Promise<T | null> {
+  visit: (line: string) => boolean,
+): Promise<void> {
   let file: FileHandle | undefined
   try {
     file = await open(fullPath, 'r')
     const info = await file.stat()
-    if (!info.isFile()) return null
+    if (!info.isFile()) return
     let position = info.size
     let readBytes = 0
     let lineBytes = 0
@@ -138,12 +135,13 @@ async function walkTranscriptLinesBackwards<T>(
       if (fragment.length > 0) fragments.push(fragment)
       return true
     }
-    const finishLine = (): T | null | undefined => {
-      const line = Buffer.concat(fragments.reverse(), lineBytes).toString('utf8')
+    const finishLine = (): boolean => {
+      if (lineBytes === 0) return false
+      const bytes = fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments.reverse(), lineBytes)
+      const line = bytes.toString('utf8')
       fragments = []
       lineBytes = 0
-      if (line.trim().length === 0) return undefined
-      return visit(line)
+      return line.trim().length > 0 && visit(line)
     }
     while (position > 0 && readBytes < MAX_CONVERSATION_ACTIVITY_READ_BYTES) {
       const length = Math.min(
@@ -155,21 +153,20 @@ async function walkTranscriptLinesBackwards<T>(
       const chunk = Buffer.alloc(length)
       const { bytesRead } = await file.read(chunk, 0, length, position)
       // A concurrent truncate cannot supply a complete record.
-      if (bytesRead !== length) return null
+      if (bytesRead !== length) return
       readBytes += bytesRead
       let end = length
-      for (let index = length - 1; index >= 0; index--) {
-        if (chunk[index] !== 10) continue
-        if (!addFragment(chunk.subarray(index + 1, end))) return null
-        const found = finishLine()
-        if (found !== undefined) return found
+      while (end > 0) {
+        const index = chunk.lastIndexOf(10, end - 1)
+        if (index < 0) break
+        if (!addFragment(chunk.subarray(index + 1, end)) || finishLine()) return
         end = index
       }
-      if (!addFragment(chunk.subarray(0, end))) return null
+      if (!addFragment(chunk.subarray(0, end))) return
     }
-    return position === 0 ? finishLine() ?? null : null
+    if (position === 0) finishLine()
   } catch {
-    return null
+    // Unreadable records cannot supply any remaining evidence.
   } finally {
     await file?.close().catch(() => {})
   }
@@ -185,31 +182,22 @@ function parseJsonRecord(line: string): Record<string, unknown> | null {
 }
 
 /**
- * Read backwards only to the latest genuine message. Unknown, unreadable, or
- * over-limit evidence is null, never an mtime fallback.
+ * Skip non-messages (undefined). A genuine message with a bad timestamp is
+ * conclusive (null), even if the model search continues to an older message.
  */
-export async function readConversationActivityAtMs(
-  fullPath: string,
-  sessionId: string,
-): Promise<number | null> {
-  return walkTranscriptLinesBackwards(fullPath, line => {
-    const record = parseJsonRecord(line)
-    if (
-      !record ||
-      (record.type !== 'user' && record.type !== 'assistant') ||
-      record.sessionId !== sessionId ||
-      record.isSidechain === true ||
-      record.isMeta === true ||
-      record.isVirtual === true ||
-      record.isCompactSummary === true ||
-      record.isInternalNoResponseSentinel === true ||
-      !isRecord(record.message) ||
-      (typeof record.message.content !== 'string' && !Array.isArray(record.message.content))
-    ) return undefined
-    if (typeof record.timestamp !== 'string') return null
-    const timestamp = Date.parse(record.timestamp)
-    return Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : null
-  })
+function conversationTimestamp(record: Record<string, unknown>): number | null | undefined {
+  if (
+    (record.type !== 'user' && record.type !== 'assistant') ||
+    record.isMeta === true ||
+    record.isVirtual === true ||
+    record.isCompactSummary === true ||
+    record.isInternalNoResponseSentinel === true ||
+    !isRecord(record.message) ||
+    (typeof record.message.content !== 'string' && !Array.isArray(record.message.content))
+  ) return undefined
+  if (typeof record.timestamp !== 'string') return null
+  const timestamp = Date.parse(record.timestamp)
+  return Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : null
 }
 
 function readModelId(value: unknown): string | null {
@@ -221,48 +209,49 @@ function readModelId(value: unknown): string | null {
 }
 
 /**
- * The newest model the transcript records: a `run_facts` snapshot or a main-thread
- * assistant response, whichever was written last (the same two sources
- * `transcriptRunFacts.ts` reads). Sidechain records belong to subagents, which
- * run on their own models, so they never speak for the session. Same walk and
- * budgets as the activity read; null when the tail holds neither.
+ * Read the conversation timestamp and model from the same transcript tail.
+ * A run_facts snapshot can change the model without advancing conversation
+ * activity, and a new prompt can advance activity without naming a model.
  */
-export async function readNewestModelId(
+export async function readCatalogTranscript(
   fullPath: string,
   sessionId: string,
-): Promise<string | null> {
-  return walkTranscriptLinesBackwards(fullPath, line => {
-    // Cheap pre-filter: skip the JSON parse for lines that cannot carry a model.
-    if (!line.includes('"model"')) return undefined
+): Promise<{ conversationAt: number | null; model: string | null }> {
+  let conversationAt: number | null | undefined
+  let model: string | null = null
+  await walkTranscriptLinesBackwards(fullPath, line => {
+    const checkModel = model === null && line.includes('"model"')
+    if (conversationAt !== undefined && !checkModel) return false
     const record = parseJsonRecord(line)
-    if (!record || record.sessionId !== sessionId || record.isSidechain === true) return undefined
-    if (record.type === 'system' && record.subtype === 'run_facts') {
-      return readModelId(record.model) ?? undefined
+    if (!record || record.sessionId !== sessionId || record.isSidechain === true) return false
+    if (conversationAt === undefined) conversationAt = conversationTimestamp(record)
+    if (checkModel) {
+      if (record.type === 'system' && record.subtype === 'run_facts') {
+        model = readModelId(record.model)
+      } else if (record.type === 'assistant' && isRecord(record.message)) {
+        model = readModelId(record.message.model)
+      }
     }
-    if (record.type === 'assistant' && isRecord(record.message)) {
-      return readModelId(record.message.model) ?? undefined
-    }
-    return undefined
+    return conversationAt !== undefined && model !== null
   })
+  return { conversationAt: conversationAt ?? null, model }
 }
 
 /** Sequential reads keep transcript buffers bounded across the entire catalog. */
 export async function annotateSessionActivity(
   snapshot: SessionsCatalogSnapshot,
   logs: readonly LogOption[],
-  readConversation: typeof readConversationActivityAtMs = readConversationActivityAtMs,
+  readTranscript: typeof readCatalogTranscript = readCatalogTranscript,
   readActivation: typeof readTranscriptActivationAtMs = readTranscriptActivationAtMs,
-  readModel: typeof readNewestModelId = readNewestModelId,
 ): Promise<SessionsCatalogSnapshot> {
   const paths = new Map(logs.map(log => [log.sessionId, log.fullPath]))
   const entries: SessionCatalogEntry[] = []
   for (const entry of snapshot.entries) {
     const fullPath = paths.get(entry.sessionId)
-    const conversationAt = fullPath
-      ? await readConversation(fullPath, entry.sessionId)
-      : null
+    const { conversationAt, model } = fullPath
+      ? await readTranscript(fullPath, entry.sessionId)
+      : { conversationAt: null, model: null }
     const activatedAt = await readActivation(entry.sessionId)
-    const model = fullPath ? await readModel(fullPath, entry.sessionId) : null
     entries.push({
       ...entry,
       sessionActivityAtMs: conversationAt === null ? activatedAt

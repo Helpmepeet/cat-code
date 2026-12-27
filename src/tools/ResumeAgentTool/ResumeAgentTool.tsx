@@ -9,6 +9,7 @@ import { errorMessage } from '../../utils/errors.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
 import {
+  displayNameForAgent,
   formatResumedContextNotice,
   resolveAgentTarget,
 } from '../AgentTool/resolveAgentTarget.js'
@@ -129,7 +130,8 @@ export const ResumeAgentTool = buildTool({
       }
     }
 
-    // Re-read state after resolution: resolveAgentTarget may have awaited
+    const displayName = await displayNameForAgent({ ...resolved, appState })
+    // Re-read state after resolution: target and name lookup may have awaited
     // I/O, during which the target could have been resumed/started running
     // by another call. Reject off fresh state, not the pre-resolution
     // snapshot.
@@ -139,13 +141,13 @@ export const ResumeAgentTool = buildTool({
       return {
         data: {
           success: false,
-          message: `Agent "${resolved.displayName}" is already running; resume is not needed. Any message you send via SendMessage will queue automatically for this worker execution.`,
+          message: `Agent "${displayName}" is already running; resume is not needed. Any message you send via SendMessage will queue automatically for this worker execution.`,
         },
       }
     }
 
     try {
-      await resumeAgentBackground({
+      const previous = await resumeAgentBackground({
         agentId: resolved.agentId,
         prompt: input.prompt,
         sourceSessionId: resolved.sourceSessionId,
@@ -157,7 +159,7 @@ export const ResumeAgentTool = buildTool({
       return {
         data: {
           success: true,
-          message: `Resumed "${resolved.displayName}" in the background.${formatResumedContextNotice(resolved.contextTokens, resolved.contextWindowTokens)} You will be notified when it completes; do independent work or yield.`,
+          message: `Resumed "${displayName}" in the background.${formatResumedContextNotice(previous.contextTokens, previous.contextWindowTokens)} You will be notified when it completes; do independent work or yield.`,
         },
       }
     } catch (e) {
@@ -165,7 +167,7 @@ export const ResumeAgentTool = buildTool({
         return {
           data: {
             success: false,
-            message: `Agent "${resolved.displayName}" has no transcript to resume; it may have been cleaned up. Launch a new subagent.`,
+            message: `Agent "${displayName}" has no transcript to resume; it may have been cleaned up. Launch a new subagent.`,
           },
         }
       }
@@ -173,14 +175,14 @@ export const ResumeAgentTool = buildTool({
         return {
           data: {
             success: false,
-            message: `Agent "${resolved.displayName}" is already running; resume is not needed. Any message you send via SendMessage will queue automatically for this worker execution.`,
+            message: `Agent "${displayName}" is already running; resume is not needed. Any message you send via SendMessage will queue automatically for this worker execution.`,
           },
         }
       }
       return {
         data: {
           success: false,
-          message: `Failed to resume "${resolved.displayName}": ${errorMessage(e)}`,
+          message: `Failed to resume "${displayName}": ${errorMessage(e)}`,
         },
       }
     }

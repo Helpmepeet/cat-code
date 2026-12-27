@@ -19,6 +19,45 @@ function options(extra: Partial<NdjsonWorkerOptions> = {}): NdjsonWorkerOptions 
     escalateKillAfterMs: 10, finalCloseWaitMs: 10, maxRecordBytes: 100,
     onRecord: () => 'continue', onOversizeRecord: () => {}, ...extra }
 }
+
+test('stdout frames split UTF-8 and coalesced records with a per-line byte cap', async () => {
+  const fixture = fake()
+  const lines: Buffer[] = []
+  const task = runNdjsonWorker(options({
+    ...fixture, maxRecordBytes: 5,
+    onRecord: line => { lines.push(line); return 'continue' },
+    onOversizeRecord: () => { throw new Error('unexpected oversized record') },
+  }))
+  for (const byte of Buffer.from('"界"')) fixture.child.stdout.write(Buffer.from([byte]))
+  fixture.child.stdout.write('\n\nnull\ntrue\n"')
+  fixture.child.stdout.write('x"\n界')
+  fixture.child.emit('close', 0, null)
+  expect((await task).trailingBytes).toBe(3)
+  expect(lines.map(line => line.toString())).toEqual(['"界"', 'null', 'true', '"x"'])
+  expect(fixture.signals).toEqual([])
+})
+
+test.each([
+  { name: 'oversized line', end: '4\n1\n', expected: 'oversized', trailing: 2 },
+  { name: 'oversized tail', end: '4', expected: 'oversized', trailing: 4 },
+  { name: 'caller stop', end: '\n1\n', expected: '123', trailing: 2 },
+])('stdout stops and counts remaining bytes on $name', async ({ end, expected, trailing }) => {
+  const fixture = fake()
+  const calls: string[] = []
+  const task = runNdjsonWorker(options({
+    ...fixture, maxRecordBytes: 3,
+    onRecord: line => { calls.push(line.toString()); return 'stop' },
+    onOversizeRecord: () => { calls.push('oversized') },
+  }))
+  fixture.child.stdout.write('123')
+  fixture.child.stdout.write(end)
+  fixture.child.stdout.write('2\n')
+  fixture.child.emit('close', 0, null)
+  expect((await task).trailingBytes).toBe(trailing)
+  expect(calls).toEqual([expected])
+  expect(fixture.signals).toEqual(['SIGTERM'])
+})
+
 test.each(['close', 'error'])('an old exit followed by delayed %s cannot release a replacement writer', async terminal => {
   const first = fake()
   const second = fake()

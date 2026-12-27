@@ -15,8 +15,7 @@ import {
   MAX_CONVERSATION_ACTIVITY_READ_BYTES,
   MAX_CONVERSATION_ACTIVITY_RECORD_BYTES,
   mapLogOptionToCatalogEntry,
-  readConversationActivityAtMs,
-  readNewestModelId,
+  readCatalogTranscript,
 } from './sessionsCatalogDomain.js'
 
 function makeLog(partial: Partial<LogOption>): LogOption {
@@ -43,6 +42,9 @@ function result(logs: LogOption[], allStatCount = logs.length): SessionLogResult
 
 describe('conversation activity evidence', () => {
   const sessionId = 'conversation'
+  async function activityAt(path: string) {
+    return (await readCatalogTranscript(path, sessionId)).conversationAt
+  }
   const message = (type: 'user' | 'assistant', at: number, extra: object = {}) => ({
     type, sessionId, timestamp: new Date(at).toISOString(),
     message: { role: type, content: type === 'user' ? 'prompt' : [{ type: 'text', text: 'reply' }] },
@@ -72,7 +74,7 @@ describe('conversation activity evidence', () => {
       { type: 'custom-title', sessionId, customTitle: 'Renamed', timestamp: new Date(8000).toISOString() },
     ]
     await withTranscript(records.map(record => JSON.stringify(record)).join('\n') + '\n', async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBe(200)
+      expect(await activityAt(path)).toBe(200)
       const logs = [makeLog({ sessionId, fullPath: path, modified: new Date(8000) })]
       const original = buildSessionsCatalogSnapshot(result(logs), 9000)
       const annotated = await annotateSessionActivity(original, logs)
@@ -91,7 +93,7 @@ describe('conversation activity evidence', () => {
         JSON.stringify({ type: 'thread-goal', timestamp: new Date(5000).toISOString() }),
         JSON.stringify(message(type, 201)),
       ].join('\n'), async path => {
-        expect(await readConversationActivityAtMs(path, sessionId)).toBe(201)
+        expect(await activityAt(path)).toBe(201)
       })
     }
   })
@@ -106,7 +108,7 @@ describe('conversation activity evidence', () => {
     await withTranscript(JSON.stringify(record) + '\r\n' + JSON.stringify({
       type: 'thread-goal', timestamp: new Date(5000).toISOString(),
     }) + '\r\n', async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBe(201)
+      expect(await activityAt(path)).toBe(201)
     })
   })
 
@@ -121,7 +123,7 @@ describe('conversation activity evidence', () => {
       message('assistant', 10_000, { sessionId: 'other' }),
     ]
     await withTranscript(records.map(record => JSON.stringify(record)).join('\n'), async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBe(100)
+      expect(await activityAt(path)).toBe(100)
     })
   })
 
@@ -129,7 +131,7 @@ describe('conversation activity evidence', () => {
     await withTranscript(JSON.stringify(message('user', 201, {
       origin: { kind: 'peer', sessionId: 'sender' },
     })), async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBe(201)
+      expect(await activityAt(path)).toBe(201)
     })
   })
 
@@ -139,8 +141,32 @@ describe('conversation activity evidence', () => {
       JSON.stringify(message('user', 100)) + '\n' + JSON.stringify(message('assistant', 201, { timestamp: 'invalid' })),
     ]) {
       await withTranscript(contents, async path => {
-        expect(await readConversationActivityAtMs(path, sessionId)).toBeNull()
-        expect(await readConversationActivityAtMs(path + '.missing', sessionId)).toBeNull()
+        expect(await activityAt(path)).toBeNull()
+        expect(await activityAt(path + '.missing')).toBeNull()
+      })
+    }
+  })
+
+  test('finding the model further back cannot replace an invalid latest timestamp', async () => {
+    const records = [
+      JSON.stringify(message('assistant', 100, { message: { model: 'older', content: 'answer' } })),
+      '{broken',
+      JSON.stringify(message('user', 201, { timestamp: 'invalid' })),
+      JSON.stringify({ type: 'system', subtype: 'run_facts', sessionId, model: 'worker', isSidechain: true }),
+    ]
+    await withTranscript(records.join('\n'), async path => {
+      expect(await readCatalogTranscript(path, sessionId)).toEqual({ conversationAt: null, model: 'older' })
+    })
+  })
+
+  test('model and activity can come from different chunks in either order', async () => {
+    const user = JSON.stringify(message('user', 123))
+    const facts = JSON.stringify({ type: 'system', subtype: 'run_facts', sessionId, model: 'new' })
+    const older = JSON.stringify(message('assistant', 99, { message: { model: 'old', content: 'answer' } }))
+    const metadata = JSON.stringify({ type: 'custom-title', sessionId, title: 'x'.repeat(70 * 1024) })
+    for (const records of [[older, user, metadata, facts], [older, facts, metadata, user]]) {
+      await withTranscript(records.join('\r\n'), async path => {
+        expect(await readCatalogTranscript(path, sessionId)).toEqual({ conversationAt: 123, model: 'new' })
       })
     }
   })
@@ -149,19 +175,20 @@ describe('conversation activity evidence', () => {
     await withTranscript(JSON.stringify(message('user', 100)) + '\n' + JSON.stringify(
       message('assistant', 9000, { message: { content: 'x'.repeat(MAX_CONVERSATION_ACTIVITY_RECORD_BYTES) } }),
     ), async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBeNull()
+      expect(await activityAt(path)).toBeNull()
     })
   })
 
   test('read budget stops a metadata tail, but old huge history does not hide a recent message', async () => {
     const metadata = JSON.stringify({ type: 'thread-goal', timestamp: new Date(5000).toISOString() }) + '\n'
     const tail = metadata.repeat(Math.ceil(MAX_CONVERSATION_ACTIVITY_READ_BYTES / metadata.length) + 1)
-    await withTranscript(JSON.stringify(message('user', 100)) + '\n' + tail, async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBeNull()
+    const facts = JSON.stringify({ type: 'system', subtype: 'run_facts', sessionId, model: 'latest' })
+    await withTranscript(JSON.stringify(message('user', 100)) + '\n' + tail + facts, async path => {
+      expect(await readCatalogTranscript(path, sessionId)).toEqual({ conversationAt: null, model: 'latest' })
     })
-    await withTranscript('x'.repeat(MAX_CONVERSATION_ACTIVITY_READ_BYTES) + '\n' +
+    await withTranscript(facts + '\n' + 'x'.repeat(MAX_CONVERSATION_ACTIVITY_READ_BYTES) + '\n' +
       JSON.stringify(message('assistant', 201)), async path => {
-      expect(await readConversationActivityAtMs(path, sessionId)).toBe(201)
+      expect(await readCatalogTranscript(path, sessionId)).toEqual({ conversationAt: 201, model: null })
     })
   })
 
@@ -180,7 +207,7 @@ describe('conversation activity evidence', () => {
     ]) {
       const annotated = await annotateSessionActivity(
         snapshot, logs,
-        async () => conversationAt ?? null,
+        async () => ({ conversationAt: conversationAt ?? null, model: null }),
         async () => activatedAt ?? null,
       )
       expect(annotated.entries[0]?.sessionActivityAtMs).toBe(expected)
@@ -208,7 +235,7 @@ describe('newest transcript model (sidebar model mark)', () => {
     try {
       const fullPath = join(dir, 'modeled.jsonl')
       await writeFile(fullPath, records.map(record => JSON.stringify(record)).join('\n') + terminator)
-      return await readNewestModelId(fullPath, sessionId)
+      return (await readCatalogTranscript(fullPath, sessionId)).model
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -243,7 +270,7 @@ describe('newest transcript model (sidebar model mark)', () => {
   test('a transcript that recorded no model, or cannot be read, is null', async () => {
     expect(await modelOf([user()])).toBeNull()
     expect(await modelOf([])).toBeNull()
-    expect(await readNewestModelId('/nonexistent/modeled.jsonl', sessionId)).toBeNull()
+    expect((await readCatalogTranscript('/nonexistent/modeled.jsonl', sessionId)).model).toBeNull()
   })
 
   test('annotation carries the model onto the entry and leaves it absent when unknown', async () => {
@@ -252,11 +279,17 @@ describe('newest transcript model (sidebar model mark)', () => {
       makeLog({ sessionId: 'without', fullPath: '/t/without.jsonl' }),
       makeLog({ sessionId: 'nopath' }),
     ]
+    const reads: string[] = []
     const annotated = await annotateSessionActivity(
       buildSessionsCatalogSnapshot(result(logs)), logs,
-      async () => null, async () => null,
-      async (path) => (path === '/t/with.jsonl' ? 'gpt-6-sol' : null),
+      async path => {
+        reads.push(path)
+        return { conversationAt: 201, model: path === '/t/with.jsonl' ? 'gpt-6-sol' : null }
+      },
+      async () => 100,
     )
+    expect(reads).toEqual(['/t/with.jsonl', '/t/without.jsonl'])
+    expect(annotated.entries.map(entry => entry.sessionActivityAtMs)).toEqual([201, 201, 100])
     expect(annotated.entries.map(entry => entry.model)).toEqual(['gpt-6-sol', undefined, undefined])
     expect('model' in annotated.entries[1]!).toBe(false)
     expect(scanForSecrets(annotated).ok).toBe(true)

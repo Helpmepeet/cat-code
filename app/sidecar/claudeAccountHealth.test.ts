@@ -30,12 +30,13 @@ function setup() {
 }
 async function freshHealth(directory: string) {
   const authority = new URL('../../src/services/api/claudeAccountAuthority.ts', import.meta.url).pathname
-  const domain = new URL('./accountsDomain.ts', import.meta.url).pathname
+  // Each reader starts cold. Load the production projection without the OAuth and command machinery.
+  const projection = new URL('./claudeAccountHealth.ts', import.meta.url).pathname
   const child = Bun.spawn([process.execPath, '-e', `
     globalThis.fetch = () => { throw new Error('network forbidden') };
     const a = await import(${JSON.stringify(authority)});
     a.setClaudeAuthorityVaultPathForTest(${JSON.stringify(directory)});
-    const { projectClaudeAccountHealth } = await import(${JSON.stringify(domain)});
+    const { projectClaudeAccountHealth } = await import(${JSON.stringify(projection)});
     console.log(JSON.stringify(projectClaudeAccountHealth(a.readClaudeAccountAuthority('health-account'))));
   `], { env: { ...process.env, HOME: directory, CLAUDE_CONFIG_DIR: join(directory, 'config'), CLAUDE_CODE_SIMPLE: '1' }, stdout: 'pipe', stderr: 'pipe' })
   const output = await new Response(child.stdout).text()

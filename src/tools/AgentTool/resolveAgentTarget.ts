@@ -21,18 +21,9 @@ import { parseLocalRecipient, recipientNameKey } from '../../utils/recipientIden
 export type ResolvedAgentTarget = {
   agentId: string
   sourceSessionId: string
-  displayName: string
-  // Best-effort current context size of the target, in tokens. Read from live
-  // task progress when the agent is still in memory, else recomputed from the
-  // last API response in its on-disk transcript. undefined when neither is
-  // available.
-  contextTokens?: number
-  // Best-effort max context window for the model that produced contextTokens.
-  // Lets callers render context size as a comparable fraction when available.
-  contextWindowTokens?: number
 }
 
-type DisplayNameOptions = {
+type AgentTargetOptions = {
   agentId: string
   appState: Pick<AppState, 'agentNameRegistry' | 'tasks'>
   sourceSessionId?: string
@@ -122,7 +113,7 @@ export async function displayNameForAgent({
   agentId,
   appState,
   sourceSessionId,
-}: DisplayNameOptions): Promise<string> {
+}: AgentTargetOptions): Promise<string> {
   for (const [name, id] of appState.agentNameRegistry) {
     if (id === agentId) return `@${name}`
   }
@@ -143,7 +134,7 @@ export async function displayNameForAgent({
   return shortAgentId(agentId)
 }
 
-type ContextStats = {
+export type ContextStats = {
   contextTokens?: number
   contextWindowTokens?: number
 }
@@ -179,14 +170,17 @@ function contextStatsFromMessages(messages: Message[]): ContextStats {
  * API response in the on-disk transcript for evicted/terminated agents. Never
  * throws — returns empty stats when the size can't be determined.
  */
-async function contextStatsForAgent({
+export async function contextStatsForAgent({
   agentId,
   appState,
   sourceSessionId,
-}: DisplayNameOptions): Promise<ContextStats> {
+  messages,
+}: AgentTargetOptions & { messages?: Message[] }): Promise<ContextStats> {
   const task = appState.tasks[agentId]
   const transcriptStats = async (): Promise<ContextStats> => {
     try {
+      // Resume already loaded the authoritative transcript after flushing.
+      if (messages !== undefined) return contextStatsFromMessages(messages)
       const currentSessionId = getSessionId()
       const transcript =
         sourceSessionId && sourceSessionId !== currentSessionId
@@ -232,6 +226,7 @@ async function transcriptExistsForCurrentSession(agentId: string): Promise<boole
   }
 }
 
+/** Resolve identity without loading a worker's conversation for display hints. */
 export async function resolveAgentTarget({
   input,
   appState,
@@ -246,35 +241,14 @@ export async function resolveAgentTarget({
 
   const registered = lookupAgentNameRegistry(appState.agentNameRegistry, target)
   if (registered) {
-    const opts = { agentId: registered, appState, sourceSessionId: sessionId }
-    const [displayName, contextStats] = await Promise.all([
-      displayNameForAgent(opts),
-      contextStatsForAgent(opts),
-    ])
-    return {
-      agentId: registered,
-      sourceSessionId: sessionId,
-      displayName,
-      ...contextStats,
-    }
+    return { agentId: registered, sourceSessionId: sessionId }
   }
 
   const durableTarget = await resolveWorkerAgentTarget(sessionId, target)
   if (durableTarget) {
-    const opts = {
-      agentId: durableTarget.agentId,
-      appState,
-      sourceSessionId: durableTarget.originSessionId,
-    }
-    const [displayName, contextStats] = await Promise.all([
-      displayNameForAgent(opts),
-      contextStatsForAgent(opts),
-    ])
     return {
       agentId: durableTarget.agentId,
       sourceSessionId: durableTarget.originSessionId,
-      displayName,
-      ...contextStats,
     }
   }
 
@@ -287,21 +261,7 @@ export async function resolveAgentTarget({
   if (metadataMatches.length > 1) return null
   const metadataTarget = metadataMatches[0]
   if (metadataTarget) {
-    const opts = {
-      agentId: metadataTarget.agentId,
-      appState,
-      sourceSessionId: sessionId,
-    }
-    const [displayName, contextStats] = await Promise.all([
-      displayNameForAgent(opts),
-      contextStatsForAgent(opts),
-    ])
-    return {
-      agentId: metadataTarget.agentId,
-      sourceSessionId: sessionId,
-      displayName,
-      ...contextStats,
-    }
+    return { agentId: metadataTarget.agentId, sourceSessionId: sessionId }
   }
 
   const rawAgentId = toAgentId(target)
@@ -319,15 +279,5 @@ export async function resolveAgentTarget({
     return null
   }
 
-  const opts = { agentId: rawAgentId, appState, sourceSessionId: sessionId }
-  const [displayName, contextStats] = await Promise.all([
-    displayNameForAgent(opts),
-    contextStatsForAgent(opts),
-  ])
-  return {
-    agentId: rawAgentId,
-    sourceSessionId: sessionId,
-    displayName,
-    ...contextStats,
-  }
+  return { agentId: rawAgentId, sourceSessionId: sessionId }
 }

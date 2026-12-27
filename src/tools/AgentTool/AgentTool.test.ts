@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 
 import { randomUUID } from 'crypto'
 import { mkdtempSync } from 'fs'
@@ -24,6 +24,8 @@ import { AppStateProvider, getDefaultAppState } from '../../state/AppState.js'
 import type { McpRuntimeSnapshot, Tool, ToolUseContext } from '../../Tool.js'
 import { getBuiltInAgents } from './builtInAgents.js'
 import type { Message } from '../../types/message.js'
+import { getAgentLifecycleCompletion } from './agentLifecycleOwnership.js'
+import { resetCommandQueue } from '../../utils/messageQueueManager.js'
 import {
   getCodexLeaseForOwner,
   resetCodexLeaseManagerForTest,
@@ -105,6 +107,7 @@ const {
   AgentTool,
   buildAgentSessionStateTracking,
   continueAgentIterator,
+  createAgentMessageWaiter,
   deriveSessionStateTrackingObjective,
   finalizeFailedAgentLaunch,
   inputSchema,
@@ -199,6 +202,7 @@ function createToolContextForCwd(additionalWorkingDirectories: string[] = []) {
     },
     abortController: new AbortController(),
     readFileState: new Map(),
+    messages: [],
     toolUseId: 'agent-cwd',
     contentReplacementState: {},
     renderedSystemPrompt: undefined,
@@ -542,6 +546,7 @@ test('required MCP availability rejects an authentication pseudo-tool', async ()
     resources: {},
   }
   const context = {
+    messages: [],
     options: {
       agentDefinitions: {
         allAgents: [agent],
@@ -635,6 +640,7 @@ test('waits for a required MCP server then launches the agent with its fresh sna
   }
   const context = {
     toolUseId: 'agent-mcp-handoff',
+    messages: [],
     abortController: new AbortController(),
     getAppState: () => appState,
     setAppState: (update: (previous: typeof appState) => typeof appState) => {
@@ -692,6 +698,85 @@ test('waits for a required MCP server then launches the agent with its fresh sna
   expect(invocation?.availableTools).toContain(freshTool)
   expect(invocation?.availableTools).not.toContain(staleTurnStartTool)
 })
+
+test('a foreground worker subscribes to background transfer once across many messages', async () => {
+  const signal = Promise.withResolvers<void>()
+  const subscribe = spyOn(signal.promise, 'then')
+  try {
+    const wait = createAgentMessageWaiter(signal.promise)
+    for (let i = 0; i < 100; i++) {
+      const step = { done: false as const, value: createUserMessage({ content: String(i) }) }
+      expect(await wait(Promise.resolve(step))).toBe(step)
+    }
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    await expect(wait(Promise.reject(new Error('worker failed')))).rejects.toThrow('worker failed')
+    signal.resolve()
+    expect(await wait(Promise.resolve({ done: true, value: undefined }))).toBe('background')
+  } finally {
+    subscribe.mockRestore()
+  }
+})
+
+test.each(['foreground', 'background', 'retained', 'transferred'])(
+  'shell progress reaches live observers without republishing unchanged counters (%s)',
+  async mode => {
+    const parent = createToolContextForCwd() as ToolUseContext
+    let state = parent.getAppState()
+    parent.getAppState = () => state
+    parent.setAppState = update => { state = update(state) }
+    parent.setResponseLength = () => {}
+    const ticks = [1, 2, 3].map(i => ({
+      type: 'progress' as const, uuid: randomUUID(), toolUseID: `progress-${i}`,
+      data: { type: 'bash_progress', fullOutput: `tail ${i}` },
+    }))
+    const forwarded: unknown[] = []
+    const snapshots: unknown[] = []
+    useRealRunAgent = true
+    queryScript = async function* (child) {
+      const id = child!.agentId!
+      const task = state.tasks[id]
+      if (mode === 'retained' && task?.type === 'local_agent') {
+        state = { ...state, tasks: { ...state.tasks, [id]: { ...task, retain: true } } }
+      }
+      yield createAssistantMessage({ content: [{
+        type: 'tool_use', id: 'shell', name: 'Bash', input: { command: 'echo hi' },
+        caller: { type: 'direct' },
+      }] })
+      if (mode === 'transferred') parent.abortController.abort('interrupt')
+      for (const tick of ticks) {
+        yield tick
+        const current = state.tasks[id]
+        if (current?.type === 'local_agent') snapshots.push(current.progress)
+      }
+      yield createUserMessage({ content: [{ type: 'tool_result', tool_use_id: 'shell', content: 'hi' }] })
+      yield createAssistantMessage({ content: 'done' })
+    }
+    try {
+      const { data } = await AgentTool.call(
+        { ...baseInput, subagent_type: 'general-purpose', run_in_background: mode === 'background' || mode === 'retained' },
+        parent, undefined as never, createAssistantMessage({ content: 'launch' }),
+        progress => { if (progress.data.type === 'bash_progress') forwarded.push(progress.data) },
+      )
+      if (mode === 'foreground') {
+        expect(forwarded).toEqual(ticks.map(tick => tick.data))
+        expect(data).toMatchObject({ status: 'completed', totalToolUseCount: 1, content: [{ text: 'done' }] })
+        return
+      }
+      if (data.status !== 'async_launched') throw new Error('Expected a background worker')
+      await getAgentLifecycleCompletion(data.agentId)
+      const finished = state.tasks[data.agentId]
+      expect(finished).toMatchObject({ status: 'completed', result: { totalToolUseCount: 1, content: [{ text: 'done' }] } })
+      expect(snapshots).toHaveLength(ticks.length)
+      expect(snapshots[0]).toMatchObject({ toolUseCount: 1 })
+      expect(new Set(snapshots).size).toBe(1)
+      if (finished?.type !== 'local_agent') throw new Error('Expected a local worker')
+      expect(finished.messages?.filter(message => message.type === 'progress') ?? [])
+        .toEqual(mode === 'retained' ? ticks : [])
+    } finally {
+      resetCommandQueue()
+    }
+  },
+)
 
 test('background transfer continues the same live iterator from its in-flight next result', async () => {
   const first = { type: 'progress', toolUseID: 'one' } as unknown as Message

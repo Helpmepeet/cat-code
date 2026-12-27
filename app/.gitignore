@@ -19,6 +19,7 @@ dist-app/
 
 # Deps
 node_modules/
+.eslintcache
 
 # headless visual-acceptance captures (scripts/visual-acceptance.ts)
 .visual-acceptance/

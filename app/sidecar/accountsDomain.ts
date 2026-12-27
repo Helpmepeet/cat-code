@@ -134,7 +134,8 @@ import {
 } from '../../src/utils/auth.js'
 import { clearAuthRelatedCaches } from '../../src/commands/logout/logout.js'
 import { getInitialSettings } from '../../src/utils/settings/settings.js'
-import { readClaudeAccountAuthority, type ClaudeAuthorityRead } from '../../src/services/api/claudeAccountAuthority.js'
+import { readClaudeAccountAuthority } from '../../src/services/api/claudeAccountAuthority.js'
+import { projectClaudeAccountHealth } from './claudeAccountHealth.js'
 import type {
   AccountResultFrame,
   AccountLoginProvider,
@@ -147,6 +148,8 @@ import type {
   OAuthLoginProgress,
   SignedOutCodexProfileStatus,
 } from '../shared/protocol.js'
+
+export { projectClaudeAccountHealth }
 
 /** Pure — the redacted outcome payload a verb produces (no transport, no secret). */
 export type AccountVerbResult = {
@@ -708,22 +711,6 @@ export function buildAccountsSnapshot(
     anthropicRouteAvailable,
     anthropicSubscriptionActive,
   }
-}
-
-/** Only public counters and dispositions cross the engine boundary. */
-export function projectClaudeAccountHealth(
-  authority: ClaudeAuthorityRead,
-): Pick<AnthropicAccountStatus, 'loginGeneration' | 'credentialRevision' | 'credentialHealth'> {
-  if (authority.status === 'missing') return {}
-  if (!('record' in authority)) return { credentialHealth: 'sign_in_required' }
-  const { record, handle } = authority
-  const credentialHealth =
-    record.pendingLogin ? 'persistence_pending' :
-    record.credentialDisposition === 'rejected' ? 'sign_in_required' :
-    record.refreshIntent?.phase === 'dispatched' || record.refreshIntent?.phase === 'uncertain' ||
-      record.credentialDisposition === 'uncertain' ? 'refresh_uncertain' :
-    authority.status !== 'ready' ? 'sign_in_required' : 'ready'
-  return { loginGeneration: handle.generation, credentialRevision: handle.revision, credentialHealth }
 }
 
 /* ------------------------------------------------------------------------- *

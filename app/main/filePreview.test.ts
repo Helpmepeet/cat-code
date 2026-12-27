@@ -29,7 +29,7 @@ async function fixture() {
   await writeFile(join(outside, 'secret.css'), 'secret')
   let sessions = [sessionDescriptorFixture({ appSessionId: 's1', cwd: root })]
   const events: FilePreviewEvent[] = []
-  const service = previewService({ sessions: () => sessions, publish: event => events.push(event), home: root })
+  const service = previewService({ session: id => sessions.find(row => row.appSessionId === id), publish: event => events.push(event), home: root })
   const preview = await service.prepare({ appSessionId: 's1', path: 'REPORT.HTML:14' })
   if (!preview) throw new Error('Expected preview')
   return { root, outside, service, preview, events,
@@ -418,7 +418,7 @@ test('does not mint a capability when session authority changes while the root i
     await mkdir(join(root, 'old')); await mkdir(join(root, 'new'))
     await writeFile(join(root, 'old/report.html'), '<h1>Old workspace</h1>')
     let session = sessionDescriptorFixture({ appSessionId: 'moving', cwd: join(root, 'old') })
-    const service = previewService({ sessions: () => [session], publish: () => {} })
+    const service = previewService({ session: () => session, publish: () => {} })
     try {
       const pending = service.prepare({ appSessionId: 'moving', path: 'report.html' })
       await Bun.sleep(10)
@@ -434,7 +434,7 @@ test.skipIf(process.getuid?.() === 0)('a watcher failure before subscription is 
   const locked = join(root, 'locked')
   await mkdir(locked)
   const service = previewService({
-    sessions: () => [sessionDescriptorFixture({ appSessionId: 'watch-failure', cwd: root })],
+    session: () => sessionDescriptorFixture({ appSessionId: 'watch-failure', cwd: root }),
     publish: () => {},
   })
   try {
@@ -456,7 +456,14 @@ test.skipIf(process.getuid?.() === 0)('a watcher failure before subscription is 
 test('retained saved sessions leave same-file reuse and foreground replacement available', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'cat-preview-capacity-')), root = await realpath(directory)
   const sessions = Array.from({ length: 33 }, (_, index) => sessionDescriptorFixture({ appSessionId: `saved-${index}`, cwd: root, status: 'exited', restorable: true }))
-  const service = previewService({ sessions: () => sessions, publish: () => {} })
+  const checked: string[] = []
+  const service = previewService({
+    session: id => {
+      checked.push(id)
+      return sessions.find(row => row.appSessionId === id)
+    },
+    publish: () => {},
+  })
   try {
     await writeFile(join(root, 'report.html'), '<h1>Current report</h1>')
     await writeFile(join(root, 'replacement.html'), '<h1>Replacement report</h1>')
@@ -472,8 +479,12 @@ test('retained saved sessions leave same-file reuse and foreground replacement a
     expect(reused?.url).toBe(foreground.url)
     const replacement = await service.prepare({ appSessionId: 'saved-0', path: 'replacement.html' })
     expect(replacement).not.toBeNull()
+    checked.length = 0
     expect(await (await service.respond(new Request(foreground.url))).text()).toContain('Current report')
     expect(await (await service.respond(new Request(replacement!.url))).text()).toContain('Replacement report')
+    expect(checked).toEqual(['saved-0', 'saved-0'])
+    sessions[0] = { ...sessions[0]!, moving: true }
+    expect((await service.respond(new Request(foreground.url))).status).toBe(403)
     expect(await service.prepare({ appSessionId: 'saved-32', path: 'report.html' })).not.toBeNull()
   } finally {
     service.dispose()
