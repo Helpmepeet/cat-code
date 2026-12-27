@@ -235,6 +235,24 @@ for (const answer of ['approve', 'decline', 'unavailable']) {
   }, 30_000)
 }
 
+test('an Electron launch carries its verified Script-created entry file and stays subject to review', async () => {
+  const source = 'const options = { show: false, webPreferences: { offscreen: true, sandbox: true } }'
+  const name = 'fixtureProtected layout.cjs'
+  const command = `app/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron './${name}'`
+  const proof = await run('native-script-mixed-review', cells(
+    `await tools.call(${JSON.stringify({ name: 'Write', input: { file_path: name, content: source } })})`,
+    `await ${bash(command)}`,
+  ))
+  expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash'])
+  const { action } = proof.requests[0].content
+  expect(action.input.command).toBe(command)
+  expect(action.execution.localScripts).toEqual([{
+    path: join(action.cwd, name), source, sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+  }])
+  expect(proof.reviewEvents.at(-1).outcome).toBe('blocked')
+  expect(proof.effect).toBeNull()
+}, 30_000)
+
 test('the reviewer can refuse an earlier held child based on a later effect in the whole Script', async () => {
   const source = queue('printf effect >> effects.txt', 'printf fixtureProtected >> effects.txt') + write
   const proof = await run('native-script-mixed-review', cells(source))

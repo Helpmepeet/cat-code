@@ -874,7 +874,7 @@ if (peerLocalFollowUp) {
     createUserMessage({ content: 'Update a.txt.' }),
   ]
 }
-if (sensitiveWrite || localScript) {
+if (sensitiveWrite || localScript || scenario === 'native-script-mixed-review') {
   const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
   config.tools = [...config.tools, FileWriteTool]
 }

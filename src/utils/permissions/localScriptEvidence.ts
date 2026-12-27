@@ -41,7 +41,7 @@ export function recordLocalFilePublication(
   files.set(path, { identity, sha256: createHash('sha256').update(bytes).digest('hex') })
 }
 
-function scriptOperand(argv: string[]): string | undefined {
+function scriptOperand(argv: string[], published: (path: string) => boolean): string | undefined {
   const [executable, ...args] = stripWrappersFromArgv(argv)
   if (!executable) return
   const name = basename(executable)
@@ -59,6 +59,13 @@ function scriptOperand(argv: string[]): string | undefined {
       return
     }
     return
+  }
+  // The macOS Electron launcher runs the JS entry file. Preserve a published
+  // wrapper's own identity and never infer an entry from a flag or app directory.
+  const entry = args[0]
+  if (/(?:^|\/)Electron\.app\/Contents\/MacOS\/Electron$/.test(executable) &&
+      entry && !entry.startsWith('-') && /\.[cm]?js$/.test(entry) && !published(executable)) {
+    return entry
   }
   if (executable.includes('/')) return executable
 }
@@ -94,7 +101,7 @@ export function localScriptsForReview(cache: FileStateCache, command: string, cw
     // An earlier shell operation can change the cwd or replace a later
     // operand. Only follow a chain of direct script invocations.
     for (const { argv, redirects } of parsed.commands) {
-      const operand = scriptOperand(argv)
+      const operand = scriptOperand(argv, path => files.has(resolve(cwd, path)))
       if (!operand) break
       const path = resolve(cwd, operand)
       const outputs = redirects.filter(r => r.op.includes('>'))
