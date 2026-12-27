@@ -566,6 +566,10 @@ mock.module('../services/api/client.js', () => ({
         }
         review.elapsedMs = performance.now() - start
         if (requests.length <= networkFailures) {
+          if (scenario === 'trial-overload') {
+            const { CodexResponseFailedError } = await import('../services/api/codex-fetch-adapter.js')
+            throw new CodexResponseFailedError({ code: 'server_is_overloaded', message: 'Synthetic overload' })
+          }
           throw Object.assign(new Error('Synthetic DNS failure'), { code: 'ENOTFOUND' })
         }
         if (reviewUnavailable || (scenario === 'native-script-retry' && requests.length === 1)) {

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { APIConnectionError } from '@anthropic-ai/sdk'
-import { CodexAccountAuthError, CodexAccountCapError, CodexResponseFailedError, translateToCodexBody } from '../../services/api/codex-fetch-adapter.js'
+import { CodexAccountAuthError, CodexAccountCapError, CodexResponseFailedError, translateCodexStreamToAnthropic, translateToCodexBody } from '../../services/api/codex-fetch-adapter.js'
 import { currentCodexRelease } from '../model/configs.js'
 import { getPromptCache1hEligible, setPromptCache1hEligible } from '../../bootstrap/state.js'
 import * as debug from '../debug.js'
@@ -408,6 +408,38 @@ test('a wrapped DNS error retries, then a temporary server error retries, and a 
   expect(retries).toEqual([2, 3])
   expect(result).toEqual({ status: 'valid', verdict: denial })
 }, 10_000)
+
+test('a Codex server_is_overloaded response.failed retries a held review', async () => {
+  const retries: number[] = []
+  let sends = 0
+  const result = await sendContextualReview(reviewOptions, new AbortController().signal, async () => {
+    if (++sends > 1) return deniedReply()
+    const event = {
+      type: 'response.failed',
+      response: { error: { code: 'server_is_overloaded', message: 'Fixture overload.' } },
+    }
+    const response = await translateCodexStreamToAnthropic(
+      new Response(`event: response.failed\ndata: ${JSON.stringify(event)}\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+      profile.model,
+      {
+        accountId: 'fixture', model: profile.model,
+        cacheContextKey: 'fixture-review', conversationId: 'fixture-review-overload',
+      },
+    )
+    try {
+      await response.text()
+    } catch (cause) {
+      if (!(cause instanceof CodexResponseFailedError) || cause.failure.code !== event.response.error.code) throw cause
+      throw new APIConnectionError({ cause })
+    }
+    throw new Error('Expected a Codex failure')
+  }, { current: () => true, retrying: attempt => retries.push(attempt) })
+  expect(retries).toEqual([2])
+  expect(sends).toBe(2)
+  expect(result).toEqual({ status: 'valid', verdict: denial })
+})
 
 test('cancellation during backoff for a provider overload prevents the next send and manual fallback', async () => {
   const controller = new AbortController()

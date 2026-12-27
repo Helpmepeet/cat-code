@@ -563,10 +563,10 @@ test('an unreviewed earlier cell with an unredactable key resets on next review 
   expect(proof.effect).toBe('effect')
 }, 30_000)
 
-test('DNS recovery retries one held review without replaying earlier Script steps or queued effects', async () => {
+test.each(['dns', 'overload'])('%s recovery retries one held review without replaying earlier Script steps or queued effects', async failure => {
   const edit = 'await tools.call({name:"Read",input:{file_path:"a.txt"}});' +
     'await tools.call({name:"Edit",input:{file_path:"a.txt",old_string:"old",new_string:"new"}});'
-  const proof = await run('trial-dns', {
+  const proof = await run(`trial-${failure}`, {
     ...cells(edit + queued), CONTEXTUAL_AUTO_TEST_NETWORK_FAILURES: '1',
   })
   expect(proof.requests.map((request: any) => request.tool)).toEqual(['Bash', 'Bash'])

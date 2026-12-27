@@ -404,7 +404,7 @@ function retryableFailure(error: unknown): RetryCause | undefined {
   for (let depth = 0; depth < 6 && error instanceof Error; depth++) {
     const { code, status } = error as Error & { code?: string; status?: number }
     if (error instanceof CodexResponseFailedError) {
-      return ['server_error', 'internal_server_error', 'overloaded_error', 'service_unavailable']
+      return ['server_error', 'internal_server_error', 'overloaded_error', 'server_is_overloaded', 'service_unavailable']
         .includes(error.failure.code) ? 'connection' : undefined
     }
     if (error.name === 'AbortError' || error.name === 'CodexAccountUnavailableError') return undefined
