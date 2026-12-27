@@ -21,14 +21,26 @@ jobs:
     timeout-minutes: 30
     env:
       CI: 'true'
+      # tsc checks the full engine graph. The runner's 2 GiB Node heap
+      # aborts during undefined-name lint before the other checks can run.
+      NODE_OPTIONS: --max-old-space-size=4096
     defaults:
       run:
         shell: bash
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &ci-checkout
           persist-credentials: false
+          # The rotation ships WebP. Keep both directly imported PNGs, and
+          # leave the rest of the source artwork out of the four CI jobs.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/app/renderer/src/assets/mascot-exploration/
+            !/app/renderer/src/assets/generated-welcome-cats/**/*.png
+            /app/renderer/src/assets/generated-welcome-cats/launching-paper-airplane.png
+            /app/renderer/src/assets/generated-welcome-cats/hiding-in-a-box-tail-gives-it-away.png
 
       - name: Isolate test state
         run: printf 'CLAUDE_CONFIG_DIR=%s/cat-code-ci-state\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -42,6 +54,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install desktop dependencies
+        # This job uses Electron's declarations. The test shards run Electron.
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: bun install --frozen-lockfile
         working-directory: app
 
@@ -70,7 +85,8 @@ jobs:
         run: bun run --cwd app typecheck:sidecar
 
       - name: Build the renderer
-        run: bun run --cwd app renderer:build
+        # Desktop typecheck already ran lint:fast-refresh on this checkout.
+        run: bun run --cwd app renderer:bundle
 
   tests:
     name: macOS tests ${{ matrix.shard }}/3
@@ -89,8 +105,7 @@ jobs:
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+        with: *ci-checkout
 
       - name: Isolate test state
         run: printf 'CLAUDE_CONFIG_DIR=%s/cat-code-ci-state\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
