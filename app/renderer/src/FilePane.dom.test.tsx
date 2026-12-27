@@ -1524,9 +1524,12 @@ test('a text file retains its mounted search through updates, re-jumps a repeate
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'value')
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  writeFileSync(path, Array.from({ length: 601 }, (_, index) => `const value${index + 1} = ${index + 1}`).join('\n'))
+  const replacement = Array.from({ length: 601 }, (_, index) => `const value${index + 1} = ${index + 1}`).join('\n')
+  writeFileSync(path, replacement)
   await act(async () => { await service.refresh(getFilePaneSession(sessionId).file!.id) })
-  await settle()
+  // A watcher can already be reading. The service queues a busy refresh and
+  // returns before that update paints. Keep the search assertion independent.
+  await probeState(() => getFilePaneSession(sessionId).committedFile?.text === replacement, 'updated source text')
   expect(tree.container.querySelector('[aria-label="Search file"]')).toBe(input)
   expect(input.value).toBe('value')
   expect(tree.container.textContent).toContain('1/601')
