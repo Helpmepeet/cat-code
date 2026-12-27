@@ -2194,7 +2194,7 @@ describe('codex-fetch-adapter', () => {
   // terminal events was silently discarded while still reporting
   // response.completed. See
   // docs/reports/2026-08-28-codex-adapter-terminal-text-drop.md.
-  const terminalTextResponse = (events: Array<Record<string, unknown>>, id: string, malformedFrame = false) =>
+  const terminalTextResponse = (events: Array<Record<string, unknown>>, id: string, malformedFrame = false, output?: unknown[]) =>
     new Response(
       [
         ...(malformedFrame ? ['data: {', ''] : []),
@@ -2206,7 +2206,7 @@ describe('codex-fetch-adapter', () => {
         'event: response.completed',
         `data: ${JSON.stringify({
           type: 'response.completed',
-          response: { id, usage: { input_tokens: 8, output_tokens: 4 } },
+          response: { id, output, usage: { input_tokens: 8, output_tokens: 4 } },
         })}`,
         '',
       ].join('\n'),
@@ -2217,11 +2217,12 @@ describe('codex-fetch-adapter', () => {
     conversationId: string,
     events: Array<Record<string, unknown>>,
     malformedFrame = false,
+    output?: unknown[],
   ) => {
     const accessToken = createAccessToken(`acct_${conversationId}`)
     const originalFetch = globalThis.fetch
     globalThis.fetch = (async () =>
-      terminalTextResponse(events, `resp_${conversationId}`, malformedFrame)) as unknown as typeof globalThis.fetch
+      terminalTextResponse(events, `resp_${conversationId}`, malformedFrame, output)) as unknown as typeof globalThis.fetch
     try {
       _markStickyHttpFallbackForTest(conversationId, 'test')
       const response = await createCodexFetch(accessToken, conversationId)(
@@ -2278,6 +2279,92 @@ describe('codex-fetch-adapter', () => {
       { type: 'text', text: 'Answer.', phase: 'final_answer' },
       { type: 'text', text: 'More answer.', phase: 'final_answer' },
       { type: 'text', text: 'Untagged.' },
+    ])
+  })
+
+  test('non-streaming replies keep phases first supplied by the completed items', async () => {
+    const position = { output_index: 1, content_index: 0 }
+    const body = await runTerminalTextFetch('conv_late_phases', [
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'update' } },
+      { type: 'response.output_text.delta', item_id: 'update', content_index: 0, delta: 'Checking.' },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', phase: 'commentary', content: [] } },
+      { type: 'response.output_text.delta', ...position, delta: '{"decision":' },
+      { type: 'response.output_text.delta', ...position, delta: '"deny"}' },
+      { type: 'response.output_item.done', output_index: 1, item: {
+        type: 'message', id: 'answer', phase: 'final_answer', content: [{ type: 'output_text', text: '{"decision":"deny"}' }],
+      } },
+    ])
+    expect(body.content).toEqual([
+      { type: 'text', text: 'Checking.', phase: 'commentary' },
+      { type: 'text', text: '{"decision":"deny"}', phase: 'final_answer' },
+    ])
+  })
+
+  test('a review-shaped comment stays commentary even if the phase arrives after its text', async () => {
+    const text = '{"decision":"deny","risk":"high","rationale":"Example."}'
+    const body = await runTerminalTextFetch('conv_comment_only', [
+      { type: 'response.output_text.done', item_id: 'comment', content_index: 0, text },
+      { type: 'response.output_item.done', item: { type: 'message', id: 'comment', phase: 'commentary', content: [] } },
+    ])
+    expect(body.content).toEqual([{ type: 'text', text, phase: 'commentary' }])
+  })
+
+  test('completion phases apply only to matching provider items even without item boundaries', async () => {
+    const body = await runTerminalTextFetch('conv_terminal_phases', [
+      { type: 'response.output_text.delta', item_id: 'progress', output_index: 1, content_index: 0, delta: 'Checking.' },
+      { type: 'response.output_text.delta', item_id: 'answer', output_index: 2, content_index: 0, delta: 'Ready.' },
+      { type: 'response.output_text.delta', item_id: 'different', output_index: 3, content_index: 0, delta: 'Other.' },
+    ], false, [
+      { type: 'reasoning' },
+      { type: 'message', id: 'progress', phase: 'commentary' },
+      { type: 'message', id: 'answer', phase: 'final_answer' },
+      { type: 'message', id: 'unrelated', phase: 'final_answer' },
+    ])
+    expect(body.content).toEqual([
+      { type: 'text', text: 'Checking.', phase: 'commentary' },
+      { type: 'text', text: 'Ready.', phase: 'final_answer' },
+      { type: 'text', text: 'Other.' },
+    ])
+  })
+
+  test('text first identified by item ID is not repeated when its output index arrives', async () => {
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'first', content_index: 0, delta: 'Once.' },
+      { type: 'response.output_text.done', item_id: 'first', output_index: 0, content_index: 0, text: 'Once.' },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', content: [{ type: 'output_text', text: 'Once.' }] } },
+      { type: 'response.output_item.done', output_index: 1, item: { type: 'message', content: [{ type: 'output_text', text: 'Once.' }] } },
+    ]
+    const body = await runTerminalTextFetch('conv_late_index', events)
+    expect(body.content).toEqual([{ type: 'text', text: 'Once.' }, { type: 'text', text: 'Once.' }])
+    const stream = translateCodexWsStreamToAnthropic((async function* () {
+      yield* events
+      yield { type: 'response.completed', response: { id: 'resp_late_index' } }
+    })(), 'gpt-5')
+    expect((await stream.text()).match(/"text":"Once\."/g)).toHaveLength(2)
+  })
+
+  test.each([true, false])('linking separate ID and index events preserves emitted text (ID first: %s)', async idFirst => {
+    const id = 'update'
+    const item = { type: 'message', phase: 'commentary' }
+    const body = await runTerminalTextFetch(`conv_link_${idFirst}`, [
+      { type: 'response.output_item.added', ...(idFirst ? { item: { ...item, id } } : { item, output_index: 0 }) },
+      { type: 'response.output_text.delta', ...(idFirst ? { output_index: 0 } : { item_id: id }), content_index: 0, delta: 'Once.' },
+      { type: 'response.output_text.done', item_id: id, output_index: 0, content_index: 0, text: 'Once.' },
+    ])
+    expect(body.content).toEqual([{ type: 'text', text: 'Once.', phase: 'commentary' }])
+  })
+
+  test('distinct message IDs at a reused output index keep their own text and phase', async () => {
+    const body = await runTerminalTextFetch('conv_reused_index', [
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'a', phase: 'commentary' } },
+      { type: 'response.output_text.delta', output_index: 0, item_id: 'a', content_index: 0, delta: 'Checking.' },
+      { type: 'response.output_item.done', output_index: 0, item: {
+        type: 'message', id: 'b', phase: 'final_answer', content: [{ type: 'output_text', text: 'Ready.' }],
+      } },
+    ])
+    expect(body.content).toEqual([
+      { type: 'text', text: 'Checking.', phase: 'commentary' },
+      { type: 'text', text: 'Ready.', phase: 'final_answer' },
     ])
   })
 
@@ -4417,10 +4504,29 @@ describe('codex-fetch-adapter', () => {
     }
   })
 
+  test.each(['fallback', 'continuation'])('a %s can reuse position zero without inheriting a message phase', async route => {
+    async function* answer() {
+      yield { type: 'response.output_item.added', output_index: 0, item: { type: 'message', phase: 'final_answer' } }
+      yield { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Ready.' }
+      yield { type: 'response.completed', response: { id: 'resp_answer' } }
+    }
+    const response = translateCodexWsStreamToAnthropic((async function* () {
+      yield { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'progress', phase: 'commentary' } }
+      if (route === 'fallback') throw new CodexWebSocketClosedBeforeCompletedError(1000, 'none')
+      yield { type: 'response.completed', response: { id: 'resp_progress', end_turn: false } }
+      yield* answer()
+    })(), 'gpt-5', undefined, async () => ({ events: answer() }))
+    const body = await response.text()
+    expect(body).toContain('"phase":"final_answer"')
+    expect(body).not.toContain('"phase":"commentary"')
+    expect(body).toContain('Ready.')
+  })
+
   test('translateCodexWsStreamToAnthropic switches to HTTP fallback when the WS dies before visible output', async () => {
     const response = translateCodexWsStreamToAnthropic(
       (async function* () {
         yield { type: 'response.created', response: { id: 'resp_ws_turn_1' } }
+        yield { type: 'response.output_item.added', output_index: 0, item: { type: 'message', phase: 'commentary' } }
         throw new CodexWebSocketClosedBeforeCompletedError(1000, 'none')
       })(),
       'gpt-5.6-luna',
@@ -4432,7 +4538,7 @@ describe('codex-fetch-adapter', () => {
       },
       async () => ({
         events: (async function* () {
-          yield { type: 'response.output_text.delta', delta: 'http fallback 1' }
+          yield { type: 'response.output_text.delta', output_index: 0, delta: 'http fallback 1' }
           yield {
             type: 'response.completed',
             response: {
@@ -4450,6 +4556,7 @@ describe('codex-fetch-adapter', () => {
 
     const body = await response.text()
     expect(body).toContain('http fallback 1')
+    expect(body).not.toContain('"phase"')
     expect(body).toContain('event: message_stop')
   })
 

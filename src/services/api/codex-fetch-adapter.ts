@@ -1893,6 +1893,18 @@ export function withCodexReviewDiagnostics<T>(diagnostics: CodexReviewDiagnostic
   return codexReviewDiagnostics.run(diagnostics, run)
 }
 
+type CodexTextItem = {
+  key: number
+  id?: string
+  index?: number
+  phase?: 'commentary' | 'final_answer'
+  emitted: Map<number | undefined, { reviewHash?: Hash }>
+  unphasedBlocks?: number[]
+}
+
+// Only a buffered reply can fill in a phase that arrived after the text.
+type MaterializedText = Map<number, 'commentary' | 'final_answer'>
+
 type CodexStreamTransportContext = {
   transport: CodexStreamTransport
   requestStartedAtMs: number
@@ -2090,8 +2102,10 @@ async function processCodexEvents(
   requestCacheMetadata?: CodexRequestCacheMetadata,
   httpFallback?: HttpFallbackEventsFactory,
   transportContext?: CodexStreamTransportContext,
-  canReportOutputLimit = true,
+  materializedText?: MaterializedText,
 ): Promise<void> {
+  // Only the streaming query consumes the max_tokens stop reason.
+  const canReportOutputLimit = materializedText === undefined
   const messageId = `msg_codex_${Date.now()}`
   const defaultStartMs = Date.now()
 
@@ -2131,10 +2145,9 @@ async function processCodexEvents(
   let providerRequestedContinuation = false
   let outputLimitError: CodexResponseIncompleteError | undefined
   const reviewDiagnostics = transportContext?.reviewDiagnostics
-  const reviewTextHashes = reviewDiagnostics ? new Map<string, Hash>() : undefined
+  let reviewHashCount = 0
 
-  const compareReviewText = (part: string, terminalText: string | undefined) => {
-    const streamed = reviewTextHashes?.get(part)
+  const compareReviewText = (streamed: Hash | undefined, terminalText: string | undefined) => {
     if (!reviewDiagnostics || !streamed || terminalText === undefined || reviewDiagnostics.terminalText === 'mismatch') return
     // Hash code units so deltas split inside a surrogate pair compare correctly.
     const matches = streamed.copy().digest('hex') === createHash('sha256').update(terminalText, 'utf16le').digest('hex')
@@ -2241,7 +2254,7 @@ async function processCodexEvents(
   })
   enqueueSse('ping', { type: 'ping' })
 
-  let currentTextBlockStarted = false
+  let openTextItem: CodexTextItem | undefined
 
   /**
    * Close the open text block, if there is one. Emitting the stop, advancing
@@ -2251,13 +2264,13 @@ async function processCodexEvents(
    * actually closed, which is what the partial-stream seal reports.
    */
   const closeOpenTextBlock = (): boolean => {
-    if (!currentTextBlockStarted) return false
+    if (!openTextItem) return false
     enqueueSse('content_block_stop', {
       type: 'content_block_stop',
       index: contentBlockIndex,
     })
     contentBlockIndex++
-    currentTextBlockStarted = false
+    openTextItem = undefined
     return true
   }
 
@@ -2481,73 +2494,73 @@ async function processCodexEvents(
     }
   }
 
-  // Assistant text used to reach the transcript only through
-  // response.output_text.delta. The server may instead deliver a message's text
-  // whole in terminal events (response.output_text.done,
-  // response.content_part.done, or a populated item.content on
-  // response.output_item.done) with no deltas at all, at which
-  // point the text was silently discarded: the turn still reported
-  // response.completed, so nothing surfaced the loss. See
-  // docs/reports/2026-08-28-codex-adapter-terminal-text-drop.md.
-  // Keyed per content part rather than per response because a multi-part message
-  // can stream one part and deliver another whole.
-  //
-  // item_id is preferred over output_index because it is the identity the delta,
-  // output_text.done, and output_item.done events all carry for the same item.
-  // Absent values get sentinels rather than collapsing to 0: aliasing "no index"
-  // with "index 0" lets one part suppress another part's recovery, which is the
-  // silent loss this whole path exists to prevent.
-  const textPartsEmitted = new Set<string>()
-  const textPartKey = (
-    itemRef: string | number | undefined,
-    contentIndex: number | undefined,
-  ): string => `${itemRef ?? 'noitem'}:${contentIndex ?? 'nopart'}`
+  // A message can stream one part and deliver another whole at completion.
+  // Keep the emitted parts with the provider item, even when its ID and
+  // output index first arrive in different events. An absent part index
+  // stays distinct from zero. See the 2026-08-28 terminal text report.
+  let emittedAssistantText = false
+  const textItems = new Map<string | number, CodexTextItem>()
+  let nextTextKey = 0
+  let implicitTextItem: CodexTextItem | undefined
+  const resetTextItems = () => {
+    textItems.clear()
+    implicitTextItem = undefined
+  }
 
-  // One identity per item, resolved the same way from every event kind.
-  // Deriving it from whichever optional field a given event happens to carry
-  // made the four emitters disagree: a delta without item_id and an
-  // output_text.done with one keyed the same part differently and emitted its
-  // text twice. output_index is the field all four carry, so it wins; the map
-  // recovers an identity for an event that has only item_id. Mirrors the
-  // dual-lookup resolveOpenToolCall already uses for tool calls below.
-  const outputIndexByItemId = new Map<string, number>()
-  const messagePhases = new Map<string | number, 'commentary' | 'final_answer' | undefined>()
-  let currentMessagePhase: 'commentary' | 'final_answer' | undefined
-  const resolveItemRef = (
-    itemId: string | undefined,
-    outputIndex: number | undefined,
-  ): string | number | undefined => {
-    if (itemId !== undefined && outputIndex !== undefined) {
-      outputIndexByItemId.set(itemId, outputIndex)
+  const resolveTextItem = (
+    id: string | undefined,
+    index: number | undefined,
+    item?: Record<string, unknown>,
+    terminal = false,
+  ): CodexTextItem => {
+    let byId = id === undefined ? undefined : textItems.get(id)
+    let byIndex = index === undefined ? undefined : textItems.get(index)
+    if (byId?.index !== undefined && index !== undefined && byId.index !== index) byId = undefined
+    if (byIndex?.id !== undefined && id !== undefined && byIndex.id !== id) byIndex = undefined
+    const anonymous = id === undefined && index === undefined
+    const message: CodexTextItem = byId ?? byIndex ?? (anonymous ? implicitTextItem : undefined) ??
+      { key: nextTextKey++, emitted: new Map() }
+    if (byId && byIndex && byId !== byIndex) {
+      // An ID-only header and an index-only delta can precede the first
+      // event linking the two. Keep both sets of part and block identities.
+      message.phase ??= byIndex.phase
+      for (const [part, state] of byIndex.emitted) {
+        if (!message.emitted.has(part)) message.emitted.set(part, state)
+      }
+      if (byIndex.unphasedBlocks) {
+        message.unphasedBlocks = (message.unphasedBlocks ?? []).concat(byIndex.unphasedBlocks)
+      }
+      if (openTextItem === byIndex) openTextItem = message
+      if (implicitTextItem === byIndex) implicitTextItem = message
     }
-    if (outputIndex !== undefined) return outputIndex
-    if (itemId !== undefined) return outputIndexByItemId.get(itemId) ?? itemId
-    return undefined
-  }
-  const eventTextPartKey = (event: Record<string, unknown>): string =>
-    textPartKey(
-      resolveItemRef(readString(event.item_id), readNumber(event.output_index)),
-      readNumber(event.content_index),
-    )
-
-  const rememberMessagePhase = (item: Record<string, unknown>, event: Record<string, unknown>) => {
-    const ref = resolveItemRef(readString(item.id), readNumber(event.output_index))
-    const phase = messagePhase(item.phase) ?? (ref === undefined ? undefined : messagePhases.get(ref))
-    if (ref !== undefined) messagePhases.set(ref, phase)
-    currentMessagePhase = phase
-  }
-  const phaseForEvent = (event: Record<string, unknown>) => {
-    const ref = resolveItemRef(readString(event.item_id), readNumber(event.output_index))
-    return ref === undefined ? currentMessagePhase : messagePhases.get(ref)
+    if (id !== undefined && message.id === undefined && !terminal) {
+      message.id = id
+      textItems.set(id, message)
+    }
+    if (index !== undefined && message.index === undefined && !terminal) {
+      message.index = index
+      textItems.set(index, message)
+    }
+    if (item) message.phase ??= messagePhase(item.phase)
+    if (message.phase && message.unphasedBlocks) {
+      for (const block of message.unphasedBlocks) materializedText?.set(block, message.phase)
+      message.unphasedBlocks = undefined
+    }
+    if (anonymous) implicitTextItem = message
+    return message
   }
 
-  // Appends into the open text block when one exists so recovered text merges
-  // with streamed text exactly as consecutive deltas would. The block is closed
-  // by the same paths that close a delta-fed one.
-  const emitAssistantText = (text: string, phase: 'commentary' | 'final_answer' | undefined) => {
+  const textItemForEvent = (event: Record<string, unknown>, item?: Record<string, unknown>) =>
+    resolveTextItem(readString(item?.id ?? event.item_id), readNumber(event.output_index), item)
+
+  const emitAssistantText = (text: string, item: CodexTextItem) => {
+    emittedAssistantText = true
     if (reviewDiagnostics) reviewDiagnostics.phase = 'awaiting_completion'
     closeAllOpenReasoningBlocks()
-    if (!currentTextBlockStarted) {
+    if (openTextItem && openTextItem !== item) closeOpenTextBlock()
+    if (!openTextItem) {
+      const { phase } = item
+      if (!phase && materializedText) (item.unphasedBlocks ??= []).push(contentBlockIndex)
       noteVisibleOutput()
       controller.enqueue(
         encoder.encode(
@@ -2558,7 +2571,7 @@ async function processCodexEvents(
           })),
         ),
       )
-      currentTextBlockStarted = true
+      openTextItem = item
     }
     noteVisibleOutput()
     controller.enqueue(
@@ -2570,6 +2583,27 @@ async function processCodexEvents(
         })),
       ),
     )
+  }
+
+  const recoverText = (
+    source: 'output_text.done' | 'content_part.done' | 'output_item.done',
+    message: CodexTextItem,
+    index: number | undefined,
+    text: string | undefined,
+  ) => {
+    const previous = message.emitted.get(index)
+    if (previous) {
+      compareReviewText(previous.reviewHash, text)
+      return
+    }
+    if (!text) return
+    message.emitted.set(index, {})
+    logForDebugging(
+      `${RECOVERED_TERMINAL_TEXT_PREFIX} source=${source} ` +
+      `part=${message.key}:${index ?? 'nopart'} chars=${text.length}`,
+      { level: 'warn' },
+    )
+    emitAssistantText(text, message)
   }
 
   stream_loop: while (true) {
@@ -2597,10 +2631,9 @@ async function processCodexEvents(
                 // Reasoning items are tracked via reasoning_summary_*.delta
                 // and reasoning_text.delta events; nothing to do on add.
               } else if (item?.type === 'message') {
-                // Each provider message has its own phase from its first delta.
-                // Never merge an update and an answer into one text block.
                 closeOpenTextBlock()
-                rememberMessagePhase(item, event)
+                implicitTextItem = undefined
+                implicitTextItem = textItemForEvent(event, item)
                 // Close any open reasoning blocks so message text slots in
                 // at the correct ordinal position.
                 closeAllOpenReasoningBlocks()
@@ -2619,57 +2652,29 @@ async function processCodexEvents(
             else if (eventType === 'response.output_text.delta') {
               const text = event.delta as string
               if (typeof text === 'string' && text.length > 0) {
-                const partKey = eventTextPartKey(event)
-                textPartsEmitted.add(partKey)
-                if (reviewTextHashes) {
-                  let hash = reviewTextHashes.get(partKey)
-                  if (!hash && reviewTextHashes.size < 32) {
-                    hash = createHash('sha256')
-                    reviewTextHashes.set(partKey, hash)
-                  }
-                  hash?.update(text, 'utf16le')
+                const message = textItemForEvent(event)
+                const index = readNumber(event.content_index)
+                let part = message.emitted.get(index)
+                if (!part) {
+                  part = {}
+                  message.emitted.set(index, part)
                 }
-                emitAssistantText(text, phaseForEvent(event))
+                if (reviewDiagnostics && !part.reviewHash && reviewHashCount < 32) {
+                  part.reviewHash = createHash('sha256')
+                  reviewHashCount++
+                }
+                part.reviewHash?.update(text, 'utf16le')
+                emitAssistantText(text, message)
                 outputTokens += 1
               }
             }
 
-            // Terminal text for one content part. Only recovers when that part
-            // produced no delta; a delta-fed part already emitted its text and
-            // re-emitting here would duplicate it.
             else if (eventType === 'response.output_text.done') {
-              const partKey = eventTextPartKey(event)
-              const text = readString(event.text)
-              compareReviewText(partKey, text)
-              if (!textPartsEmitted.has(partKey) && text) {
-                textPartsEmitted.add(partKey)
-                logForDebugging(
-                  `${RECOVERED_TERMINAL_TEXT_PREFIX} source=output_text.done ` +
-                  `part=${partKey} chars=${text.length}`,
-                  { level: 'warn' },
-                )
-                emitAssistantText(text, phaseForEvent(event))
-              }
+              recoverText('output_text.done', textItemForEvent(event), readNumber(event.content_index), readString(event.text))
             }
 
-            // Last of the three terminal sources. It arrives after
-            // output_text.done and before output_item.done, and carries the
-            // same item_id/content_index, so a part already emitted by a delta
-            // or by output_text.done is skipped on the shared key and this
-            // fires only for a server that carries the text here alone.
             else if (eventType === 'response.content_part.done') {
-              const partKey = eventTextPartKey(event)
-              const text = outputTextOfPart(event.part)
-              compareReviewText(partKey, text)
-              if (!textPartsEmitted.has(partKey) && text) {
-                textPartsEmitted.add(partKey)
-                logForDebugging(
-                  `${RECOVERED_TERMINAL_TEXT_PREFIX} source=content_part.done ` +
-                  `part=${partKey} chars=${text.length}`,
-                  { level: 'warn' },
-                )
-                emitAssistantText(text, phaseForEvent(event))
-              }
+              recoverText('content_part.done', textItemForEvent(event), readNumber(event.content_index), outputTextOfPart(event.part))
             }
 
             // ── Reasoning summary events ────────────────────────
@@ -2754,7 +2759,7 @@ async function processCodexEvents(
                 completeToolCall(item, event)
               } else if (item?.type === 'web_search_call') {
                 closeAllOpenReasoningBlocks()
-                if (currentTextBlockStarted) noteVisibleOutput()
+                if (openTextItem) noteVisibleOutput()
                 closeOpenTextBlock()
 
                 noteVisibleOutput()
@@ -2766,28 +2771,11 @@ async function processCodexEvents(
                   item,
                 )
               } else if (item?.type === 'message') {
-                rememberMessagePhase(item, event)
-                // Last chance to recover text: the completed item carries the
-                // authoritative content, and some responses deliver a populated
-                // message here without ever emitting output_text.done for it.
-                const itemRef = resolveItemRef(
-                  readString(item.id),
-                  readNumber(event.output_index),
-                )
+                // Recover any part that arrived only in the completed message.
+                const message = textItemForEvent(event, item)
                 const parts = Array.isArray(item.content) ? item.content : []
                 for (const [contentIndex, part] of parts.entries()) {
-                  const partKey = textPartKey(itemRef, contentIndex)
-                  const text = outputTextOfPart(part)
-                  compareReviewText(partKey, text)
-                  if (textPartsEmitted.has(partKey)) continue
-                  if (!text) continue
-                  textPartsEmitted.add(partKey)
-                  logForDebugging(
-                    `${RECOVERED_TERMINAL_TEXT_PREFIX} source=output_item.done ` +
-                    `part=${partKey} chars=${text.length}`,
-                    { level: 'warn' },
-                  )
-                  emitAssistantText(text, currentMessagePhase)
+                  recoverText('output_item.done', message, contentIndex, outputTextOfPart(part))
                 }
                 // A message whose parts carry no renderable text still ends the
                 // turn with an empty assistant message and completed:true, which
@@ -2795,18 +2783,19 @@ async function processCodexEvents(
                 // refusal-only message is the known case: it must not be emitted
                 // as assistant prose, but it must not vanish without a trace
                 // either. Logged, never rendered.
-                if (!currentTextBlockStarted && parts.length > 0) {
+                if (!openTextItem && parts.length > 0) {
                   const partTypes = parts
                     .map(part => (isRecord(part) ? readString(part.type) ?? 'unknown' : 'unknown'))
                     .join(',')
                   logForDebugging(
                     `${RECOVERED_TERMINAL_TEXT_PREFIX} source=output_item.done ` +
-                    `part=${textPartKey(itemRef, undefined)} chars=0 dropped_parts=${partTypes}`,
+                    `part=${message.key}:nopart chars=0 dropped_parts=${partTypes}`,
                     { level: 'warn' },
                   )
                 }
-                if (currentTextBlockStarted) noteVisibleOutput()
+                if (openTextItem) noteVisibleOutput()
                 closeOpenTextBlock()
+                implicitTextItem = undefined
               } else if (item?.type === 'reasoning') {
                 if (firstReasoningDoneAtMs === null) {
                   firstReasoningDoneAtMs = eventObservedAtMs
@@ -2887,6 +2876,9 @@ async function processCodexEvents(
               providerRequestedContinuation = response?.end_turn === false
               if (Array.isArray(response?.output)) {
                 for (const [outputIndex, item] of response.output.entries()) {
+                  if (materializedText && item?.type === 'message') {
+                    resolveTextItem(readString(item.id), outputIndex, item, true)
+                  }
                   if (item?.type === 'web_search_call') hadHostedWebSearch = true
                   if (item?.type !== 'function_call' && item?.type !== 'custom_tool_call') continue
                   if (!terminalToolCallIds.has(item.call_id)) {
@@ -2899,6 +2891,8 @@ async function processCodexEvents(
               if (toolCallsRejected()) {
                 omitCodexResponseContinuation(event)
               }
+              // A continuation can start a new set of output indices at zero.
+              if (providerRequestedContinuation) resetTextItems()
               completedAtMs = eventObservedAtMs
               if (reviewDiagnostics) reviewDiagnostics.phase = 'completed'
             }
@@ -2931,7 +2925,7 @@ async function processCodexEvents(
       if (
         canReportOutputLimit &&
         isOutputTokenLimit(normalizedError) &&
-        (textPartsEmitted.size > 0 || requestCacheMetadata?.compactOutputRecovery) &&
+        (emittedAssistantText || requestCacheMetadata?.compactOutputRecovery) &&
         !hadToolCalls &&
         openToolCallBlocks.size === 0 &&
         !hadUnpairedToolEvents &&
@@ -2969,6 +2963,8 @@ async function processCodexEvents(
           const fallback = await httpFallback()
           usingHttpFallback = true
           fallbackErrorName = normalizedError.name
+          // The socket may already have supplied a header without any text.
+          resetTextItems()
           currentEvents = fallback.events
           if (fallback.transportContext) {
             const fallbackTransportContext = fallback.transportContext
@@ -3263,7 +3259,7 @@ function buildAnthropicStreamResponse(
   httpFallback?: HttpFallbackEventsFactory,
   transportContext?: CodexStreamTransportContext,
   cancelSource?: (reason?: unknown) => void,
-  canReportOutputLimit = true,
+  materializedText?: MaterializedText,
 ): Response {
   const messageId = `msg_codex_${Date.now()}`
   const encoder = new TextEncoder()
@@ -3277,7 +3273,7 @@ function buildAnthropicStreamResponse(
         requestCacheMetadata,
         httpFallback,
         transportContext,
-        canReportOutputLimit,
+        materializedText,
       )
     },
     cancel(reason) {
@@ -3350,6 +3346,7 @@ function parseAnthropicSseBlocks(
 function materializeAnthropicMessageFromSse(
   sseBody: string,
   codexModel: string,
+  materializedText: MaterializedText,
 ): AnthropicSseMaterializedMessage {
   let message: AnthropicSseMaterializedMessage | null = null
   const content: AnthropicContentBlock[] = []
@@ -3383,7 +3380,8 @@ function materializeAnthropicMessageFromSse(
       const index = typeof data.index === 'number' ? data.index : content.length
       const block = data.content_block as AnthropicContentBlock | undefined
       if (block) {
-        content[index] = { ...block }
+        const phase = block.type === 'text' ? materializedText.get(index) : undefined
+        content[index] = phase ? { ...block, phase } : { ...block }
       }
     } else if (type === 'content_block_delta') {
       const index = typeof data.index === 'number' ? data.index : content.length - 1
@@ -3559,6 +3557,7 @@ async function translateCodexStreamToAnthropicMessage(
   transportContext?: CodexStreamTransportContext,
 ): Promise<Response> {
   let codexResponseId: string | undefined
+  const materializedText: MaterializedText = new Map()
   const anthropicStreamResponse = buildAnthropicStreamResponse(
     observeCodexResponseId(httpSseToEvents(codexResponse, undefined, transportContext?.reviewDiagnostics), id => {
       codexResponseId = id
@@ -3568,10 +3567,10 @@ async function translateCodexStreamToAnthropicMessage(
     undefined,
     transportContext,
     undefined,
-    false, // Only the streaming query consumes the max_tokens stop reason.
+    materializedText,
   )
   const sseBody = await anthropicStreamResponse.text()
-  const message = materializeAnthropicMessageFromSse(sseBody, codexModel)
+  const message = materializeAnthropicMessageFromSse(sseBody, codexModel, materializedText)
   if (codexResponseId) {
     message.id = codexResponseId
   }
