@@ -362,6 +362,24 @@ describe('streamTurnViaWebSocket', () => {
     expect(fakeWs.readyState).toBe(FakeWebSocket.CLOSED)
   })
 
+  test('aborting during final credential validation cancels the pending send', async () => {
+    const caller = new AbortController()
+    let cancelOnRead = false
+    const context = createCredentialContext('acct-generation', 1, () => {
+      if (cancelOnRead) caller.abort()
+      return 1
+    })
+    installFakeWs()
+    await ensureWebSocketSession(CONV_ID, AUTH, context)
+    cancelOnRead = true
+    const turn = streamTurnViaWebSocket(
+      CONV_ID, { instructions: 'sys', input: [{ role: 'user', content: 'cancel' }] },
+      AUTH, 1, context, caller.signal,
+    )
+    await expect(turn.next()).rejects.toHaveProperty('name', 'AbortError')
+    expect(fakeWs.getSent()).toHaveLength(0)
+  })
+
   test('queued old-generation work obtains the lock but performs no send after retirement', async () => {
     const generationOne = createCredentialContext('acct-generation', 1)
     installFakeWs()

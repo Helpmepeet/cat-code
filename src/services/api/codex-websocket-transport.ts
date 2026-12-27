@@ -1916,6 +1916,9 @@ async function* _streamTurnAttempt(
     await startCredentialSend(
       session.credential,
       authorizedCredential => {
+        // The permit can arrive after cancellation. Let onAbort below report
+        // it outside the transaction, which wraps throws as credential errors.
+        if (signal?.aborted) return
         if (
           sessions.get(conversationId) !== session ||
           session.retireAfterStream ||

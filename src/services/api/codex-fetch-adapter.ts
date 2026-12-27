@@ -45,7 +45,6 @@ import {
 } from './errorUtils.js'
 import {
   clearWebSocketSession,
-  closeSocketPreservingState,
   streamTurnViaWebSocketLocked,
   registerStaleResponseIdCallback,
   registerSendPathLogger,
@@ -649,20 +648,11 @@ function createCodexResponseFailedError(
   // same reason as cap: after visible output the turn cannot be replayed.
   const isAccountAuth =
     !emittedVisibleOutput && codexResponseFailureIndicatesRevokedAuth(failure)
-  if (requestCacheMetadata) {
-    if (isAccountCap || isAccountAuth) {
-      // Item 3 rule 4: a cap/auth failure means withRetry fails over to another
-      // account. `sessions` is keyed by conversationId only, so the preserved
-      // baseline was chained under the OLD account — drop it entirely so the
-      // new account's first request is a clean full send.
-      clearWebSocketSession(requestCacheMetadata.conversationId)
-    } else {
-      // Item 3 rule 3: a genuine (non-cap) response.failed left the previous
-      // GOOD baseline intact (state only commits on response.completed). Kill
-      // the socket so its late events cannot bleed into the next turn, but keep
-      // the baseline so the next turn continues instead of paying a full send.
-      closeSocketPreservingState(requestCacheMetadata.conversationId)
-    }
+  // The WS iterator closes its own socket on failure or early return. An HTTP
+  // failure can share a conversation with a different, still-streaming turn.
+  // Only account rotation invalidates the conversation's committed baseline.
+  if (requestCacheMetadata && (isAccountCap || isAccountAuth)) {
+    clearWebSocketSession(requestCacheMetadata.conversationId)
   }
   if (isAccountCap && requestCacheMetadata) {
     return new CodexAccountCapError(requestCacheMetadata.accountId)
@@ -4501,6 +4491,7 @@ export function createCodexFetch(
             wsSourceWithAbortCleanup,
             requestCacheMetadata,
             'websocket',
+            error => wsAbortController.abort(error),
           )
           logForDebugging(
             `[codex-cache] transport=websocket conv=${conversationId.slice(0, 8)} ` +
@@ -4527,7 +4518,6 @@ export function createCodexFetch(
             init?.signal?.aborted ||
             (wsError instanceof Error && wsError.name === 'AbortError')
           ) {
-            closeSocketPreservingState(conversationId)
             throw wsError
           }
           const normalized = normalizeInitialWebSocketError(
@@ -4536,16 +4526,9 @@ export function createCodexFetch(
             conversationId,
             codexRequestCredentials.get(requestCacheMetadata),
           )
-          // Item 3 rules 2a/4: distinguish rotation from transient failure.
-          //   - Cap error → withRetry fails over to another account; the
-          //     conversationId-keyed baseline was chained under THIS account, so
-          //     drop it (full teardown) — the next account must start clean.
-          //   - Everything else (idle timeout, closed-before-completed, generic
-          //     transport error → HTTP fallback) is transient: the socket is
-          //     already closed by the transport's failStream, and nothing was
-          //     committed this turn, so KEEP the baseline. The turn replays over
-          //     HTTP now and WS resumes from the preserved baseline after the
-          //     sticky window, avoiding an unnecessary full send.
+          // The transport closes the socket it owns on timeout or abort. A
+          // request still waiting for the turn lock has no socket to close.
+          // Cap/auth invalidate the baseline for the account that sent it.
           if (
             normalized instanceof CodexAccountCapError ||
             normalized instanceof CodexAccountAuthError
@@ -4553,8 +4536,6 @@ export function createCodexFetch(
             // Cap/auth both fail over to another account; the conversationId-keyed
             // baseline was chained under THIS account, so drop it.
             clearWebSocketSession(conversationId)
-          } else {
-            closeSocketPreservingState(conversationId)
           }
           // Explicit upstream response failures must propagate. Cap/auth errors
           // let withRetry recover/fail over; non-cap failures preserve the

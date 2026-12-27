@@ -6,6 +6,7 @@ import { join } from 'path'
 import { currentCodexRelease } from '../../utils/model/configs.js'
 import * as sessionStorage from '../../utils/sessionStorage.js'
 import {
+  _setLockWaitHooksForTest,
   _setWebSocketFactoryForTest,
   CodexWebSocketClosedBeforeCompletedError,
   CodexWebSocketIdleTimeoutError,
@@ -3630,6 +3631,96 @@ describe('codex-fetch-adapter', () => {
         if (phase === 'text') expect(sse).toContain('already shown')
       } finally {
         globalThis.fetch = originalFetch
+        _setWebSocketFactoryForTest(null)
+        clearWebSocketSession(conversationId)
+        resetCodexCacheContext()
+      }
+    },
+  )
+
+  test.each(['initial timeout', 'failed HTTP fallback', 'caller abort'])(
+    'a queued WebSocket request leaving on %s does not close or send on the active socket',
+    async outcome => {
+      resetCodexCacheContext()
+      const conversationId = 'conv_cancel_queued_' + outcome.replaceAll(' ', '_')
+      const socket = installFakeWs()
+      socket.responseBatches = [[{ type: 'response.output_text.delta', delta: 'owner started' }]]
+      const originalFetch = globalThis.fetch
+      const originalIdleTimeout = process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS
+      const caller = new AbortController()
+      const ownerController = new AbortController()
+      let httpSends = 0
+      globalThis.fetch = withFetchPreconnect(async () => {
+        httpSends++
+        const events = outcome === 'failed HTTP fallback' ? [
+          { type: 'response.failed', response: { error: { code: 'server_error', message: 'Failed HTTP response' } } },
+        ] : [
+          { type: 'response.output_text.delta', delta: 'HTTP fallback' },
+          completedWsResponse('resp_http'),
+        ]
+        return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+      })
+      const fetch = createCodexFetch(createAccessToken('acct_cancel_queued_request'), conversationId)
+      const request = (content: string, signal?: AbortSignal) =>
+        fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          signal,
+          body: JSON.stringify({
+            stream: true,
+            model: 'claude-sonnet-4-6',
+            _openaiInstructionAssembly: { instructions: 'Test', inputMessages: [{ role: 'user', content }] },
+          }),
+        })
+
+      try {
+        const active = await request('owner', ownerController.signal)
+        const activeOutput = readSseUntilError(active)
+        const queued = Promise.withResolvers<void>()
+        _setLockWaitHooksForTest({
+          setTimer: (callback, delayMs) => {
+            queued.resolve()
+            return setTimeout(callback, delayMs)
+          },
+        })
+        if (outcome !== 'caller abort') process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '25'
+        const waiter = request('waiter', caller.signal)
+        await queued.promise
+        if (outcome === 'caller abort') {
+          caller.abort()
+          await expect(waiter).rejects.toHaveProperty('name', 'AbortError')
+          expect(httpSends).toBe(0)
+        } else if (outcome === 'failed HTTP fallback') {
+          await expect(waiter).rejects.toThrow('Failed HTTP response')
+          expect(httpSends).toBe(1)
+        } else {
+          expect(await (await waiter).text()).toContain('HTTP fallback')
+          expect(httpSends).toBe(1)
+        }
+        expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+        expect(socket.getSentCount()).toBe(1)
+
+        socket.deliver({ type: 'response.output_text.delta', delta: 'owner completed' })
+        socket.deliver(completedWsResponse('resp_owner'))
+        const owner = await activeOutput
+        expect(owner.error).toBeNull()
+        expect(owner.sse).toContain('owner completed')
+
+        // The normal fallback cooldown is independent of turn-lock cleanup.
+        resetCodexCacheContext()
+        socket.responseBatches = [[
+          { type: 'response.output_text.delta', delta: 'next turn' },
+          completedWsResponse('resp_next'),
+        ]]
+        expect(await (await request('next')).text()).toContain('next turn')
+        expect(socket.getSentCount()).toBe(2)
+        expect(httpSends).toBe(outcome === 'caller abort' ? 0 : 1)
+      } finally {
+        caller.abort()
+        ownerController.abort()
+        if (originalIdleTimeout === undefined) delete process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS
+        else process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = originalIdleTimeout
+        globalThis.fetch = originalFetch
+        _setLockWaitHooksForTest(null)
         _setWebSocketFactoryForTest(null)
         clearWebSocketSession(conversationId)
         resetCodexCacheContext()
