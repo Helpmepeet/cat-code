@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 test.each(['checkpoint', 'recovery_notice'] as const)('real process replacement holds consumed continuation until verified review without replay: %s', async failureStage => {
-  const root = mkdtempSync(join(tmpdir(), 'workspace-recovery-process-'))
+  const root = mkdtempSync(join(tmpdir(), 'cc-recovery-'))
   const previousConfig = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = join(root, 'config')
   const { SidecarSupervisor } = await import('../supervisor/supervisor.js')

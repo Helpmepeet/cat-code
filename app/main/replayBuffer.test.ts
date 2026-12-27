@@ -501,6 +501,33 @@ test('retention uses serialized UTF-8 bytes and marks the lossy replay boundary'
   expect(snapshot[2]).toEqual(second)
 })
 
+test('ring bytes match UTF-8 JSON at the exact cap, including escapes and lone surrogates', () => {
+  const frame = Object.freeze(pongFrame('猫🐈"\n\ud800'))
+  const bytes = new TextEncoder().encode(JSON.stringify(frame)).byteLength
+  const exact = new FrameReplayBuffer(2, bytes)
+  const short = new FrameReplayBuffer(2, bytes - 1)
+  exact.record(SID, frame)
+  short.record(SID, frame)
+  expect(exact.snapshotSession(SID)[0]).toBe(frame)
+  expect(isReplayTruncationFrame(short.snapshot()[0])).toBe(true)
+  expect(short.snapshot()).toHaveLength(1)
+})
+
+test('eviction debits the original size even when the caller reuses a snapshot frame', () => {
+  const frame = pongFrame('x'.repeat(512))
+  const buffer = new FrameReplayBuffer(4, Buffer.byteLength(JSON.stringify(frame)))
+  buffer.record(SID, frame)
+  const snapshot = buffer.snapshotSession(SID)
+  expect(snapshot[0]).toBe(frame)
+  Object.assign(frame, { nonce: 'short' })
+  buffer.record(SID, frame)
+  const next = pongFrame('next')
+  buffer.record(SID, next)
+  expect(isReplayTruncationFrame(buffer.snapshot()[0])).toBe(true)
+  expect(buffer.snapshot().slice(1)).toEqual([frame, next])
+  expect(snapshot).toHaveLength(1)
+})
+
 test('a single frame larger than the byte budget is not retained and still marks truncation', () => {
   const buffer = new FrameReplayBuffer(10, 64)
   buffer.record(SID, readyFrame())
@@ -946,6 +973,64 @@ test('a subagent stream_stop compacts only its own partials', () => {
 
   buffer.record(SID, streamPartialFrame({ type: 'message_stop' }, 6))
   expect(streamEventTypesOf(buffer.snapshot())).toEqual([])
+})
+
+test('a partial is measured once whether evicted or compacted, even on a repeated stop', () => {
+  const buffer = new FrameReplayBuffer(2)
+  let measurements = 0
+  const partial = streamDeltaFrame(1)
+  Object.defineProperty(partial, 'toJSON', {
+    value: () => {
+      measurements++
+      return { ...partial }
+    },
+  })
+  Object.freeze(partial)
+  buffer.record(SID, partial)
+  buffer.record(SID, partial)
+  const finished = assistantEventFrame(1)
+  buffer.record(SID, finished) // evicts the first admission
+  const stop = streamPartialFrame({ type: 'message_stop' }, 2)
+  buffer.record(SID, stop)
+  buffer.record(SID, stop)
+  expect(measurements).toBe(2)
+  expect(buffer.snapshot().slice(1)).toEqual([finished])
+})
+
+test('a reused partial keeps its admission stream when a subagent finishes', () => {
+  const buffer = new FrameReplayBuffer()
+  const partial = streamDeltaFrame(1)
+  if (partial.kind !== 'event' || partial.event.type !== 'message') throw new Error('missing partial')
+  buffer.record(SID, partial)
+  Object.assign(partial.event.message, { parent_tool_use_id: 'child' })
+  buffer.record(SID, partial)
+  const childResult = resultFrame(1, 'child')
+  buffer.record(SID, childResult)
+  expect(buffer.snapshot()).toEqual([partial, childResult])
+  const turnResult = resultFrame(2)
+  buffer.record(SID, turnResult)
+  expect(buffer.snapshot()).toEqual([childResult, turnResult])
+})
+
+test('partial compaction keeps subsequent byte charges aligned through eviction', () => {
+  const main = streamDeltaFrame(1)
+  const marker = pongFrame('a')
+  const child = streamPartialFrame({ type: 'message_start' }, 2, 'child')
+  const frames = [main, marker, child]
+  const cap = frames.reduce((sum, f) => sum + Buffer.byteLength(JSON.stringify(f)), 0)
+  const buffer = new FrameReplayBuffer(10, cap)
+  for (const frame of frames) buffer.record(SID, frame)
+  buffer.record(SID, streamPartialFrame({ type: 'message_stop' }, 3))
+  buffer.record(SID, main)
+  expect(buffer.snapshot()).toEqual([marker, child, main])
+
+  // Only the marker must be evicted to fit another marker of the same size.
+  const next = pongFrame('b')
+  buffer.record(SID, next)
+  expect(buffer.snapshot().slice(1)).toEqual([child, main, next])
+  buffer.record(SID, streamPartialFrame({ type: 'message_stop' }, 4, 'child'))
+  buffer.record(SID, child)
+  expect(buffer.snapshot().slice(1)).toEqual([main, next, child])
 })
 
 /**

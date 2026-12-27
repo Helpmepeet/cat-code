@@ -16,6 +16,7 @@ import {
 } from '../../utils/sessionStorage.js'
 import { createAgentId } from '../../utils/uuid.js'
 import {
+  contextStatsForAgent,
   displayNameForAgent,
   formatContextSizeHint,
   resolveAgentTarget,
@@ -154,7 +155,6 @@ describe('resolveAgentTarget', () => {
     ).resolves.toEqual({
       agentId: 'agent-registered',
       sourceSessionId: sessionId,
-      displayName: '@worker-one',
     })
   })
 
@@ -175,8 +175,8 @@ describe('resolveAgentTarget', () => {
     ).resolves.toEqual({
       agentId: 'agent-registered',
       sourceSessionId: sessionId,
-      displayName: '@worker-one',
     })
+    expect(await displayNameForAgent({ agentId: 'agent-registered', appState: state })).toBe('@worker-one')
   })
 
   test('fills context window from transcript when an in-memory stopped task has progress but no model', async () => {
@@ -195,16 +195,15 @@ describe('resolveAgentTarget', () => {
           type: 'local_agent',
           status: 'completed',
           agentId,
-          progress: { contextTokenCount: 53_000 },
+          progress: { contextTokenCount: 60_000 },
         },
       },
     })
 
     await expect(
-      resolveAgentTarget({ input: '@worker-one', appState: state, sessionId }),
-    ).resolves.toMatchObject({
-      agentId,
-      contextTokens: 53_000,
+      contextStatsForAgent({ agentId, appState: state, sourceSessionId: sessionId }),
+    ).resolves.toEqual({
+      contextTokens: 60_000,
       contextWindowTokens: 200_000,
     })
   })
@@ -318,8 +317,8 @@ describe('resolveAgentTarget', () => {
     ).resolves.toMatchObject({
       agentId,
       sourceSessionId: sessionId,
-      displayName: '@Ada',
     })
+    expect(await displayNameForAgent({ agentId, appState: appState() })).toBe('@Ada')
   })
 
   test('resolves raw agent IDs only when the current transcript exists', async () => {
@@ -356,7 +355,6 @@ describe('resolveAgentTarget', () => {
     ).resolves.toEqual({
       agentId,
       sourceSessionId: sessionId,
-      displayName: '@Ada',
     })
 
     await expect(
@@ -364,7 +362,6 @@ describe('resolveAgentTarget', () => {
     ).resolves.toMatchObject({
       agentId,
       sourceSessionId: sessionId,
-      displayName: '@Ada',
     })
   })
 

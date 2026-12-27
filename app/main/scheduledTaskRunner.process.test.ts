@@ -18,11 +18,21 @@ const managers: ScheduledTasks[] = []
 afterEach(async () => { for (const manager of managers.splice(0)) manager.stop(); for (const supervisor of supervisors.splice(0)) expect((await supervisor.shutdown()).confirmed).toBe(true); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 async function waitFor(predicate: () => boolean) { const deadline = Date.now() + 20_000; while (!predicate()) { if (Date.now() > deadline) throw new Error('Scheduled process did not settle'); await Bun.sleep(10) } }
 
-function setup(trusted: boolean, options: { now?: () => number; registryFailure?: boolean; socketLossRoute?: 'host' | 'lifecycle' } = {}) {
+function setup(trusted: boolean, options: { now?: () => number; bundleFixture?: boolean; registryFailure?: boolean; socketLossRoute?: 'host' | 'lifecycle' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ccsched-')); dirs.push(dir)
   const project = join(dir, 'project'); mkdirSync(project)
   const sockets = join(dir, 's'); mkdirSync(sockets)
-  const fixture = join(dirname(fileURLToPath(import.meta.url)), '../sidecar/scheduledTask.fixture.ts')
+  const source = join(dirname(fileURLToPath(import.meta.url)), '../sidecar/scheduledTask.fixture.ts')
+  const fixture = options.bundleFixture ? join(dir, 'scheduledTask.fixture.js') : source
+  if (options.bundleFixture) {
+    // The burst needs nine independent controllers and sockets. Bundle their
+    // common imports once and release the build process before starting them.
+    const build = Bun.spawnSync([
+      process.execPath, 'build', source, '--target=bun', '--minify',
+      '--external', '@ant/*', '--define', 'process.env.USER_TYPE="external"', '--outfile', fixture,
+    ])
+    if (!build.success) throw new Error(`Scheduled fixture build failed. ${build.stderr.toString()}`)
+  }
   const socketLossFixture = `
     const { writeFileSync } = require('node:fs')
     const { join } = require('node:path')
@@ -146,10 +156,16 @@ for (const trusted of [true, false]) test(`scheduled dispatch uses the host, soc
 
 test('a due burst retries the same claim without launching a deleted deferred chat', async () => {
   let now = Date.now()
-  const h = setup(true, { now: () => now })
+  const h = setup(true, { now: () => now, bundleFixture: true })
   for (let i = 0; i < 10; i++) h.manager.save({ ...input, name: `Burst ${i}`, model: '', effort: 'default', permissionMode: 'default' }, h.project, now - 60_000)
+  const waitingCount = () => {
+    const { runs } = h.manager.snapshot()
+    const failed = runs.find(run => run.status === 'failed')
+    if (failed) throw new Error(`${failed.taskName} failed. ${failed.summary}`)
+    return runs.filter(run => run.status === 'waiting').length
+  }
   h.manager.tick(now)
-  await waitFor(() => h.manager.snapshot().runs.filter(run => run.status === 'waiting' || run.status === 'failed').length >= 8)
+  await waitFor(() => waitingCount() === 8)
   const queued = h.manager.snapshot().runs.find(run => run.taskName === 'Burst 8')!
   expect(queued.status).toBe('starting')
   expect(h.host.listSessions()).toHaveLength(8)
@@ -157,7 +173,7 @@ test('a due burst retries the same claim without launching a deleted deferred ch
   expect(deleted.status).toBe('starting')
   h.manager.change('delete', deleted.taskId)
   now += 15_000; h.manager.tick(now)
-  await waitFor(() => h.manager.snapshot().runs.filter(run => run.status === 'waiting').length === 9)
+  await waitFor(() => waitingCount() === 9)
   expect(h.manager.snapshot().runs.find(run => run.id === deleted.id)?.status).toBe('interrupted')
   expect(h.host.listSessions().some(row => row.appSessionId === deleted.appSessionId)).toBe(false)
   expect(h.submitted).not.toContain(deleted.appSessionId)

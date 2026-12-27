@@ -826,6 +826,31 @@ test('eviction counts both live copies and allows replay once the last copy leav
   })
 })
 
+test('one large live result keeps the exact byte-limited suffix and its replay identities', () => {
+  const frames = Array.from({ length: 100 }, (_, index) => resultFrame('s', String(index), 'part'))
+  const initial = reduceRawMessageLog(createRawMessageLogState(), batch([readyFrame('s'), ...frames]))
+  const prior = initial.sessions.s!
+  Object.freeze(prior.messages)
+  Object.freeze(prior.messageBytes)
+  const result = resultFrame('s', 'large', '界'.repeat(2400))
+  const bytes = Buffer.byteLength(JSON.stringify(result.event.message))
+  const sizes = [...prior.messageBytes.slice(-2), bytes]
+  const limits = { maxBytes: sizes.reduce((a, b) => a + b), maxMessages: 100 }
+  const next = reduceServerFrameWithLimits(initial, result, limits)
+  expect(next.sessions.s).toMatchObject({
+    messages: [...prior.messages.slice(-2), result.event.message],
+    messageBytes: sizes, retainedBytes: limits.maxBytes, truncated: true,
+  })
+  expect(reduceServerFrameWithLimits(next, { ...frames[99]!, replay: true }, limits)).toBe(next)
+  const returned = reduceServerFrameWithLimits(next, { ...frames[0]!, replay: true }, limits)
+  expect(returned.sessions.s!.messages.at(-1)).toBe(frames[0]!.event.message)
+  for (const cap of [{ ...limits, maxBytes: bytes - 1 }, { ...limits, maxMessages: 0 }]) {
+    expect(reduceServerFrameWithLimits(initial, result, cap).sessions.s).toMatchObject({
+      messages: [], messageBytes: [], retainedBytes: 0, truncated: true,
+    })
+  }
+})
+
 test('a maximum-size attachment and its repeated replay preserve the full raw history', () => {
   const frames = Array.from({ length: MAX_HISTORY_REPLAY_FRAMES }, (_, i) => resultFrame('s', `result-${i}`, `message ${i}`, true))
   const delivery = [readyFrame('s'), ...frames]

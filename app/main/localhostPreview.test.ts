@@ -18,7 +18,7 @@ function fixture(options: { devOrigin?: string; live?: boolean; snapshots?: Map<
   } })
   const origin = `http://127.0.0.1:${server.port}`
   let sessions = [sessionDescriptorFixture({ appSessionId: 'local-session', cwd: '/private/tmp' })]
-  const service = createLocalhostPreviewService({ sessions: () => sessions, devOrigin: options.devOrigin, publish: event => events.push(event), isLive: () => options.live ?? false, findSnapshot: (_sessionId, url) => options.snapshots?.get(url) ?? null, getSnapshot: id => [...(options.snapshots?.values() ?? [])].find(snapshot => snapshot.id === id) ?? null })
+  const service = createLocalhostPreviewService({ session: id => sessions.find(row => row.appSessionId === id), devOrigin: options.devOrigin, publish: event => events.push(event), isLive: () => options.live ?? false, findSnapshot: (_sessionId, url) => options.snapshots?.get(url) ?? null, getSnapshot: id => [...(options.snapshots?.values() ?? [])].find(snapshot => snapshot.id === id) ?? null })
   return { origin, requests, events, service,
     revoke() { sessions = [] },
     stop() { server.stop(true) },
@@ -30,7 +30,7 @@ function fixture(options: { devOrigin?: string; live?: boolean; snapshots?: Map<
 test('a connected server that answers slowly is running, not stopped', async () => {
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async () => { await Bun.sleep(1500); return new Response('<h1>Compiled</h1>') } })
   const events: FilePreviewEvent[] = []
-  const service = createLocalhostPreviewService({ sessions: () => [sessionDescriptorFixture({ appSessionId: 'slow', cwd: '/private/tmp' })], publish: event => events.push(event), isLive: () => true })
+  const service = createLocalhostPreviewService({ session: () => sessionDescriptorFixture({ appSessionId: 'slow', cwd: '/private/tmp' }), publish: event => events.push(event), isLive: () => true })
   try {
     expect((await service.prepare({ appSessionId: 'slow', url: `http://127.0.0.1:${server.port}/` })).ok).toBe(true)
     await Bun.sleep(1200)
@@ -57,6 +57,16 @@ test('prepares only a real permitted session server and keeps same-URL preparati
   } finally { f.dispose() }
 })
 
+test('rechecks the requesting session after the server probe completes', async () => {
+  const f = fixture()
+  try {
+    const pending = f.service.prepare({ appSessionId: 'local-session', url: f.origin })
+    f.revoke()
+    expect(await pending).toEqual({ ok: false, reason: 'refused' })
+    expect(f.requests).toEqual([{ method: 'HEAD', path: '/' }])
+  } finally { f.dispose() }
+})
+
 test('accepts HEAD405 as online and refuses redirects before any off-host request', async () => {
   const f = fixture()
   try {
@@ -71,7 +81,7 @@ test('accepts HEAD405 as online and refuses redirects before any off-host reques
 
 test('refuses the application origin before probing and distinguishes an unavailable server', async () => {
   const f = fixture()
-  const own = createLocalhostPreviewService({ sessions: () => [sessionDescriptorFixture({ appSessionId: 's', cwd: '/private/tmp' })], devOrigin: f.origin + '/', publish: () => {} })
+  const own = createLocalhostPreviewService({ session: () => sessionDescriptorFixture({ appSessionId: 's', cwd: '/private/tmp' }), devOrigin: f.origin + '/', publish: () => {} })
   try {
     expect(await own.prepare({ appSessionId: 's', url: f.origin + '/other' })).toEqual({ ok: false, reason: 'refused' })
     expect(f.requests).toEqual([])

@@ -12,7 +12,7 @@ async function fixture() {
   let sessions = [sessionDescriptorFixture({ appSessionId: 'text', cwd: root })]
   const events: FilePreviewEvent[] = []
   const service = createFilePreviewService({
-    sessions: () => sessions,
+    session: id => sessions.find(row => row.appSessionId === id),
     publish: event => events.push(event), home: root, isVisible: () => visible,
   })
   return { root, service, events, revoke() { sessions = [] }, hide() { visible = false }, show() { visible = true },

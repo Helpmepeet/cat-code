@@ -14,6 +14,12 @@ const additionalIds = getCatalogModelIds().filter(id => !usualRelease.test(id))
 const additionalIdPattern = additionalIds.length
   ? new RegExp(`\\b(?:${additionalIds.join('|')})\\b`, 'gi')
   : undefined
+// Most syntax nodes have no release token. Reuse the exact patterns without
+// allocating match iterators, arrays or a Set for those nodes.
+const candidate = new RegExp(
+  [releasePattern.source, displayPattern.source, additionalIdPattern?.source, versionedKey.source].filter(Boolean).join('|'),
+  'i',
+)
 
 // The exact tokens in these owners are historical records, protocol examples,
 // or releases that have independent qualification. Keep route defaults and
@@ -90,18 +96,20 @@ for (const directory of ['src', 'app']) {
       const token = ts.isRegularExpressionLiteral(node)
         ? raw?.replace(/\\([.-])/g, '$1').replace(/\((?:\?:)?(\d+)(?:\|\d+)+\)/g, '$1')
         : raw
-      const matches = token ? [
-        ...token.matchAll(releasePattern), ...token.matchAll(displayPattern),
-        ...(additionalIdPattern ? token.matchAll(additionalIdPattern) : []),
-      ].map(([match]) => match) : []
-      if (token && versionedKey.test(token)) matches.push(token)
-      const violations = [...new Set(matches)].filter(match =>
-        !exceptions[path]?.includes(match) && !isExactReviewerQualification(path, node, match),
-      )
-      if (violations.length) {
-        const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source))
-        console.error(`${path}:${line + 1}:${character + 1} Move release selection or capability data to the model catalog: ${violations.join(', ')}`)
-        failed = true
+      if (token && candidate.test(token)) {
+        const matches = [
+          ...token.matchAll(releasePattern), ...token.matchAll(displayPattern),
+          ...(additionalIdPattern ? token.matchAll(additionalIdPattern) : []),
+        ].map(([match]) => match)
+        if (versionedKey.test(token)) matches.push(token)
+        const violations = [...new Set(matches)].filter(match =>
+          !exceptions[path]?.includes(match) && !isExactReviewerQualification(path, node, match),
+        )
+        if (violations.length) {
+          const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source))
+          console.error(`${path}:${line + 1}:${character + 1} Move release selection or capability data to the model catalog: ${violations.join(', ')}`)
+          failed = true
+        }
       }
       ts.forEachChild(node, visit)
     }

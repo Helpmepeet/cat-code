@@ -72,7 +72,7 @@ export type NdjsonWorkerOptions = {
   finalCloseWaitMs?: number
   /** Stable resource identity for workers that may mutate persistent state. */
   mutationKey?: string
-  /** One complete, non-empty NDJSON line, still unparsed. */
+  /** One complete, non-empty NDJSON line. Treat this view into stdout as read-only. */
   onRecord: (line: Buffer) => NdjsonRecordDisposition
   /**
    * A framed line, or the unterminated tail, exceeded `maxRecordBytes`. The
@@ -129,7 +129,8 @@ export async function runNdjsonWorker(
   }) as ChildProcessWithoutNullStreams
   options.onWorkerLifecycle?.({ phase: 'started', pid: child.pid ?? 0 })
 
-  let pending = Buffer.alloc(0)
+  let pending: Buffer | undefined
+  let pendingBytes = 0
   let stderr = Buffer.alloc(0)
   let timedOut = false
   let aborted = false
@@ -239,31 +240,46 @@ export async function runNdjsonWorker(
   const onStdout = (chunk: Buffer | string) => {
     if (stopped) return
     const next = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    pending = Buffer.concat([pending, next])
-    while (true) {
-      const newline = pending.indexOf(0x0a)
-      if (newline < 0) break
-      const line = pending.subarray(0, newline)
-      pending = pending.subarray(newline + 1)
-      if (line.byteLength === 0) continue
-      if (line.byteLength > options.maxRecordBytes) {
+    let start = 0
+    while (start < next.byteLength) {
+      const newline = next.indexOf(0x0a, start)
+      const end = newline < 0 ? next.byteLength : newline
+      const recordBytes = pendingBytes + end - start
+      if (recordBytes > options.maxRecordBytes) {
+        pending = undefined
+        pendingBytes = newline < 0 ? recordBytes : next.byteLength - newline - 1
         stopped = true
         options.onOversizeRecord()
         terminate()
         return
       }
-      if (options.onRecord(line) === 'stop') {
+
+      // Multi-MiB records span many pipe reads. Scan only the new bytes and
+      // grow a bounded buffer geometrically instead of recopying each prefix.
+      let line: Buffer
+      if (!pending && newline >= 0) {
+        line = next.subarray(start, end)
+      } else {
+        if (!pending || pending.byteLength < recordBytes) {
+          const capacity = Math.min(options.maxRecordBytes, Math.max(recordBytes, (pending?.byteLength ?? 0) * 2))
+          const grown = Buffer.allocUnsafe(capacity)
+          pending?.copy(grown, 0, 0, pendingBytes)
+          pending = grown
+        }
+        next.copy(pending, pendingBytes, start, end)
+        pendingBytes = recordBytes
+        if (newline < 0) return
+        line = pending.subarray(0, pendingBytes)
+        pending = undefined
+        pendingBytes = 0
+      }
+      start = newline + 1
+      if (line.byteLength > 0 && options.onRecord(line) === 'stop') {
+        pendingBytes = next.byteLength - start
         stopped = true
         terminate()
         return
       }
-    }
-    // Only the unterminated tail is one in-flight record. Several complete
-    // records may arrive in one OS chunk and are drained above before this cap.
-    if (pending.byteLength > options.maxRecordBytes) {
-      stopped = true
-      options.onOversizeRecord()
-      terminate()
     }
   }
   child.stdout.on('data', onStdout)
@@ -340,7 +356,7 @@ export async function runNdjsonWorker(
     pid: child.pid,
     killError,
     stdinError,
-    trailingBytes: pending.byteLength,
+    trailingBytes: pendingBytes,
   }
 }
 
