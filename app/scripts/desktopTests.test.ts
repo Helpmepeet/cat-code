@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { desktopTestArgs, fullSuiteLanes, fullSuiteWorkers, runFullSuite, slowDesktopTests } from './desktopTests.js'
+import { desktopTestArgs, desktopTestLanes, fullSuiteWorkers, processTests, runFullSuite, slowDesktopTests } from './desktopTests.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -33,8 +33,9 @@ test('area selection and Bun reporter arguments reach the intended test invocati
   ])
   expect(desktopTestArgs('all', reporter)).toEqual(['test', './app', ...reporter])
   const exclusions = Object.values(slowDesktopTests).flat().flatMap(path => ['--path-ignore-patterns', path])
-  expect(desktopTestArgs('fast')).toEqual([
+  expect(desktopTestLanes('fast')[0]!.args).toEqual([
     'test', './app', `--parallel=${fullSuiteWorkers()}`, '--timeout=20000', ...exclusions,
+    ...processTests.flatMap(path => ['--path-ignore-patterns', path]),
   ])
   for (const options of [reporter, ['--parallel=2', '--timeout=3500'], ['--isolate'], ['-t', 'focused']]) {
     expect(desktopTestArgs('fast', options)).toEqual(['test', './app', ...exclusions, ...options])
@@ -42,8 +43,12 @@ test('area selection and Bun reporter arguments reach the intended test invocati
 })
 
 test('full-suite lanes cover every file once and native checks wait for the workers', () => {
-  const [routine, workspace, native] = fullSuiteLanes(5)
-  const heavy = [...slowDesktopTests.workspace, ...slowDesktopTests.native]
+  const [routine, processLane, workspace, native] = desktopTestLanes('all', 5)
+  const heavy = [...slowDesktopTests.workspace, ...slowDesktopTests.native, ...processTests]
+  expect(processLane).toEqual({ name: 'process', args: [
+    'test', '--isolate', '--timeout=20000', './app/main/workspaceBranches.test.ts', './app/host/registry.test.ts',
+  ] })
+  expect(desktopTestLanes('fast', 5)[1]).toEqual(processLane)
   expect(routine).toEqual({ name: 'routine', args: ['test', './app', '--parallel=5', '--timeout=20000', ...heavy.flatMap(path => ['--path-ignore-patterns', path])] })
   expect(workspace).toEqual({ name: 'workspace', args: ['test', ...slowDesktopTests.workspace.map(path => `./${path}`)] })
   expect(native).toEqual({ name: 'native', args: ['test', ...slowDesktopTests.native.map(path => `./${path}`)], after: 'routine' })
@@ -72,30 +77,33 @@ test('real Bun discovery partitions fast and slow, full retains both, and copied
     ])
     return { code, output: stdout + stderr }
   }
-  const fast = await run('fast')
+  for (const path of processTests) fixture(path, 'expect(true).toBe(true)')
+  const lanes = async (suite: 'fast' | 'all' = 'all') => {
+    let output = ''
+    const code = await runFullSuite(root, desktopTestLanes(suite, 2), text => { output += text })
+    return { code, output }
+  }
+  const fast = await lanes('fast')
   expect(fast.code, fast.output).toBe(0)
-  expect(fast.output).toContain('2 pass')
+  expect(fast.output.match(/\b2 pass\b/g)).toHaveLength(2)
+  for (const path of processTests) expect(fast.output.split(`(pass) ${path}`)).toHaveLength(2)
   const slow = await run('slow')
   expect(slow.code, slow.output).toBe(0)
   expect(slow.output).toContain(`${slowFiles.length} pass`)
   const all = await run('all')
   expect(all.code, all.output).toBe(0)
-  expect(all.output).toContain(`${slowFiles.length + 2} pass`)
+  expect(all.output).toContain(`${slowFiles.length + 2 + processTests.length} pass`)
   for (const result of [fast, slow, all]) expect(result.output).not.toContain('STALE_COPY_RAN')
   const workspace = await run('slow', ['workspace'])
   expect(workspace.code, workspace.output).toBe(0)
   expect(workspace.output).toContain(`${slowDesktopTests.workspace.length} pass`)
-  const lanes = async () => {
-    let output = ''
-    const code = await runFullSuite(root, fullSuiteLanes(2), text => { output += text })
-    return { code, output }
-  }
   const lanePasses = await lanes()
   expect(lanePasses.code, lanePasses.output).toBe(0)
   const routineCount = slowFiles.length - slowDesktopTests.workspace.length - slowDesktopTests.native.length + 2
   for (const count of [routineCount, slowDesktopTests.workspace.length, slowDesktopTests.native.length]) {
     expect(lanePasses.output).toContain(`${count} pass`)
   }
+  for (const path of processTests) expect(lanePasses.output.split(`(pass) ${path}`)).toHaveLength(2)
   expect(lanePasses.output).toContain('all lanes passed')
   expect(lanePasses.output).not.toContain('STALE_COPY_RAN')
   expect(lanePasses.output).toMatch(/routine: started, log \S+routine\.log/)
@@ -115,8 +123,13 @@ test('real Bun discovery partitions fast and slow, full retains both, and copied
   expect(stalledOutput).toContain('routine: stopped without a result after 3s')
   expect(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0)).toThrow()
   rmSync(join(root, 'app', 'stall'), { recursive: true })
+  fixture(processTests[0]!, 'throw new Error("PROCESS_FAILURE")')
+  const processFailure = await lanes('fast')
+  expect(processFailure.code).not.toBe(0)
+  expect(processFailure.output).toContain('failed: process')
+  fixture(processTests[0]!, 'expect(true).toBe(true)')
   fixture('app/routine.test.ts', 'throw new Error("ROUTINE_FAILURE")')
-  expect((await run('fast')).code).not.toBe(0)
+  expect((await lanes('fast')).code).not.toBe(0)
   fixture(slowFiles[0]!, 'throw new Error("SLOW_FAILURE")')
   expect((await run('slow')).code).not.toBe(0)
 }, 60_000)

@@ -56,9 +56,7 @@ export function desktopTestArgs(suite = 'fast', args: string[] = []): string[] {
   const slowFiles = Object.values(slowDesktopTests).flat()
   if (suite === 'all') return ['test', './app', ...args]
   if (suite === 'fast') {
-    // Preserve Bun's single invocation and caller options for targeted runs.
-    const options = args.length === 0 ? routineOptions(fullSuiteWorkers()) : []
-    return ['test', './app', ...options, ...slowFiles.flatMap(path => ['--path-ignore-patterns', path]), ...args]
+    return ['test', './app', ...slowFiles.flatMap(path => ['--path-ignore-patterns', path]), ...args]
   }
   if (suite !== 'slow') throw new Error(`Unknown desktop suite: ${suite}. Use fast, slow, or all.`)
   const [group, ...rest] = args
@@ -77,9 +75,10 @@ export function desktopTestArgs(suite = 'fast', args: string[] = []): string[] {
 // their own budget are unaffected.
 const routineTestTimeoutMs = 20_000
 
-function routineOptions(workers: number): string[] {
-  return [`--parallel=${workers}`, `--timeout=${routineTestTimeoutMs}`]
-}
+// Both files have stalled in a Bun pool worker with an exited child and
+// outlived the test timeout. Keep their real Git and process checks in both
+// suites, running in a separate Bun process without --parallel.
+export const processTests = ['app/main/workspaceBranches.test.ts', 'app/host/registry.test.ts']
 
 export type FullSuiteLane = { name: string; args: string[]; after?: string }
 
@@ -88,13 +87,23 @@ export type FullSuiteLane = { name: string; args: string[]; after?: string }
 // sidecars, so they run one at a time beside the workers. Native files depend on
 // real filesystem, layout and input timing, so they wait for the workers to
 // finish. ~4 minutes on a 12-core Mac.
-export function fullSuiteLanes(workers = fullSuiteWorkers()): FullSuiteLane[] {
-  const workspace = [...slowDesktopTests.workspace], native = [...slowDesktopTests.native]
-  return [
-    { name: 'routine', args: ['test', './app', ...routineOptions(workers), ...[...workspace, ...native].flatMap(path => ['--path-ignore-patterns', path])] },
-    { name: 'workspace', args: ['test', ...workspace.map(path => `./${path}`)] },
-    { name: 'native', args: ['test', ...native.map(path => `./${path}`)], after: 'routine' },
+export function desktopTestLanes(suite: 'fast' | 'all', workers = fullSuiteWorkers()): FullSuiteLane[] {
+  const { workspace, native } = slowDesktopTests
+  const excluded = suite === 'fast' ? Object.values(slowDesktopTests).flat() : [...workspace, ...native]
+  const lanes: FullSuiteLane[] = [
+    { name: 'routine', args: [
+      'test', './app', `--parallel=${workers}`, `--timeout=${routineTestTimeoutMs}`,
+      ...[...excluded, ...processTests].flatMap(path => ['--path-ignore-patterns', path]),
+    ] },
+    { name: 'process', args: ['test', '--isolate', `--timeout=${routineTestTimeoutMs}`, ...processTests.map(path => `./${path}`)] },
   ]
+  if (suite === 'all') {
+    lanes.push(
+      { name: 'workspace', args: ['test', ...workspace.map(path => `./${path}`)] },
+      { name: 'native', args: ['test', ...native.map(path => `./${path}`)], after: 'routine' },
+    )
+  }
+  return lanes
 }
 
 export function fullSuiteWorkers(cores = availableParallelism()): number {
@@ -149,15 +158,15 @@ if (import.meta.main) {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
   const [suite = 'fast', ...args] = process.argv.slice(2)
   try {
-    const command = desktopTestArgs(suite, args)
-    for (const path of Object.values(slowDesktopTests).flat()) {
-      if (!existsSync(resolve(repoRoot, path))) throw new Error(`Slow desktop test moved or missing: ${path}. Update desktopTests.ts.`)
+    for (const path of [...Object.values(slowDesktopTests).flat(), ...processTests]) {
+      if (!existsSync(resolve(repoRoot, path))) throw new Error(`Desktop test moved or missing: ${path}. Update desktopTests.ts.`)
     }
     // Any extra argument (CI's --shard, a reporter, a worker count) keeps the
     // caller's single invocation.
-    if (suite === 'all' && args.length === 0) {
-      process.exit(await runFullSuite(repoRoot, fullSuiteLanes(), text => process.stdout.write(text)))
+    if ((suite === 'all' || suite === 'fast') && args.length === 0) {
+      process.exit(await runFullSuite(repoRoot, desktopTestLanes(suite), text => process.stdout.write(text)))
     }
+    const command = desktopTestArgs(suite, args)
     const child = Bun.spawn([process.execPath, ...command], {
       cwd: repoRoot,
       stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
