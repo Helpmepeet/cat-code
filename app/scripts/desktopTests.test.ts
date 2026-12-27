@@ -32,6 +32,13 @@ test('area selection and Bun reporter arguments reach the intended test invocati
     'test', ...slowDesktopTests.workspace.map(path => `./${path}`), ...reporter,
   ])
   expect(desktopTestArgs('all', reporter)).toEqual(['test', './app', ...reporter])
+  const exclusions = Object.values(slowDesktopTests).flat().flatMap(path => ['--path-ignore-patterns', path])
+  expect(desktopTestArgs('fast')).toEqual([
+    'test', './app', `--parallel=${fullSuiteWorkers()}`, '--timeout=20000', ...exclusions,
+  ])
+  for (const options of [reporter, ['--parallel=2', '--timeout=3500'], ['--isolate'], ['-t', 'focused']]) {
+    expect(desktopTestArgs('fast', options)).toEqual(['test', './app', ...exclusions, ...options])
+  }
 })
 
 test('full-suite lanes cover every file once and native checks wait for the workers', () => {

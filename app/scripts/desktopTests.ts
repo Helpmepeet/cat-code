@@ -56,7 +56,9 @@ export function desktopTestArgs(suite = 'fast', args: string[] = []): string[] {
   const slowFiles = Object.values(slowDesktopTests).flat()
   if (suite === 'all') return ['test', './app', ...args]
   if (suite === 'fast') {
-    return ['test', './app', ...slowFiles.flatMap(path => ['--path-ignore-patterns', path]), ...args]
+    // Preserve Bun's single invocation and caller options for targeted runs.
+    const options = args.length === 0 ? routineOptions(fullSuiteWorkers()) : []
+    return ['test', './app', ...options, ...slowFiles.flatMap(path => ['--path-ignore-patterns', path]), ...args]
   }
   if (suite !== 'slow') throw new Error(`Unknown desktop suite: ${suite}. Use fast, slow, or all.`)
   const [group, ...rest] = args
@@ -75,6 +77,10 @@ export function desktopTestArgs(suite = 'fast', args: string[] = []): string[] {
 // their own budget are unaffected.
 const routineTestTimeoutMs = 20_000
 
+function routineOptions(workers: number): string[] {
+  return [`--parallel=${workers}`, `--timeout=${routineTestTimeoutMs}`]
+}
+
 export type FullSuiteLane = { name: string; args: string[]; after?: string }
 
 // The full suite gates every local install and took ~11 minutes one file at a
@@ -85,7 +91,7 @@ export type FullSuiteLane = { name: string; args: string[]; after?: string }
 export function fullSuiteLanes(workers = fullSuiteWorkers()): FullSuiteLane[] {
   const workspace = [...slowDesktopTests.workspace], native = [...slowDesktopTests.native]
   return [
-    { name: 'routine', args: ['test', './app', `--parallel=${workers}`, `--timeout=${routineTestTimeoutMs}`, ...[...workspace, ...native].flatMap(path => ['--path-ignore-patterns', path])] },
+    { name: 'routine', args: ['test', './app', ...routineOptions(workers), ...[...workspace, ...native].flatMap(path => ['--path-ignore-patterns', path])] },
     { name: 'workspace', args: ['test', ...workspace.map(path => `./${path}`)] },
     { name: 'native', args: ['test', ...native.map(path => `./${path}`)], after: 'routine' },
   ]
