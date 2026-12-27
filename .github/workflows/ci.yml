@@ -16,13 +16,12 @@ concurrency:
 
 jobs:
   checks:
-    name: macOS checks
-    runs-on: macos-15
+    name: Engine and desktop checks
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CI: 'true'
-      # tsc checks the full engine graph. The runner's 2 GiB Node heap
-      # aborts during undefined-name lint before the other checks can run.
+      # The engine graph outgrew the 2 GiB heap on the macOS runners.
       NODE_OPTIONS: --max-old-space-size=4096
     defaults:
       run:
@@ -60,20 +59,17 @@ jobs:
         run: bun install --frozen-lockfile
         working-directory: app
 
-      - name: Check and build the engine
-        run: bun run build:dev:full
-
-      - name: Exercise Code Mode through the compiled CLI
-        run: bun run scripts/packaged-code-mode-smoke.ts cli ./cli-dev
+      - name: Check the engine
+        run: bun run check:engine
 
       - name: Check Code Mode in the real engine
         run: >-
           bun test --isolate
-          src/app-runtime/codeMode.test.ts
-          src/app-runtime/codeModeLifecycle.test.ts
-          src/app-runtime/codeModeResume.test.ts
-          src/app-runtime/codeModeMcp.test.ts
-          src/app-runtime/codeModeMcpGeneration.test.ts
+          ./src/app-runtime/codeMode.test.ts
+          ./src/app-runtime/codeModeLifecycle.test.ts
+          ./src/app-runtime/codeModeResume.test.ts
+          ./src/app-runtime/codeModeMcp.test.ts
+          ./src/app-runtime/codeModeMcpGeneration.test.ts
 
       - name: Verify Auto Mode input qualification offline
         run: bun --feature=TRANSCRIPT_CLASSIFIER --feature=AUTO_MODE_UPSTREAM_PORT scripts/auto-mode-eval/run.ts --offline --verify-qualification
@@ -121,6 +117,14 @@ jobs:
       - name: Install desktop dependencies
         run: bun install --frozen-lockfile
         working-directory: app
+
+      # The image runtime requires macOS. Share a test runner rather than
+      # reserving a fourth Apple Silicon machine for the build and smoke.
+      - name: Build the macOS CLI and exercise Code Mode
+        if: matrix.shard == 2
+        run: |
+          bun run bundle:dev:full
+          bun run scripts/packaged-code-mode-smoke.ts cli ./cli-dev
 
       - name: Install the pinned layout browser
         env:
