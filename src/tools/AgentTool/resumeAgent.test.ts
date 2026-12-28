@@ -43,6 +43,7 @@ import {
 } from './resumeAgent.js'
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
 import { IMPLEMENTOR_AGENT } from './built-in/implementorAgent.js'
+import { VERIFICATION_AGENT } from './built-in/verificationAgent.js'
 import { FORK_AGENT } from './forkSubagent.js'
 
 function deferred<T>() {
@@ -136,10 +137,10 @@ describe('resumeAgentBackground', () => {
     expect(parentTranscript).toContain('"agentId":"agent-resume"')
   })
 
-  test('resumes a recorded implementor with its retired definition and original grant', async () => {
+  test.each([IMPLEMENTOR_AGENT, VERIFICATION_AGENT])('resumes a recorded $agentType with its retired definition and original grant', async agentDefinition => {
     const originalToolNames = ['Bash', 'Read']
     await writeAgentMetadata(asAgentId('agent-resume'), {
-      agentType: 'implementor',
+      agentType: agentDefinition.agentType,
       originalToolNames,
     })
     const runAgent = spyOn(runAgentModule, 'runAgent').mockImplementation(async function* () {})
@@ -155,22 +156,22 @@ describe('resumeAgentBackground', () => {
     })
 
     expect(runAgent).toHaveBeenCalledWith(expect.objectContaining({
-      agentDefinition: IMPLEMENTOR_AGENT,
+      agentDefinition,
       resume: { brief: 'continue', originalToolNames },
     }))
   })
 
-  test('resuming a retired implementor still honors a role deny rule', async () => {
-    await writeAgentMetadata(asAgentId('agent-resume'), { agentType: 'implementor' })
+  test.each(['implementor', 'verification'])('resuming a retired %s still honors a role deny rule', async agentType => {
+    await writeAgentMetadata(asAgentId('agent-resume'), { agentType })
     const context: ToolUseContext = createToolUseContext()
-    context.getAppState().toolPermissionContext.alwaysDenyRules.session = ['Agent(implementor)']
+    context.getAppState().toolPermissionContext.alwaysDenyRules.session = [`Agent(${agentType})`]
 
     await expect(resumeAgentBackground({
       agentId: 'agent-resume',
       prompt: 'continue',
       canUseTool: (() => undefined) as never,
       toolUseContext: context,
-    })).rejects.toThrow("denied by permission rule 'Agent(implementor)'")
+    })).rejects.toThrow(`denied by permission rule 'Agent(${agentType})'`)
     expect(runAsyncAgentLifecycle).not.toHaveBeenCalled()
   })
 

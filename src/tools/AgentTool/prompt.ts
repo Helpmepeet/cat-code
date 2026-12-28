@@ -13,10 +13,6 @@ import type { AgentDefinition } from './loadAgentsDir.js'
 import { type APIProvider } from '../../utils/model/providers.js'
 
 function getToolsDescription(agent: AgentDefinition): string {
-  if (agent.agentType === 'verification') {
-    return 'Background verification tools when available: Script, Bash, Read, search, web and MCP. No direct edits, writes, agent launches or worker controls'
-  }
-
   const { tools, disallowedTools } = agent
   const hasAllowlist = tools && tools.length > 0 && !tools.includes('*')
   const hasDenylist = disallowedTools && disallowedTools.length > 0
@@ -219,7 +215,7 @@ ${effectiveAgents.map(agent => formatAgentLine(agent)).join('\n')}`
     : effectiveAgents.some(agent => agent.agentType === 'general-purpose')
       ? 'Omit subagent_type for ordinary delegation. A fresh general-purpose worker handles the assignment. Set subagent_type only when a specific profile is requested or its capabilities are needed.'
       : 'The default general-purpose worker is not available here. If delegation is justified, select a profile from the available list.'
-  const verificationGuidance = 'Delegate verification only when the user explicitly asks for an independent check. Use the verification profile if available. Never substitute a worker with broader access.'
+  const verificationGuidance = 'Delegate verification only when the user explicitly asks for an independent check. Respect any tool-access limits for that check.'
 
   // Shared core prompt used by both coordinator and non-coordinator modes
   const shared = isGPTPromptStyle

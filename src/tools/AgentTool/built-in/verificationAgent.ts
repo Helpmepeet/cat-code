@@ -35,12 +35,9 @@ VERDICT: FAIL
 VERDICT: PARTIAL
 `
 
-export const VERIFICATION_WHEN_TO_USE =
-  'Use this agent to verify that completed implementation work is correct. Do not spawn it on your own. When the work is done, ask the user whether to run an independent verification pass, and say that a separate agent will run applicable project-required checks and checks selected for plausible failures. Verification is worth asking about when the change touches a security or trust boundary, permission or ownership checks, persisted state or lifecycle transitions, or anything with an external side effect, and when you could not exercise the change yourself. File count alone is not a reason. Pass the ORIGINAL user task description, list of files changed, and approach taken. The agent uses relevant checks and evidence to produce a PASS/FAIL/PARTIAL verdict with evidence. You judge which findings matter, not the verdict. Act on material, realistically triggerable defects; close the rest. A FAIL whose findings are all nits is finished, not a reason for another round.'
-
 export const VERIFICATION_AGENT: BuiltInAgentDefinition = {
   agentType: 'verification',
-  whenToUse: VERIFICATION_WHEN_TO_USE,
+  whenToUse: 'Resume a previously launched verification worker.',
   color: 'red',
   background: true,
   disallowedTools: [

@@ -26,11 +26,13 @@ function builtInAgentsDisabled(): boolean {
     getIsNonInteractiveSession()
 }
 
-// Keep the original grants for recorded implementors without offering new launches.
+// Keep the original grants for recorded workers without offering new launches.
 export function getRetiredBuiltInAgentForResume(agentType: string): AgentDefinition | undefined {
   if (builtInAgentsDisabled()) return undefined
   if (feature('COORDINATOR_MODE') && isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) return undefined
-  return agentType === IMPLEMENTOR_AGENT.agentType ? IMPLEMENTOR_AGENT : undefined
+  if (agentType === IMPLEMENTOR_AGENT.agentType) return IMPLEMENTOR_AGENT
+  if (agentType === VERIFICATION_AGENT.agentType) return VERIFICATION_AGENT
+  return undefined
 }
 
 export function getBuiltInAgents(): AgentDefinition[] {
@@ -51,7 +53,6 @@ export function getBuiltInAgents(): AgentDefinition[] {
   const agents: AgentDefinition[] = [
     GENERAL_PURPOSE_AGENT,
     STATUSLINE_SETUP_AGENT,
-    VERIFICATION_AGENT,
   ]
 
   if (areExplorePlanAgentsEnabled()) {

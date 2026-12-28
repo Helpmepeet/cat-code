@@ -1,6 +1,6 @@
 import { mock } from 'bun:test'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 const root = process.env.CODE_MODE_TEST_ROOT!
 const mode = process.env.CODE_MODE_TEST_SCENARIO
@@ -8,8 +8,9 @@ const workerPollInput = mode === 'async-poll-input'
 const workerPoll = mode === 'async-poll' || workerPollInput
 const resume = mode === 'resume'
 const workerInput = 'Fixture input directed to the waiting worker.'
-const verification = mode === 'verification'
-const asynchronous = mode === 'async' || mode === 'async-direct' || workerPoll || verification
+const verificationResume = mode === 'verification-resume'
+const recordedVerifierId = 'a0123456789abcdef'
+const asynchronous = mode === 'async' || mode === 'async-direct' || workerPoll || verificationResume
 if (!root || process.env.HOME !== root || process.cwd() !== join(root, 'workspace')) throw new Error('Isolated fixture required')
 function refuseNetwork(): never { throw new Error('Network forbidden') }
 globalThis.fetch = Object.assign(refuseNetwork, { preconnect: refuseNetwork })
@@ -19,12 +20,13 @@ await writeFile('worker.txt', 'isolated worker text')
 const workerPrompt = 'SCRIPT-AGENT-FIXTURE: read worker.txt.'
 const agentInput = {
   description: 'Read an isolated worker file',
-  ...(mode === 'fork' ? {} : verification ? { subagent_type: 'verification' }
-    : { subagent_type: 'Explore', run_in_background: asynchronous }),
+  ...(mode === 'fork' ? {} : { subagent_type: 'Explore', run_in_background: asynchronous }),
   ...(mode === 'team' ? { team_name: 'fixture-team', name: 'worker' } : {}),
   prompt: workerPrompt,
 }
-const parentCode = `
+const parentCode = verificationResume
+  ? `output(await ResumeAgent({agentId: ${JSON.stringify(recordedVerifierId)}, prompt: ${JSON.stringify(workerPrompt)}}));`
+  : `
 var parentOnly = 'parent-notebook-only';
 const launched = await Agent(${JSON.stringify(agentInput)});
 var savedWorker = launched.agentId;
@@ -78,17 +80,30 @@ const { createQueryEngineAppSession } = await import('./createQueryEngineAppSess
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
 const { AgentTool } = await import('../tools/AgentTool/AgentTool.js')
 const { EXPLORE_AGENT } = await import('../tools/AgentTool/built-in/exploreAgent.js')
-const { VERIFICATION_AGENT } = await import('../tools/AgentTool/built-in/verificationAgent.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
 const { FileWriteTool } = await import('../tools/FileWriteTool/FileWriteTool.js')
 const { REPLTool } = await import('../tools/REPLTool/REPLTool.js')
 const { PollTool } = await import('../tools/PollTool/PollTool.js')
 const { ResumeAgentTool } = await import('../tools/ResumeAgentTool/ResumeAgentTool.js')
 const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
-const { getTranscriptPath, recordTranscript, flushSessionStorage } = await import('../utils/sessionStorage.js')
+const { getAgentTranscriptPath, getTranscriptPath, recordTranscript, flushSessionStorage, writeAgentMetadata } = await import('../utils/sessionStorage.js')
 const { isLocalAgentTask, queuePendingMessageIfRunning } = await import('../tasks/LocalAgentTask/LocalAgentTask.js')
 const { getInterruptedToolRun } = await import('../services/tools/interruptedToolRun.js')
 const { getSessionId } = await import('../bootstrap/state.js')
+if (verificationResume) {
+  const { asAgentId } = await import('../types/ids.js')
+  const agentId = asAgentId(recordedVerifierId)
+  const transcriptPath = getAgentTranscriptPath(agentId)
+  await mkdir(dirname(transcriptPath), { recursive: true })
+  await writeFile(transcriptPath, JSON.stringify({
+    type: 'user', uuid: crypto.randomUUID(), parentUuid: null, isSidechain: true,
+    sessionId: getSessionId(), agentId, timestamp: new Date().toISOString(),
+    message: { role: 'user', content: workerPrompt },
+  }) + '\n')
+  await writeAgentMetadata(agentId, {
+    agentType: 'verification', originalToolNames: ['REPL', 'Read', 'Bash'],
+  })
+}
 if (mode === 'fork') {
   // This checkout lacks the optional /fork command entry. Exercise the Agent
   // route with the same feature election without loading that command.
@@ -114,8 +129,8 @@ const setAppState = (update: (current: typeof state) => typeof state) => {
   )) workerFinished.resolve()
 }
 const session = createQueryEngineAppSession({
-  cwd: process.cwd(), tools: [REPLTool, AgentTool, FileReadTool, FileWriteTool, ...(workerPoll ? [PollTool] : []), ...(resume ? [ResumeAgentTool] : [])], commands: [], mcpClients: [],
-  agents: verification ? [VERIFICATION_AGENT] : [{ ...EXPLORE_AGENT, model: 'inherit', tools: mode === 'async-direct' ? ['Read'] : ['REPL', 'Read', ...(workerPoll ? ['Poll'] : [])],
+  cwd: process.cwd(), tools: [REPLTool, AgentTool, FileReadTool, FileWriteTool, ...(workerPoll ? [PollTool] : []), ...(resume || verificationResume ? [ResumeAgentTool] : [])], commands: [], mcpClients: [],
+  agents: [{ ...EXPLORE_AGENT, model: 'inherit', tools: mode === 'async-direct' ? ['Read'] : ['REPL', 'Read', ...(workerPoll ? ['Poll'] : [])],
     ...(mode === 'remote' ? { isolation: 'remote' } : {}) }],
   codeModeHost: new CodeModeHost({ foregroundMs: 2000, backgroundMs: 10_000, runtimeMs: 2000 }),
   getAppState: () => state,

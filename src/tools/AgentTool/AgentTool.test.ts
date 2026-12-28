@@ -948,20 +948,19 @@ describe('AgentTool UI', () => {
 })
 
 describe('getBuiltInAgents in normal mode', () => {
-  test('does not register or launch the retired implementor', async () => {
+  test.each(['implementor', 'verification'])('does not register or launch the retired %s profile', async agentType => {
     delete process.env.CLAUDE_CODE_COORDINATOR_MODE
     delete process.env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS
 
     const agentTypes = getBuiltInAgents().map(agent => agent.agentType)
 
-    expect(agentTypes).not.toContain('implementor')
-    expect(agentTypes).toContain('verification')
+    expect(agentTypes).not.toContain(agentType)
     await expect(AgentTool.call(
-      { ...baseInput, subagent_type: 'implementor' },
+      { ...baseInput, subagent_type: agentType },
       createToolContextForCwd(),
       undefined as never,
       undefined as never,
-    )).rejects.toThrow("Agent type 'implementor' not found")
+    )).rejects.toThrow(`Agent type '${agentType}' not found`)
   })
 
 })

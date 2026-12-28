@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-poll' | 'async-poll-input' | 'resume' | 'cancel' | 'fork' | 'remote' | 'team' | 'verification') {
+async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-poll' | 'async-poll-input' | 'resume' | 'cancel' | 'fork' | 'remote' | 'team' | 'verification-resume') {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'code-mode-agent-')))
   const workspace = join(root, 'workspace')
   try {
@@ -27,15 +27,16 @@ async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-
     if (exit !== 0) throw new Error(`Agent fixture failed (${exit}): ${stderr}\n${stdout}`)
     const evidence = JSON.parse(await readFile(join(root, 'evidence.json'), 'utf8'))
     const result = evidence.transcript.find((message: any) => message.toolUseResult?.kind === 'code-mode')?.toolUseResult
+    const toolName = scenario === 'verification-resume' ? 'ResumeAgent' : 'Agent'
     const virtual = evidence.transcript.find((message: any) => message.isVirtual &&
-      message.type === 'assistant' && message.message.content[0]?.name === 'Agent')
+      message.type === 'assistant' && message.message.content[0]?.name === toolName)
     if (scenario === 'fork' || scenario === 'remote' || scenario === 'team') {
       expect(evidence.spawned).toEqual([])
       expect(evidence.workerRequests).toEqual([])
     } else {
       expect(evidence.spawned).toHaveLength(scenario === 'resume' ? 2 : 1)
       expect(evidence.spawned[0]).toMatchObject({
-        agentType: scenario === 'verification' ? 'verification' : 'Explore',
+        agentType: scenario === 'verification-resume' ? 'verification' : 'Explore',
         toolUseId: virtual?.message.content[0]?.id,
         script: { cellId: virtual?.codeMode.cellId, generation: virtual?.codeMode.generation },
       })
@@ -48,9 +49,10 @@ async function runScenario(scenario: 'sync' | 'async' | 'async-direct' | 'async-
   }
 }
 
-test('a background verifier can read with Script but does not get project edit tools', async () => {
-  const evidence = await runScenario('verification')
-  expect(evidence.result.calls[0]).toMatchObject({ name: 'Agent', status: 'completed' })
+test('a recorded verifier can resume and read with Script without gaining project edit tools', async () => {
+  const evidence = await runScenario('verification-resume')
+  expect(evidence.result.calls[0]).toMatchObject({ name: 'ResumeAgent', status: 'completed' })
+  expect(evidence.spawned[0].agentId).toBe('a0123456789abcdef')
   expect(evidence.finishedBeforeParent).toBe(false)
   expect(evidence.workerRequests).toHaveLength(2)
   expect(evidence.workerToolNames[0]).toContain('REPL')
