@@ -745,7 +745,6 @@ function beginMcpConnectionAcquisition(
 
       phase = 'disposing'
       abortController.abort()
-      unregisterCleanup?.()
       acquisitions.delete(acquisition)
       if (acquisitions.size === 0) {
         activeMcpConnectionAcquisitions.delete(cacheKey)
@@ -755,6 +754,8 @@ function beginMcpConnectionAcquisition(
       disposePromise = Promise.allSettled(
         ownedCleanups.map(cleanup => Promise.resolve().then(cleanup)),
       ).then(() => {
+        // Process shutdown must join in-flight transport cleanup even after cache eviction.
+        unregisterCleanup?.()
         phase = 'disposed'
       })
       return disposePromise
@@ -1717,7 +1718,7 @@ export const connectToServer = memoize(
         stderrCapture?.dispose()
 
         // For stdio transports, explicitly terminate the child process with proper signals.
-        if (serverRef.type === 'stdio') {
+        if (serverRef.type === 'stdio' || !serverRef.type) {
           try {
             await terminateStdioTransportProcess(
               name,
