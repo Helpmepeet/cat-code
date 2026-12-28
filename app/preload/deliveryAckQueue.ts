@@ -137,11 +137,21 @@ export class DeliveryAckQueue {
     } else {
       this.scheduleFlush()
     }
-    const current = this.watermarks.get(sessionId) ?? { received: 0, applied: 0, committed: 0 }
+    let current = this.watermarks.get(sessionId)
+    if (!current) {
+      // React effects may report after session removal. Only a new preload
+      // receipt should restart the probe entry.
+      if (stage !== 'preload.received') return
+      current = { received: 0, applied: 0, committed: 0 }
+      this.watermarks.set(sessionId, current)
+    }
     if (stage === 'preload.received' || stage === 'renderer.subscription.received') current.received = Math.max(current.received, sequence)
     if (stage === 'renderer.state.applied') current.applied = Math.max(current.applied, sequence)
     if (stage === 'renderer.ui.committed') current.committed = Math.max(current.committed, sequence)
-    this.watermarks.set(sessionId, current)
+  }
+
+  forgetSession(sessionId: string): void {
+    this.watermarks.delete(sessionId)
   }
 
   /** Read-only snapshot of the current watermarks. */
