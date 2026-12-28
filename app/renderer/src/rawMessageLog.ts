@@ -337,8 +337,29 @@ function updateSession(
   }
 }
 
+// Raw retention measures the wire representation, including JSON escapes.
+// Reuse a bounded buffer so a single image cannot allocate a second image-sized copy.
+const utf8Encoder = new TextEncoder()
+const utf8Scratch = new Uint8Array(64 * 1024)
+
 function serializedUtf8Bytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength
+  const json = JSON.stringify(value) ?? ''
+  if (!/[^\x00-\x7f]/.test(json)) return json.length
+
+  let bytes = 0
+  let offset = 0
+  while (offset < json.length) {
+    // Bound the input, too. Encoding the whole remaining suffix on each
+    // iteration can repeatedly flatten megabytes of multilingual text.
+    const { read, written } = utf8Encoder.encodeInto(
+      json.slice(offset, offset + utf8Scratch.length),
+      utf8Scratch,
+    )
+    offset += read
+    bytes += written
+  }
+  utf8Scratch.fill(0, 0, Math.min(bytes, utf8Scratch.length))
+  return bytes
 }
 
 /** The message's engine uuid, or null when absent/empty (then never deduped). */
