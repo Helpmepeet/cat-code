@@ -878,3 +878,39 @@ test('UTF-8 retention trims before the next replay, including oversized messages
     truncated: true, messages: [replayOlder.event.message], messageBytes: [bytes], retainedBytes: bytes,
   })
 })
+
+test('UTF-8 accounting matches serialized bytes across encoder buffer boundaries', () => {
+  const ascii = resultFrame('s', 'ascii', 'ASCII with controls\n\t\0"\\'.repeat(4000))
+  const empty = resultFrame('s', 'mixed', '')
+  // Place a four-byte emoji one byte before the end of the scratch buffer.
+  const prefixBytes = Buffer.byteLength(JSON.stringify(empty.event.message)) - 2
+  const mixed = resultFrame('s', 'mixed',
+    'a'.repeat(64 * 1024 - prefixBytes - 1) + '😀' +
+    'ภาษาไทย😀\n\r\t\0"\\\ud800x\udfff'.repeat(8000),
+  )
+  const frames = [ascii, mixed]
+  const messages = frames.map(frame => frame.event.message)
+  const sizes = messages.map(message => Buffer.byteLength(JSON.stringify(message)))
+  const total = sizes.reduce((sum, size) => sum + size, 0)
+  const initial = reduceServerFrame(createRawMessageLogState(), readyFrame('s'))
+  const limits = { maxMessages: 10, maxBytes: total + 1 }
+  const sequential = frames.reduce(
+    (state, frame) => reduceServerFrameWithLimits(state, frame, limits), initial,
+  )
+  const batched = reduceServerFramesWithLimits(initial, frames, limits)
+  for (const state of [sequential, batched]) {
+    expect(state.sessions.s).toMatchObject({
+      messages, messageBytes: sizes, retainedBytes: total, truncated: false,
+    })
+  }
+
+  const belowLimit = { maxMessages: 10, maxBytes: total - 1 }
+  const trimmed = frames.reduce(
+    (state, frame) => reduceServerFrameWithLimits(state, frame, belowLimit), initial,
+  )
+  expect(trimmed.sessions.s).toMatchObject({
+    messages: [mixed.event.message], messageBytes: [sizes[1]],
+    retainedBytes: sizes[1], truncated: true,
+  })
+  expect(reduceServerFramesWithLimits(initial, frames, belowLimit)).toEqual(trimmed)
+})
