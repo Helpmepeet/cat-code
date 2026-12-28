@@ -57,12 +57,11 @@ const listeners = new Map<string, Set<() => void>>()
 const focusers = new Map<string, () => void>()
 const scrollReaders = new Map<string, () => Promise<FilePaneScroll>>()
 const opening = new Map<string, number>()
-const stepping = new Set<string>()
-const sideNavigationVersions = new Map<string, number>()
+// A late grant must stay stale even if the same session ID is reopened.
+let nextOpening = 0
+const stepping = new Map<string, symbol>()
 function cancelSidePaneStep(id: string): void {
-  if (stepping.has(id)) opening.set(id, (opening.get(id) ?? 0) + 1)
-  sideNavigationVersions.set(id, (sideNavigationVersions.get(id) ?? 0) + 1)
-  stepping.delete(id)
+  if (stepping.delete(id)) opening.delete(id)
 }
 const pendingOpenings = new Map<string, Set<number>>()
 const deferredReleases = new Map<string, Map<string, FilePreviewDescriptor>>()
@@ -189,9 +188,9 @@ export async function stepSidePaneHistory(id: string, direction: 'back' | 'forwa
   const index = state.sideHistoryIndex + (direction === 'back' ? -1 : 1)
   const target = state.sideHistory[index]
   if (!target) return HANDLED
-  const version = sideNavigationVersions.get(id) ?? 0
-  const current = () => sessions.has(id) && (sideNavigationVersions.get(id) ?? 0) === version
-  stepping.add(id)
+  const token = Symbol()
+  const current = () => sessions.has(id) && stepping.get(id) === token
+  stepping.set(id, token)
   try {
     if (state.visible === 'file') await captureFilePaneScroll(id)
     if (!current()) return HANDLED
@@ -224,7 +223,7 @@ export async function stepSidePaneHistory(id: string, direction: 'back' | 'forwa
     updateFilePaneSession(id, { sideHistoryIndex: index })
     return HANDLED
   } catch (error) { return { ok: false, message: error instanceof Error ? error.message : 'Could not restore this pane' } }
-  finally { if ((sideNavigationVersions.get(id) ?? 0) === version) stepping.delete(id) }
+  finally { if (stepping.get(id) === token) stepping.delete(id) }
 }
 export function registerFilePaneFocus(id: string, focus: () => void): () => void {
   focusers.set(id, focus)
@@ -349,7 +348,7 @@ export function closeFilePane(id: string): void {
 }
 export function hideSidePane(id: string): void {
   cancelSidePaneStep(id)
-  opening.set(id, (opening.get(id) ?? 0) + 1)
+  opening.delete(id)
   viewerFocusRequests.delete(id)
   if (getFilePaneSession(id).visible === 'file') void captureFilePaneScroll(id)
   updateFilePaneSession(id, { visible: null })
@@ -405,7 +404,7 @@ async function openFile(id: string, path: string, options?: { external?: boolean
       return await window.catcode.chooseFilePreviewApplication(id, path, apps.selected) ? HANDLED : refusal(path)
     } catch { return refusal(path) }
   }
-  const token = (opening.get(id) ?? 0) + 1
+  const token = ++nextOpening
   opening.set(id, token)
   beginOpening(id, token)
   if (options?.focus === 'viewer') viewerFocusRequests.set(id, { token, origin: typeof document === 'undefined' ? null : document.activeElement })
@@ -467,7 +466,7 @@ export async function stepFilePaneHistory(id: string, direction: 'back' | 'forwa
   const entries = direction === 'back' ? state.history : state.forward
   const target = entries.at(-1)
   if (!state.open || !state.file || !target) return HANDLED
-  const token = (opening.get(id) ?? 0) + 1
+  const token = ++nextOpening
   opening.set(id, token)
   beginOpening(id, token)
   try {
@@ -541,7 +540,7 @@ export function rejectFilePaneCandidate(id: string, descriptor: FilePreviewDescr
 export function disposeFilePaneSession(id: string): void {
   cancelSidePaneStep(id)
   disposeWorkspaceFileAvailability(id)
-  opening.set(id, (opening.get(id) ?? 0) + 1)
+  opening.delete(id)
   const state = sessions.get(id)
   sessions.delete(id)
   flushDeferredReleases(id, true)
