@@ -214,7 +214,7 @@ export const HookMatcherSchema = lazySchema(() =>
  * Uses partialRecord since not all hook events need to be defined.
  */
 export const HooksSchema = lazySchema(() =>
-  z.partialRecord(z.enum(HOOK_EVENTS), z.array(HookMatcherSchema())),
+  z.partialRecord(z.enum(HOOK_EVENTS), z.array(z.lazy(HookMatcherSchema))),
 )
 
 // Inferred types from schemas
