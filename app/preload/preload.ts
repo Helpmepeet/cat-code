@@ -260,6 +260,10 @@ function readJsHeapUsedBytes(): number | null {
   return typeof used === 'number' && Number.isFinite(used) && used >= 0 ? Math.round(used) : null
 }
 
+ipcRenderer.on(CH_HOST_EVENT, (_event, event: HostEvent) => {
+  if (event.type === 'session-removed') deliveryAckQueue.forgetSession(event.appSessionId)
+})
+
 ipcRenderer.on(CH_DELIVERY_HEALTH_PROBE, () => {
   const payload = {
     documentId: deliveryDocumentId,
