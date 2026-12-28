@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Run the Electron mock in a child so its module binding cannot leak into other suites.
-async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 'navigate' | 'scoped') {
+async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 'navigate' | 'scoped' | 'retire') {
   const root = await mkdtemp(join(tmpdir(), 'browser-renderer-start-'))
   const source = `
     import { mock } from 'bun:test';
@@ -81,7 +81,9 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 
     }));
     const { createBrowserPaneElectronAdapter, createBrowserPanePresentationNative } = await import(${JSON.stringify(new URL('./browserPaneElectron.ts', import.meta.url).pathname)});
     const { BrowserPanePolicy } = await import(${JSON.stringify(new URL('./browserPanePolicy.ts', import.meta.url).pathname)});
-    const view = await createBrowserPaneElectronAdapter().create('probe', new BrowserPanePolicy({ folders: () => null, devOrigin: null }));
+    const adapter = createBrowserPaneElectronAdapter();
+    const policy = new BrowserPanePolicy({ folders: () => null, devOrigin: null });
+    const view = await adapter.create('probe', policy);
     const hookEvents = [];
     view.setHooks({ navigated: replacedDocument => hookEvents.push('navigation:' + replacedDocument),
       loaded: () => hookEvents.push('loaded'), titleUpdated: () => hookEvents.push('title') });
@@ -101,7 +103,7 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 
     await view.restoreHistoryEntry(secondEntry);
     assert.equal(activeIndex, 1);
     const navigationWait = ${JSON.stringify(navigationWait)};
-    if (navigationWait) {
+    if (navigationWait && navigationWait !== 'retire') {
       const contents = view.nativeView.webContents;
       const nextTurn = () => new Promise(resolve => setImmediate(resolve));
       const completesThisTurn = navigation => Promise.race([navigation.then(() => true), nextTurn().then(() => false)]);
@@ -266,6 +268,30 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 
     presentation.bounds(view, { ...rect, x: 101 });
     presentation.visible(view, false);
     assert.deepEqual([bounds.length, visibility.length], reattachCounts.map(n => n + 1));
+    if (navigationWait === 'retire') {
+      const retiredBeforeRequest = beforeRequest;
+      const retiredContents = view.nativeView.webContents;
+      const requestCancelled = handler => {
+        let cancelled;
+        handler({ url: historyEntries[0].url, resourceType: 'mainFrame' }, result => { cancelled = result.cancel; });
+        return cancelled;
+      };
+      assert.equal(requestCancelled(retiredBeforeRequest), false);
+      const hookCount = hookEvents.length;
+      view.destroy();
+      retiredContents.emit('page-title-updated');
+      assert.equal(hookEvents.length, hookCount);
+      assert.equal(requestCancelled(retiredBeforeRequest), true);
+      const replacement = await adapter.create('probe', policy);
+      assert.equal(requestCancelled(beforeRequest), false);
+      view.destroy();
+      assert.equal(requestCancelled(beforeRequest), false);
+      retiredContents.emit('destroyed');
+      assert.equal(requestCancelled(beforeRequest), false);
+      assert.equal(requestCancelled(retiredBeforeRequest), true);
+      replacement.nativeView.webContents.emit('destroyed');
+      assert.equal(requestCancelled(beforeRequest), true);
+    }
     view.nativeView.webContents = undefined;
     presentation.visible(view, true);
     assert.equal(visibility.at(-1), false);
@@ -315,4 +341,8 @@ test('restoring main-frame history ignores same-document events from child frame
 
 test('restoring history across documents waits for the document load', async () => {
   await fixture('history-load')
+})
+
+test('retiring a browser view releases its hooks and request policy without affecting a replacement', async () => {
+  await fixture('retire')
 })
