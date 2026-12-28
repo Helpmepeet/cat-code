@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { CLAUDE_SONNET_4_6_CONFIG } from '../../src/utils/model/configs.js'
 import type { SubmitOptions } from '../shared/protocol.js'
 import { SidecarSupervisor } from '../supervisor/supervisor.js'
 import { sampleBackend } from './backendMemorySample.js'
@@ -19,7 +20,7 @@ if (!artifact || !existsSync(artifact) || !Number.isInteger(count) || count < 1 
     !['read', 'mcp'].includes(mode) || process.platform !== 'darwin') {
   throw new Error('Usage on macOS: bun app/scripts/backend-memory.ts <packaged-sidecar> <1..32> [read|mcp]')
 }
-const model = 'claude-sonnet-4-6'
+const model = CLAUDE_SONNET_4_6_CONFIG.firstParty
 const tool = mode === 'read' ? 'REPL' : 'mcp__memory__ping'
 const root = mkdtempSync('/private/tmp/cc-mem-')
 const config = join(root, 'config')
