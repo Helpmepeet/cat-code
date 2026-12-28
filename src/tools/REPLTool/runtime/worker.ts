@@ -687,7 +687,7 @@ async function initialize(l: RuntimeLimits) {
       }
       for (const key of keys(value)) {
         if (array && key === 'length') continue;
-        if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') throw new ErrorType('Unsafe JSON key at ' + field + ': ' + asString(key));
+        if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') throw new ErrorType('Unsafe JSON key at ' + field + ': ' + asString(key) + (display ? unsafeOutputHint : ''));
         const d = descriptor(value, key);
         if (shellMethod(value, key, d)) continue;
         if (!completionHasOwn(d, 'value') || !d.enumerable) throw new ErrorType('Non-data property at ' + key);

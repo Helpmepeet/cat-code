@@ -1,6 +1,7 @@
 // Runs in the guest bootstrap before user code can replace intrinsics. The
 // worker drains host requests and guest jobs before reading native promise state.
 export const completionHelpers = String.raw`
+    const unsafeOutputHint = '. Only the output was rejected. Inspect saved values locally and return a summary without that key.';
     const CompletionWeakSet = WeakSet, completionHas = WeakSet.prototype.has;
     const completionAdd = WeakSet.prototype.add, completionDelete = WeakSet.prototype.delete;
     const completionProxies = new CompletionWeakSet(), completionOmissions = new CompletionWeakSet();
@@ -152,7 +153,7 @@ export const completionHelpers = String.raw`
             if (!out || item === undefined) continue;
             if (!array) {
               if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-                unsupported('Unsafe JSON key in result: ' + key);
+                unsupported('Unsafe JSON key in result: ' + key + unsafeOutputHint);
                 continue;
               }
               spend(key.length);

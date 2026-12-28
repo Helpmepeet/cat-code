@@ -77,7 +77,9 @@ for (const scenario of ['admit', 'deny', 'ask', 'wrapper', 'budget', 'budget-wra
         const launch = results.find((result: any) => result.cellId === 'second-script' && result.status === 'running')
         const completion = results.find((result: any) => result.taskId === launch?.taskId && result.status !== 'running')
         expect(launch).toBeDefined()
-        expect(results.find((result: any) => result.cellId === 'submitted-script' && result.status === 'completed')?.output).toContain('first script finished')
+        const first = results.filter((result: any) => result.cellId === 'submitted-script')
+        expect(first.find((result: any) => result.status === 'completed')?.output).toContain('first script finished')
+        expect(first.every((result: any) => result.description === 'Script')).toBe(true)
         if (scenario === 'queued-policy') {
           expect(completion?.status).toBe('blocked')
           expect(completion?.output).toContain('Script permission changed')
@@ -147,6 +149,7 @@ for (const scenario of ['admit', 'deny', 'ask', 'wrapper', 'budget', 'budget-wra
         expect(actions.some(action => action.startsWith('<pending_action>\nBash ') && action.includes('third.txt'))).toBe(true)
         expect(results[0].status).toBe('completed')
         expect(results[0].output).toContain('onetwothree')
+        if (scenario === 'admit') expect(results[0].description).toBe('Script')
         expect(results[0].calls).toHaveLength(5)
         expect(await readFile(join(root, 'workspace', 'third.txt'), 'utf8')).toBe('onetwothree')
         expect(await readFile(join(root, 'workspace', 'written.txt'), 'utf8')).toBe('actual-write')

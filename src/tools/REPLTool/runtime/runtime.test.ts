@@ -654,6 +654,27 @@ test('display omits undefined object fields but requests and other unsupported d
     expect(h.outputs).toHaveLength(1)
   } finally { h.runtime.dispose() }
 })
+test('unsafe output keys leave saved data available without weakening tool inputs', async () => {
+  const h = harness()
+  try {
+    const failed = await h.run(`const saved = JSON.parse('{"reasons":{"__proto__":["seed"]}}'); output(saved)`)
+    expect(failed.error).toContain('Unsafe JSON key at reasons: __proto__')
+    expect(failed.error).toContain('Inspect saved values locally')
+    const omitted: string[] = []
+    await h.runtime.run({
+      source: 'saved', cellId: 'implicit', signal: new AbortController().signal,
+      dispatch: async () => null, onOmission: reason => omitted.push(reason),
+    })
+    expect(omitted).toEqual([expect.stringContaining('Inspect saved values locally')])
+    expect((await h.run('output(saved.reasons["__proto__"].length)')).status).toBe('ok')
+    expect(h.outputs.map(o => o.value)).toEqual([1])
+    const rejected = await h.run('await tools.call(saved)')
+    expect(rejected.error).toContain('Unsafe JSON key')
+    expect(rejected.error).not.toContain('Inspect saved values locally')
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
 test('output and bridge payload caps', async () => {
   const h = harness({ messageBytes: 128, outputBytes: 128 })
   try {

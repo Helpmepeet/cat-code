@@ -40,12 +40,15 @@ describe('Code Mode provider boundaries (offline)', () => {
   for (const provider of ['anthropic', 'openai'] as const) {
     test(`${provider} declares the real REPL as normal JSON, not a raw custom tool`, async () => {
       const schema = await declaration(provider)
-      expect(schema).toMatchObject({ name: 'REPL', input_schema: { type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' } }, required: ['code', 'description'] } })
+      expect(schema).toMatchObject({ name: 'REPL', input_schema: { type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' } }, required: ['code'] } })
       expect(schema).not.toHaveProperty('openai_tool_type')
       expect(REPLTool.inputSchema.parse(input)).toEqual(input)
+      expect(REPLTool.inputSchema.parse({ code })).toEqual({ code })
+      expect(REPLTool.inputSchema.safeParse({ description: 'No code' }).success).toBe(false)
+      expect(REPLTool.inputSchema.safeParse({ code, description: '' }).success).toBe(false)
       if (provider === 'openai') {
         const body = translate(normalizeMessagesForAPI([createUserMessage({ content: 'start' })]), [schema])
-        expect(body.tools).toEqual([expect.objectContaining({ type: 'function', name: 'REPL', parameters: expect.objectContaining({ properties: expect.objectContaining({ code: expect.objectContaining({ type: 'string' }) }) }) })])
+        expect(body.tools).toEqual([expect.objectContaining({ type: 'function', name: 'REPL', parameters: expect.objectContaining({ required: ['code'], properties: expect.objectContaining({ code: expect.objectContaining({ type: 'string' }) }) }) })])
       }
     })
   }

@@ -98,6 +98,7 @@ for (const provider of ['gpt', 'claude']) {
         expect(example.includes('bun test ./')).toBe(canEdit)
         expect(example.includes('$`')).toBe(canRun)
         expect(description).toContain('Read(input: { file_path: string')
+        expect(description).toMatch(/\.lines\(\).*trailing empty string.*\.filter\(Boolean\)/)
         expect(description).toMatch(/await Read\(\{\s*file_path:.+pages:/)
         expect(description).toMatch(/images.+PDF.+next.+request/i)
         expect(description).toMatch(/\.lines\(\)[^.\n]*(?:string array|array of strings)/i)

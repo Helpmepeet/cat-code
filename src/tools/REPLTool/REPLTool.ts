@@ -18,7 +18,7 @@ const backgroundTasksDisabled = isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_BACK
 
 const fullInputSchema = lazySchema(() => z.strictObject({
   code: z.string().min(1).max(128 * 1024).describe('JavaScript to execute in the isolated persistent session interpreter'),
-  description: z.string().min(1).max(512).describe('Brief description of what this script does'),
+  description: z.string().min(1).max(512).optional().describe('Brief description of what this script does'),
   run_in_background: z.boolean().optional().describe('Return a Script task receipt and let the conversation continue. The Script or its child tools may still be waiting; completion is delivered separately. Set false to keep the Script foreground.'),
 }))
 const inputSchema = lazySchema(() => backgroundTasksDisabled
@@ -79,7 +79,7 @@ export const REPLTool = buildTool({
     if (!context.codeModeHost || !context.toolUseId) throw new Error('Code Mode requires an engine-owned runtime and cell identity')
     const policyIsCurrent = consumeCodeModeWrapperApproval(context, input)
     const source = {
-      code: input.code, description: input.description,
+      code: input.code, description: input.description ?? 'Script',
       ...('run_in_background' in input && input.run_in_background === false && { run_in_background: false }),
     }
     if ('run_in_background' in input && input.run_in_background === true) {

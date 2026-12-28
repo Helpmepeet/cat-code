@@ -56,6 +56,7 @@ export function describeScript(grants: CodeModeCapabilities, signatures: string[
     'tools.list() lists callable names. await searchTools(query, max=5) gives names, descriptions and input types. await describeTool(name) gives description and JSON input schema. Use await tools[name](input) or call by name. Native tools return data or {error}. MCP errors throw and may carry .detail.',
     signatures.length && ['Granted coding tools', ...signatures].join('\n'),
     'Check dataComplete and contentComplete on await tools.call({name,input}) receipts. With nothrow:true check isError. Invalid requests and host stops still reject. Discovery also supports tools.discover({op:"search",query}) or tools.discover({op:"describe",name}).',
+    (grants.hasBash || grants.hasRead) && '.lines() preserves a trailing empty string after a final newline. For path lists, drop empty entries with .filter(Boolean) before reading.',
     grants.hasBash && shellGuidance,
     grants.hasBash && process.platform === 'win32' && 'Bash uses Git Bash on Windows. In PowerShell, aliases take precedence over functions of the same name.',
     grants.hasBash && background && [

@@ -39,7 +39,7 @@ const code = queued ? waitInLane : disabled ? disabledForeground : computed ? co
 const firstUse = directEdit
   ? { id: 'direct-edit', name: 'Edit', input: sensitiveEdit }
   : directHookAsk ? { id: 'direct-write', name: 'Bash', input: originalCommand }
-    : { id: 'submitted-script', name: 'REPL', input: { code: wrapper ? 'output("unmodified-source")' : code, description: 'Isolated Auto script', ...(queued ? { run_in_background: true } : {}) } }
+    : { id: 'submitted-script', name: 'REPL', input: { code: wrapper ? 'output("unmodified-source")' : code, ...(scenario !== 'admit' && !queued && { description: 'Isolated Auto script' }), ...(queued ? { run_in_background: true } : {}) } }
 if (wrapper || scenario === 'deny' || scenario === 'ask' || directHookAsk) {
   const matcher = wrapper ? 'REPL' : 'Bash'
   const updatedInput = directHookAsk ? hookCommand : wrapper ? { code, description: 'Hook replacement' } : { command: "bash -c 'printf forbidden > forbidden.txt'", work_lifetime: 'finite', run_in_background: false }
