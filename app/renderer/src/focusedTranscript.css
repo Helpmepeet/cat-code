@@ -41,7 +41,7 @@
 /* Settle: the finished work fades before its height closes (`TURN_BODY_EXIT_MS`). */
 .focused-turn-disclosure:not([data-open]) { transition: grid-template-rows 360ms var(--ease-standard) 120ms, opacity 150ms linear; }
 .focused-turn-body { margin-top: 2px; padding: 4px 0 2px; }
-.focused-deliverables { padding-bottom: 10px; }
+.focused-image-preview { padding-top: 4px; }
 .focused-segment-following > .focused-disclosure-clip { padding-top: 10px; }
 
 .focused-step { padding: 2px 0; }
@@ -117,7 +117,7 @@ html:not([data-glass='on']) .focused-turn[data-focused-live] > .focused-fold-hea
 
 /* Opening a finished turn brings its parts in from the top, one after another
  * (`CASCADE_MS` covers the last step). */
-.focused-turn-body[data-cascade] > .focused-segment > .focused-disclosure-clip > * { animation: focused-cascade 280ms var(--ease-enter) both; }
+.focused-turn-body[data-cascade] > .focused-segment > .focused-disclosure-clip > :where(:not(.focused-image-preview)) { animation: focused-cascade 280ms var(--ease-enter) both; }
 .focused-turn-body[data-cascade] > .focused-segment:nth-child(2) > .focused-disclosure-clip > * { animation-delay: 40ms; }
 .focused-turn-body[data-cascade] > .focused-segment:nth-child(3) > .focused-disclosure-clip > * { animation-delay: 80ms; }
 .focused-turn-body[data-cascade] > .focused-segment:nth-child(4) > .focused-disclosure-clip > * { animation-delay: 120ms; }

@@ -38,7 +38,7 @@ export type FocusedSummary = {
   activeCall: { toolUseId: string; target: string } | null
 }
 export type FocusedSegment = {
-  kind: 'update' | 'reasoning' | 'stretch' | 'speech' | 'recall'
+  kind: 'update' | 'reasoning' | 'stretch' | 'speech' | 'recall' | 'image'
   id: string
   rows: readonly NestedTranscriptRow[]
 } & FocusedSummary
@@ -57,10 +57,9 @@ export type FocusedTranscriptItem = { kind: 'rows'; rows: readonly NestedTranscr
 
 /**
  * A finished generated image is a result for the reader, like the answer, so it
- * stays outside the fold. It still counts toward its step's summary.
+ * remains visible when tool work folds. It still counts toward the summary.
  */
 export function isFocusedDeliverable(row: NestedTranscriptRow): boolean {
-  // Questions stay with the step that asked them, not below later work.
   return row.kind === 'tool-use' && row.status === 'success' &&
     row.toolFamily === 'imagegen' && row.result?.generatedImage !== undefined
 }
@@ -366,7 +365,11 @@ export function deriveFocusedSegments(rows: readonly NestedTranscriptRow[]): rea
     stretch = []
   }
   for (const row of rows) {
-    if (row.kind === 'tool-use' && isMemoryRecall(row)) {
+    if (row.kind === 'tool-use' && row.toolFamily === 'imagegen') {
+      // Give the preview a stable spot before later work, even before it arrives.
+      flush()
+      segments.push({ kind: 'image', id: `focused-image:${row.id}`, rows: [row], ...summarizeFocusedWork([row]) })
+    } else if (row.kind === 'tool-use' && isMemoryRecall(row)) {
       flush()
       segments.push({ kind: 'recall', id: `focused-recall:${row.id}`, rows: [row], ...summarizeFocusedWork([row]) })
     } else if (row.kind === 'tool-use' && isPeerSpeechCall(row.toolName)) {

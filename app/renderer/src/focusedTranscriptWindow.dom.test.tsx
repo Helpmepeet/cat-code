@@ -36,6 +36,21 @@ test('a long single turn bounds segment mounts while retaining the live tail and
   expect(tree.container.querySelectorAll('.focused-segment').length).toBeLessThanOrEqual(MAX_MOUNTED_COMPOSITE_CHILDREN)
 })
 
+test('a generated image scrolls out of the live window with its original step', async () => {
+  const image: NestedTranscriptRow = {
+    ...source('early-image'), kind: 'tool-use', toolUseId: 'image-call', toolName: 'GenerateImage', toolFamily: 'imagegen',
+    input: { prompt: 'A portrait' }, status: 'success', agentCompletion: null,
+    result: { content: 'Image saved', isError: false, diff: null,
+      generatedImage: { filePath: '/tmp/portrait.png', model: 'image', size: '1024x1024', outputFormat: 'png', bytes: 1 } },
+  }
+  const model = turn([image, ...rows])
+  const tree = await harness.mount(<FocusedTranscript turn={model} renderRows={renderRows} renderReasoning={renderReasoning} />)
+  expect(model.segments[0]?.rows[0]).toBe(image)
+  expect(tree.container.textContent).not.toContain('early-image')
+  expect(tree.container.querySelector('[data-focused-update][data-latest]')?.textContent).toBe('update-1199')
+  expect(tree.container.querySelectorAll('.focused-segment').length).toBeLessThanOrEqual(MAX_MOUNTED_COMPOSITE_CHILDREN)
+})
+
 test('an agent reveal mounts a distant virtual segment and preserves the segment cap', async () => {
   const agent: NestedTranscriptRow = { ...source('agent'), kind: 'tool-use', toolUseId: 'agent-call', toolName: 'Agent', toolFamily: 'agent', input: { description: 'Inspect history' }, status: 'success', result: null, agentCompletion: null }
   const model = turn([...rows.slice(0, 10), agent, ...rows.slice(10)])

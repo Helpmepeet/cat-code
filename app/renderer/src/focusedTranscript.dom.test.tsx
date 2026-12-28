@@ -396,7 +396,7 @@ for (const lifecycle of ['blocking', 'nonblocking'] as const) test(`${lifecycle}
   await click(tree.container.querySelector('.focused-step-head'))
   const originalStep = tree.container.querySelector('.focused-step')!
   const checkAnswer = () => {
-    expect(tree.container.querySelector('.focused-deliverables') === null).toBe(true)
+    expect(tree.container.querySelector('.focused-image-preview') === null).toBe(true)
     const body = tree.container.querySelector('.focused-step-body')!
     expect(body.textContent).toContain(question.question)
     expect(body.textContent).toContain(answer)
@@ -417,35 +417,56 @@ for (const lifecycle of ['blocking', 'nonblocking'] as const) test(`${lifecycle}
   const restoredStep = restored.container.querySelector('.focused-step')!
   expect(restoredStep.querySelector('.focused-step-body')?.textContent).toContain(note)
   expect(restoredStep.compareDocumentPosition(restored.container.querySelector('[data-focused-update]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(restored.container.querySelector('.focused-deliverables') === null).toBe(true)
+  expect(restored.container.querySelector('.focused-image-preview') === null).toBe(true)
   await restored.render(render(true, false, 'full'))
   expect(restored.container.textContent?.split(answer)).toHaveLength(2)
   await restored.render(render(true, false))
   expect(restored.container.querySelector('.focused-step-body')?.textContent).toContain(note)
-  expect(restored.container.querySelector('.focused-deliverables') === null).toBe(true)
+  expect(restored.container.querySelector('.focused-image-preview') === null).toBe(true)
 })
 
-test('a finished generated image stays outside the fold, shown once, while its step still counts it', async () => {
+test('a finished generated image stays visible when work folds and is shown only once', async () => {
   const done = [user, text('update-1', 'I will make the image.'), image('success'), text('answer', 'Here is the portrait.'), result]
   const tree = await harness.mount(view(done))
   expect(tree.container.querySelector('.focused-fold-head')?.getAttribute('aria-expanded')).toBe('false')
-  const outside = () => [...tree.container.querySelectorAll('.focused-deliverables img[alt="Generated image"]')]
-  expect(outside().length).toBe(1)
-  expect(tree.container.querySelector('.focused-turn')?.contains(outside()[0]!)).toBe(false)
+  const previews = () => [...tree.container.querySelectorAll('img[alt="Generated image"]')]
+  expect(previews()).toHaveLength(1)
+  const preview = previews()[0]!
+  expect(preview.closest('[inert]')).toBeNull()
+  expect(tree.container.querySelector('[data-focused-update]')).toBeNull()
   await click(tree.container.querySelector('.focused-fold-head'))
   const step = tree.container.querySelector('.focused-step-head')!
   expect(step.textContent).toContain('A neon city portrait')
   await click(step)
-  expect(tree.container.querySelectorAll('img[alt="Generated image"]').length).toBe(1)
+  expect(previews()).toEqual([preview])
+  await click(tree.container.querySelector('.focused-fold-head'))
+  expect(previews()).toEqual([preview])
+  expect(preview.closest('[inert]')).toBeNull()
 })
 
-test('a generated image leaves the closed live step as soon as it finishes', async () => {
+test('a live generated image appears at its step and stays there as more work arrives', async () => {
   const store = createToolCardExpansionStore()
-  const tree = await harness.mount(view([user, text('update-1', 'I will make the image.'), image('pending')], true, false, 'focused', store))
-  expect(tree.container.querySelector('.focused-deliverables')).toBeNull()
-  await tree.render(view([user, text('update-1', 'I will make the image.'), image('success')], true, false, 'focused', store))
+  const intro = text('intro', 'I will make the image.')
+  const finished = image('success')
+  const render = (rows: NestedTranscriptRow[]) => view([user, intro, ...rows], true, false, 'focused', store)
+  const tree = await harness.mount(render([image('pending')]))
+  const previews = () => [...tree.container.querySelectorAll('img[alt="Generated image"]')]
+  expect(previews()).toHaveLength(0)
+  await tree.render(render([finished]))
   expect(tree.container.querySelector('.focused-step-head')?.getAttribute('aria-expanded')).toBe('false')
-  expect(tree.container.querySelectorAll('.focused-deliverables img[alt="Generated image"]').length).toBe(1)
+  expect(previews()).toHaveLength(1)
+  const first = previews()[0]!
+  const second = { ...finished, ...source('image-2'), toolUseId: 'image-2' }
+  await tree.render(render([finished, thinking, tool, text('update-2', 'The checks passed.'), second]))
+  expect(previews()).toHaveLength(2)
+  expect(previews()[0]).toBe(first)
+  const follows = (a: Element, b: Element) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+  const steps = tree.container.querySelectorAll('.focused-step-head')
+  expect(steps[1]?.textContent).toContain('Ran bun test src/loader')
+  expect(follows(first, steps[1]!)).toBeTruthy()
+  const update = tree.container.querySelectorAll('[data-focused-update]')[1]!
+  expect(follows(first, update)).toBeTruthy()
+  expect(follows(update, previews()[1]!)).toBeTruthy()
 })
 
 const computer = (id: string, title: string, status: 'success' | 'pending', image = false): NestedTranscriptRow => ({

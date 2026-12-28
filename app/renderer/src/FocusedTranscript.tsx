@@ -82,17 +82,22 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
     : turn, [turn, headLive])
   const detail = [time, settled.toolCalls > 0 || settled.detachedScriptStatus ? settled.compact : ''].filter(Boolean).join(' · ')
   const preparingId = preparing[0]?.toolUseId
+  const imageResults = useMemo(() => turn.segments.filter(segment =>
+    segment.kind === 'image' && segment.rows.some(isFocusedDeliverable)), [turn.segments])
+  // Keep the same keyed list when work folds so visible previews do not remount.
+  const previewsOnly = !open && imageResults.length > 0
   const segments = useMemo(() => {
+    if (previewsOnly) return imageResults
     const result = turn.segments.filter(segment => segment.kind !== 'stretch' || segment.toolCalls > 0 ||
       segment.rows.some(row => row.kind === 'tool-use'))
     if (preparingId && result.at(-1)?.kind !== 'stretch') {
       result.push({ kind: 'stretch', id: `focused-preparing:${preparingId}`, rows: [], ...summarizeFocusedWork([]) })
     }
     return result
-  }, [turn.segments, preparingId])
+  }, [turn.segments, preparingId, previewsOnly, imageResults])
   const segmentKeys = useMemo(() => segments.map(segment => segment.id), [segments])
   const revealSegment = reveal ? segments.find(segment => containsAgentTool(segment.rows, reveal.toolUseId)) : null
-  const latestStretch = [...segments].reverse().find(segment => segment.kind === 'stretch')
+  const latestStretch = [...segments].reverse().find(segment => segment.kind === 'stretch' || segment.kind === 'image')
   const pending = turn.rows.some(row => row.kind === 'tool-use' && row.status === 'pending') || preparing.length > 0
   const issuedCalls = new Set(turn.rows.flatMap(row => row.kind === 'tool-use' ? [row.toolUseId] : []))
   const background = turn.live && latestLive ? tasks?.focusedBashJobs?.filter(job => job.toolUseId &&
@@ -100,7 +105,6 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
     (job.status === 'running' || job.endTime !== undefined)) ?? [] : []
   const last = segments.at(-1)
   const callContext: FocusedCallContext = { signalled: liveState !== null, cwd, tasks, turnRows: turn.rows }
-  const deliverables = useMemo(() => turn.rows.filter(isFocusedDeliverable), [turn.rows])
   const latestUpdate = turn.live ? [...segments].reverse().find(segment => segment.kind === 'update')?.id : undefined
   const toggle = () => {
     setOpen(!open)
@@ -109,7 +113,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
     setCascading(true)
     cascadeTimer.current = setTimeout(() => setCascading(false), CASCADE_MS)
   }
-  return (<>
+  return (
     <section className="focused-turn" data-focused-turn={turn.id} data-focused-completed={turn.completed ? '' : undefined}
       data-focused-live={turn.live ? '' : undefined}>
       <button type="button" className="focused-fold-head" aria-expanded={open} aria-controls={bodyId} onClick={toggle} data-pane-anchor-exclude="">
@@ -119,7 +123,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
         <DiffTotals summary={settled} />
         <StepInterruptions summary={turn} />
       </button>
-      <FocusedDisclosure open={open} id={bodyId} exitMs={TURN_BODY_EXIT_MS} className="focused-turn-disclosure">
+      <FocusedDisclosure open={open || imageResults.length > 0} id={bodyId} exitMs={TURN_BODY_EXIT_MS} className="focused-turn-disclosure">
         <RetainToolCardAncestorsContext.Provider value={retainTurn}>
         <BoundedChildList keys={segmentKeys} estimatedChildHeight={82} directChildren
           className="focused-turn-body" cascading={cascading}
@@ -134,10 +138,12 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
               : segment.kind === 'speech' ? <div className="focused-lifted-speech"><FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} /></div>
               : segment.kind === 'recall' ? <FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} />
               : segment.kind === 'reasoning' ? <FocusedStaticReasoning segment={segment} live={turn.live && !resting && !turn.answering && segment === last} renderReasoning={renderReasoning} />
-              : <FocusedStep segment={segment} live={turn.live && !resting} rolling={latestLive && segment === latestStretch && !turn.answering} preparing={segment === latestStretch ? preparing : []} liveState={liveState} callContext={callContext} renderRows={renderRows} />}
+              : !previewsOnly && <FocusedStep segment={segment} live={turn.live && !resting} rolling={latestLive && segment === latestStretch && !turn.answering} preparing={segment === latestStretch ? preparing : []} liveState={liveState} callContext={callContext} renderRows={renderRows} />}
+            {segment.kind === 'image' && segment.rows.some(isFocusedDeliverable) ?
+              <div className="focused-image-preview"><FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} /></div> : null}
           </FocusedSegmentBlock>
           }}
-          footer={<>
+          footer={!previewsOnly && <>
           {background.length ? <FocusedBackground jobs={background} /> : null}
           {turn.live && latestLive && !resting && !waitingForUpdate && !turn.answering && !pending && !liveState?.streaming
             ? <FocusedThinking liveState={liveState} /> : null}
@@ -146,8 +152,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
         </RetainToolCardAncestorsContext.Provider>
       </FocusedDisclosure>
     </section>
-    {deliverables.length ? <div className="focused-deliverables">{renderRows(deliverables, false)}</div> : null}
-  </>)
+  )
 })
 
 // Keep presentation gates outside row rendering: a new latest update need not rerender its predecessor.
