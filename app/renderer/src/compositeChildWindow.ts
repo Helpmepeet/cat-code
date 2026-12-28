@@ -145,6 +145,20 @@ export function reduceCompositeChildState(
   }
 }
 
+/** The target starts after all preceding boxes and their trailing gaps. */
+export function compositeChildOffset(
+  entries: readonly CompositeChildEntry[],
+  key: string,
+  gap: number,
+): number | null {
+  let offset = 0
+  for (const entry of entries) {
+    if (entry.key === key) return offset
+    offset = offset + entry.height + gap
+  }
+  return null
+}
+
 /**
  * The entries a window is selected over: one per child, in order, carrying the
  * measured height when there is one and the container's estimate otherwise.

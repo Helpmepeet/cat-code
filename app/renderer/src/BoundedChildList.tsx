@@ -8,6 +8,7 @@ import {
   reportPaneLayoutChange,
 } from './markdownScrollCoordinator.js'
 import {
+  compositeChildOffset,
   createCompositeChildState,
   reduceCompositeChildState,
   sameCompositeChildWindow,
@@ -169,9 +170,8 @@ export function BoundedChildList({
     const scroller = findPaneScroller(root)
     paneScrollerRef.current = scroller
     const releaseRowOffsets = transcriptEntries ? registerTranscriptRowOffsets(scroller, key => {
-      const index = entriesRef.current.findIndex(entry => entry.key === key)
-      if (index < 0) return null
-      const prefix = entriesRef.current.slice(0, index).reduce((sum, entry) => sum + entry.height + childGap, 0)
+      const prefix = compositeChildOffset(entriesRef.current, key, childGap)
+      if (prefix === null) return null
       return root.getBoundingClientRect().top - scroller.getBoundingClientRect().top
         - scroller.clientTop + scroller.scrollTop + (Number.parseFloat(getComputedStyle(root).paddingTop) || 0) + prefix
     }) : () => {}
@@ -289,11 +289,11 @@ export function BoundedChildList({
 
   useLayoutEffect(() => {
     if (!revealRequest?.key) return
-    const index = entriesRef.current.findIndex(entry => entry.key === revealRequest.key)
     const root = rootRef.current
-    if (index < 0 || !root) return
+    if (!root) return
+    const offset = compositeChildOffset(entriesRef.current, revealRequest.key, childGap)
+    if (offset === null) return
     const scroller = findPaneScroller(root)
-    const offset = entriesRef.current.slice(0, index).reduce((sum, entry) => sum + entry.height + childGap, 0)
     const navigate = () => {
       scroller.scrollTop += root.getBoundingClientRect().top - scroller.getBoundingClientRect().top + offset
       setChildWindow(selectCompositeChildWindow(entriesRef.current, offset,

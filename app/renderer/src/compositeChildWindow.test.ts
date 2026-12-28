@@ -3,6 +3,7 @@ import {
   COMPOSITE_CHILD_OVERSCAN,
   MAX_MOUNTED_COMPOSITE_CHILDREN,
   MAX_RETAINED_CHILD_MEASUREMENTS,
+  compositeChildOffset,
   createCompositeChildState,
   reduceCompositeChildState,
   sameCompositeChildWindow,
@@ -321,5 +322,34 @@ describe('eviction never drops a mounted child', () => {
     for (const measurement of stable) {
       expect(state.heights.get(measurement.key)).toBe(30)
     }
+  })
+})
+
+describe('compositeChildOffset', () => {
+  test('returns the offset of the first matching child including preceding gaps', () => {
+    const entries = [
+      { key: 'a', height: 10.25 },
+      { key: 'b', height: 20.5 },
+      { key: 'c', height: 30.75 },
+      { key: 'b', height: 40 },
+    ]
+    const gap = 2.5
+
+    expect(compositeChildOffset([], 'a', gap)).toBeNull()
+    expect(compositeChildOffset(entries, 'missing', gap)).toBeNull()
+    expect(compositeChildOffset(entries, 'a', gap)).toBe(0)
+    expect(compositeChildOffset(entries, 'b', gap)).toBe(12.75)
+    expect(compositeChildOffset(entries, 'c', gap)).toBe(35.75)
+  })
+
+  test('uses updated heights from a new array', () => {
+    const entries = [
+      { key: 'a', height: 10.25 },
+      { key: 'b', height: 20.5 },
+    ]
+    const updated = [{ key: 'a', height: 15.75 }, entries[1]!]
+
+    expect(compositeChildOffset(entries, 'b', 2.5)).toBe(12.75)
+    expect(compositeChildOffset(updated, 'b', 2.5)).toBe(18.25)
   })
 })

@@ -275,12 +275,20 @@ test('reading and viewport indicators use virtual row offsets without mounting e
     scrollTop: { configurable: true, writable: true, value: 50_020 },
     clientHeight: { configurable: true, value: 250 },
   })
-  let reads = 0
-  const release = registerTranscriptRowOffsets(tree.scroller, key => { reads++; return Number(key.slice(1)) * 100 })
+  let spacing = 100
+  const reads: string[] = []
+  const release = registerTranscriptRowOffsets(tree.scroller, key => {
+    reads.push(key)
+    return Number(key.slice(1)) * spacing
+  })
   await act(async () => { tree.scroller.dispatchEvent(new Event('scroll')); await harness.nextFrame(); await harness.nextFrame() })
   expect(ticks(tree.container)[500]!.getAttribute('aria-current')).toBe('location')
   expect(ticks(tree.container).filter(tick => tick.hasAttribute('data-in-view'))).toHaveLength(3)
-  expect(reads).toBeLessThan(50)
+  expect(reads.length).toBeLessThan(50)
+  expect(reads.length).toBe(new Set(reads).size)
+  spacing = 200
+  await act(async () => { tree.scroller.dispatchEvent(new Event('scroll')); await harness.nextFrame(); await harness.nextFrame() })
+  expect(ticks(tree.container)[250]!.getAttribute('aria-current')).toBe('location')
   release()
   tree.scroller.remove()
 })

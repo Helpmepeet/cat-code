@@ -175,10 +175,16 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
         if (key !== null) mounted.set(key, row)
       }
       const origin = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop
+      // The three searches share many midpoints. Geometry is valid for this read only.
+      const offsets = new Map<number, number | null>()
       const offset = (index: number) => {
+        const cached = offsets.get(index)
+        if (cached !== undefined) return cached
         const key = items[index]!.rowKey
         const element = mounted.get(key)
-        return element ? element.getBoundingClientRect().top - origin : readTranscriptRowOffset(scroller, key)
+        const top = element ? element.getBoundingClientRect().top - origin : readTranscriptRowOffset(scroller, key)
+        offsets.set(index, top)
+        return top
       }
       // Only logarithmically many virtual offsets are needed, even in a long chat.
       const at = (position: number) => {
