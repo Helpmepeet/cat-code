@@ -1180,10 +1180,25 @@ export function App() {
   const preloadReservedBytesRef = useRef<Map<SessionId, number>>(new Map())
   const preloadQueueRef = useRef<Promise<void>>(Promise.resolve())
   const preloadCancelledRef = useRef(false)
-  // Ids a live `session-removed` dropped before the initial snapshot folded in —
-  // so the baseline hydrate never resurrects a row the host already reaped (F3).
-  const removedIdsRef = useRef<Set<SessionId>>(new Set())
+  // A live removal wins over an older roster snapshot (F3). The count also
+  // distinguishes a pending file picker from a new composer with the same id.
+  const removedIdsRef = useRef(new Map<SessionId, number>())
   const rosterReadAttemptRef = useRef(0)
+  const retireComposer = useCallback((sessionId: SessionId) => {
+    // A branch switch can keep its source visible until the host replies.
+    if (branchSwitchSourcesRef.current.has(sessionId)) return
+    setImageAttachmentState(current => removeSessionKey(current, sessionId))
+    setFileAttachmentState(current => removeSessionKey(current, sessionId))
+    setHistoryState(current => removeSessionKey(current, sessionId))
+    setBranchSeeds(current => removeSessionKey(current, sessionId))
+    setComposerFocusRequests(current => removeSessionKey(current, sessionId))
+    setTransportErrors(current => reduceTransportErrorCleared(current, sessionId))
+    // Preserve unsent text, pastes and recovery state, including a saved draft
+    // that may still be in use during history navigation.
+    setHistoryNavigation(current =>
+      current[sessionId]?.index === null ? removeSessionKey(current, sessionId) : current,
+    )
+  }, [])
 
   /**
    * One admission queue + one reservation ledger for startup and same-launch
@@ -1659,7 +1674,8 @@ export function App() {
         dispatchLease({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchWorkers({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchSessionActionRuntime({ type: 'session-removed', sessionId: event.appSessionId })
-        removedIdsRef.current.add(event.appSessionId)
+        const removedIds = removedIdsRef.current
+        removedIds.set(event.appSessionId, (removedIds.get(event.appSessionId) ?? 0) + 1)
         lazyRestoreClaimsRef.current.delete(event.appSessionId)
         cancelledRestoresRef.current.delete(event.appSessionId)
         swappedPreviewsRef.current.delete(event.appSessionId)
@@ -1667,6 +1683,7 @@ export function App() {
         // only by a send or a release, so a row that leaves the roster with one
         // still held would leave the drain acting on a session that is gone.
         releasePendingSubmit(event.appSessionId)
+        retireComposer(event.appSessionId)
         // Same rule, two stores the release above does not reach: a submit
         // awaiting its answer holds the user's text and a full base64 image,
         // and the staged rows describe a queue that is going away with the
@@ -1752,7 +1769,7 @@ export function App() {
       preloadCancelledRef.current = true
       unsubscribe()
     }
-  }, [hydrateHostRoster, queueTranscriptPreload])
+  }, [hydrateHostRoster, queueTranscriptPreload, retireComposer])
 
   // The host listener above is installed before activation can publish results.
   useEffect(() => {
@@ -3041,6 +3058,7 @@ export function App() {
     const pastes = selectSessionPasteState(pasteStateRef.current, sessionId)
     const images = selectImageAttachments(imageAttachmentState, sessionId)
     const file = selectFileAttachment(fileAttachmentState, sessionId)
+    const priorRemovals = removedIdsRef.current.get(sessionId)
     branchSwitchSourcesRef.current.set(sessionId, source)
     setBranchSwitchTargets(current => ({ ...current, [sessionId]: branch }))
     setBranchSwitchPendingSessions(current => new Set(current).add(sessionId))
@@ -3088,6 +3106,7 @@ export function App() {
       return errorMessage(error)
     } finally {
       branchSwitchSourcesRef.current.delete(sessionId)
+      if (removedIdsRef.current.get(sessionId) !== priorRemovals) retireComposer(sessionId)
       setBranchSwitchTargets(current => {
         const next = { ...current }
         delete next[sessionId]
@@ -3099,7 +3118,7 @@ export function App() {
         return next
       })
     }
-  }, [imageAttachmentState, fileAttachmentState, closeTab, updateDismissals])
+  }, [imageAttachmentState, fileAttachmentState, closeTab, updateDismissals, retireComposer])
 
   const setPeerWakeBlocked = useCallback(
     async (sessionId: SessionId, blocked: boolean) => {
@@ -4029,6 +4048,7 @@ export function App() {
     previewState: PreviewTranscriptState,
   ) {
 	      const sessionConnection = selectConnection(connection, sessionId)
+	      const priorRemovals = removedIdsRef.current.get(sessionId)
 	      const sessionPermissionQueue =
 	        sessionConnection.status === 'ready'
 	          ? selectPermissionQueue(permissions, sessionId)
@@ -4633,21 +4653,23 @@ export function App() {
 	                at,
 	              )
 	            }
-	            onAttachImage={attachment =>
+	            onAttachImage={attachment => {
+	              if (removedIdsRef.current.get(sessionId) !== priorRemovals) return
 	              setImageAttachmentState(prev =>
 	                reduceImageAttachmentAdded(prev, sessionId, attachment),
 	              )
-	            }
+	            }}
 	            onRemoveImage={id =>
 	              setImageAttachmentState(prev =>
 	                reduceImageAttachmentRemoved(prev, sessionId, id),
 	              )
 	            }
-            onAttachFile={attachment =>
+            onAttachFile={attachment => {
+              if (removedIdsRef.current.get(sessionId) !== priorRemovals) return
               setFileAttachmentState(prev =>
                 reduceFileAttachmentSelected(prev, sessionId, attachment),
               )
-            }
+            }}
             onRemoveFile={() =>
               setFileAttachmentState(prev =>
                 reduceFileAttachmentRemoved(prev, sessionId),
@@ -5616,7 +5638,7 @@ type ShellAction =
       type: 'hydrate'
       sessions: readonly SessionDescriptor[]
       /** Ids a live `session-removed` already dropped — never resurrect them. */
-      removed: ReadonlySet<SessionId>
+      removed: ReadonlyMap<SessionId, number>
     }
   | { type: 'event'; event: HostEvent }
   | { type: 'preview-open'; sessionId: SessionId }
