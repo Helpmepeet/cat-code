@@ -4021,9 +4021,9 @@ export function App() {
 
   const shownPane = (shownSessionId ? [shownSessionId] : [])
     .map(sessionId => {
-      const priorRemovals = removedIdsRef.current.get(sessionId)
 	      const sessionLog = selectRawMessageLog(state, sessionId)
 	      const sessionConnection = selectConnection(connection, sessionId)
+	      const priorRemovals = removedIdsRef.current.get(sessionId)
 	      const sessionPermissionQueue =
 	        sessionConnection.status === 'ready'
 	          ? selectPermissionQueue(permissions, sessionId)
