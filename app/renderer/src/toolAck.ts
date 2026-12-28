@@ -42,7 +42,7 @@ export type ToolAck = {
  * Zero casts.
  */
 export function parseToolAck(content: string): ToolAck | null {
-  if (content.length === 0) return null
+  if (!/^\s*\{/.test(content)) return null
   let parsed: unknown
   try {
     parsed = JSON.parse(content)
@@ -59,4 +59,15 @@ export function parseToolAck(content: string): ToolAck | null {
   if (typeof success !== 'boolean') return null
   if (typeof message !== 'string' || message.length === 0) return null
   return { ok: success, message, exact: Object.keys(parsed).length === 2 }
+}
+
+const toolAckByResult = new WeakMap<{ content: string }, ToolAck | null>()
+
+export function toolAckForResult(result: { content: string } | null): ToolAck | null {
+  if (result === null) return null
+  const cached = toolAckByResult.get(result)
+  if (cached !== undefined) return cached
+  const ack = parseToolAck(result.content)
+  toolAckByResult.set(result, ack)
+  return ack
 }

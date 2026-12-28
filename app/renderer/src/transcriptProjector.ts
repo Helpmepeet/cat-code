@@ -50,6 +50,7 @@ import {
   type SessionId,
 } from '../../shared/protocol.js'
 import { isAppReadyFrame } from './connectionState.js'
+import { shareReadContent } from './retainedReadResults.js'
 import { parseInlineCommandResult, type InlineCommandRequest, type InlineCommandRun } from '../../shared/inlineCommand.js'
 import { observeRetryWait } from './retryClock.js'
 import { codeModeDisplayReceipt, codeModeInput, codeModeInputWasOmitted, codeModeRecoveryReceipt, parseCodeMode, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
@@ -3213,7 +3214,7 @@ function projectToolResultBlock(
     }
     images = undefined
   }
-  return {
+  return shareReadContent(block, {
     isError: block.is_error === true,
     ...(codeMode ? { codeMode } : {}),
     ...(isCancelled ? { isCancelled: true as const } : {}),
@@ -3230,7 +3231,7 @@ function projectToolResultBlock(
     ...(taskOutput !== null ? { taskOutput } : {}),
     ...(toolSearch !== null ? { toolSearch } : {}),
     ...(createdPeer !== null ? { createdPeer } : {}),
-  }
+  })
 }
 
 /**
