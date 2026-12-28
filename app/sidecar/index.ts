@@ -1,3 +1,4 @@
+import './restoreAllocatorEnv.js'
 import { validateWorkspaceJumpStartup } from './workspaceJumpStartup.js'
 import { setWorkspaceJumpAdmission } from './workspaceJumpTools.js'
 import { readWorkspaceJump } from '../../src/utils/workspaceJumpState.js'
