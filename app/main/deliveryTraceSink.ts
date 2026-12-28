@@ -12,6 +12,7 @@ import {
   deliveryAnomalyScope,
   deliveryObservationKind,
   isDeliveryMessageKind,
+  DELIVERY_STAGES,
   DELIVERY_TRACE_SCHEMA_VERSION,
   type DeliveryFrameFlushReason,
   type DeliveryMessageKind,
@@ -188,13 +189,19 @@ type PendingFrame = {
   rendererProcessStartedAt?: string
 }
 
+// Usually two groups per sequence: source and current document. Keep the
+// attempt and context exact for replay, but store each stage as a single bit.
+type StageGroup = { context: string | null; attempt: number; mask: number }
+const stageBits = new Map(DELIVERY_STAGES.map((stage, index) => [stage, 1 << index]))
+if (DELIVERY_STAGES.length > 32) throw new Error('Delivery stage mask exhausted')
+
 type StreamState = {
   sessionId: string
   streamEpoch: string
   traces: Map<number, DeliveryTrace>
   frameKinds: Map<number, string>
   messageKinds: Map<number, DeliveryMessageKind>
-  stages: Map<number, Set<string>>
+  stages: Map<number, StageGroup[]>
   /** Keyed `sequence:deliveryAttempt`, so a replay accumulates on its own. */
   pending: Map<string, PendingFrame>
   highestByStage: Map<string, number>
@@ -683,24 +690,34 @@ export function createDeliveryTraceSink({
             flushFrame(state, key, pending, 'evicted')
           }
         }
-        for (const stages of state.stages.values()) {
-          for (const key of stages) {
-            if (key.startsWith('delivery:') && !key.startsWith(`delivery:${context}:`)) stages.delete(key)
+        for (const groups of state.stages.values()) {
+          for (let i = groups.length - 1; i >= 0; i--) {
+            const previous = groups[i]!.context
+            if (previous !== null && previous !== context) groups.splice(i, 1)
           }
         }
         state.dispatch = { context, nextOrdinal: 0, bySequence: new Map(), highestByStage: new Map() }
       }
-      const seenStages = state.stages.get(trace.sequence) ?? new Set<string>()
       const sourceOrdered = isSourceOrderedStage(stage)
-      const stageKey = sourceOrdered || !context
-        ? `${trace.deliveryAttempt}:${stage}`
-        : `delivery:${context}:${trace.deliveryAttempt}:${stage}`
-      const duplicateStage = seenStages.has(stageKey)
+      const scope = sourceOrdered ? null : context
+      let groups = state.stages.get(trace.sequence)
+      if (!groups) {
+        groups = []
+        state.stages.set(trace.sequence, groups)
+      }
+      let group = groups.find(item => item.attempt === trace.deliveryAttempt && item.context === scope)
+      if (!group) {
+        // Share the document string across frames without interning retired documents.
+        const shared = scope === state.dispatch?.context ? state.dispatch.context : scope
+        group = { context: shared, attempt: trace.deliveryAttempt, mask: 0 }
+        groups.push(group)
+      }
+      const bit = stageBits.get(stage)!
+      const duplicateStage = (group.mask & bit) !== 0
+      group.mask |= bit
       if (duplicateStage) {
         appendAnomaly(state, sessionId, trace, stage, 'trace.sequence.duplicate')
       }
-      seenStages.add(stageKey)
-      state.stages.set(trace.sequence, seenStages)
 
       if (sourceOrdered) {
         const previousAtStage = state.highestByStage.get(stage) ?? 0
@@ -937,7 +954,11 @@ function stageCovered(state: StreamState, sequence: number, stage: DeliveryStage
 }
 
 function hasStage(state: StreamState, sequence: number, stage: DeliveryStage): boolean {
-  return [...(state.stages.get(sequence) ?? [])].some(value => value.endsWith(`:${stage}`))
+  const groups = state.stages.get(sequence)
+  if (!groups) return false
+  const bit = stageBits.get(stage)!
+  for (const group of groups) if ((group.mask & bit) !== 0) return true
+  return false
 }
 
 function isSourceOrderedStage(stage: DeliveryStage): boolean {
