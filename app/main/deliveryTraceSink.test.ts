@@ -472,6 +472,59 @@ test('production attachment replay preserves dispatch ordering and current ackno
   rmSync(root, { recursive: true, force: true })
 })
 
+test('delivery stage duplicates distinguish attempts and contextless observations', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-attempt-'))
+  const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
+  const trace = mintDeliveryTrace(1, 'stream')
+  const replay = replayDeliveryTrace(trace)
+  const context = { documentId: 'doc', subscriptionEpoch: 1 }
+  try {
+    sink.mark({ sessionId: 'session', trace, stage: 'main.ipc.sent', ...context })
+    sink.mark({ sessionId: 'session', trace, stage: 'preload.received' })
+    sink.mark({ sessionId: 'session', trace, stage: 'preload.received', ...context })
+    sink.mark({ sessionId: 'session', trace: replay, stage: 'main.ipc.sent', ...context })
+    sink.mark({ sessionId: 'session', trace: replay, stage: 'preload.received', ...context })
+    expect(kinds(root, 'trace.sequence.duplicate')).toEqual([])
+    sink.mark({ sessionId: 'session', trace: replay, stage: 'preload.received', ...context })
+    expect(kinds(root, 'trace.sequence.duplicate')).toMatchObject([
+      { sequence: 1, stage: 'preload.received', anomalyScope: 'stage_sequence' },
+    ])
+  } finally {
+    sink.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a new subscription epoch releases old delivery stages and preserves source order evidence', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-epoch-'))
+  const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
+  const first = mintDeliveryTrace(1, 'stream')
+  const second = mintDeliveryTrace(2, 'stream')
+  const previous = { documentId: 'doc', subscriptionEpoch: 1 }
+  const current = { documentId: 'doc', subscriptionEpoch: 2 }
+  try {
+    for (const trace of [first, second]) {
+      sink.mark({ sessionId: 'session', trace, stage: 'supervisor.socket.received' })
+      sink.mark({ sessionId: 'session', trace, stage: 'main.ipc.sent', ...previous })
+      sink.mark({ sessionId: 'session', trace, stage: 'preload.received', ...previous })
+    }
+    sink.mark({ sessionId: 'session', trace: first, stage: 'main.ipc.sent', ...current })
+    sink.mark({ sessionId: 'session', trace: first, stage: 'preload.received', ...current })
+    sink.mark({ sessionId: 'session', trace: first, stage: 'preload.received', ...previous })
+    expect(kinds(root, 'trace.sequence.duplicate')).toEqual([])
+    sink.mark({ sessionId: 'session', trace: first, stage: 'supervisor.socket.received' })
+    expect(kinds(root, 'trace.sequence.duplicate')).toMatchObject([
+      { sequence: 1, stage: 'supervisor.socket.received', anomalyScope: 'stage_sequence' },
+    ])
+    expect(kinds(root, 'trace.sequence.out_of_order')).toMatchObject([
+      { sequence: 1, stage: 'supervisor.socket.received' },
+    ])
+  } finally {
+    sink.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('renderer receipt inversion is diagnosed against dispatch order within a document', () => {
   const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-dispatch-inversion-'))
   const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
