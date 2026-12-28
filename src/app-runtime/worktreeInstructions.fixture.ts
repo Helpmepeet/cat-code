@@ -203,7 +203,7 @@ if (cwdPhase === 'borrow' && !failures.length) {
   try {
     await resumeAgentBackground({
       agentId: worker.agentId, prompt: 'Attempt to resume after leaving the worktree.',
-      toolUseContext: { getAppState: () => state } as unknown as ToolUseContext,
+      toolUseContext: { getAppState: () => state, messages: session.getMessages?.() ?? [] } as unknown as ToolUseContext,
       canUseTool: async () => ({ behavior: 'deny', message: 'Fixture does not allow worker tools' }),
     })
   } catch (error) { workerResumeRefusal = String(error) }
