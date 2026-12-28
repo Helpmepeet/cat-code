@@ -11,12 +11,14 @@ import { RetainToolCardAncestorsContext, useToolCardExpanded } from './toolCardE
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { AgentRevealContext, containsAgentTool } from './transcriptAgentReveal.js'
 import { TranscriptMotionContext } from './transcriptMotion.js'
-import { FocusedNamedCallContext } from './transcriptMode.js'
+import { FocusedNamedCallContext, FocusedTurnSettledContext } from './transcriptMode.js'
 import { AutoModeReviewMark } from './AutoModeReviewMark.js'
 import { commandAutoModeReview, summarizeAutoModeReviews } from './autoModeReview.js'
 import { classifyCodeModeCommandIcon } from './codeModeCommandIcon.js'
 import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
 import { codeModeLiveView, codeModeReviewingChild, codeModeScriptReview } from './codeModeLiveView.js'
+import { BrowserToolRow } from './BrowserToolRow.js'
+import { isSessionBrowserTool } from './browserToolPresentation.js'
 import './focusedTranscript.css'
 
 type RowRenderer = (rows: readonly NestedTranscriptRow[], narration: boolean, output?: ReadonlyMap<string, ReactNode>) => ReactNode
@@ -60,7 +62,8 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   renderReasoning: ReasoningRenderer
 }) {
   const bodyId = useId()
-  const preparing = turn.live && latestLive && !turn.answering ? preparingCalls(liveState, turn.rows[0]?.sessionId ?? '') : []
+  const preparingNow = turn.live && latestLive && !turn.answering ? preparingCalls(liveState, turn.rows[0]?.sessionId ?? '') : []
+  const preparing = preparingNow.filter(call => !isSessionBrowserTool(call.toolName))
   // Disclosure choices are independent of the Tool call detail preference.
   const [open, setOpen] = useToolCardExpanded(turn.id, !turn.completed)
   const retainTurn = useCallback(() => setOpen(true), [setOpen])
@@ -97,8 +100,8 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   }, [turn.segments, preparingId, previewsOnly, imageResults])
   const segmentKeys = useMemo(() => segments.map(segment => segment.id), [segments])
   const revealSegment = reveal ? segments.find(segment => containsAgentTool(segment.rows, reveal.toolUseId)) : null
-  const latestStretch = [...segments].reverse().find(segment => segment.kind === 'stretch' || segment.kind === 'image')
-  const pending = turn.rows.some(row => row.kind === 'tool-use' && row.status === 'pending') || preparing.length > 0
+  const latestStretch = [...segments].reverse().find(segment => segment.kind === 'stretch' || segment.kind === 'image' || segment.kind === 'browser')
+  const pending = turn.rows.some(row => row.kind === 'tool-use' && row.status === 'pending') || preparingNow.length > 0
   const issuedCalls = new Set(turn.rows.flatMap(row => row.kind === 'tool-use' ? [row.toolUseId] : []))
   const background = turn.live && latestLive ? tasks?.focusedBashJobs?.filter(job => job.toolUseId &&
     (issuedCalls.has(job.toolUseId) || !!liveState?.activities[job.toolUseId]) &&
@@ -137,6 +140,9 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
               ? <div data-focused-update data-latest={segment.id === latestUpdate ? '' : undefined}><FocusedStaticRows segment={segment} narration renderRows={renderRows} /></div>
               : segment.kind === 'speech' ? <div className="focused-lifted-speech"><FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} /></div>
               : segment.kind === 'recall' ? <FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} />
+              : segment.kind === 'browser' ? <FocusedTurnSettledContext.Provider value={!turn.live}>
+                <FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} />
+              </FocusedTurnSettledContext.Provider>
               : segment.kind === 'reasoning' ? <FocusedStaticReasoning segment={segment} live={turn.live && !resting && !turn.answering && segment === last} renderReasoning={renderReasoning} />
               : !previewsOnly && <FocusedStep segment={segment} live={turn.live && !resting} rolling={latestLive && segment === latestStretch && !turn.answering} preparing={segment === latestStretch ? preparing : []} liveState={liveState} callContext={callContext} renderRows={renderRows} />}
             {segment.kind === 'image' && segment.rows.some(isFocusedDeliverable) ?
@@ -144,6 +150,10 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
           </FocusedSegmentBlock>
           }}
           footer={!previewsOnly && <>
+          {preparingNow.some(call => isSessionBrowserTool(call.toolName)) && <div className="focused-browser-rows">
+            {preparingNow.map(call => isSessionBrowserTool(call.toolName)
+              ? <BrowserToolRow key={call.toolUseId} row={call} tool={call.toolName} /> : null)}
+          </div>}
           {background.length ? <FocusedBackground jobs={background} /> : null}
           {turn.live && latestLive && !resting && !waitingForUpdate && !turn.answering && !pending && !liveState?.streaming
             ? <FocusedThinking liveState={liveState} /> : null}

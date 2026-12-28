@@ -1,0 +1,91 @@
+.browser-tool {
+  --browser-gutter: 26px;
+  --browser-hit: 0px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.focused-browser-rows .browser-tool {
+  --browser-gutter: 0px;
+  --browser-hit: var(--focused-hit);
+  margin-inline-start: calc(-1 * var(--focused-hang));
+}
+.focused-browser-rows .browser-tool-line { margin-inline-start: calc(-1 * var(--browser-hit)); }
+.focused-browser-rows .browser-tool-error,
+.focused-browser-rows .browser-tool-text,
+.focused-browser-rows .browser-tool-shot { margin-inline-start: var(--focused-hang); }
+.focused-browser-rows { display: flex; flex-direction: column; }
+.browser-tool-line {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 25px;
+  min-width: 0;
+  padding: 3px var(--browser-hit);
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-subtle);
+  text-align: start;
+}
+button.browser-tool-line { cursor: pointer; }
+button.browser-tool-line:hover { background: var(--shell-hover); }
+.browser-tool-line:focus-visible,
+.browser-tool-text:focus-visible,
+.browser-tool-shot:focus-visible { outline: 1px solid var(--tone-info, var(--accent)); outline-offset: 2px; }
+.browser-tool-glyph { display: grid; width: 16px; place-items: center; }
+.browser-tool-glyph > svg { grid-area: 1 / 1; }
+.browser-tool-icon { color: light-dark(#a95228, #f2a883); }
+.browser-tool-chevron { visibility: hidden; color: var(--text-muted); }
+.browser-tool-line:is(:hover, :focus-visible, [aria-expanded="true"]) .browser-tool-chevron { visibility: visible; }
+button.browser-tool-line:is(:hover, :focus-visible, [aria-expanded="true"]) .browser-tool-icon { visibility: hidden; }
+.browser-tool-line[aria-expanded="true"] .browser-tool-chevron { transform: rotate(90deg); }
+.browser-tool-words { display: flex; align-items: baseline; min-width: 0; gap: 5px; }
+.browser-tool-verb { flex: none; color: var(--text-subtle); }
+.browser-tool-label, .browser-tool-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-tool-label { color: var(--text-primary); }
+.browser-tool-path, .browser-tool-meta { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.browser-tool-path { font-size: 11.5px; }
+.browser-tool-host, .browser-tool-arrow, .browser-tool-meta { color: var(--text-muted); }
+.browser-tool-meta { font-size: 10.5px; text-align: end; white-space: nowrap; }
+.browser-tool-overflow { display: block; color: var(--tone-warn); }
+.browser-tool[data-browser-phase="failed"] .browser-tool-verb,
+.browser-tool[data-browser-phase="blocked"] .browser-tool-verb { color: var(--tone-danger); }
+.browser-tool[data-browser-phase="approval"] .browser-tool-meta { color: var(--tone-warn); }
+.browser-tool[data-browser-phase="running"] .browser-tool-verb,
+.browser-tool[data-browser-phase="reviewing"] .browser-tool-meta { color: var(--accent); }
+.browser-tool-review { grid-column: 2; grid-row: 1; padding: 4px 0 0 6px; }
+.browser-tool-text, .browser-tool-error, .browser-tool-shot {
+  grid-column: 1 / -1;
+  margin-inline-start: var(--browser-gutter);
+  min-width: 0;
+}
+.browser-tool-text, .browser-tool-error { font-size: 12px; color: var(--text-subtle); overflow-wrap: anywhere; }
+.browser-tool-text {
+  margin-block: 2px 6px;
+  padding: 2px 0 4px 12px;
+  border-inline-start: 1px solid var(--shell-seam);
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+.browser-tool-error { margin-block-end: 6px; white-space: pre-wrap; }
+.browser-tool-shot {
+  display: block;
+  width: fit-content;
+  max-width: calc(100% - var(--browser-gutter));
+  margin-block: 4px 5px;
+  border-radius: 4px;
+  cursor: zoom-in;
+}
+.focused-browser-rows .browser-tool-shot { max-width: calc(100% - var(--focused-hang)); }
+.browser-tool-shot img { display: block; height: 196px; width: auto; max-width: 100%; object-fit: contain; border-radius: 4px; }
+.browser-tool-shot:hover { outline: 1px solid var(--tone-info, var(--accent)); outline-offset: 2px; }
+@media (max-width: 480px) {
+  .browser-tool-line { column-gap: 6px; }
+  .browser-tool-words { flex-wrap: wrap; gap: 1px 5px; }
+  .browser-tool-meta { font-size: 10px; }
+}

@@ -1,4 +1,5 @@
 import { isToolActivity, type ToolActivity } from '../../../src/app-runtime/toolActivityContract.js'
+import { isSessionBrowserTool } from './browserToolPresentation.js'
 import { isAutoModeReview, type AutoModeReview } from '../../../src/app-runtime/autoModeReviewContract.js'
 /**
  * Transcript projector — anti-corruption boundary LAYER 2 (PROGRAM-PLAN §5).
@@ -859,7 +860,7 @@ export function selectTranscriptRows(
       }
     }
     const autoModeReview = session.autoModeReviews[row.toolUseId]
-    const activity = scriptRowActivity(row, storedResult, session.activities[row.toolUseId])
+    const activity = transcriptRowActivity(row, storedResult, session.activities[row.toolUseId])
     const resumedAgentId =
       row.toolName === 'ResumeAgent' && typeof row.input.agentId === 'string'
         ? row.input.agentId
@@ -1128,7 +1129,7 @@ const lastNestedRows = new Map<string, WeakRef<NestedTranscriptRow[]>>()
 const MAX_NESTED_ROWS_VIEWS = 64
 const lastNestedInputs = new Map<string, WeakRef<TranscriptSessionState>>()
 
-function sameScriptActivities(a: TranscriptSessionState, b: TranscriptSessionState): boolean {
+function sameTranscriptRowActivities(a: TranscriptSessionState, b: TranscriptSessionState): boolean {
   if (a.activities === b.activities) return true
   const ids = new Set([...Object.keys(a.activities), ...Object.keys(b.activities)])
   for (const id of ids) {
@@ -1139,7 +1140,7 @@ function sameScriptActivities(a: TranscriptSessionState, b: TranscriptSessionSta
       const row = b.rows[index]!
       if (row.kind !== 'tool-use' || row.toolUseId !== id) continue
       const result = b.toolResultsByUseId[id]
-      if (scriptRowActivity(row, result, before) !== scriptRowActivity(row, result, after)) return false
+      if (transcriptRowActivity(row, result, before) !== transcriptRowActivity(row, result, after)) return false
       break
     }
   }
@@ -1151,7 +1152,7 @@ function sameNestedInputs(a: TranscriptSessionState, b: TranscriptSessionState):
     a.autoModeReviews === b.autoModeReviews &&
     a.agentCompletionsByToolUseId === b.agentCompletionsByToolUseId &&
     a.hiddenFrameIds === b.hiddenFrameIds && a.historyTruncated === b.historyTruncated &&
-    a.unavailableParentToolUseIds === b.unavailableParentToolUseIds && sameScriptActivities(a, b)
+    a.unavailableParentToolUseIds === b.unavailableParentToolUseIds && sameTranscriptRowActivities(a, b)
 }
 
 export function nestedRowsChange(rows: readonly NestedTranscriptRow[]): NestedRowsChange | null {
@@ -1186,8 +1187,9 @@ function sameReferences<T>(left: readonly T[], right: readonly T[]) {
   return left.length === right.length && left.every((item, index) => item === right[index])
 }
 
-function scriptRowActivity(row: ToolUseRow, result: ToolResultProjection | null | undefined, activity: ToolActivity | undefined): ToolActivity | undefined {
+function transcriptRowActivity(row: ToolUseRow, result: ToolResultProjection | null | undefined, activity: ToolActivity | undefined): ToolActivity | undefined {
   if (row.toolName === 'REPL' && (!result || result.codeMode?.status === 'running')) return activity
+  if (!result && isSessionBrowserTool(row.toolName)) return activity
   // The Script headline needs the child's review phase, not its streaming output.
   if (row.codeMode && !result && activity?.phase === 'reviewing') return activity
 }

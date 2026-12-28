@@ -100,8 +100,8 @@ import {
 import {
   type PreviewRunFacts,
 } from './previewTranscriptState.js'
+import { ImagePreview } from './ImagePreview.js'
 import {
-  ImagePreview,
   TranscriptView,
   type AgentBackgroundControl,
   type CreatedPeerNavigation,

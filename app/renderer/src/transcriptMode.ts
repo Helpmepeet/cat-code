@@ -29,6 +29,7 @@ export type TranscriptModeContextValue = {
 
 /** The `toolUseId` a Focused step head already names, so its own card leaves the header out. */
 export const FocusedNamedCallContext = createContext<string | null>(null)
+export const FocusedTurnSettledContext = createContext(false)
 
 export const TranscriptModeContext = createContext<TranscriptModeContextValue>({
   mode: DEFAULT_TRANSCRIPT_MODE,

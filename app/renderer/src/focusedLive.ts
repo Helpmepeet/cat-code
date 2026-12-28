@@ -3,6 +3,7 @@ import type { ToolActivity } from '../../../src/app-runtime/toolActivityContract
 import { POLL_TOOL_NAME } from '../../../src/tools/PollTool/constants.js'
 import { codeModeForRow } from './codeMode.js'
 import { countWrittenLines } from './toolDiffs.js'
+import { isSessionBrowserTool } from './browserToolPresentation.js'
 
 export type FocusedCall = Extract<NestedTranscriptRow, { kind: 'tool-use' }> & { preparing?: true; awaitingApproval?: true; additions?: number; activity?: ToolActivity; scriptOutput?: ToolActivity }
 
@@ -42,6 +43,9 @@ function partialField(json: string, field: string): string {
 export function preparingCalls(state: FocusedLiveState | null, sessionId: string): FocusedCall[] {
   return Object.values(state?.preparing ?? {}).filter(tool => tool.toolName !== POLL_TOOL_NAME).map(tool => {
     const input = Object.fromEntries(['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'code', 'prompt', 'notebook_path', 'to', 'agentId', 'skill'].map(key => [key, partialField(tool.json, key)]))
+    if (isSessionBrowserTool(tool.toolName)) {
+      for (const field of ['action', 'target', 'key']) input[field] = partialField(tool.json, field)
+    }
     const patch = tool.json.startsWith('***') ? tool.json : partialField(tool.json, 'patch') || partialField(tool.json, 'input')
     const file = partialField(tool.json, 'file_path') || partialField(tool.json, 'path') || /\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/.exec(patch)?.[1] || ''
     const added = partialField(tool.json, 'new_string') || partialField(tool.json, 'content')

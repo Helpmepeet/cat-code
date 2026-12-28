@@ -9,6 +9,7 @@ import { codeModeStepAutoDenied, codeModeStepChildren, codeModeStepStatus } from
 import { patchFilePaths, toolCardFilePath } from './transcriptToolTarget.js'
 import { countDiff, countWrittenLines, selectToolDiffs } from './toolDiffs.js'
 import { isMemoryRecall } from './memoryRecall.js'
+import { isSessionBrowserTool } from './browserToolPresentation.js'
 
 export type FocusedSummary = {
   readPaths: readonly string[]
@@ -38,7 +39,7 @@ export type FocusedSummary = {
   activeCall: { toolUseId: string; target: string } | null
 }
 export type FocusedSegment = {
-  kind: 'update' | 'reasoning' | 'stretch' | 'speech' | 'recall' | 'image'
+  kind: 'update' | 'reasoning' | 'stretch' | 'speech' | 'recall' | 'image' | 'browser'
   id: string
   rows: readonly NestedTranscriptRow[]
 } & FocusedSummary
@@ -153,6 +154,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   const reads = new Set<string>(), edits = new Set<string>(), searches = new Set<string>()
   const other: Partial<Record<ToolFamily, number>> = {}
   let commands = 0, toolCalls = 0, additions = 0, deletions = 0, errorCount = 0, stoppedCount = 0, blockedCount = 0, notRunCount = 0, questions = 0, recalls = 0
+  let browserCalls = 0, browserFailures = 0
   let hasTools = false, runningScripts = 0, reviewingScripts = 0, unknownScripts = 0
   let scriptAutoDenied = false
   let activeCall: FocusedSummary['activeCall'] = null
@@ -243,6 +245,11 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     if (isBlocked(row)) { blockedCount++; continue }
     if (row.toolFamily === 'bash' && row.status === 'error' && !bashResultHasExit(row.result?.content)) continue
     toolCalls++
+    if (isSessionBrowserTool(row.toolName)) {
+      browserCalls++
+      if (hasError) browserFailures++
+      continue
+    }
     const path = toolCardFilePath(row)
     const diffs = selectToolDiffs(row.result)
     if (row.status === 'error' && row.toolFamily !== 'bash' && !diffs.length && !isDeclinedQuestion(row)) {
@@ -308,6 +315,11 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   }
   count('searched', searches.size, 'pattern'); count('ran', commands, 'command')
   count('delegated', other.agent ?? 0, 'task')
+  if (browserCalls) {
+    const failures = browserFailures ? ` (${browserFailures} failed)` : ''
+    parts.push(`used the browser ${browserCalls} ${browserCalls === 1 ? 'time' : 'times'}${failures}`)
+    compact.push(`browser ${browserCalls}${failures}`)
+  }
   // Everything else is a noun; only a lead noun gets its old verb so it still reads as a sentence.
   const nouns: readonly (readonly [number, string, string, string])[] = [
     [other['agent-control'] ?? 0, 'agent message', 'message', 'sent'], [other.web ?? 0, 'web request', 'web', 'made'],
@@ -359,13 +371,18 @@ export function deriveFocusedSegments(rows: readonly NestedTranscriptRow[]): rea
   if (cached) return cached
   const segments: FocusedSegment[] = []
   let stretch: NestedTranscriptRow[] = []
+  let stretchKind: 'stretch' | 'browser' = 'stretch'
   const flush = () => {
     if (!stretch.length) return
-    segments.push({ kind: 'stretch', id: `focused-stretch:${stretch[0]!.id}`, rows: stretch, ...summarizeFocusedWork(stretch) })
+    segments.push({ kind: stretchKind, id: `focused-${stretchKind}:${stretch[0]!.id}`, rows: stretch, ...summarizeFocusedWork(stretch) })
     stretch = []
   }
   for (const row of rows) {
-    if (row.kind === 'tool-use' && row.toolFamily === 'imagegen') {
+    if (row.kind === 'tool-use' && isSessionBrowserTool(row.toolName)) {
+      if (stretchKind !== 'browser') flush()
+      stretchKind = 'browser'
+      stretch.push(row)
+    } else if (row.kind === 'tool-use' && row.toolFamily === 'imagegen') {
       // Give the preview a stable spot before later work, even before it arrives.
       flush()
       segments.push({ kind: 'image', id: `focused-image:${row.id}`, rows: [row], ...summarizeFocusedWork([row]) })
@@ -383,7 +400,11 @@ export function deriveFocusedSegments(rows: readonly NestedTranscriptRow[]): rea
       const previous = segments.at(-1)
       if (previous?.kind === 'reasoning') previous.rows = [...previous.rows, row]
       else segments.push({ kind: 'reasoning', id: `focused-reasoning:${row.id}`, rows: [row], ...summarizeFocusedWork([row]) })
-    } else stretch.push(row)
+    } else {
+      if (stretchKind !== 'stretch') flush()
+      stretchKind = 'stretch'
+      stretch.push(row)
+    }
   }
   flush()
   for (let index = 0; index < segments.length; index++) {
