@@ -24,15 +24,15 @@ function translate(messages: ReturnType<typeof normalizeMessagesForAPI>, tools: 
     _openaiInstructionAssembly: { instructions: 'Synthetic test', inputMessages: messages },
   }).codexBody
 }
-function history() {
+function history(submitted: { code: string; description?: string } = input) {
   const childMarker = { cellId: callId, generation: 'synthetic-generation', line: 2 }
   return [
     createUserMessage({ content: 'Inspect synthetic data' }),
-    createAssistantMessage({ content: [{ type: 'tool_use', id: callId, name: 'REPL', input }] }),
+    createAssistantMessage({ content: [{ type: 'tool_use', id: callId, name: 'REPL', input: submitted }] }),
     createAssistantMessage({ codeMode: childMarker, content: [{ type: 'tool_use', id: 'child_read', name: 'Read', input: { file_path: '/synthetic' } }] }),
     createUserMessage({ codeMode: childMarker, content: [{ type: 'tool_result', tool_use_id: 'child_read', content: 'PRIVATE_INTERMEDIATE_PAYLOAD' }] }),
     createUserMessage({ content: [{ type: 'tool_result', tool_use_id: callId, content: selected }],
-      toolUseResult: { kind: 'code-mode', cellId: callId, generation: 'synthetic-generation', code, calls: [{ name: 'Read', output: 'PRIVATE_LEDGER_PAYLOAD' }] } }),
+      toolUseResult: { kind: 'code-mode', cellId: callId, generation: 'synthetic-generation', code, description: submitted.description ?? 'Script', calls: [{ name: 'Read', output: 'PRIVATE_LEDGER_PAYLOAD' }] } }),
   ]
 }
 
@@ -86,8 +86,8 @@ describe('Code Mode provider boundaries (offline)', () => {
     expect((body.input as Record<string, unknown>[]).filter(item => item.type === 'additional_tools')).toEqual([])
   })
 
-  test('streamed GPT JSON arguments survive escaped fragments and canonical replay with paired output', async () => {
-    const args = JSON.stringify(input)
+  test.each([['labeled', input], ['unlabeled', { code }]] as const)('streamed %s GPT arguments survive escaped fragments and canonical replay with paired output', async (_label, submitted) => {
+    const args = JSON.stringify(submitted)
     const raw = { type: 'function_call', id: 'fc_synthetic', call_id: callId, name: 'REPL', arguments: args, status: 'completed' }
     const events = [
       { type: 'response.output_item.added', output_index: 0, item: { ...raw, arguments: '', status: 'in_progress' } },
@@ -101,10 +101,12 @@ describe('Code Mode provider boundaries (offline)', () => {
     const payloads = stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
     expect(payloads).toContainEqual(expect.objectContaining({ type: 'content_block_start', content_block: expect.objectContaining({ type: 'tool_use', id: callId, name: 'REPL' }) }))
     const assembled = payloads.filter(event => event.delta?.type === 'input_json_delta').map(event => event.delta.partial_json).join('')
-    expect(JSON.parse(assembled)).toEqual(input)
-    const messages = history()
+    const parsed = REPLTool.inputSchema.parse(JSON.parse(assembled))
+    expect(parsed).toEqual(submitted)
+    const messages = history(parsed)
     const sent = translate(normalizeMessagesForAPI(messages.slice(0, 1))).input as Record<string, unknown>[]
     const replay = translate(normalizeMessagesForAPI(messages)).input as Record<string, unknown>[]
+    expect(replay).toContainEqual(expect.objectContaining({ type: 'function_call', call_id: callId, arguments: args }))
     const reconciled = reconcileCanonicalDelta(replay, sent, [canonicalizeCodexItem(raw)])
     expect(reconciled.delta).toEqual([expect.objectContaining({ type: 'function_call_output', call_id: callId, output: selected })])
   })
