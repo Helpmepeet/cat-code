@@ -29,6 +29,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { encodeFrame, FrameDecoder } from '../shared/framing.js'
+import { sidecarEnvironment } from '../shared/sidecarEnvironment.js'
 import {
   MAX_FRAME_BYTES,
   MAX_QUESTION_REPLY_FRAME_BYTES,
@@ -425,13 +426,7 @@ export class SidecarSupervisor {
     }
 
     const generation = globalThis.crypto.randomUUID()
-    const env: NodeJS.ProcessEnv = { ...process.env, ...this.options.sidecarEnv }
-    delete env.CATCODE_SIDECAR_PURGE_DEFAULT
-    // Release unused allocator pages promptly when running concurrent sessions.
-    if (process.platform === 'darwin' && env.MIMALLOC_PURGE_DELAY === undefined) {
-      env.MIMALLOC_PURGE_DELAY = '0'
-      env.CATCODE_SIDECAR_PURGE_DEFAULT = '1'
-    }
+    const env = sidecarEnvironment(this.options.sidecarEnv)
     const child = spawn(this.options.sidecarCommand, this.options.sidecarArgs ?? [], {
       // FD 3 is a separate NDJSON diagnostics stream. stdout/stderr deliberately
       // stay inherited for development and are never persisted wholesale.
