@@ -132,8 +132,8 @@ async function buildSidecar(): Promise<void> {
   const outfile = join(RESOURCES, 'sidecar', PACKAGED_SIDECAR_BINARY)
   // Features are baked in from the SAME list the development spawn passes as
   // Bun runtime flags for the SESSION sidecar, so the packaged engine is the
-  // engine that was tested. One binary serves all five modes, so the three
-  // disposable workers get those features here even though development starts
+  // engine that was tested. One binary serves every mode, so disposable
+  // workers get those features here even though development starts
   // them without: see the divergence note on `SIDECAR_MODE_ENTRIES`.
   const features = SIDECAR_RUNTIME_ARGS.filter(arg => arg.startsWith('--feature='))
   const cmd = [
@@ -144,6 +144,9 @@ async function buildSidecar(): Promise<void> {
       ? [join(appRoot, '..', 'src', 'tools', 'REPLTool', 'runtime', 'worker.ts'), '--entry-naming=[name].[ext]']
       : []),
     '--compile',
+    // Embed lazy imports as separate chunks in this same executable. Otherwise
+    // even a read-only worker has to parse the entire session engine.
+    '--splitting',
     '--target',
     'bun',
     '--format',
