@@ -142,6 +142,7 @@ import { CommandPalette } from './CommandPalette.js'
 import { ScriptInspector } from './ScriptInspector.js'
 import { buildPaletteItems, type PaletteItem } from './commandPaletteModel.js'
 import { applyServerFrameBatch, batch, withBatch } from './serverFrameBatch.js'
+import { removeSessionKey, type SessionRemoved } from './sessionRemoval.js'
 import {
   type RawMessageSessionLog,
   createRawMessageLogState,
@@ -720,7 +721,6 @@ export function App() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [projectRoutes, setProjectRoutes] = useState<Record<SessionId, ProjectRouteSnapshot>>({})
   const projectRoutesRef = useRef(projectRoutes)
-  projectRoutesRef.current = projectRoutes
   const [desktopCommandPending, setDesktopCommandPending] = useState<
     ReadonlySet<SessionId>
   >(() => new Set())
@@ -1527,7 +1527,12 @@ export function App() {
   // that emits no host event) is never clobbered by a stale roster.
   useEffect(() => {
     const bridge = getBridge()
-    const routeEventsSeen = new Set<SessionId>()
+    // Track precedence only while the initial route read is outstanding.
+    let routeEventsSeen: Set<SessionId> | null = new Set()
+    const publishRoutes = (routes: Record<SessionId, ProjectRouteSnapshot>) => {
+      projectRoutesRef.current = routes
+      setProjectRoutes(routes)
+    }
     let storageHealthEventSeen = false
     let routesDisposed = false
     // Subscribe-before-snapshot (F3): install the live stream FIRST so no
@@ -1559,12 +1564,11 @@ export function App() {
         return
       }
       if (event.type === 'project-routing') {
-        routeEventsSeen.add(event.appSessionId)
+        routeEventsSeen?.add(event.appSessionId)
         const next = { ...projectRoutesRef.current }
         if (event.snapshot) next[event.appSessionId] = event.snapshot
         else delete next[event.appSessionId]
-        projectRoutesRef.current = next
-        setProjectRoutes(next)
+        publishRoutes(next)
         return
       }
       // Catalog owner (decision #4): the global sessions catalog now arrives as a
@@ -1641,12 +1645,8 @@ export function App() {
           delete next[event.appSessionId]
           return next
         })
-        routeEventsSeen.add(event.appSessionId)
-        setProjectRoutes(current => {
-          const next = { ...current }
-          delete next[event.appSessionId]
-          return next
-        })
+        routeEventsSeen?.add(event.appSessionId)
+        publishRoutes(removeSessionKey(projectRoutesRef.current, event.appSessionId))
         dispatch({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchOutputTokens({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchSessionEvent({
@@ -1697,6 +1697,16 @@ export function App() {
           sessionId: event.appSessionId,
         })
         dispatchAccounts({ type: 'session-removed', sessionId: event.appSessionId })
+        const removed: SessionRemoved = { type: 'session-removed', sessionId: event.appSessionId }
+        dispatchSettings(removed)
+        dispatchAgentConfig(removed)
+        dispatchGoalMemory(removed)
+        dispatchWorkspaceTrust(removed)
+        dispatchDiagnostics(removed)
+        dispatchContextBreakdown(removed)
+        dispatchRemoteSettings(removed)
+        dispatchSlashCatalog(removed)
+        dispatchVerbAckResult(removed)
         dispatchPermission({
           type: 'session-removed',
           sessionId: event.appSessionId,
@@ -1725,15 +1735,15 @@ export function App() {
     }
     void bridge.readProjectRoutes().then(snapshots => {
       if (routesDisposed) return
-      setProjectRoutes(current => {
-        const next = { ...current }
-        for (const snapshot of snapshots) {
-          if (!routeEventsSeen.has(snapshot.appSessionId)) next[snapshot.appSessionId] = snapshot
-        }
-        return next
-      })
+      const next = { ...projectRoutesRef.current }
+      for (const snapshot of snapshots) {
+        if (!routeEventsSeen?.has(snapshot.appSessionId)) next[snapshot.appSessionId] = snapshot
+      }
+      publishRoutes(next)
     }).catch(error => {
       if (!routesDisposed) toast(errorMessage(error), { tone: 'warn' })
+    }).finally(() => {
+      routeEventsSeen = null
     })
     void hydrateHostRoster()
     return () => {

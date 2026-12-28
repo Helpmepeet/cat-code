@@ -8,6 +8,7 @@ import { sessionDescriptor as fixture } from './sessionDescriptorFixture.js'
 import type { HostEvent, SessionDescriptor, SwitchWorkspaceBranchResult } from '../../shared/hostApi.js'
 import { PROTOCOL_VERSION, type CatCodeBridge, type ServerFrame, type TranscriptCache, type SessionCatalogEntry } from '../../shared/protocol.js'
 import type { NotificationVisibility, NotificationVisibilityBridge } from '../../shared/notificationVisibility.js'
+import type { ProjectRouteSnapshot } from '../../shared/projectRouting.js'
 
 let harness: DomTestHarness
 let previousBridge: CatCodeBridge
@@ -35,7 +36,11 @@ function ready(id: string): ServerFrame {
     payload: { type: 'app.ready', protocolVersion: 1, inputEnabled: true, activeTurn: false, abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [] } }
 }
 
-async function mountApp(sessions: SessionDescriptor[] = [], strict = false) {
+async function mountApp(
+  sessions: SessionDescriptor[] = [],
+  strict = false,
+  readProjectRoutes: CatCodeBridge['readProjectRoutes'] = async () => [],
+) {
   window.localStorage.clear()
   let hostListener: (event: HostEvent) => void = () => {}
   let frameListener: (frames: ServerFrame[]) => void = () => {}
@@ -46,7 +51,7 @@ async function mountApp(sessions: SessionDescriptor[] = [], strict = false) {
   const bridge: Partial<CatCodeBridge> & NotificationVisibilityBridge = {
     subscribe: listener => { frameListener = listener; return () => {} },
     subscribeHost: listener => { hostListener = listener; return () => {} },
-    listSessions: async () => sessions, readProjectRoutes: async () => [], readSessionsCatalog: async () => null,
+    listSessions: async () => sessions, readProjectRoutes, readSessionsCatalog: async () => null,
     rendererReady: () => {}, recordRenderCommit: () => {},
     refreshUsageDashboard: () => { usageRefreshes.push('refresh') },
     reportNotificationVisibility: value => { notificationVisibility.push(value) },
@@ -80,6 +85,26 @@ async function mountApp(sessions: SessionDescriptor[] = [], strict = false) {
   const selected = () => tabs().filter(t => t.getAttribute('aria-selected') === 'true').map(t => t.getAttribute('aria-label'))
   return { tree, host, frames, click, key, tabs, selected, lifecycle, notificationVisibility, inventoryCwds, usageRefreshes }
 }
+
+test('live routes take precedence during hydration and sibling removal', async () => {
+  const baseline = deferred<ProjectRouteSnapshot[]>()
+  const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')], false, () => baseline.promise)
+  const route = (appSessionId: string, text: string): ProjectRouteSnapshot =>
+    ({ appSessionId, text, submitId: 'one', phase: 'unsent', message: null })
+  const pending = () => app.tree.container.querySelector('[aria-label="Pending message"]')?.textContent
+  await app.host({ type: 'project-routing', appSessionId: 'a', snapshot: route('a', 'Live prompt') })
+  await act(async () => { baseline.resolve([route('a', 'Stale prompt'), route('b', 'Saved prompt')]) })
+  expect(pending()).toContain('Live prompt')
+  await app.click('Session b, live')
+  expect(pending()).toContain('Saved prompt')
+  await app.host(
+    { type: 'session-removed', appSessionId: 'a' },
+    { type: 'project-routing', appSessionId: 'b', snapshot: route('b', 'Updated prompt') },
+  )
+  expect(pending()).toContain('Updated prompt')
+  await app.host({ type: 'project-routing', appSessionId: 'b', snapshot: null })
+  expect(pending()).toBeUndefined()
+})
 
 test('dismissing a message log warning survives tab switches but not a new error', async () => {
   const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')])

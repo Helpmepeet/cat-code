@@ -5,6 +5,7 @@ import type {
   ServerFrame,
   SessionId,
 } from '../../shared/protocol.js'
+import { removeSessionSnapshot, type SessionRemoved } from './sessionRemoval.js'
 
 export type RemoteSettingsOutcome = RemoteSettingsResultFrame & { delivery?: 'refused' | 'unknown' }
 type RemoteRequest = { sessionId: SessionId; verb: RemoteVerbMessage['type'] }
@@ -23,6 +24,7 @@ export type RemoteSettingsState = {
 }
 
 export type RemoteSettingsAction =
+  | SessionRemoved
   | { type: 'frame'; frame: ServerFrame }
   | { type: 'request'; sessionId: SessionId; verb: RemoteVerbMessage }
 
@@ -40,6 +42,7 @@ export function reduceRemoteSettingsState(
   state: RemoteSettingsState,
   action: RemoteSettingsAction,
 ): RemoteSettingsState {
+  if (action.type === 'session-removed') return removeSessionSnapshot(state, action.sessionId)
   if (action.type === 'request') {
     const pendingByRequestId = Object.fromEntries(Object.entries(state.pendingByRequestId).filter(([, request]) =>
       request.sessionId !== action.sessionId || request.verb !== action.verb.type,
