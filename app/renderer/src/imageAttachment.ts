@@ -56,32 +56,37 @@ export async function prepareImageAttachment(
       const width = Math.max(1, Math.round(bitmap.width * scale))
       const height = Math.max(1, Math.round(bitmap.height * scale))
       const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const context = canvas.getContext('2d')
-      if (!context) throw new Error('Could not prepare this image.')
-      context.drawImage(bitmap, 0, 0, width, height)
+      try {
+        canvas.width = width
+        canvas.height = height
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('Could not prepare this image.')
+        context.drawImage(bitmap, 0, 0, width, height)
 
-      // Try lossless PNG first for screenshots and alpha-bearing formats.
-      const encodings: [AcceptedImageType, number | undefined][] = file.type === 'image/jpeg'
-        ? []
-        : [['image/png', undefined]]
-      const compressedType = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp'
-      for (const quality of [0.95, 0.85, 0.7, 0.5]) {
-        encodings.push([compressedType, quality])
-      }
-      for (const [mediaType, quality] of encodings) {
-        const url = canvas.toDataURL(mediaType, quality)
-        // A browser can fall back to PNG when an encoder is unavailable.
-        if (!url.startsWith(`data:${mediaType};base64,`)) continue
-        const data = dataFromUrl(url)
-        if (data.length <= MAX_SUBMIT_IMAGE_BYTES) {
-          return {
-            mediaType,
-            data,
-            name: file.name || 'Image',
+        // Try lossless PNG first for screenshots and alpha-bearing formats.
+        const encodings: [AcceptedImageType, number | undefined][] = file.type === 'image/jpeg'
+          ? []
+          : [['image/png', undefined]]
+        const compressedType = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp'
+        for (const quality of [0.95, 0.85, 0.7, 0.5]) {
+          encodings.push([compressedType, quality])
+        }
+        for (const [mediaType, quality] of encodings) {
+          const url = canvas.toDataURL(mediaType, quality)
+          // A browser can fall back to PNG when an encoder is unavailable.
+          if (!url.startsWith(`data:${mediaType};base64,`)) continue
+          const data = dataFromUrl(url)
+          if (data.length <= MAX_SUBMIT_IMAGE_BYTES) {
+            return {
+              mediaType,
+              data,
+              name: file.name || 'Image',
+            }
           }
         }
+      } finally {
+        // Release the canvas backing surface before the next pass or return.
+        canvas.width = 0
       }
       scale *= 0.72
     }
