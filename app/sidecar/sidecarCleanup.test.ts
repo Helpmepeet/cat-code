@@ -9,6 +9,7 @@ import {
   resetMcpConnectionAcquisitionStateForTest,
 } from '../../src/services/mcp/client.js'
 import type { ScopedMcpServerConfig } from '../../src/services/mcp/types.js'
+import { runCleanupFunctionsSettled } from '../../src/utils/cleanupRegistry.js'
 import {
   createSidecarCleanup,
   SIDECAR_CLEANUP_DEADLINE_MS,
@@ -173,3 +174,51 @@ test('disposes a pending MCP child through the sidecar cleanup path', async () =
   await connection
   await waitForProcessExit(pid)
 })
+
+test('engine shutdown joins sidecar cleanup of a connected implicit stdio child', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'catcode-sidecar-cleanup-'))
+  tempDirs.push(directory)
+  const pidPath = join(directory, 'mcp.pid')
+  const terminated = join(directory, 'terminated')
+  const name = 'sidecar-cleanup-implicit'
+  // Keep running after EOF and the first signal, as a busy server can.
+  // The fallback timer keeps the fixture bounded even on a regression.
+  const config = {
+    command: process.execPath,
+    args: ['-e', `
+      import { writeFileSync } from 'node:fs'
+      import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+      import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+      setTimeout(() => process.exit(1), 6000)
+      process.on('SIGINT', () => {})
+      process.on('SIGTERM', () => {
+        writeFileSync(${JSON.stringify(terminated)}, 'stopped')
+        process.exit(0)
+      })
+      writeFileSync(${JSON.stringify(pidPath)}, String(process.pid))
+      const server = new Server({ name: 'fixture', version: '1' }, { capabilities: {} })
+      await server.connect(new StdioServerTransport())
+    `],
+    scope: 'local',
+  } satisfies ScopedMcpServerConfig
+  const client = await connectToServer(name, config)
+  expect(client.type).toBe('connected')
+  const pid = Number(await waitForFile(pidPath))
+  const diagnostics: string[] = []
+  const cleanup = createSidecarCleanup({
+    disposeMcpLifecycle: () => disposeServerConnection(name, config),
+    closeSocket: () => {},
+    releaseTranscriptLease: async () => {},
+    onDiagnostic: diagnostic => diagnostics.push(diagnostic.reason),
+    exit: () => {},
+  })
+
+  const stopping = cleanup.exit(0)
+  // Both the sidecar and the engine register handlers for the same signal.
+  await runCleanupFunctionsSettled()
+  const stoppedBeforeEngineExit = existsSync(terminated)
+  await stopping
+  await waitForProcessExit(pid)
+  expect(diagnostics).toEqual([])
+  expect(stoppedBeforeEngineExit).toBe(true)
+}, 15_000)
