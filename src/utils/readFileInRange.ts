@@ -71,23 +71,7 @@ export class FileTooLargeError extends Error {
 // Public entry point
 // ---------------------------------------------------------------------------
 
-export async function readFileInRange(
-  filePath: string,
-  offset = 0,
-  maxLines?: number,
-  maxBytes?: number,
-  signal?: AbortSignal,
-  options?: { truncateOnByteLimit?: boolean; requireUtf8Text?: boolean; preserveText?: boolean },
-): Promise<ReadFileRangeResult> {
-  signal?.throwIfAborted()
-  const truncateOnByteLimit = options?.truncateOnByteLimit ?? false
-  const utf8Decoder = options?.requireUtf8Text
-    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    : undefined
-
-  // stat to decide the code path and guard against OOM.
-  // For regular files under 10 MB: readFile + in-memory split (fast).
-  // Everything else (large files, FIFOs, devices): streaming.
+async function statRegularFile(filePath: string) {
   const stats = await fsStat(filePath)
 
   if (stats.isDirectory()) {
@@ -96,7 +80,35 @@ export async function readFileInRange(
     )
   }
 
-  if (stats.isFile() && stats.size < FAST_PATH_MAX_SIZE) {
+  return stats.isFile() ? stats : undefined
+}
+
+export async function readFileInRange(
+  filePath: string,
+  offset = 0,
+  maxLines?: number,
+  maxBytes?: number,
+  signal?: AbortSignal,
+  options?: {
+    truncateOnByteLimit?: boolean
+    requireUtf8Text?: boolean
+    preserveText?: boolean
+    /** Fresh handle metadata for a regular file already opened by this caller. */
+    regularFile?: { size: number; mtimeMs: number }
+  },
+): Promise<ReadFileRangeResult> {
+  signal?.throwIfAborted()
+  const truncateOnByteLimit = options?.truncateOnByteLimit ?? false
+  const utf8Decoder = options?.requireUtf8Text
+    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    : undefined
+
+  // Use fresh metadata to decide the code path and guard against OOM.
+  // For regular files under 10 MB: readFile + in-memory split (fast).
+  // Everything else (large files, FIFOs, devices): streaming.
+  const stats = options?.regularFile ?? (await statRegularFile(filePath))
+
+  if (stats && stats.size < FAST_PATH_MAX_SIZE) {
     if (
       !truncateOnByteLimit &&
       maxBytes !== undefined &&

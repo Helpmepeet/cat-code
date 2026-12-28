@@ -1,7 +1,8 @@
-import { constants } from 'fs'
+import { constants, fstat } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { open, readlink, realpath, stat } from 'fs/promises'
 import { dirname, isAbsolute, join, parse, relative, sep } from 'path'
+import { promisify } from 'util'
 import type { Pointer } from 'bun:ffi'
 
 type PosixFfi = {
@@ -156,6 +157,8 @@ export type ContainedEntryStat = {
   isSymbolicLink(): boolean
   mode: number
 }
+
+const statDescriptor = promisify(fstat)
 
 const DIRECTORY_FLAGS =
   constants.O_RDONLY |
@@ -492,9 +495,9 @@ export async function openContainedFs(
               ) {
                 throw new Error('Contained file descriptor escaped its root')
               }
-              const openedPathStat = await stat(pathForFd(nextFd), {
-                bigint: true,
-              })
+              // Query the retained descriptor directly. Looking up /dev/fd/N
+              // again on macOS can fail even for an open, readable file.
+              const openedPathStat = await statDescriptor(nextFd, { bigint: true })
               if (
                 !openedPathStat.isFile() &&
                 !(
