@@ -670,6 +670,8 @@ export type Tool<
   mcpInfo?: { serverName: string; toolName: string }
   /** User- or local-scoped MCP tool with explicit read-only and closed-world hints. */
   readonly contextualClosedWorldRead?: true
+  /** An exact read tool on a connector vetted by the runtime, not by server hints alone. */
+  readonly contextualVettedMcpRead?: true
   readonly name: string
   /**
    * Maximum size in characters for tool result before it gets persisted to disk.

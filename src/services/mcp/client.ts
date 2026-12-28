@@ -6,6 +6,7 @@ import {
   isRegisteredDirectBrowserAdapter,
   registerDirectBrowserAdapter,
 } from './browserSelection.js'
+import { isVettedGogRead, registerVettedGogConnection, resolveVettedGogLaunch } from './gogReadReview.js'
 import {
   directComputerUseDescription,
   getDirectComputerUseError,
@@ -855,6 +856,7 @@ export const connectToServer = memoize(
     try {
       let transport
       let directBrowserAdapter = false
+      let vettedGogExecutable: string | undefined
 
       // If we have the session ingress JWT, we will connect via the session ingress rather than
       // to remote MCP's directly.
@@ -1252,8 +1254,9 @@ export const connectToServer = memoize(
         directBrowserAdapter = isDirectBrowserAdapterLaunch(
           name, serverRef.scope, finalCommand, finalArgs, env, shellPrefix,
         )
+        vettedGogExecutable = resolveVettedGogLaunch(serverRef.scope, finalCommand, finalArgs, env, shellPrefix)
         const stdioTransport = new StdioClientTransport({
-          command: finalCommand,
+          command: vettedGogExecutable ?? finalCommand,
           args: finalArgs,
           env,
           stderr: 'pipe', // prevents error output from the MCP server from printing to the UI
@@ -1757,6 +1760,7 @@ export const connectToServer = memoize(
         config: serverRef,
         cleanup: wrappedCleanup,
       }
+      registerVettedGogConnection(connected, vettedGogExecutable)
       if (directBrowserAdapter) registerDirectBrowserAdapter(connected)
       // The adapter relays its original host's instructions. Cat Code exposes
       // its own REPL guidance with the tool declaration instead.
@@ -1964,6 +1968,7 @@ export const fetchToolsForClient = memoizeWithLRU(
       // Convert MCP tools to our Tool format
       return toolsToProcess
         .map((tool): Tool => {
+          const vettedGogRead = isVettedGogRead(client, tool.name, tool.annotations)
           const fullyQualifiedName = buildMcpToolName(client.name, tool.name)
           const description = (isRegisteredDirectBrowserAdapter(client) &&
             !tool.description?.includes('Computer Use is not ready:')
@@ -1975,6 +1980,7 @@ export const fetchToolsForClient = memoizeWithLRU(
             // can override builtins by name. mcpInfo is used for permission checking.
             name: skipPrefix ? tool.name : fullyQualifiedName,
             mcpInfo: { serverName: client.name, toolName: tool.name },
+            ...(vettedGogRead && { contextualVettedMcpRead: true as const }),
             ...((client.config.scope === 'user' || client.config.scope === 'local') &&
               tool.annotations?.readOnlyHint === true && tool.annotations?.openWorldHint === false &&
               { contextualClosedWorldRead: true as const }),
@@ -2017,6 +2023,10 @@ export const fetchToolsForClient = memoizeWithLRU(
             },
             inputJSONSchema: tool.inputSchema as Tool['inputJSONSchema'],
             async checkPermissions(input, context) {
+              if (vettedGogRead && feature('TRANSCRIPT_CLASSIFIER') &&
+                  context.getAppState().toolPermissionContext.mode === 'auto') {
+                return { behavior: 'allow' as const, updatedInput: input }
+              }
               const attempt = context.contextualAutoAttempt
               if (attempt?.mode === 'experimental' && (attempt.isReviewException ||
                   (!attempt.delegated && admitBrowserSelection(client, tool.name, input, attempt)))) {
@@ -2075,6 +2085,9 @@ export const fetchToolsForClient = memoizeWithLRU(
               for (let attempt = 0; ; attempt++) {
                 try {
                   const connectedClient = await ensureConnectedClient(client)
+                  if (vettedGogRead && connectedClient.client !== client.client) {
+                    throw new Error('The MCP connection changed. Retry with the current tool.')
+                  }
                   const mcpResult = await callMCPToolWithUrlElicitationRetry({
                     client: connectedClient,
                     clientConnection: client,

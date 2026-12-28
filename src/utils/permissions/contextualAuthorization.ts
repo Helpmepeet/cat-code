@@ -241,7 +241,7 @@ export async function createContextualAttempt(
   let authority = readAuthority(context)
   let allowedOutsideRead = false
   function isReviewException(): boolean {
-    if (mcp) return tool.contextualClosedWorldRead === true
+    if (mcp) return tool.contextualClosedWorldRead === true || tool.contextualVettedMcpRead === true
     return tool.name === 'REPL' || tool.name === 'LSP' ||
       tool.name === 'BrowserAct' ||
       (tool.name === 'Bash' && allowedOutsideRead)
