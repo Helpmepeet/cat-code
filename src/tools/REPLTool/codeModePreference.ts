@@ -8,7 +8,8 @@ import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { logError } from '../../utils/log.js'
 import { assertActiveTranscriptLease } from '../../utils/transcriptLease.js'
 import { validateUuid } from '../../utils/uuid.js'
-import { CODE_MODE_DEFAULT_FOR_NEW_SESSIONS } from './constants.js'
+import { hasScriptTool } from './codeModeModelTools.js'
+import { CODE_MODE_DEFAULT_FOR_NEW_SESSIONS, isReplModeEnabled } from './constants.js'
 
 type PreferenceContext = Pick<ToolUseContext, 'getAppState' | 'setAppState'>
 
@@ -50,6 +51,12 @@ export async function saveDefaultCodeModePreference(
   if (mayWrite && !mayWrite()) return
   await writeFileAtomicDurable(path, 'on\n', { mode: 0o600 })
   return path
+}
+
+export async function initializeSessionCodeMode(context: ToolUseContext): Promise<void> {
+  if (context.codeModeHost && !context.agentId && isReplModeEnabled() && hasScriptTool(context.options.tools)) {
+    await initializeCodeModePreference(context)
+  }
 }
 
 export async function initializeCodeModePreference(context: PreferenceContext): Promise<void> {

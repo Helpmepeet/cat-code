@@ -9,6 +9,7 @@ export type Scenario = {
   workerCells?: Invocation[]
   codex?: boolean
   compact?: boolean
+  compactFirst?: boolean
   restartAfterCompact?: boolean
   compactBeforeBackground?: boolean
   denyRead?: boolean
@@ -160,7 +161,7 @@ const session = createQueryEngineAppSession({
     }
   },
   readFileCache: createFileStateCacheWithSizeLimit(20),
-  customSystemPrompt: 'Run the isolated Script fixture.', userSpecifiedModel: model,
+  customSystemPrompt: scenario.compactFirst ? undefined : 'Run the isolated Script fixture.', userSpecifiedModel: model,
   publishLateToolMessage: async frame => {
     lateFrames.push(frame)
     controller.emitMessage(frame)
@@ -181,7 +182,7 @@ controller.subscribe(event => {
   })
 })
 if (resumePath) {
-  await controller.submit(followUp)
+  if (!scenario.compactFirst) await controller.submit(followUp)
   await controller.submit('/compact Summarize the isolated work.')
   await controller.submit(followUp)
 } else {
@@ -204,7 +205,7 @@ if (resumePath) {
     if (!scenario.restartAfterCompact) await controller.submit(followUp)
   }
 }
-if (unexpected.length || mainIndex < (resumePath ? 3 : scenario.cells.length + 1) ||
+if (unexpected.length || mainIndex < (resumePath ? (scenario.compactFirst ? 2 : 3) : scenario.cells.length + 1) ||
     (scenario.workerCells && workerIndex < scenario.workerCells.length + 1)) {
   const diagnostics = engine!.getMessages().slice(-6).map(message =>
     message.type === 'assistant' ? message.message.content : { type: message.type })

@@ -21,6 +21,7 @@ import { runPostCompactCleanup } from '../../services/compact/postCompactCleanup
 import { trySessionMemoryCompaction } from '../../services/compact/sessionMemoryCompact.js'
 import { setLastSummarizedMessageId } from '../../services/SessionMemory/sessionMemoryUtils.js'
 import type { ToolUseContext } from '../../Tool.js'
+import { initializeSessionCodeMode } from '../../tools/REPLTool/codeModePreference.js'
 import type { LocalCommandCall } from '../../types/command.js'
 import type { Message } from '../../types/message.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
@@ -303,6 +304,9 @@ async function getCacheSharingParams(
   toolUseContext: ToolUseContext
   forkContextMessages: Message[]
 }> {
+  // /compact can precede the first main query after resume. The summary fork
+  // inherits the owner's preference and cannot initialize it itself.
+  await initializeSessionCodeMode(context)
   const appState = context.getAppState()
   const defaultSysPrompt = await getSystemPrompt(
     context.options.tools,

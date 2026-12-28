@@ -68,8 +68,8 @@ import { logError } from './utils/log.js'
 import { workerAnswerPrefixes, workerAnswerText } from './utils/workerAnswer.js'
 import { isDetachedCodeModeReceipt, retryFailedCodeModePublications } from './tools/REPLTool/codeModeHost.js'
 import { codeModeModelTools, codeModeServerUpdate, hasScriptTool, isNativeScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
-import { initializeCodeModePreference } from './tools/REPLTool/codeModePreference.js'
-import { isReplModeEnabled, REPL_TOOL_NAME } from './tools/REPLTool/constants.js'
+import { initializeSessionCodeMode } from './tools/REPLTool/codeModePreference.js'
+import { REPL_TOOL_NAME } from './tools/REPLTool/constants.js'
 import { getCacheControl, getPromptCachingEnabled } from './services/api/claude.js'
 import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
@@ -619,10 +619,7 @@ async function* queryLoop(
     yield createAssistantAPIErrorMessage({ content: error.message })
     return { reason: 'model_error', error }
   }
-  if (params.toolUseContext.codeModeHost && !params.toolUseContext.agentId &&
-      isReplModeEnabled() && hasScriptTool(params.toolUseContext.options.tools)) {
-    await initializeCodeModePreference(params.toolUseContext)
-  }
+  await initializeSessionCodeMode(params.toolUseContext)
   const preference = params.toolUseContext.getAppState().codeModePreference
   const nativeOnly = preference?.sessionId === getSessionId() && !preference.enabled
   const baseSystemPrompt = nativeOnly ? withoutScriptToolGuidance(initialSystemPrompt) : initialSystemPrompt

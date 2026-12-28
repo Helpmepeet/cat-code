@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative } from 'node:path'
+import { basename, isAbsolute, join, relative } from 'node:path'
 import type { Invocation, Scenario } from './codeModeReliability.fixture.js'
 import type { Message } from '../types/message.js'
 
@@ -13,7 +13,8 @@ type Block = TextBlock | ToolResult | { type: 'tool_use'; id: string; name: stri
 type ModelMessage = { role: string; content: string | Block[] }
 type ModelRequest = {
   messages?: ModelMessage[]
-  input?: { type: string; call_id?: string; output?: string | { text?: string }[] }[]
+  system?: unknown
+  input?: { type: string; role?: string; call_id?: string; output?: string | { text?: string }[] }[]
   tools?: { name: string }[]
 }
 type ScriptCall = {
@@ -251,6 +252,30 @@ test.each([['Anthropic', false], ['Codex', true]] as const)('nested and chained 
     expect(await readFile(join(workspace, 'repaired.txt'), 'utf8')).toBe('written')
   })
 }, TIMEOUT)
+
+for (const codex of [false, true]) {
+  test.each(['missing', 'off', 'on'] as const)(`${codex ? 'Codex' : 'Anthropic'} manual compact first after resume respects %s enrollment`, async mode => {
+    await withScenario(() => ({ codex, cells: [], restartAfterCompact: true }), async (seed, _workspace, root) => {
+      const preference = join(root, 'config', 'code-mode-preferences', basename(seed.sourcePath, '.jsonl') + '.mode')
+      expect(await readFile(preference, 'utf8')).toBe('on\n')
+      if (mode === 'missing') await rm(preference)
+      if (mode === 'off') await writeFile(preference, 'off\n')
+      await writeFile(join(root, 'scenario.json'), JSON.stringify({ codex, cells: [], compact: true, compactFirst: true }))
+      const resumed = await runFixture(root, codex, seed.sourcePath)
+      expect(resumed.liveMessages.some(message => message.subtype === 'compact_boundary')).toBe(true)
+      const bodies = requests(resumed)
+      expect(bodies).toHaveLength(2)
+      for (const body of bodies) {
+        const names = body.tools!.map(tool => tool.name)
+        expect(names.includes('REPL')).toBe(mode === 'on')
+        expect(names.includes('Bash')).toBe(mode !== 'on')
+        expect(names.includes('Read')).toBe(mode !== 'on')
+        const prompt = JSON.stringify(body.system ?? body.input?.filter(item => item.role === 'developer'))
+        expect(prompt.includes('persistent programming environment')).toBe(mode === 'on')
+      }
+    })
+  }, TIMEOUT)
+}
 
 test('large foreground failure stays visible to the compaction request', async () => {
   await withScenario(workspace => ({ compact: true, cells: [largeFailure(workspace)] }), async (evidence, workspace) => {
