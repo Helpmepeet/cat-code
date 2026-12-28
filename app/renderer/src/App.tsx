@@ -140,12 +140,12 @@ import { CommandPalette } from './CommandPalette.js'
 import { ScriptInspector } from './ScriptInspector.js'
 import { buildPaletteItems, type PaletteItem } from './commandPaletteModel.js'
 import { applyServerFrameBatch, batch, withBatch } from './serverFrameBatch.js'
-import { retainReadResults } from './retainedReadResults.js'
 import {
   createRawMessageLogState,
   reduceRawMessageLog,
   selectRawMessageLog,
 } from './rawMessageLog.js'
+import { retainReadResults } from './retainedReadResults.js'
 import {
   createTranscriptState,
   selectHasHiddenRows,
