@@ -3,7 +3,7 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { observePaneScroll } from './markdownScrollCoordinator.js'
 import { readTranscriptRowOffset } from './transcriptRowNavigation.js'
-import { TRANSCRIPT_OUTLINE_MIN_PROMPTS, deriveTranscriptOutline, type TranscriptOutlineEntry } from './transcriptOutlineModel.js'
+import { TRANSCRIPT_OUTLINE_MIN_PROMPTS, createTranscriptOutlineSelector, type TranscriptOutlineEntry } from './transcriptOutlineModel.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { transcriptOutlineBookmarks } from './transcriptOutlineBookmarks.js'
 import { mountTranscriptOutlineLens } from './transcriptOutlineLens.js'
@@ -85,7 +85,8 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
   onJump: (entry: TranscriptOutlineEntry) => void
   minPrompts?: number
 }) {
-  const entries = useMemo(() => deriveTranscriptOutline(rows), [rows])
+  const selectEntries = useMemo(createTranscriptOutlineSelector, [])
+  const entries = useMemo(() => selectEntries(rows), [selectEntries, rows])
   const roster = useMemo(() => entries.map(entry => entry.id).join('\n'), [entries])
   const visible = entries.length >= Math.max(1, minPrompts)
   const entriesRef = useRef(entries)
@@ -225,6 +226,13 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
     return () => document.removeEventListener('pointerdown', outside, true)
   }, [preview?.id])
 
+  const ticks = useMemo(() => visible ? entries.map((entry, index) =>
+    <OutlineTick key={entry.id} index={index} prompt={entry.prompt}
+      bookmarked={bookmarks.has(entry.id)} tabbable={entry.id === tabId}
+      current={index === state.viewport.reading} inView={index >= state.viewport.first && index <= state.viewport.last}
+      distance={previewIndex < 0 ? 4 : Math.min(4, Math.abs(index - previewIndex))} previewId={previewId} />
+  ) : null, [visible, entries, bookmarks, tabId, state.viewport, previewIndex, previewId])
+
   if (!visible) return null
   return <div className="transcript-outline" ref={rootRef} onPointerDownCapture={() => { keyboard.current = false }}
     onBlur={event => {
@@ -286,10 +294,7 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
           else focusPreview.current = true
         }
       }}>
-      {entries.map((entry, index) => <OutlineTick key={entry.id} index={index} prompt={entry.prompt}
-        bookmarked={bookmarks.has(entry.id)} tabbable={entry.id === tabId}
-        current={index === state.viewport.reading} inView={index >= state.viewport.first && index <= state.viewport.last}
-        distance={preview ? Math.min(4, Math.abs(index - previewIndex)) : 4} previewId={previewId} />)}
+      {ticks}
     </nav>
     {preview ? <div id={previewId} className="transcript-outline-preview" role="group" aria-label="Prompt preview" ref={cardRef}
       onPointerEnter={() => { keyboard.current = false; clearTimers() }} onPointerLeave={hideSoon}
