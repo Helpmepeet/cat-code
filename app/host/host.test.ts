@@ -4059,19 +4059,21 @@ test('shutdownAll discards unused ready and parked Chats but preserves their fil
     files.push(join(cwd, 'keep.txt'))
     writeFileSync(files.at(-1)!, 'preserved')
     h.supervisor.emitReady(appSessionId, engineId)
-    await settle(() => h.registry.findSession(appSessionId)?.engineSessionId === engineId)
+    // The row and even its file can change before the registry releases its
+    // lock. Wait for each callback's post-persistence status before shutdown.
+    await settle(() => h.events.some(event => event.type === 'session-status' &&
+      event.session.appSessionId === appSessionId && event.session.engineSessionId === engineId))
     if (parked) {
       h.supervisor.emitPark(appSessionId)
-      await settle(() => h.registry.findSession(appSessionId)?.shutdown === 'parked')
+      // Ignore the synchronous status from emitPark itself.
+      const afterExit = h.events.length
+      await settle(() => h.events.slice(afterExit).some(event => event.type === 'session-status' &&
+        event.session.appSessionId === appSessionId && event.session.parked))
     }
   }
-  // Supervisor callbacks persist asynchronously. Drain them before exercising
-  // the synchronous exit writer against the same registry file.
-  await settle(() => {
-    const doc = JSON.parse(readFileSync(h.registry.filePath, 'utf8')) as { sessions: { shutdown: string | null }[] }
-    return doc.sessions.some(row => row.shutdown === 'parked')
-  })
-  await h.host.shutdownAll()
+  const doc = JSON.parse(readFileSync(h.registry.filePath, 'utf8')) as { sessions: { shutdown: string | null }[] }
+  expect(doc.sessions.some(row => row.shutdown === 'parked')).toBe(true)
+  expect((await h.host.shutdownAll()).persistenceConfirmed).toBe(true)
   expect(h.supervisor.records.size).toBe(0)
   expect(h.registry.sessions).toEqual([])
   for (const id of ids) {

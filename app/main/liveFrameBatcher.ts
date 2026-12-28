@@ -1,5 +1,8 @@
 import type { ServerFrame, SessionId } from '../shared/protocol.js'
 import type { AttachmentGate } from './attachmentGate.js'
+import { serializedServerFrameUtf8Bytes } from './serverFrameBytes.js'
+
+export { serializedServerFrameUtf8Bytes }
 
 export const LIVE_FRAME_BATCH_DELAY_MS = 8
 export const LIVE_FRAME_BATCH_MAX_FRAMES = 32
@@ -177,12 +180,6 @@ type MutableStats = {
   totalWaitMs: number
   maxWaitMs: number
   flushes: Record<LiveFrameFlushReason, number>
-}
-
-const utf8 = new TextEncoder()
-
-export function serializedServerFrameUtf8Bytes(frame: ServerFrame): number {
-  return utf8.encode(JSON.stringify(frame)).byteLength
 }
 
 export function isBatchableLiveFrame(frame: ServerFrame): boolean {

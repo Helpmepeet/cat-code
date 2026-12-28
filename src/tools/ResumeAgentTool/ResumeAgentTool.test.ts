@@ -18,6 +18,7 @@ import {
 } from '../../bootstrap/state.js'
 import { getEmptyToolPermissionContext } from '../../Tool.js'
 import { asAgentId } from '../../types/ids.js'
+import * as sessionStorage from '../../utils/sessionStorage.js'
 import {
   getAgentTranscriptPath,
   getTranscriptPathForSession,
@@ -166,6 +167,7 @@ function createToolUseContext(initialState?: Record<string, unknown>) {
 
   const context = {
     toolUseId: 'toolu-resume-agent',
+    messages: [],
     contentReplacementState: {},
     renderedSystemPrompt: undefined,
     setAppState: (updater: (prev: typeof state) => typeof state) => {
@@ -317,11 +319,12 @@ describe('ResumeAgentTool', () => {
     expect(result.data).toEqual({
       success: false,
       message:
-        'No subagent found for "missing-worker". Check the agentId or call Agent to spawn a new one.',
+        'No subagent found for "missing-worker". Check the agentId or launch a new subagent.',
     })
   })
 
   test('returns already-running error for running subagents', async () => {
+    const read = spyOn(sessionStorage, 'getAgentTranscript')
     const { context } = createToolUseContext({
       agentNameRegistry: new Map([['worker-one', 'agent-running']]),
       tasks: {
@@ -345,6 +348,7 @@ describe('ResumeAgentTool', () => {
     expect(result.data.message).toBe(
       'Agent "@worker-one" is already running; resume is not needed. Any message you send via SendMessage will queue automatically for this worker execution.',
     )
+    expect(read).not.toHaveBeenCalled()
   })
 
   test('uses typed transcript-missing error for cleaned-up transcripts', async () => {
@@ -374,7 +378,7 @@ describe('ResumeAgentTool', () => {
     )
 
     expect(result.data.message).toBe(
-      'Agent "@worker-one" has no transcript to resume; it may have been cleaned up. Spawn a new agent with Agent.',
+      'Agent "@worker-one" has no transcript to resume; it may have been cleaned up. Launch a new subagent.',
     )
   })
 
@@ -605,17 +609,23 @@ describe('ResumeAgentTool', () => {
     )
   })
 
-  test('reports resumed context against the model window alongside completion guidance', async () => {
+  test('reports the previous context from the one post-flush transcript read', async () => {
     const runAsyncAgentLifecycle = spyOn(
       agentToolUtils,
       'runAsyncAgentLifecycle',
     ).mockImplementation(mock(async () => {}) as never)
     const agentId = createAgentId()
-    writeAgentTranscriptWithUsage({
-      agentId,
-      model: 'claude-3-haiku',
-      inputTokens: 52_000,
-      outputTokens: 1_000,
+    writeAgentTranscript(agentId)
+    const read = spyOn(sessionStorage, 'getAgentTranscript')
+    const flush = sessionStorage.flushSessionStorage
+    spyOn(sessionStorage, 'flushSessionStorage').mockImplementation(async () => {
+      await flush()
+      writeAgentTranscriptWithUsage({
+        agentId,
+        model: 'claude-3-haiku',
+        inputTokens: 52_000,
+        outputTokens: 1_000,
+      })
     })
     await writeAgentMetadata(asAgentId(agentId), {
       agentType: 'general-purpose',
@@ -638,6 +648,7 @@ describe('ResumeAgentTool', () => {
     })
     expect(result.data.message).not.toContain('fresh agent may be cheaper')
     expect(result.data.message).not.toContain('last checkpoint')
+    expect(read).toHaveBeenCalledTimes(1)
     expect(runAsyncAgentLifecycle).toHaveBeenCalledTimes(1)
   })
 

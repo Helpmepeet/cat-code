@@ -5294,6 +5294,27 @@ async function scanPreBoundaryMetadata(
   return metadataLines
 }
 
+// Strict readers prove every record is an object before applying any entries.
+// Reuse those objects and decode only one line at a time. The normal JSONL
+// reader deliberately skips malformed records, which would weaken that proof.
+function parseStrictTranscriptEntries(buf: Buffer): Entry[] {
+  const entries: Entry[] = []
+  let start = 0
+  while (start < buf.length) {
+    const newline = buf.indexOf(0x0a, start)
+    const end = newline === -1 ? buf.length : newline
+    const line = buf.toString('utf8', start, end)
+    start = end + 1
+    if (!line.trim()) continue
+    const entry: unknown = JSON.parse(line)
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error('Invalid transcript entry')
+    }
+    entries.push(entry as Entry)
+  }
+  return entries
+}
+
 /**
  * Loads all messages, summaries, and file history snapshots from a transcript file.
  * Returns the messages, summaries, custom titles, tags, file history snapshots, and attribution snapshots.
@@ -5502,14 +5523,9 @@ export async function loadTranscriptFile(
       }
     }
 
-    if (opts?.strict) {
-      for (const line of buf.toString('utf8').split('\n')) {
-        if (!line.trim()) continue
-        const entry: unknown = JSON.parse(line)
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error('Invalid transcript entry')
-      }
-    }
-    const entries = parseJSONL<Entry>(buf)
+    const entries = opts?.strict
+      ? parseStrictTranscriptEntries(buf)
+      : parseJSONL<Entry>(buf)
 
     // Bridge map for legacy progress entries: progress_uuid → progress_parent_uuid.
     // PR #24099 removed progress from isTranscriptMessage, so old transcripts with

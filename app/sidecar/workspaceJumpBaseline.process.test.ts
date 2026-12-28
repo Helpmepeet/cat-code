@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -25,7 +25,7 @@ import { TranscriptModeContext } from '../renderer/src/transcriptMode.js'
 import { createTranscriptState, projectServerFrame, selectNestedTranscriptRows } from '../renderer/src/transcriptProjector.js'
 import { sanitizePath } from '../../src/utils/sessionStoragePortable.js'
 import { readSessionRelocation } from '../../src/utils/sessionRelocationState.js'
-import { BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE } from '../shared/limits.js'
+import { BYPASS_RESTORE_UNAVAILABLE_EXIT_CODE, HANDOFF_STATE_WINDOW_MS, MAX_HANDOFF_STATES_PER_WINDOW } from '../shared/limits.js'
 
 // Compiled children cannot use the source fetch preload. Run this optional
 // benchmark inside an OS-level loopback/Unix-socket-only network sandbox.
@@ -91,6 +91,10 @@ function withoutInheritedLaunchKeys() {
   return Object.fromEntries(Object.keys(process.env).filter(key => key.startsWith('CATCODE_')).map(key => [key, undefined])) as unknown as Record<string, string>
 }
 for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypass_refused', 'bypass_hook_refused', 'bypass_late_refused', 'parked_bypass', 'parked_accept_edits', 'queued_human', 'revoked_before_acceptance', 'revoked_before_ready', 'many_rows', 'retained', 'unresolved_installation', 'lost_continue_command', 'lost_continue_ack', 'exhausted_snapshot_window']) for (let sample = 0; sample < (fixture.startsWith('lost_') || fixture === 'exhausted_snapshot_window' ? 1 : samples); sample++) test(`isolated real workspace jump baseline ${fixture} sample ${sample + 1}`, async () => {
+  const exhaustWindow = fixture === 'exhausted_snapshot_window'
+  const loseContinue = fixture === 'lost_continue_command' || fixture === 'lost_continue_ack'
+  const deadlines: Array<() => void> = []
+  let bufferedStatus: WorkspaceHandoffSnapshot | undefined
   const unresolved = fixture === 'unresolved_installation'
   const retained = fixture === 'retained'
   const queuedHuman = fixture === 'queued_human'
@@ -243,6 +247,20 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
   let workerBoundary = 0
   const jumpReceipts = new Map<string, number>()
   let requestToSettlementMs: number | undefined
+  // Capture only the timer armed synchronously by the faulty request or
+  // snapshot replay. Restore the clock before socket delivery and retry.
+  function holdDeadline<T>(arm: () => T): T {
+    const realTimer = globalThis.setTimeout
+    const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: unknown[]) => void, delay: number, ...args: unknown[]) => {
+      const timer = realTimer(callback, delay, ...args)
+      if (exhaustWindow ? delay > 0 && delay <= HANDOFF_STATE_WINDOW_MS : delay === 20_000) {
+        clearTimeout(timer)
+        deadlines.push(() => callback(...args))
+      }
+      return timer
+    }) as typeof setTimeout)
+    try { return arm() } finally { timers.mockRestore() }
+  }
   async function observeWorker<T>(kind: 'listing' | 'relocation', run: (onTiming: (measurement: WorkerTiming) => void) => Promise<T>): Promise<T> {
     const invocation: typeof workerInvocations[number] = {
       invocationId: randomUUID(), kind, request: requestContext.getStore() ?? 'host.relocation',
@@ -309,7 +327,11 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       verifyReady: async (identity, boundary, state) => {
         const delivery = await control!.request(identity.appSessionId, state.operationId, { action: 'verify', ...boundary })
         return delivery.kind === 'result' && delivery.result.disposition === 'accepted'
-      }, control: (state, action) => control!.request(state.appSessionId, state.operationId, action),
+      },
+      control: (state, action) => {
+        const request = () => control!.request(state.appSessionId, state.operationId, action)
+        return loseContinue && action.action === 'continue' && !dropped ? holdDeadline(request) : request()
+      },
       waitForControlSlot: (id, operationId, generation) => control!.waitForSlot(id, operationId, generation),
       controlSlotOccupied: (id, operationId) => control!.isSlotOccupied(id, operationId),
       onStateChanged: state => {
@@ -334,10 +356,12 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
             expect(coordinator!.snapshot(id)).toMatchObject({ location: 'destination',
               continuation: { admissionGeneration: supervisor.getSessionGeneration(id) } })
             if (fixture === 'lost_continue_command' && !dropped) { dropped = true; return true }
-            if (fixture === 'exhausted_snapshot_window' && !dropped) {
+            if (exhaustWindow && !dropped) {
               expect(initialSnapshot).toBeDefined()
               // Replay genuine attachment evidence to exhaust the receiving window.
-              for (let index = 0; index < 33; index++) control!.receiveState(id, initialSnapshot!)
+              holdDeadline(() => {
+                for (let index = 0; index <= MAX_HANDOFF_STATES_PER_WINDOW; index++) control!.receiveState(id, initialSnapshot!)
+              })
               dropped = true
               return false
             }
@@ -372,6 +396,8 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
           registry.findSession(event.sessionId)?.cwd === cwd) retainedReplayCount++
       if (frame.kind === 'workspace.handoff.result') observations.push({ action: frame.action, disposition: frame.disposition, reason: frame.reason, execution: frame.status?.execution })
       control!.receiveFrame(event.sessionId, frame)
+      if (exhaustWindow && frame.kind === 'workspace.handoff.result' && frame.action === 'status' &&
+          frame.status?.admissionGeneration) bufferedStatus = frame.status
       if (frame.kind === 'ready' && coordinator!.snapshot(event.sessionId)) coordinator!.queryStatus(event.sessionId, true)
       if (frame.kind !== 'host.request') return
       // Same main-local frame-receive boundary as the production adapter,
@@ -489,6 +515,24 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       expect(readSessionRelocation(originalRow.engineSessionId!)?.controls.mode).toBe('default')
       return
     }
+    if (loseContinue || exhaustWindow) {
+      await until(() => dropped)
+      expect(deadlines).toHaveLength(1)
+      // A missing acknowledgement holds the command slot even after the
+      // destination succeeds. A full window holds real idle evidence instead.
+      if (fixture === 'lost_continue_ack') await until(() => coordinator!.snapshot(id)?.continuation.outcome === 'success')
+      if (exhaustWindow) {
+        await until(() => bufferedStatus !== undefined)
+        expect(bufferedStatus).toMatchObject({ execution: 'idle', record: { kind: 'absent' } })
+        expect(coordinator.liveObservation(id)).not.toEqual(bufferedStatus)
+      }
+      const operationId = coordinator.snapshot(id)!.operationId
+      expect(control.isSlotOccupied(id, operationId)).toBe(loseContinue)
+      expect(destinationRequests).toBe(fixture === 'lost_continue_ack' ? 1 : 0)
+      deadlines[0]!()
+      expect(control.isSlotOccupied(id, operationId)).toBe(false)
+      if (exhaustWindow) expect(coordinator.liveObservation(id)).toEqual(bufferedStatus)
+    }
     await until(() => destinationRequests >= 1)
     await until(() => coordinator!.snapshot(id)?.continuation.outcome === 'success')
     expect(supervisor.getSessionSocketPath(id)?.startsWith(`${join(root, 's')}/`)).toBe(true)
@@ -543,8 +587,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
     expect(peerRosterHolds).toEqual(fixture === 'short' ? [true, false] : [true])
     expect(sawNullAdmission).toBe(true)
     expect(destinationCommands[0]).toBe('continue')
-    expect(destinationCommands.filter(action => action === 'continue')).toHaveLength(fixture === 'lost_continue_command' || fixture === 'exhausted_snapshot_window' ? 2 : 1)
-    if (fixture.startsWith('lost_')) expect(dropped).toBe(true)
+    expect(destinationCommands.filter(action => action === 'continue')).toHaveLength(fixture === 'lost_continue_command' || exhaustWindow ? 2 : 1)
     if (retained) expect(retainedReplayCount).toBeGreaterThanOrEqual(100)
     expect(registry.findSession(id)?.cwd).toBe(cwd)
     const completed = timings.filter(record => record.fields?.outcome === 'completed')
@@ -669,7 +712,7 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       checkRestored(frames.slice(coldStart), true)
     }
     process.stdout.write(JSON.stringify({ fixture, savedRows: savedRows.length, folders: roots.length, validationCalls, pairs: retained ? 200 : 0, subagentMessages: retained ? 100 : 0, sample: sample + 1,
-      requestToSettlementMs, listingStarts, workerInvocations,
+      requestToSettlementMs, listingStarts, workerInvocations, ...(deadlines.length ? { injectedDeadline: true } : {}),
       stages: completed.map(record => ({ stage: record.fields!.phase, ms: Math.round(Number(record.fields!.durationMs) * 100) / 100,
         ...(record.fields!.generation ? { generation: record.fields!.generation } : {}),
         ...(record.fields!.invocationId ? { invocationId: record.fields!.invocationId } : {}),
