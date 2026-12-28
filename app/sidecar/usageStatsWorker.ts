@@ -22,7 +22,7 @@ runDisposableWorker('usage-worker', async () => {
     let result: UsageCollectionResult;
     try {
         if (process.argv.includes('--cached')) {
-            const { readSavedUsage } = await import('../../src/utils/statsUsageIndex.js');
+            const { readSavedUsage } = await import('../../src/utils/savedUsage.js');
             const { parseUsageCollectionResult } = await import('../shared/usageStatsWorker.js');
             const snapshot = readSavedUsage();
             result = snapshot?.timezone === Intl.DateTimeFormat().resolvedOptions().timeZone
