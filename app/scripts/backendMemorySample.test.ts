@@ -8,6 +8,7 @@ describe.skipIf(process.platform !== 'darwin')('backend memory sampling', () => 
     expect(own?.ppid).toBe(process.ppid)
     expect(own?.rssBytes).toBeGreaterThan(0)
     expect(own?.footprintBytes).toBeGreaterThan(0)
+    expect(own?.lifetimePeakBytes).toBeGreaterThan(0)
     expect(own?.startTime).toBeGreaterThan(0)
   })
 
