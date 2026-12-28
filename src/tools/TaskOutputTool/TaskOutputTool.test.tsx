@@ -323,9 +323,76 @@ describe('TaskOutputTool', () => {
       expect(result.data.task?.result).not.toContain(
         'Raw JSONL transcript output',
       )
-      expect(appStateRef.current.tasks[taskId]?.notified).toBe(true)
+      expect(appStateRef.current.tasks[taskId]).toMatchObject({ retrieved: true, notified: false })
     } finally {
       await cleanupTaskOutput(taskId)
+    }
+  })
+
+  test.each([
+    { block: true, handoffWarning: 'Check the worker changes before using them.' },
+    { block: false, handoffWarning: 'Check the worker changes before using them.' },
+    { block: true, handoffWarning: undefined },
+  ])('collecting a finished worker does not consume a later handoff: %j', async ({ block, handoffWarning }) => {
+    resetCommandQueue()
+    const task = { ...makeCompletedLocalAgentTask(), runId: 'handoff-run', evictAfter: 0 }
+    const ref = { current: { ...getDefaultAppState(), tasks: { [task.id]: task } } }
+    const context = makeContext(ref)
+    try {
+      if (block) {
+        ref.current.tasks[task.id] = { ...task, status: 'running', result: undefined }
+      }
+      const reading = TaskOutputTool.call(
+        { task_id: task.id, block, timeout: 45 }, context as never, undefined as never, undefined as never,
+      )
+      if (block) updateTaskState(task.id, context.setAppState, () => task)
+      const read = await reading
+      const answer = 'Clean final answer from the subagent.'
+      expect(read.data.task?.output).toBe(answer)
+      expect(ref.current.tasks[task.id]).toMatchObject({ retrieved: true, notified: false })
+      expect(generateTaskAttachments(ref.current).evictedTaskIds).toEqual([])
+      evictTerminalTask(task.id, context.setAppState)
+      expect(ref.current.tasks[task.id]).toBeDefined()
+
+      const notice = {
+        taskId: task.id, description: task.description, status: 'completed' as const,
+        finalMessage: answer, handoffWarning, runId: task.runId, setAppState: context.setAppState,
+      }
+      enqueueAgentNotification(notice)
+      enqueueAgentNotification(notice)
+      if (handoffWarning) {
+        const notification = dequeue()
+        expect(notification?.taskRunId).toBe(task.runId)
+        expect(notification?.value).toContain(handoffWarning)
+        expect(notification?.value).not.toContain(answer)
+      }
+      expect(dequeue()).toBeUndefined()
+      expect(ref.current.tasks[task.id]?.notified).toBe(true)
+    } finally {
+      resetCommandQueue()
+    }
+  })
+
+  test('reading a stopped worker without an answer preserves the later partial result', async () => {
+    resetCommandQueue()
+    const task = { ...makeCompletedLocalAgentTask(), status: 'killed' as const, result: undefined }
+    const ref = { current: { ...getDefaultAppState(), tasks: { [task.id]: task } } }
+    const context = makeContext(ref)
+    try {
+      const read = await TaskOutputTool.call(
+        { task_id: task.id, block: false, timeout: 0 }, context as never, undefined as never, undefined as never,
+      )
+      expect(read.data.task?.output).toBe('No final answer is available.')
+      const notice = {
+        taskId: task.id, description: task.description, status: 'killed' as const,
+        finalMessage: 'Partial findings before the stop.', setAppState: context.setAppState,
+      }
+      enqueueAgentNotification(notice)
+      enqueueAgentNotification(notice)
+      expect(dequeue()?.value).toContain(notice.finalMessage)
+      expect(dequeue()).toBeUndefined()
+    } finally {
+      resetCommandQueue()
     }
   })
 

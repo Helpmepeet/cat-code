@@ -9,7 +9,7 @@ import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
 import { isTerminalTaskStatus, type TaskType } from '../../Task.js';
 import type { Tool } from '../../Tool.js';
 import { buildTool, type ToolDef } from '../../Tool.js';
-import { getCurrentRunParentMessageDeliveries, type LocalAgentMessageDeliveryStatus, type LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
+import { getCurrentRunParentMessageDeliveries, isPanelAgentTask, type LocalAgentMessageDeliveryStatus, type LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
 import type { LocalShellTaskState } from '../../tasks/LocalShellTask/guards.js';
 import type { RemoteAgentTaskState } from '../../tasks/RemoteAgentTask/RemoteAgentTask.js';
 import type { TaskState } from '../../tasks/types.js';
@@ -328,14 +328,22 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       }
       return result;
     };
+    const acknowledgeOutput = (row: TaskState) => {
+      updateTaskState(task_id, toolUseContext.setAppState, current => {
+        if (current.type !== row.type || !isTerminalTaskStatus(current.status)) return current;
+        if (isPanelAgentTask(current) && row.type === 'local_agent') {
+          // A read is not delivery of a later handoff warning. Only the parent
+          // can consume its copy, and only for the run it actually collected.
+          if (agentId || current.runId !== row.runId || current.retrieved || current.notified) return current;
+          return { ...current, retrieved: true };
+        }
+        return current.notified ? current : { ...current, notified: true };
+      });
+    };
     if (!block) {
       // Non-blocking: return current state
-      if (task.status !== 'running' && task.status !== 'pending') {
-        // Mark as notified
-        updateTaskState(task_id, toolUseContext.setAppState, t => ({
-          ...t,
-          notified: true
-        }));
+      if (isTerminalTaskStatus(task.status)) {
+        acknowledgeOutput(task);
         return {
           data: {
             retrieval_status: 'success' as const,
@@ -392,16 +400,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       };
     }
 
-    // The completion await can outlive a resume; acknowledge only the run read.
-    updateTaskState(task_id, toolUseContext.setAppState, current => {
-      if (
-        current.type !== completedTask.type ||
-        !isTerminalTaskStatus(current.status) ||
-        (current.type === 'local_agent' && completedTask.type === 'local_agent' &&
-          current.runId !== completedTask.runId)
-      ) return current;
-      return { ...current, notified: true };
-    });
+    acknowledgeOutput(completedTask);
     return {
       data: {
         retrieval_status: 'success' as const,

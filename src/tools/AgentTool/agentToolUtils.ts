@@ -946,7 +946,7 @@ export async function prepareBackgroundAgentHandoff({
   parentTranscriptPath: string
   parentSessionId: string
   sessionStateTracking?: { mode: string; statePath?: string }
-}): Promise<string> {
+}): Promise<string | undefined> {
   const state = toolUseContext.getAppState()
   const task = state.tasks[taskId]
   const terminal = {
@@ -994,10 +994,12 @@ export async function prepareBackgroundAgentHandoff({
       subagentType: agentType,
       totalToolUseCount: agentResult.totalToolUseCount,
     })
-    if (warning) finalMessage = `${warning}\n\n${finalMessage}`
-    if (reviewRequired || currentReviewRequired) recordOutcome(finalMessage)
+    if (reviewRequired || currentReviewRequired) {
+      recordOutcome(warning ? `${warning}\n\n${finalMessage}` : finalMessage)
+    }
+    return warning ?? undefined
   }
-  return finalMessage
+  return undefined
 }
 
 /**
@@ -1268,7 +1270,7 @@ export async function runAsyncAgentLifecycle({
     if (formatFinalMessage && finalMessage.trim()) {
       finalMessage = formatFinalMessage(finalMessage)
     }
-    finalMessage = await prepareBackgroundAgentHandoff({
+    const handoffWarning = await prepareBackgroundAgentHandoff({
       taskId, runId, agentType: metadata.agentType, agentResult, agentMessages, finalMessage, description,
       toolUseContext, abortSignal: abortController.signal,
       parentTranscriptPath, parentSessionId, sessionStateTracking,
@@ -1282,6 +1284,7 @@ export async function runAsyncAgentLifecycle({
       status: 'completed',
       setAppState: rootSetAppState,
       finalMessage,
+      handoffWarning,
       usage: {
         totalTokens: agentResult.totalTokens,
         outputTokens: agentResult.outputTokens,

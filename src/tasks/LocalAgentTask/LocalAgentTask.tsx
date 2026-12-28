@@ -190,6 +190,7 @@ export type LocalAgentTaskState = TaskStateBase & {
   error?: string;
   result?: AgentToolResult;
   progress?: AgentProgress;
+  // The parent collected TaskOutput; the handoff may still owe it new information.
   retrieved: boolean;
   messages?: Message[];
   // Track what we last reported for computing deltas
@@ -904,7 +905,7 @@ export function enqueueAgentMessageDeliveryReportsToOrigins({
 /** Build the same parent report for durable terminal recording and live delivery. */
 export function buildAgentNotificationDetails(
   taskSnapshot: LocalAgentTaskState,
-  { taskId, description, status, error, finalMessage, usage, toolUseId, worktreePath, worktreeBranch }:
+  { taskId, description, status, error, finalMessage, handoffWarning, usage, toolUseId, worktreePath, worktreeBranch }:
     Omit<Parameters<typeof enqueueAgentNotification>[0], 'setAppState' | 'runId'>,
 ) {
   const mainDeliveryRecords = getUnresolvedAgentMessageDeliveries(taskSnapshot)
@@ -930,7 +931,7 @@ export function buildAgentNotificationDetails(
   } as const;
 
   const deliveryReport = formatAgentMessageDeliveryRecords(mainDeliveryRecords)
-  const resultWithDeliveryReport = [finalMessage, deliveryReport]
+  const resultWithDeliveryReport = [handoffWarning, finalMessage, deliveryReport]
     .filter((value): value is string => Boolean(value))
     .join('\n\n');
   return {
@@ -946,6 +947,7 @@ export function enqueueAgentNotification({
   error,
   setAppState,
   finalMessage,
+  handoffWarning,
   usage,
   toolUseId,
   worktreePath,
@@ -958,6 +960,7 @@ export function enqueueAgentNotification({
   error?: string;
   setAppState: SetAppState;
   finalMessage?: string;
+  handoffWarning?: string;
   usage?: TaskNotificationUsage;
   toolUseId?: string;
   worktreePath?: string;
@@ -1000,22 +1003,29 @@ export function enqueueAgentNotification({
   )
   if (taskSnapshot.notified) return;
   const details = buildAgentNotificationDetails(taskSnapshot, {
-    taskId, description, status, error, finalMessage, usage, toolUseId, worktreePath, worktreeBranch,
+    taskId, description, status, error, finalMessage, handoffWarning, usage, toolUseId, worktreePath, worktreeBranch,
   });
-  try {
-    enqueueNotification({
-      value: formatTaskNotificationText(details),
-      mode: 'task-notification',
-      priority: 'next',
-      origin: toTaskNotificationOrigin(details),
-      taskRunId: runId,
-    });
-  } catch (enqueueError) {
-    logForDebugging(
-      `Failed to enqueue local worker notification: ${enqueueError}`,
-      { level: 'warn' },
-    );
-    return;
+  // Completed TaskOutput already includes the answer and its delivery receipts.
+  // Failed or stopped workers may have partial output only in this notice.
+  const report = taskSnapshot.retrieved && status === 'completed'
+    ? { ...details, result: handoffWarning }
+    : details;
+  if (!taskSnapshot.retrieved || report.result || report.worktreePath) {
+    try {
+      enqueueNotification({
+        value: formatTaskNotificationText(report),
+        mode: 'task-notification',
+        priority: 'next',
+        origin: toTaskNotificationOrigin(report),
+        taskRunId: runId,
+      });
+    } catch (enqueueError) {
+      logForDebugging(
+        `Failed to enqueue local worker notification: ${enqueueError}`,
+        { level: 'warn' },
+      );
+      return;
+    }
   }
   markAgentMessageDeliveriesReported(
     taskId,

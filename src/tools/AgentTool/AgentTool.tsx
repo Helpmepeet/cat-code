@@ -1828,7 +1828,7 @@ export const AgentTool = buildTool({
                     if (isForkPath && finalMessage.trim()) {
                       finalMessage = formatForkWorkerResultForNotification(finalMessage, resolveRequestProvider(toolUseContext.options.mainLoopModel, toolUseContext.options.mainLoopProvider));
                     }
-                    finalMessage = await prepareBackgroundAgentHandoff({
+                    const handoffWarning = await prepareBackgroundAgentHandoff({
                       taskId: backgroundedTaskId, runId: backgroundedRunId, agentType: selectedAgent.agentType,
                       agentResult, agentMessages, finalMessage, description,
                       toolUseContext, abortSignal: task.abortController!.signal,
@@ -1844,6 +1844,7 @@ export const AgentTool = buildTool({
                       status: 'completed',
                       setAppState: rootSetAppState,
                       finalMessage,
+                      handoffWarning,
                       usage: {
                         totalTokens: agentResult.totalTokens,
                         outputTokens: agentResult.outputTokens,

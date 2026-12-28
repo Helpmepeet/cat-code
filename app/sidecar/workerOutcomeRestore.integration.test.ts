@@ -29,7 +29,8 @@ const { registerAsyncAgent, completeAgentTask, enqueueAgentNotification, queuePe
 const { AbortError } = await import('../../src/utils/errors.js')
 const { registerActiveSubagent, unregisterActiveSubagent, flushStallDetectedEntries } = await import('../../src/utils/cleanupRegistry.js')
 const { _clearOutputsForTest, _resetTaskOutputDirForTest } = await import('../../src/utils/task/diskOutput.js')
-const { resetCommandQueue } = await import('../../src/utils/messageQueueManager.js')
+const { dequeue, resetCommandQueue } = await import('../../src/utils/messageQueueManager.js')
+const { TaskOutputTool } = await import('../../src/tools/TaskOutputTool/TaskOutputTool.js')
 const { AgentTool } = await import('../../src/tools/AgentTool/AgentTool.js')
 const { FileReadTool } = await import('../../src/tools/FileReadTool/FileReadTool.js')
 const { runAsyncAgentLifecycle } = await import('../../src/tools/AgentTool/agentToolUtils.js')
@@ -114,13 +115,16 @@ test('desktop restore returns the undelivered worker outcome to the parent with 
 })
 
 const classifierEnabled = feature('TRANSCRIPT_CLASSIFIER') ? true : false
-for (const boundary of ['cleanup', 'failure-cleanup', 'api-error-cleanup', 'killed-cleanup', 'review-pending', 'review-blocked', 'completion-shutdown', 'failure-shutdown', 'api-error-shutdown', 'killed-shutdown'] as const) {
+for (const boundary of ['cleanup', 'failure-cleanup', 'api-error-cleanup', 'killed-cleanup', 'review-pending', 'review-blocked', 'review-collected', 'completion-shutdown', 'failure-shutdown', 'api-error-shutdown', 'killed-shutdown'] as const) {
   const reviewing = boundary.startsWith('review-')
+  const pauseReview = boundary === 'review-pending' || boundary === 'review-collected'
   const shutdown = boundary.endsWith('-shutdown')
   const status = boundary.startsWith('killed-') ? 'killed'
     : boundary.startsWith('failure-') || boundary.startsWith('api-error-') ? 'failed' : 'completed'
   test.skipIf(reviewing && !classifierEnabled)(
-    `desktop recovers ${status} output before notification persistence: ${boundary}`, async () => {
+    boundary === 'review-collected'
+      ? 'desktop delivers a late safety warning after the parent reads the answer'
+      : `desktop recovers ${status} output before notification persistence: ${boundary}`, async () => {
       const sessionId = crypto.randomUUID()
       await releaseActiveTranscriptLease()
       await _clearOutputsForTest()
@@ -170,8 +174,11 @@ for (const boundary of ['cleanup', 'failure-cleanup', 'api-error-cleanup', 'kill
       let reviews = 0
       scriptedReview = async () => {
         reviews++
-        if (boundary === 'review-pending') { reached(); await gate }
-        return { shouldBlock: boundary === 'review-blocked', unavailable: false, reason: 'fixture safety finding', model: 'fixture' }
+        if (pauseReview) { reached(); await gate }
+        return {
+          shouldBlock: boundary === 'review-blocked' || boundary === 'review-collected',
+          unavailable: false, reason: 'fixture safety finding', model: 'fixture',
+        }
       }
       const lifecycle = runAsyncAgentLifecycle({
         taskId: 'worker', runId: registration.runId, abortController: registration.abortController!,
@@ -191,7 +198,7 @@ for (const boundary of ['cleanup', 'failure-cleanup', 'api-error-cleanup', 'kill
         toolUseContext: { toolUseId, abortController: new AbortController(), options: { tools: [FileReadTool], mainLoopProvider: 'anthropic' }, getAppState: () => state, setAppState } as never,
         rootSetAppState: setAppState, parentTranscriptPath: path, parentSessionId: sessionId,
         getWorktreeResult: async () => {
-          if (boundary !== 'review-pending') { reached(); await gate }
+          if (!pauseReview) { reached(); await gate }
           return {}
         },
       })
@@ -205,6 +212,24 @@ for (const boundary of ['cleanup', 'failure-cleanup', 'api-error-cleanup', 'kill
         expect(persisted).not.toContain('queue-operation')
         expect(state.tasks.worker?.status).toBe(status)
         expect(reviews).toBe(reviewing ? 1 : 0)
+        if (boundary === 'review-collected') {
+          const output = await TaskOutputTool.call(
+            { task_id: 'worker', block: true, timeout: 45 },
+            { getAppState: () => state, setAppState, abortController: new AbortController() } as never,
+            undefined as never, undefined as never,
+          )
+          expect(output.data.task?.output).toBe('worker outcome fixture.ts')
+          expect(dequeue()).toBeUndefined()
+          release()
+          await lifecycle
+          const notice = dequeue()
+          expect(notice?.taskRunId).toBe(registration.runId)
+          expect(notice?.value).toContain('SECURITY WARNING')
+          expect(notice?.value).toContain('fixture safety finding')
+          expect(notice?.value).not.toContain('worker outcome fixture.ts')
+          expect(dequeue()).toBeUndefined()
+          return
+        }
         // Restore from the durable prefix at this exact crash boundary. The
         // paused lifecycle cannot append a later outcome while restore reads.
         await releaseActiveTranscriptLease()

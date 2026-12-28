@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import type { ToolUseContext } from '../../Tool.js'
 import { createStore } from '../../state/store.js'
+import { getDefaultAppState } from '../../state/AppStateStore.js'
 import type { CodeModeOwner, CodeModeTaskState } from '../../tasks/CodeModeTask.js'
+import { enqueueAgentNotification } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { killTask } from '../../tasks/LocalShellTask/killShellTasks.js'
 import type { TaskState } from '../../tasks/types.js'
 import { createSignal } from '../../utils/signal.js'
@@ -14,7 +16,7 @@ function testContext(agentId?: string) {
   const output = createSignal()
   const abortController = new AbortController()
   let owner: CodeModeOwner | undefined = { sessionId: 'app-session', workerRunId: 'current-run', agentId }
-  const store = createStore({ tasks: {} as Record<string, TaskState> })
+  const store = createStore(getDefaultAppState())
   let ready: CodeModeOwner | undefined
   let event: 'input' | 'notification' | undefined
   let subscribers = 0
@@ -139,7 +141,7 @@ test('a shell stop during worker handoff still waits for the worker notification
   expect(await pending).toEqual({ reason: 'notification', pending: [] })
 })
 
-test('TaskOutput consuming a worker result during handoff wakes its outstanding Poll', async () => {
+test.each([undefined, 'Review the worker changes first.'])('Poll waits for a handoff after TaskOutput reads the answer (warning: %s)', async handoffWarning => {
   const f = testContext()
   f.tasks.worker = {
     id: 'worker', type: 'local_agent', status: 'running', isBackgrounded: true, notified: false,
@@ -152,9 +154,15 @@ test('TaskOutput consuming a worker result during handoff wakes its outstanding 
     { task_id: 'worker', block: true, timeout: 0 }, f.context, undefined as never, undefined as never,
   )
   expect(output.data.retrieval_status).toBe('success')
+  expect(f.tasks.worker).toMatchObject({ retrieved: true, notified: false })
+  expect(f.subscribers()).toBe(1)
+  enqueueAgentNotification({
+    taskId: 'worker', description: 'test', status: 'completed', handoffWarning,
+    setAppState: f.context.setAppState,
+  }, { enqueueNotification: () => f.event('notification') })
   expect(f.tasks.worker?.notified).toBe(true)
   expect(f.subscribers()).toBe(0)
-  expect(await pending).toEqual({ reason: 'idle', pending: [] })
+  expect(await pending).toEqual({ reason: handoffWarning ? 'notification' : 'idle', pending: [] })
 })
 
 test('a shell notice queued in the same turn as its completion takes priority over idle', async () => {
