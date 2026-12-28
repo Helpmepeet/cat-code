@@ -9,6 +9,7 @@ export function ComposerPopoverPanel({
   panelRef,
   triggerRef,
   align = 'start',
+  alignOffset = 0,
   gap = 8,
   side = 'above',
 }: {
@@ -16,6 +17,7 @@ export function ComposerPopoverPanel({
   panelRef: RefObject<HTMLDivElement | null>
   triggerRef: RefObject<HTMLButtonElement | null>
   align?: 'start' | 'end'
+  alignOffset?: number
   gap?: number
   /** The preferred side; the panel flips when the other side has more room. */
   side?: 'above' | 'below'
@@ -39,7 +41,7 @@ export function ComposerPopoverPanel({
         : !(height <= below || below >= above)
       const available = Math.max(1, placeAbove ? above : below)
       const left = Math.max(margin, Math.min(
-        align === 'end' ? anchor.right - width : anchor.left,
+        (align === 'end' ? anchor.right - width : anchor.left) + alignOffset,
         window.innerWidth - margin - width,
       ))
       const top = placeAbove
@@ -63,7 +65,7 @@ export function ComposerPopoverPanel({
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [align, gap, panelRef, side, triggerRef])
+  }, [align, alignOffset, gap, panelRef, side, triggerRef])
 
   if (typeof document === 'undefined') return children
   return createPortal(

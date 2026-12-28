@@ -67,10 +67,86 @@ test('New chat reuses the permission, attachment and model controls as real face
   await act(async () => { mode.focus(); mode.click() })
   await act(async () => { await harness.nextFrame() })
   const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Permission mode"]')!
-  expect(document.activeElement?.getAttribute('aria-checked')).toBe('true')
-  await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]')?.click())
-  expect(modes).toEqual(['plan'])
+  expect(document.activeElement?.getAttribute('data-mode')).toBe('default')
+  expect(mode.getAttribute('aria-label')).toBe('Permission mode: Ask first')
+  expect(mode.getAttribute('aria-controls')).toBe(menu.id)
+  const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+  expect(options.map(option => option.dataset.mode)).toEqual(['auto', 'bypassPermissions', 'default'])
+  await act(async () => options[1]!.click())
+  expect(modes).toEqual(['bypassPermissions'])
   expect(document.activeElement).toBe(mode)
+})
+
+function pressPermissionPickerKey(key: string) {
+  return act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true,
+  })))
+}
+
+function permissionPickerRows() {
+  return Array.from(document.querySelectorAll<HTMLElement>('.permission-mode-picker [role="menuitemradio"]'),
+    row => row.dataset.mode)
+}
+
+test('the New chat permission picker can navigate More modes and return focus by keyboard', async () => {
+  const modes: PermissionSetModeMode[] = []
+  const tree = await harness.mount(bar(mode => modes.push(mode), { newChat: true }))
+  const trigger = tree.container.querySelector<HTMLButtonElement>('[data-composer-face="mode"]')!
+  await act(async () => trigger.focus())
+  await pressPermissionPickerKey('ArrowUp')
+  await act(async () => { await harness.nextFrame() })
+  expect(document.activeElement?.getAttribute('data-mode')).toBe('default')
+  await pressPermissionPickerKey('End')
+  expect(document.activeElement?.textContent?.trim()).toBe('More modes')
+  await pressPermissionPickerKey('ArrowRight')
+  expect(permissionPickerRows()).toEqual(['plan', 'default', 'acceptEdits', 'dontAsk'])
+  expect(document.activeElement?.getAttribute('data-mode')).toBe('default')
+  await pressPermissionPickerKey('Escape')
+  expect(permissionPickerRows()).toEqual(['auto', 'bypassPermissions', 'default'])
+  expect(document.activeElement?.textContent?.trim()).toBe('More modes')
+  await pressPermissionPickerKey('ArrowRight')
+  await pressPermissionPickerKey('End')
+  expect(document.activeElement?.textContent?.trim()).toBe('Back')
+  await act(async () => (document.activeElement as HTMLButtonElement).click())
+  expect(document.activeElement?.textContent?.trim()).toBe('More modes')
+  await pressPermissionPickerKey('ArrowRight')
+  await pressPermissionPickerKey('ArrowDown')
+  expect(document.activeElement?.getAttribute('data-mode')).toBe('acceptEdits')
+  await act(async () => (document.activeElement as HTMLButtonElement).click())
+  expect(modes).toEqual(['acceptEdits'])
+  expect(document.activeElement).toBe(trigger)
+  expect(document.querySelector('.permission-mode-picker')).toBeNull()
+
+  await act(async () => { trigger.click(); await harness.nextFrame() })
+  expect(permissionPickerRows()).toEqual(['auto', 'bypassPermissions', 'default'])
+  await pressPermissionPickerKey('Escape')
+  expect(document.querySelector('.permission-mode-picker')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+})
+
+test('unavailable New chat modes cannot be selected or reached with the arrows', async () => {
+  const modes: PermissionSetModeMode[] = []
+  const tree = await harness.mount(bar(mode => modes.push(mode), {
+    newChat: true,
+    permissionContext: { ...context, mode: 'auto', permissionClassifierEnabled: false, isBypassPermissionsModeAvailable: false },
+  }))
+  const trigger = tree.container.querySelector<HTMLButtonElement>('[data-composer-face="mode"]')!
+  await act(async () => trigger.click())
+  await act(async () => { await harness.nextFrame() })
+  expect(permissionPickerRows()).toEqual(['auto', 'bypassPermissions'])
+  const unavailable = [...document.querySelectorAll<HTMLButtonElement>('.permission-mode-picker button:disabled')]
+  expect(unavailable.map(button => button.dataset.mode)).toEqual(['auto', 'bypassPermissions'])
+  await act(async () => unavailable.forEach(button => button.click()))
+  expect(modes).toEqual([])
+  await pressPermissionPickerKey('ArrowDown')
+  expect(document.activeElement?.textContent?.trim()).toBe('More modes')
+  await pressPermissionPickerKey('ArrowRight')
+  expect(document.activeElement?.getAttribute('data-mode')).toBe('plan')
+  await pressPermissionPickerKey('ArrowLeft')
+  expect(document.activeElement?.textContent?.trim()).toBe('More modes')
+  await pressPermissionPickerKey('Tab')
+  expect(document.activeElement).toBe(trigger)
+  expect(document.querySelector('.permission-mode-picker')).toBeNull()
 })
 
 test('a Default-only model list disables the empty model submenu', async () => {

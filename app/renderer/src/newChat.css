@@ -335,13 +335,20 @@
   max-width: 100%;
 }
 
-.new-chat-tools .new-chat-mode > svg:first-child {
-  width: 14px;
-  height: 14px;
+.new-chat-tools .new-chat-mode > svg {
+  flex: none;
 }
 
-.new-chat-tools .new-chat-mode[data-mode='auto'] {
-  color: light-dark(var(--text-muted), #bdbdc2);
+.new-chat-tools .new-chat-mode:not([data-mode='bypassPermissions']) {
+  color: light-dark(var(--text-muted), #c6c5ca);
+}
+
+.new-chat-tools .new-chat-mode[data-mode='bypassPermissions'] {
+  color: light-dark(var(--tone-warn), #f1ba7c);
+}
+
+.new-chat-tools .new-chat-mode[aria-expanded='true'] .new-chat-rail-chevron {
+  transform: rotate(180deg);
 }
 
 .new-chat-tools .new-chat-rail-chevron {
