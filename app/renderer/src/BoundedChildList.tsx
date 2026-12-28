@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { ownPaneHeightDelta, readNestedPaneHeights } from './paneHeightOwnership.js'
 import {
   observePaneScroll,
@@ -14,6 +14,7 @@ import {
   selectCompositeChildEntries,
   selectCompositeChildWindow,
   selectInitialCompositeChildWindow,
+  withLiveChildHeights,
   INITIAL_CHILD_VIEWPORT_HEIGHT,
   MAX_MOUNTED_COMPOSITE_CHILDREN,
   type CompositeChildMeasurement,
@@ -69,13 +70,11 @@ export function BoundedChildList({
   cascading?: boolean
   footer?: ReactNode
 }) {
-  const [state, dispatch] = useReducer(
-    reduceCompositeChildState,
-    undefined,
-    createCompositeChildState,
-  )
+  // This lets React skip a render when the reducer returns the same state.
+  const [state, setState] = useState(createCompositeChildState)
+  const entriesRef = useRef<CompositeChildEntry[]>([])
   const entries = useMemo(
-    () => selectCompositeChildEntries(keys, estimatedChildHeight, state),
+    () => selectCompositeChildEntries(keys, estimatedChildHeight, state, entriesRef.current),
     [keys, estimatedChildHeight, state],
   )
   const [childWindow, setChildWindow] = useState<CompositeChildWindow>(() =>
@@ -102,7 +101,6 @@ export function BoundedChildList({
         : selectInitialCompositeChildWindow(entries, undefined, childGap),
   )
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const entriesRef = useRef(entries)
   const previousEntriesRef = useRef(entries)
   const entriesChangedRef = useRef(false)
   const childWindowRef = useRef(childWindow)
@@ -198,9 +196,8 @@ export function BoundedChildList({
             (Number.parseFloat(getComputedStyle(child).marginBlockEnd) || 0)
           if (height > 0) measurements.push({ key, height })
         }
-        const heights = new Map(measurements.map(measurement => [measurement.key, measurement.height]))
-        windowEntries = windowEntries.map(entry => ({ ...entry, height: heights.get(entry.key) ?? entry.height }))
-        if (measurements.length) dispatch({ kind: 'measured', measurements })
+        windowEntries = withLiveChildHeights(windowEntries, measurements)
+        if (measurements.length) setState(current => reduceCompositeChildState(current, { kind: 'measured', measurements }))
       }
       setChildWindow(current => {
         const next = selectCompositeChildWindow(
@@ -374,7 +371,7 @@ export function BoundedChildList({
           (Number.parseFloat(getComputedStyle(record.target).marginBlockEnd) || 0)
         measurements.push({ key, height })
       }
-      if (measurements.length > 0) dispatch({ kind: 'measured', measurements })
+      if (measurements.length > 0) setState(current => reduceCompositeChildState(current, { kind: 'measured', measurements }))
     })
     // DIRECT children only. A descendant query would also reach a nested
     // container's children and file their heights under this container's cache.

@@ -156,9 +156,45 @@ export function selectCompositeChildEntries(
   keys: readonly string[],
   estimatedHeight: number,
   state: CompositeChildState,
+  previous: CompositeChildEntry[] = [],
 ): CompositeChildEntry[] {
   const estimate = Math.max(1, Math.round(estimatedHeight))
-  return keys.map(key => ({ key, height: state.heights.get(key) ?? estimate }))
+  // A token often produces new keys with the same values. Compare against the
+  // last committed list before allocating an entry for every row in history.
+  let next = previous.length === keys.length ? undefined : previous.slice(0, keys.length)
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!
+    const height = state.heights.get(key) ?? estimate
+    const entry = previous[index]
+    if (entry && entry.key === key && entry.height === height) continue
+    next ??= previous.slice()
+    next[index] = { key, height }
+  }
+  return next ?? previous
+}
+
+// Window against live DOM heights while the ResizeObserver update is pending.
+export function withLiveChildHeights(
+  entries: CompositeChildEntry[],
+  measurements: readonly CompositeChildMeasurement[],
+): CompositeChildEntry[] {
+  if (!measurements.length) return entries
+
+  const heights = new Map<string, number>()
+  for (const measurement of measurements) {
+    heights.set(measurement.key, measurement.height)
+  }
+
+  let next: CompositeChildEntry[] | undefined
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!
+    const height = heights.get(entry.key)
+    if (height !== undefined && height !== entry.height) {
+      next ??= entries.slice()
+      next[index] = { key: entry.key, height }
+    }
+  }
+  return next ?? entries
 }
 
 /**
