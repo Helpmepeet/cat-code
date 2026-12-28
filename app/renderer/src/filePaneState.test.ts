@@ -153,3 +153,38 @@ test('failure to restore a retired native history entry leaves the shared cursor
   expect(getFilePaneSession(id).sideHistoryIndex).toBe(1)
   expect(getFilePaneSession(id).visible).toBe('computer')
 })
+
+test('a stale preview grant is released after disposal and reopening the same session id', async () => {
+  install()
+  let resume!: () => void
+  window.catcode.prepareFilePreview = async (_id, path) => {
+    if (path === 'old.ts') await new Promise<void>(resolve => { resume = resolve })
+    return { ok: true, descriptor: file(path) }
+  }
+  const oldOpen = requestOpenFile(id, 'old.ts')
+  disposeFilePaneSession(id)
+  await requestOpenFile(id, 'new.ts')
+  resume(); await oldOpen
+  expect(getFilePaneSession(id).file?.id).toBe('new.ts')
+  expect(released).toEqual(['old.ts'])
+})
+
+test('a stale side history step cannot override or cancel a newer step for a reused session id', async () => {
+  install(); browser('old'); showSlotOccupant(id, 'browser')
+  updateFilePaneSession(id, { computer: { selectedId: null } }); showSlotOccupant(id, 'computer')
+  const resumes: (() => void)[] = []
+  window.catcode.browserPaneCommand = async () => { await new Promise<void>(resolve => { resumes.push(resolve) }); return { ok: true } }
+  const oldStep = stepSidePaneHistory(id, 'back')
+  disposeFilePaneSession(id)
+  browser('new'); showSlotOccupant(id, 'browser')
+  updateFilePaneSession(id, { computer: { selectedId: null } }); showSlotOccupant(id, 'computer')
+  const newStep = stepSidePaneHistory(id, 'back')
+  resumes[0]!(); await oldStep
+  expect(getFilePaneSession(id).visible).toBe('computer')
+  expect(getFilePaneSession(id).sideHistoryIndex).toBe(1)
+  const duplicateStep = stepSidePaneHistory(id, 'back')
+  expect(resumes).toHaveLength(2)
+  resumes[1]!(); await newStep; await duplicateStep
+  expect(getFilePaneSession(id).visible).toBe('browser')
+  expect(getFilePaneSession(id).sideHistoryIndex).toBe(0)
+})
