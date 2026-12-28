@@ -11,13 +11,14 @@ import type {
   ServerFrame,
   SessionId,
 } from '../../shared/protocol.js'
+import { removeSessionSnapshot, type SessionRemoved } from './sessionRemoval.js'
 
 export type DiagnosticsState = {
   /** Latest snapshot per session; null once seen-then-reset (lifecycle). */
   sessions: Record<SessionId, DiagnosticsSnapshot | null>
 }
 
-export type DiagnosticsAction = { type: 'frame'; frame: ServerFrame }
+export type DiagnosticsAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createDiagnosticsState(): DiagnosticsState {
   return { sessions: {} }
@@ -27,6 +28,7 @@ export function reduceDiagnosticsState(
   state: DiagnosticsState,
   action: DiagnosticsAction,
 ): DiagnosticsState {
+  if (action.type === 'session-removed') return removeSessionSnapshot(state, action.sessionId)
   const { frame } = action
 
   if (frame.kind === 'diagnostics.snapshot') {

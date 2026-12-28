@@ -12,6 +12,7 @@ import type {
   WorkspaceTrustResultFrame,
   WorkspaceTrustSnapshot,
 } from '../../shared/protocol.js'
+import { removeSessionSnapshot, type SessionRemoved } from './sessionRemoval.js'
 
 export type WorkspaceTrustState = {
   /** Latest snapshot per session; null once seen-then-reset (lifecycle). */
@@ -26,7 +27,7 @@ export type WorkspaceTrustState = {
   lastResult: WorkspaceTrustResultFrame | null
 }
 
-export type WorkspaceTrustAction = { type: 'frame'; frame: ServerFrame }
+export type WorkspaceTrustAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createWorkspaceTrustState(): WorkspaceTrustState {
   return { sessions: {}, lastResult: null }
@@ -36,6 +37,7 @@ export function reduceWorkspaceTrustState(
   state: WorkspaceTrustState,
   action: WorkspaceTrustAction,
 ): WorkspaceTrustState {
+  if (action.type === 'session-removed') return removeSessionSnapshot(state, action.sessionId)
   const { frame } = action
 
   if (frame.kind === 'workspace-trust.snapshot') {

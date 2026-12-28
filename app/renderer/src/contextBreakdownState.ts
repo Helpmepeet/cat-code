@@ -14,6 +14,7 @@ import type {
   ServerFrame,
   SessionId,
 } from '../../shared/protocol.js'
+import { removeSessionKey, type SessionRemoved } from './sessionRemoval.js'
 
 export type ContextBreakdownState = {
   /** Latest snapshot per session; null once reset or invalidated. */
@@ -30,7 +31,7 @@ export type ContextBreakdownState = {
   >
 }
 
-export type ContextBreakdownAction = { type: 'frame'; frame: ServerFrame }
+export type ContextBreakdownAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createContextBreakdownState(): ContextBreakdownState {
   return { sessions: {}, controls: {} }
@@ -40,6 +41,11 @@ export function reduceContextBreakdownState(
   state: ContextBreakdownState,
   action: ContextBreakdownAction,
 ): ContextBreakdownState {
+  if (action.type === 'session-removed') {
+    const sessions = removeSessionKey(state.sessions, action.sessionId)
+    const controls = removeSessionKey(state.controls, action.sessionId)
+    return sessions === state.sessions && controls === state.controls ? state : { sessions, controls }
+  }
   const { frame } = action
 
   if (frame.kind === 'context-breakdown.snapshot') {

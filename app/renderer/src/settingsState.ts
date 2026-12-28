@@ -18,13 +18,14 @@ import type {
   SessionId,
 } from '../../shared/protocol.js'
 import type { EditableSettingValue } from '../../shared/settingsEditable.js'
+import { removeSessionSnapshot, type SessionRemoved } from './sessionRemoval.js'
 
 export type SettingsState = {
   /** Latest snapshot per session; null once seen-then-reset (lifecycle). */
   sessions: Record<SessionId, SettingsSnapshot | null>
 }
 
-export type SettingsAction = { type: 'frame'; frame: ServerFrame }
+export type SettingsAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createSettingsState(): SettingsState {
   return { sessions: {} }
@@ -34,6 +35,7 @@ export function reduceSettingsState(
   state: SettingsState,
   action: SettingsAction,
 ): SettingsState {
+  if (action.type === 'session-removed') return removeSessionSnapshot(state, action.sessionId)
   const { frame } = action
 
   if (frame.kind === 'settings.snapshot') {
