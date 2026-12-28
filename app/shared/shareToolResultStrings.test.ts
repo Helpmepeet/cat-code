@@ -52,6 +52,20 @@ test('keeps nonmatching frames unchanged', () => {
   for (const frame of frames) expect(shareToolResultStrings(frame)).toBe(frame)
 })
 
+test('an already shared stdout stays lazy', () => {
+  const frame = shellFrame(text, text)
+  let reads = 0
+  Object.defineProperty(frame.event.message.tool_use_result, 'stdout', {
+    enumerable: true,
+    get() {
+      reads++
+      return text
+    },
+  })
+  expect(shareToolResultStrings(frame)).toBe(frame)
+  expect(reads).toBe(0)
+})
+
 test('replay buffer preserves the original serialized UTF-8 byte budget', () => {
   const frame = shellFrame(text, text + '\r\n')
   const json = JSON.stringify(frame)

@@ -35,7 +35,9 @@ export function shareToolResultStrings(frame: ServerFrame): ServerFrame {
     }
   }
 
-  const stdout = output.stdout
+  // A renderer may already share a lazily decoded body with its raw log.
+  // Reading and replacing that getter would pin a decoded copy in the log.
+  const stdout: unknown = Object.getOwnPropertyDescriptor(output, 'stdout')?.value
   if (typeof stdout !== 'string' || typeof result.content !== 'string') return frame
   const text = result.content
   // Bash can trim leading blank lines and the trailing newline. A small gap
