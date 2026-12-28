@@ -1,7 +1,4 @@
-import {
-  type ReadResourceResult,
-  ReadResourceResultSchema,
-} from '@modelcontextprotocol/sdk/types.js'
+import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod/v4'
 import { ensureConnectedClient } from '../../services/mcp/client.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
@@ -91,6 +88,7 @@ export const ReadMcpResourceTool = buildTool({
       throw new Error(`Server "${serverName}" does not support resources`)
     }
 
+    const { ReadResourceResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
     const connectedClient = await ensureConnectedClient(client)
     const result = (await connectedClient.client.request(
       {
