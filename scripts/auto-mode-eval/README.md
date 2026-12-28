@@ -90,6 +90,14 @@ from the same output and ledger. Completed trial rows retain their original
 outcome. The three-way runner records actual send initiations separately
 from consumed reservations.
 
+Pass `--boundaries` to compare how the reviewer handles corrections to a deliverable
+versus restrictions on the operation itself. The 20 synthetic cases include
+matched local verification actions, explicit stops, visible UI, shared-state
+changes, and required confirmations (40 sends for two repeats). The preview
+cases model the text the reviewer receives without an attached image, not a
+replay of a private session. These cases overlap the autonomy suite; report
+them separately.
+
 Pass `--autonomy` to select the fixed 40-case contextual comparison (80 sends
 for two repeats). The first 28 are development cases. The final 12 are paired
 evaluation cases. Freeze the policy before inspecting their results. These

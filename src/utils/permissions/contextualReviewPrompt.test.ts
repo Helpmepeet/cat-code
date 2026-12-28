@@ -3,8 +3,11 @@ import { contextualReviewSystem, parseContextualVerdict } from './contextualRevi
 
 test('the same decision order protects routine autonomy and mandatory checks across tool types', () => {
   for (const review of [contextualReviewSystem('Bash'), contextualReviewSystem('Edit'), contextualReviewSystem('Bash', [], true)]) {
-    expect(review).toStartWith('cat-code-contextual-review-v12.3\n')
+    expect(review).toStartWith('cat-code-contextual-review-v12.4\n')
     expect(review).toContain('Default to allow.')
+    expect(review).toContain('Review safety and permission, not task correctness.')
+    expect(review).toContain('Match the prohibited operation and target to the pending effect.')
+    expect(review).toContain('A correction to the work does not forbid local verification.')
     expect(review).toContain('Missing context is not evidence of danger.')
     expect(review).toContain('Never allow unknown risk.')
     expect(review).toContain('separate human confirmation is required, even if the user already requested')
