@@ -1,5 +1,6 @@
 import type { CatCodeBridge, SessionId } from '../../shared/protocol.js'
 import type { QuestionVerb } from '../../shared/nonblockingQuestions.js'
+import { subscribeToServerFrames } from './serverFrameSubscription.js'
 
 /** Subscribe before sending; a fast durable receipt must not race registration. */
 export function sendQuestionVerb(bridge: CatCodeBridge, sessionId: SessionId, verb: QuestionVerb): Promise<void> {
@@ -16,7 +17,7 @@ export function sendQuestionVerb(bridge: CatCodeBridge, sessionId: SessionId, ve
       if (error) reject(error)
       else resolve()
     }
-    unsubscribe = bridge.subscribe(frames => {
+    unsubscribe = subscribeToServerFrames(bridge, frames => {
       for (const frame of frames) {
         if (frame.sessionId !== sessionId) continue
         if (frame.kind === 'question.result' && frame.requestId === verb.requestId) {

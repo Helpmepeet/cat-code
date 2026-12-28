@@ -22,6 +22,7 @@ import {
   type ComponentProps,
 } from 'react'
 import { getBridge } from './bridge.js'
+import { subscribeToServerFrames } from './serverFrameSubscription.js'
 import { useNotificationVisibility } from './notificationVisibility.js'
 import { parseNotificationOpenEvent } from '../../shared/notificationNavigation.js'
 import { newChatWorkspaces } from './newChatWorkspaces.js'
@@ -1267,7 +1268,7 @@ export function App() {
     // batch into every store with ONE dispatch each — so a restore replay is 9
     // dispatches, not 9 per frame. Focus semantics are unchanged: a background
     // frame never steals focus from another live tab. See serverFrameBatch.ts.
-    const unsubscribe = bridge.subscribe(frames => {
+    const unsubscribe = subscribeToServerFrames(bridge, frames => {
       // This is the subscription callback's first action. It is intentionally
       // after preload receipt and before any reducer projection, so a delivery
       // timeline can distinguish a stalled renderer callback from a stalled
