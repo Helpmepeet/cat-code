@@ -1662,8 +1662,9 @@ async function callInner(
 
     await validateContentTokens(cellsJson, ext, maxTokens)
 
-    // Get mtime via async stat (single call, no prior existence check)
-    const stats = await getFsImplementation().stat(resolvedFilePath)
+    const snapshotStats = snapshotIdentity
+      ? await getFsImplementation().stat(resolvedFilePath)
+      : undefined
     const identityAfterRead = await preparedFileIdentity(boundRead)
     if (!fileIdentitiesEqual(identityBeforeRead, identityAfterRead)) {
       throw new Error('File changed while it was being read. Read it again.')
@@ -1673,7 +1674,7 @@ async function callInner(
     const notebookReads = getCodeModeNotebookReads(context.toolUseId) ?? readFileState
     notebookReads.set(fullFilePath, {
       content: cellsJson,
-      timestamp: Math.floor(stats.mtimeMs),
+      timestamp: Math.floor(snapshotStats?.mtimeMs ?? identityAfterRead.modifiedAtMs),
       offset,
       limit,
       ...(messageId !== undefined ? { isWriteAuthorizedRead: true } : {}),
@@ -1841,24 +1842,40 @@ async function callInner(
     }
   }
 
+  const identityBeforeRead =
+    snapshotIdentity ?? (await preparedFileIdentity(boundRead))
+  // On macOS stat("/dev/fd/N") can return EBADF during concurrent reads.
+  // Use the handle's fresh metadata only for that same regular file.
+  const capability = boundRead.capability
+  const regularFile =
+    capability &&
+    capability.descriptorPath === resolvedFilePath &&
+    (capability.identity.mode & fsConstants.S_IFMT) === fsConstants.S_IFREG
+      ? { size: identityBeforeRead.size, mtimeMs: identityBeforeRead.modifiedAtMs }
+      : undefined
+
   // Script helpers receive the exact authorized text. The ordinary Read display
   // remains a bounded preview, including when the file has a very long line.
   const codeModeRead = getCodeModeFileRead(context.toolUseId)
   if (codeModeRead) {
-    const before = snapshotIdentity ?? (await preparedFileIdentity(boundRead))
     const batchRead = codeModeRead.op === 'batch'
     const byteLimit = !batchRead ? HELPER_TEXT_BYTES
       : codeModeRead.batchBackend === 'edit' ? CODE_MODE_NATIVE_BATCH_BYTES : CODE_MODE_PATCH_BATCH_BYTES
-    if (batchRead && before.size > byteLimit) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
+    if (batchRead && identityBeforeRead.size > byteLimit) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
     const range = await readFileInRange(
       resolvedFilePath, offset - 1, codeModeRead.limit === 0 ? 0 : limit, byteLimit, context.abortController.signal,
-      { truncateOnByteLimit: !batchRead, requireUtf8Text: true, preserveText: codeModeRead.op !== 'slice' },
+      {
+        truncateOnByteLimit: !batchRead,
+        requireUtf8Text: true,
+        preserveText: codeModeRead.op !== 'slice',
+        regularFile,
+      },
     ).catch(error => {
       if (batchRead && error instanceof FileTooLargeError) throw new Error(codeModeBatchReadLimitMessage(codeModeRead))
       throw error
     })
     const identity = await preparedFileIdentity(boundRead)
-    if (!fileIdentitiesEqual(before, identity)) {
+    if (!fileIdentitiesEqual(identityBeforeRead, identity)) {
       throw new Error('File changed while it was being read. Read it again.')
     }
     const content = range.content.slice(0, 2048)
@@ -1889,8 +1906,6 @@ async function callInner(
   }
 
   // --- Text file (single async read via readFileInRange) ---
-  const identityBeforeRead =
-    snapshotIdentity ?? (await preparedFileIdentity(boundRead))
   const lineOffset = offset === 0 ? 0 : offset - 1
   // The prompt promises a default line cap; apply it. Without this a no-limit
   // read selects the whole file and only then discovers it blew maxTokens,
@@ -1913,6 +1928,7 @@ async function callInner(
     isDefaultRead ? effectiveLimit + 1 : effectiveLimit,
     isDefaultRead ? maxSizeBytes : undefined,
     context.abortController.signal,
+    { regularFile },
   )
 
   let content = selected
