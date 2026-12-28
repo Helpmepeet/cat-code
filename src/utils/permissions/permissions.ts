@@ -683,11 +683,9 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
         return { behavior: 'allow', updatedInput: input, decisionReason: { type: 'mode', mode: 'auto' } }
       }
     }
-    // These tools can affect another session even when their own checks return
-    // allow. Only an explicit permission rule can skip review for the lead.
-    const changesPeerSession = !tool.isMcp && !tool.mcpInfo &&
-      (tool.name === 'CreatePeer' || tool.name === 'SendToPeer')
-    if (attempt.needsWorkerScopeReview() || (changesPeerSession &&
+    // Creating a peer provisions a new session even if its base check allows it.
+    const createsPeer = !tool.isMcp && !tool.mcpInfo && tool.name === 'CreatePeer'
+    if (attempt.needsWorkerScopeReview() || (createsPeer &&
         result.behavior === 'allow' && result.decisionReason?.type !== 'rule')) return await reviewContextually()
   }
   observation?.markRoute('base')

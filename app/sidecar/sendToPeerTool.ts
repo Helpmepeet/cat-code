@@ -12,8 +12,8 @@
  * generic error.
  *
  * Built through the engine's own `buildTool` (`src/Tool.ts:793`) rather than a
- * hand-rolled tool object, so the defaults, the classifier contract and the
- * permission path are the engine runtime's own (CLAUDE.md §8 rule 1).
+ * hand-rolled tool object, so explicit permission rules still use the engine's
+ * normal permission path.
  */
 
 // zod comes from the ENGINE'S copy, by path, on purpose. `app/` has a second,
@@ -400,31 +400,6 @@ export function createSendToPeerTool(
 
     isConcurrencySafe() {
       return false
-    },
-
-    /**
-     * §4 — the classifier projection is OWED, not optional. It is what makes
-     * this tool VISIBLE to the auto-mode classifier, and nothing more: a tool
-     * that projects nothing encodes to `''`, which the classifier reads as "no
-     * security relevance" and permits WITHOUT evaluating it at all
-     * (`src/Tool.ts:764` documents the contract, `:777` is the default, and
-     * `src/utils/permissions/yoloClassifier.ts:1228-1232` is the short circuit).
-     * The whole body is projected because the body is the action: a message that
-     * relays an instruction the sender was denied is exactly what R6's
-     * permission-laundering rule exists to catch.
-     *
-     * OUTSIDE auto mode there is no gate on this tool at all: it declares no
-     * `checkPermissions`, and the engine's default for a tool that declares none
-     * is to allow (`src/Tool.ts:772`). That is the same effect `AgentTool`
-     * reaches deliberately, by auto-approving in every mode but auto
-     * (`src/tools/AgentTool/AgentTool.tsx:2258-2273`).
-     *
-     * `request` is the only kind in v1 (the `notify` kind was designed and cut,
-     * §0a); it is projected all the same so the classifier sees the same shape
-     * if a second kind ever returns.
-     */
-    toAutoClassifierInput(input: Input) {
-      return `request to ${uniquePeers(input.peers).join(', ')}: ${input.text}`
     },
 
     async description() {

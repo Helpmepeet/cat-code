@@ -184,13 +184,33 @@ for (const route of ['direct', 'script'] as const) {
   }, 30_000)
 }
 
-for (const [scenario, tool] of [['main-peer-create', 'CreatePeer'], ['main-peer-send', 'SendToPeer']] as const) {
-  test(`${tool} reaches contextual review before it can affect a peer session`, async () => {
-    const proof = await run(scenario)
-    expect(proof.requests).toEqual([expect.objectContaining({ tool, contextual: true })])
-    expect(proof.peerRequests).toBe(0)
-  }, 30_000)
+test('CreatePeer reaches contextual review before creating a session', async () => {
+  const proof = await run('main-peer-create')
+  expect(proof.requests).toEqual([expect.objectContaining({ tool: 'CreatePeer', contextual: true })])
+  expect(proof.peerRequests).toBe(0)
+}, 30_000)
+
+for (const mode of ['experimental', 'shadow', 'legacy']) {
+  for (const rule of ['', 'ask', 'deny']) {
+    test(`SendToPeer uses local permissions in ${mode} Auto (${rule || 'no rule'})`, async () => {
+      const proof = await run(rule ? `main-peer-send-${rule}` : 'main-peer-send', {
+        CLAUDE_CODE_CONTEXTUAL_AUTO_MODE: mode,
+      })
+      expect(proof.requests).toHaveLength(0)
+      expect(proof.reviewEvents).toHaveLength(0)
+      expect(proof.prompts.map((prompt: { tool_name: string }) => prompt.tool_name))
+        .toEqual(rule === 'ask' ? ['SendToPeer'] : [])
+      expect(proof.peerRequests).toBe(rule ? 0 : 1)
+    }, 30_000)
+  }
 }
+
+test('SendToPeer does not trigger contextual review for a queued follow-up', async () => {
+  const proof = await run('main-peer-send-follow-up')
+  expect(proof.requests).toHaveLength(0)
+  expect(proof.prompts).toHaveLength(0)
+  expect(proof.peerRequests).toBe(1)
+}, 30_000)
 
 test('typed desktop question answers reach the reviewer as operator evidence without releasing a follow-up command', async () => {
   const proof = await run('question-reply')

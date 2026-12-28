@@ -72,7 +72,6 @@ const toolEffects: Readonly<Record<string, string>> = {
   REPL: 'Admit the complete submitted source to the isolated Script interpreter. The engine checks each child before dispatch.',
   Agent: 'Launch an agent with the specified assignment and capabilities.',
   CreatePeer: 'Create a new peer and deliver the specified opening assignment.',
-  SendToPeer: 'Deliver the specified message to a workspace peer. This can wake that session and start a turn.',
 }
 
 function projectAction(tool: Tool, input: Input, context: ToolUseContext) {
@@ -219,6 +218,9 @@ export async function createContextualAttempt(
   if (!mcp && tool.name === ASK_USER_QUESTION_TOOL_NAME) return undefined
   // Announce checks roster privacy locally, including immediately before posting.
   if (!mcp && tool.name === 'Announce') return undefined
+  // Peer delivery obeys explicit rules and host routing; any tools the recipient
+  // runs have their own permission checks.
+  if (!mcp && tool.name === 'SendToPeer') return undefined
   // ReportHarnessFeedback enforces main-only, non-plan, file deny/ask rules,
   // O_NOFOLLOW, regular single-link file, 4 KB cap, and fixed inbox path locally.
   if (!mcp && tool.name === REPORT_HARNESS_FEEDBACK_TOOL_NAME) return undefined

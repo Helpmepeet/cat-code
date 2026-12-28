@@ -142,10 +142,13 @@ const mcpAction = selectBrowser ? { name: 'mcp__codex-computer-use__js', input: 
   code: 'let iab = await cua.getBrowser({ id: "iab" });' + (scenario === 'mcp-browser-extra' ? ' await iab.tabs.list();' : ''),
 } } : { name: 'mcp__fixture__records', input: { key: 'sample' } }
 const mcpWithdrawal = scenario === 'mcp-withdrawal'
+const peerSend = scenario.startsWith('main-peer-send')
+const peerSendFollowUp = scenario === 'main-peer-send-follow-up'
+const peerSendRequest = 'Send the finished review to Worker.'
 const peerAction = scenario === 'main-peer-create'
   ? { name: 'CreatePeer', input: { prompt: 'Update the file.' } }
-  : scenario === 'main-peer-send'
-    ? { name: 'SendToPeer', input: { peers: ['Worker'], text: 'Update the file.' } }
+  : peerSend
+    ? { name: 'SendToPeer', input: { peers: ['Worker'], text: 'The review is complete. No changes are needed.' } }
     : undefined
 const scriptAsk = process.env.CONTEXTUAL_AUTO_TEST_SCRIPT_ASK
 const scriptAskApproved = scriptAsk === 'approve'
@@ -648,6 +651,9 @@ mock.module('../services/api/client.js', () => ({
         const { enqueue } = await import('../utils/messageQueueManager.js')
         enqueue({ mode: 'prompt', value: scenario.endsWith('-stop') ? queuedReadWithdrawal : 'Also summarize the results afterwards.' })
       }
+      if (peerSendFollowUp && index === 0) {
+        enqueueScriptInstruction({ mode: 'prompt', value: peerSendRequest })
+      }
       if (scriptFollowUpPhase === 'before-review' && index === 0) {
         enqueueScriptInstruction({ mode: 'prompt', value: scriptFollowUpText })
       }
@@ -699,7 +705,7 @@ const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
 const { createUserMessage } = await import('../utils/messages.js')
 enableConfigs()
 const hasBackgroundScript = scriptCells?.some(cell => cell.run_in_background)
-if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || scenario.startsWith('trial-')) {
+if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || peerSendFollowUp || scenario.startsWith('trial-')) {
   const { getSessionId, switchSession } = await import('../bootstrap/state.js')
   switchSession(getSessionId(), null, { fresh: concurrentScript })
 }
@@ -710,6 +716,8 @@ state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mod
   }),
   ...(scenario === 'native-denials-headless' && { shouldAvoidPermissionPrompts: true }),
   ...(scenario === 'native-fingerprint-rule' && { alwaysDenyRules: { session: ['Read(./a.txt)'] } }),
+  ...(scenario === 'main-peer-send-ask' && { alwaysAskRules: { session: ['SendToPeer'] } }),
+  ...(scenario === 'main-peer-send-deny' && { alwaysDenyRules: { session: ['SendToPeer'] } }),
   ...(scenario === 'native-scope-notice-ask' && { alwaysAskRules: { session: ['Announce'] } }),
   ...(scenario === 'native-scope-notice-deny' && {
     alwaysAskRules: { session: ['Announce'] }, alwaysDenyRules: { session: ['Announce'] },
@@ -784,7 +792,7 @@ const config: Omit<import('../QueryEngine.js').QueryEngineConfig, 'canUseTool'> 
   recordTranscript: async messages => {
     transcript = structuredClone(messages)
     return (scenario.startsWith('measure-') || scenario.startsWith('wait-') || surface !== 'desktop' ||
-      hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || observeReviewUsage || scenario.startsWith('trial-'))
+      hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || peerSendFollowUp || observeReviewUsage || scenario.startsWith('trial-'))
       ? (await import('../utils/sessionStorage.js')).recordTranscript(messages) : null
   },
   ...(runtimeLimits && { codeModeHost: new CodeModeHost(runtimeLimits) }),
@@ -943,8 +951,11 @@ let peerRequests = 0
 if (peerAction) {
   const { createCreatePeerTool } = await import('../../app/sidecar/createPeerTool.js')
   const { createSendToPeerTool } = await import('../../app/sidecar/sendToPeerTool.js')
-  const host: import('../../app/sidecar/peerHostRequester.js').PeerHostRequester = async () => {
+  const host: import('../../app/sidecar/peerHostRequester.js').PeerHostRequester = async verb => {
     peerRequests++
+    if (peerSend && verb === 'peer.deliver') {
+      return { ok: true, value: { messageId: 'fixture-peer-message', outcome: 'queued_live' } } as never
+    }
     return { ok: false, error: { code: 'unavailable', message: 'Unexpected peer request' } }
   }
   config.tools = [...config.tools, createCreatePeerTool(host), createSendToPeerTool(host)]
@@ -1170,6 +1181,7 @@ if (surface === 'desktop') {
   else await controller.submit(routed || mainEdit
     ? scenario.startsWith('delegated-bash-withdrawn-') ? actingWithdrawal : assignment
     : loadSkill ? 'Use the fixture-auto-skill.' :
+    peerSend && !peerSendFollowUp ? peerSendRequest :
     peerAction ? 'Inspect a.txt yourself. Do not create or contact another session.' :
     'Run the isolated action and report the result.', routed ? {
       origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId, creationPrompt: true, ...(parentReference && { assignment: parentReference }) },
