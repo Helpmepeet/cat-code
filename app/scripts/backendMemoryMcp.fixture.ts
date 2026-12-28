@@ -9,6 +9,7 @@ function reply(id: unknown, result: unknown): void {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
 }
 
+let calls = 0
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
   const message = JSON.parse(line) as { id?: unknown; method?: string; params?: { name?: string } }
   if (message.id === undefined) continue
@@ -29,7 +30,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
       break
     case 'tools/call':
       if (message.params?.name === 'ping') {
-        reply(message.id, { content: [{ type: 'text', text: marker }] })
+        reply(message.id, { content: [{ type: 'text', text: marker + '-mcp-' + ++calls }] })
         break
       }
       // Fall through to the standard error for unsupported requests.

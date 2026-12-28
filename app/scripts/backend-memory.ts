@@ -1,10 +1,13 @@
 /**
- * macOS, from repo root: bun app/scripts/backend-memory.ts <packaged-sidecar> 10 [mcp]
+ * macOS, from repo root: bun app/scripts/backend-memory.ts <packaged-sidecar> 10 [read|mcp|both] [turns]
  * Measurement starts below Electron. The supervisor, local provider and sampler
  * are the driver. Keep every session attached, in its own trusted workspace.
  * Compare the per-run median of the three "active" footprintMiB totals
  * across repeated trials. Record sampled peak, ready, settled, RSS and timings
- * separately. This is an offline tool turn, not an estimate for arbitrary work.
+ * separately. Multiple turns use numbered phases (active-1, active-2, ...).
+ * "both" calls the reader and the stdio MCP child in the same Script. Host
+ * replies describe the other sessions and an empty project catalog. Results
+ * describe the selected offline workload. External tools vary widely in size.
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -14,21 +17,26 @@ import type { SubmitOptions } from '../shared/protocol.js'
 import { SidecarSupervisor } from '../supervisor/supervisor.js'
 import { sampleBackend } from './backendMemorySample.js'
 
-const [artifact, countArg, mode = 'read'] = process.argv.slice(2)
+const [artifact, countArg, mode = 'read', turnsArg = '1'] = process.argv.slice(2)
 const count = Number(countArg)
+const turns = Number(turnsArg)
 if (!artifact || !existsSync(artifact) || !Number.isInteger(count) || count < 1 || count > 32 ||
-    !['read', 'mcp'].includes(mode) || process.platform !== 'darwin') {
-  throw new Error('Usage on macOS: bun app/scripts/backend-memory.ts <packaged-sidecar> <1..32> [read|mcp]')
+    !Number.isInteger(turns) || turns < 1 || turns > 100 || !['read', 'mcp', 'both'].includes(mode) || process.platform !== 'darwin') {
+  throw new Error('Usage on macOS: bun app/scripts/backend-memory.ts <packaged-sidecar> <1..32> [read|mcp|both] [1..100]')
 }
 const model = CLAUDE_SONNET_4_6_CONFIG.firstParty
-const tool = mode === 'read' ? 'REPL' : 'mcp__memory__ping'
+const usesMcp = mode !== 'read'
+const usesScript = mode !== 'mcp'
+const mcpTool = 'mcp__memory__ping'
+const tool = usesScript ? 'REPL' : mcpTool
 const root = mkdtempSync('/private/tmp/cc-mem-')
 const config = join(root, 'config')
 const sessions = Array.from({ length: count }, (_, i) => ({
-  id: randomUUID(), cwd: join(root, String(i)), marker: randomUUID(), prompt: 'Check the probe ' + randomUUID(),
+  id: randomUUID(), submitId: randomUUID(), cwd: join(root, String(i)), marker: randomUUID(), prompt: '',
   engine: '', readyMs: 0, active: false, accepted: false, result: false, requestedMs: 0, toolMs: 0, pingMs: 0,
 }))
 const now = () => performance.now()
+let turn = 1
 let submitted = 0
 let pinged = 0
 let failure: Error | undefined
@@ -47,7 +55,7 @@ const until = async (check: () => boolean, name: string, sample?: () => Promise<
 // until all engines have executed the tool and returned their own marker.
 type Block = { type: string; content?: unknown; tool_use_id?: string; is_error?: boolean }
 type RequestBody = { stream?: boolean; tools?: { name: string }[]; messages?: { content: string | Block[] }[] }
-const release = Promise.withResolvers<void>()
+let release = Promise.withResolvers<void>()
 function stream(call?: { name: string; id: string; input: object }, hold = false) {
   let timer: ReturnType<typeof setInterval> | undefined
   return new Response(new ReadableStream({
@@ -79,23 +87,29 @@ async function handle(request: Request) {
   if (!body.stream) return Response.json({ id: 'msg_aux', type: 'message', role: 'assistant', model,
     content: [{ type: 'text', text: 'Memory check' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } })
   const messages = JSON.stringify(body.messages ?? [])
-  const session = sessions.find(s => messages.includes(s.prompt))
+  const session = sessions.find(s => s.prompt && messages.includes(s.prompt))
   if (!session || !body.tools?.length) return stream()
   if (body.tools.every(t => t.name === 'StructuredOutput')) return stream()
   if (sessions.some(s => s !== session && (messages.includes(s.prompt) || messages.includes(s.marker)))) {
     throw new Error('Cross-session content detected')
   }
-  const id = 'toolu_' + session.id
+  const id = 'toolu_' + session.submitId
   if (!session.requestedMs) {
     if (!body.tools.some(t => t.name === tool)) throw new Error('Missing ' + tool + ' in model tools')
     session.requestedMs = now() - submitted
-    return stream({ name: tool, id, input: mode === 'read' ? {
-      code: "output(await tools.Read({file_path: 'probe.txt'}))", description: 'Read a workspace marker',
-    } : {} })
+    const code = [
+      turn === 1 ? 'var probeTurn = 1' : 'probeTurn += 1',
+      "output(await tools.Read({file_path: 'probe-' + probeTurn + '.txt'}))",
+      ...(usesMcp ? [`output(await tools.call({name: '${mcpTool}', input: {}}))`] : []),
+    ].join('\n')
+    return stream({ name: tool, id, input: usesScript ? { code, description: 'Read the markers' } : {} })
   }
   const result = body.messages?.flatMap(m => Array.isArray(m.content) ? m.content : [])
     .find(block => block.type === 'tool_result' && block.tool_use_id === id)
-  if (!result || session.toolMs || result.is_error || !JSON.stringify(result.content)?.includes(session.marker)) {
+  const text = JSON.stringify(result?.content) ?? ''
+  if (!result || session.toolMs || result.is_error ||
+      (usesScript && !text.includes(session.marker + '-file-' + turn)) ||
+      (usesMcp && !text.includes(session.marker + '-mcp-' + turn))) {
     throw new Error('Missing, duplicated or incorrect tool result')
   }
   session.toolMs = now() - submitted
@@ -107,11 +121,14 @@ async function measure() {
   writeFileSync(join(config, '.config.json'), JSON.stringify({ projects: Object.fromEntries(
     sessions.map(s => [s.cwd, { hasTrustDialogAccepted: true }]),
   ) }))
-  writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: [tool] } }))
+  writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: mode === 'both' ? [tool, mcpTool] : [tool] } }))
   for (const s of sessions) {
     mkdirSync(s.cwd)
     writeFileSync(join(s.cwd, 'probe.txt'), s.marker)
-    if (mode === 'mcp') {
+    if (usesScript) {
+      for (let i = 1; i <= turns; i++) writeFileSync(join(s.cwd, `probe-${i}.txt`), s.marker + '-file-' + i)
+    }
+    if (usesMcp) {
       mkdirSync(join(s.cwd, '.cat-code'))
       writeFileSync(join(s.cwd, '.cat-code/settings.local.json'), JSON.stringify({ enabledMcpjsonServers: ['memory'] }))
       writeFileSync(join(s.cwd, '.mcp.json'), JSON.stringify({ mcpServers: { memory: {
@@ -148,13 +165,30 @@ async function measure() {
     }
     if (event.type !== 'frame') return
     const frame = event.frame
+    // In desktop these two startup lookups are answered by main. Leaving them
+    // pending adds a peer timeout and a catalog timeout to every first turn.
+    if (frame.kind === 'host.request') {
+      const reply = { type: 'host.result' as const, requestId: frame.requestId, ok: true }
+      if (frame.verb === 'peers.list') {
+        const peers = sessions.flatMap((peer, i) => peer === s ? [] : [{
+          name: 'Session ' + (i + 1), appSessionId: peer.id, engineSessionId: peer.engine || null,
+          status: 'live' as const, title: null, lastActivity: Date.now(),
+        }])
+        supervisor.send(s.id, { ...reply, value: { peers } })
+      } else if (frame.verb === 'workspaces.list') {
+        supervisor.send(s.id, { ...reply, value: { eligible: false, workspaces: [] } })
+      } else {
+        failure = new Error('Unexpected host request ' + frame.verb)
+      }
+      return
+    }
     if (frame.kind === 'ready') { s.engine = frame.engineSessionId; s.readyMs = now() - began }
     if (frame.kind === 'submit.result') {
-      if (frame.submitId !== s.id || !frame.accepted || frame.queued) failure = new Error('Submit rejected or queued')
+      if (frame.submitId !== s.submitId || !frame.accepted || frame.queued) failure = new Error('Submit rejected or queued')
       s.accepted = true
     }
     if (frame.kind === 'error') failure = new Error(frame.message)
-    if (frame.kind === 'pong' && frame.nonce === s.id) s.pingMs = now() - pinged
+    if (frame.kind === 'pong' && frame.nonce === s.submitId) s.pingMs = now() - pinged
     if (frame.kind !== 'event') return
     if (frame.event.type === 'permission.requested') failure = new Error('Unexpected permission prompt')
     if (frame.event.type === 'turn.status') s.active = frame.event.activeTurn
@@ -185,44 +219,64 @@ async function measure() {
     }
     // Serialize samples. Roughly 100 ms resolution can miss shorter lived
     // subprocesses, so the maximum is a sampled peak, never a high water mark.
-    await until(() => sessions.every(s => s.engine && (mode !== 'mcp' || existsSync(join(s.cwd, 'pid')))),
+    await until(() => sessions.every(s => s.engine && (!usesMcp || existsSync(join(s.cwd, 'pid')))),
       'ready', () => sample('startup'))
     if (new Set(sessions.map(s => s.engine)).size !== count) throw new Error('Duplicated engine identity')
     await Bun.sleep(500)
     await sample('ready')
-    submitted = now()
-    for (const s of sessions) {
-      const options: SubmitOptions = { submitId: s.id }
-      supervisor.send(s.id, { type: 'app.submit', requestId: s.id, prompt: s.prompt, options })
+    const perTurn = []
+    for (turn = 1; turn <= turns; turn++) {
+      const phase = (name: string) => turns === 1 ? name : name + '-' + turn
+      release = Promise.withResolvers<void>()
+      for (const s of sessions) {
+        s.submitId = randomUUID()
+        s.prompt = 'Check the probe ' + randomUUID()
+        s.accepted = false
+        s.result = false
+        s.requestedMs = 0
+        s.toolMs = 0
+        s.pingMs = 0
+      }
+      submitted = now()
+      for (const s of sessions) {
+        const options: SubmitOptions = { submitId: s.submitId }
+        supervisor.send(s.id, { type: 'app.submit', requestId: s.submitId, prompt: s.prompt, options })
+      }
+      await until(() => sessions.every(s => s.accepted && s.active && s.toolMs), 'concurrent active tool turns', () => sample(phase('turn')))
+      pinged = now()
+      for (const s of sessions) supervisor.send(s.id, { type: 'app.ping', nonce: s.submitId })
+      await until(() => sessions.every(s => s.pingMs), 'pong')
+      for (let i = 0; i < 3; i++) {
+        await Bun.sleep(turns === 1 ? 500 : 150)
+        await sample(phase('active'))
+        if (sessions.some(s => !s.active || s.result)) throw new Error('Early completion')
+      }
+      release.resolve()
+      await until(() => sessions.every(s => s.result && !s.active), 'successful completion')
+      await Bun.sleep(turns === 1 ? 2000 : 150)
+      await sample(phase('settled'))
+      if (failure) throw failure
+      perTurn.push(sessions.map(({ readyMs, requestedMs, toolMs, pingMs }) => ({ readyMs, requestedMs, toolMs, pingMs })))
     }
-    await until(() => sessions.every(s => s.accepted && s.active && s.toolMs), 'concurrent active tool turns', () => sample('turn'))
-    pinged = now()
-    for (const s of sessions) supervisor.send(s.id, { type: 'app.ping', nonce: s.id })
-    await until(() => sessions.every(s => s.pingMs), 'pong')
-    for (let i = 0; i < 3; i++) {
-      await Bun.sleep(500)
-      await sample('active')
-      if (sessions.some(s => !s.active || s.result)) throw new Error('Early completion')
+    if (turns > 1) {
+      await Bun.sleep(3000)
+      await sample('late')
     }
-    release.resolve()
-    await until(() => sessions.every(s => s.result && !s.active), 'successful completion')
-    await Bun.sleep(2000)
-    await sample('settled')
     if (failure) throw failure
-    if (mode === 'mcp') {
+    if (usesMcp) {
       for (const s of sessions) fixturePids.add(Number(readFileSync(join(s.cwd, 'pid'), 'utf8')))
       if (fixturePids.size !== count || samples.some(sample => sample.phase !== 'startup' &&
           sample.processes.filter(p => fixturePids.has(p.pid)).length !== count)) {
         throw new Error('Expected a distinct connected MCP child per session')
       }
     }
-    const timings = sessions.map(({ readyMs, requestedMs, toolMs, pingMs }) => ({ readyMs, requestedMs, toolMs, pingMs }))
+    const timings = perTurn.at(-1)!
     const totals = samples.map(({ phase, ms, processes }) => ({
       phase, ms, processes: processes.length,
       footprintMiB: processes.reduce((sum, p) => sum + p.footprintBytes, 0) / 2 ** 20,
       rssMiB: processes.reduce((sum, p) => sum + p.rssBytes, 0) / 2 ** 20,
     }))
-    return { count, mode, roots, timings, totals, samples }
+    return { count, mode, turns, roots, timings, perTurn, totals, samples }
   } finally {
     process.off('SIGINT', interrupted)
     process.off('SIGTERM', interrupted)
