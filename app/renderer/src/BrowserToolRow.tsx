@@ -1,11 +1,10 @@
-import { memo, useCallback, useContext, useId, useMemo, useState } from 'react'
+import { memo, useContext, useId, useMemo, type ComponentType } from 'react'
 import { AutoModeReviewMark } from './AutoModeReviewMark.js'
 import { visibleAutoModeReason } from './autoModeReview.js'
 import { browserToolView, type BrowserToolView, type SessionBrowserTool } from './browserToolPresentation.js'
 import { focusedCallPhase } from './focusedCallText.js'
 import type { FocusedCall } from './focusedLive.js'
-import { ImagePreview } from './ImagePreview.js'
-import { RetainToolCardAncestorsContext, useToolCardExpanded } from './toolCardExpansion.js'
+import { useToolCardExpanded } from './toolCardExpansion.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
 import type { ToolResultImageProjection } from './transcriptProjector.js'
 import { FocusedTurnSettledContext } from './transcriptMode.js'
@@ -53,28 +52,13 @@ function BrowserReadDetail({ toolUseId, tool, view }: { toolUseId: string; tool:
   </>
 }
 
-const BrowserScreenshotPreview = memo(function BrowserScreenshotPreview({ image }: { image: ToolResultImageProjection }) {
-  const [open, setOpen] = useState(false)
-  const retain = useContext(RetainToolCardAncestorsContext)
-  const close = useCallback(() => setOpen(false), [])
-  const src = useMemo(() => `data:${image.mediaType};base64,${image.data}`, [image])
-  return <>
-    <button type="button" className="browser-tool-shot" aria-label="Open screenshot" aria-haspopup="dialog" onClick={() => {
-      retain?.()
-      setOpen(true)
-    }}>
-      <img src={src} alt="" decoding="async" loading="lazy" />
-    </button>
-    {open && <ImagePreview src={src} label="Browser screenshot" onClose={close} />}
-  </>
-})
-
-export const BrowserToolRow = memo(function BrowserToolRow({ tool, row, waiting = false, auditStatus, auditError }: {
+export const BrowserToolRow = memo(function BrowserToolRow({ tool, row, waiting = false, auditStatus, auditError, Screenshot }: {
   tool: SessionBrowserTool
   row: FocusedCall
   waiting?: boolean
   auditStatus?: string
   auditError?: string
+  Screenshot?: ComponentType<{ image: ToolResultImageProjection }>
 }) {
   const settled = useContext(FocusedTurnSettledContext)
   const phase = auditStatus === 'unknown' ? 'unknown' : auditStatus === 'blocked' ? 'blocked' : auditStatus === 'failed' ? 'failed'
@@ -87,6 +71,6 @@ export const BrowserToolRow = memo(function BrowserToolRow({ tool, row, waiting 
       : <div className="browser-tool-line"><BrowserWords tool={tool} view={view} /></div>}
     {row.autoModeReview && <div className="browser-tool-review"><AutoModeReviewMark review={row.autoModeReview} /></div>}
     {view.error && <div className="browser-tool-error">{view.error}</div>}
-    {view.image && <BrowserScreenshotPreview image={view.image} />}
+    {view.image && Screenshot && <Screenshot image={view.image} />}
   </div>
 })
