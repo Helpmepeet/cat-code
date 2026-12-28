@@ -10,6 +10,7 @@
  * callback that only works by automatic-batching happenstance.
  */
 import type { ServerFrame, SessionId } from '../../shared/protocol.js'
+import { shareToolResultStrings } from '../../shared/shareToolResultStrings.js'
 
 /** Marker action folded by `withBatch`. Reserved: no real action uses this `type`. */
 export type BatchAction<A> = { type: '__frameBatch'; actions: readonly A[] }
@@ -77,15 +78,23 @@ export type ServerFrameBatchHandlers = {
  * (per-batch, not per-frame).
  */
 export function applyServerFrameBatch(
-  frames: readonly ServerFrame[],
+  delivered: readonly ServerFrame[],
   h: ServerFrameBatchHandlers,
   baseline = false,
 ): void {
-  if (frames.length === 0) return
-  const frameActions: FrameReducerAction[] = frames.map(frame => ({
-    type: 'frame',
-    frame,
-  }))
+  if (delivered.length === 0) return
+  // IPC copies both strings independently. Reuse the same backing in the
+  // raw log and projection, without cloning ordinary delivery batches.
+  let retained: ServerFrame[] | undefined
+  const frameActions: FrameReducerAction[] = delivered.map((frame, index) => {
+    const stored = shareToolResultStrings(frame)
+    if (stored !== frame) {
+      retained ??= delivered.slice()
+      retained[index] = stored
+    }
+    return { type: 'frame', frame: stored }
+  })
+  const frames = retained ?? delivered
 
   h.setActiveSessionId(current => {
     const roster = h.getRosterById()
