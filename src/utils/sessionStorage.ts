@@ -7098,7 +7098,8 @@ async function readLiteMetadata(
       chunk.includes('"forkedFrom"'),
   )
 
-  return {
+  // Small substring fields can otherwise retain both full transcript windows for every catalog entry.
+  return structuredClone({
     firstPrompt,
     hasConversation,
     forked,
@@ -7116,7 +7117,7 @@ async function readLiteMetadata(
     prUrl,
     prRepository,
     lastTimestamp,
-  }
+  })
 }
 
 function readSessionBindingFromEnv(): SessionBinding {
