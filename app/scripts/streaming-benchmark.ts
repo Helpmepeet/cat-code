@@ -13,6 +13,8 @@ const requestedWorkload = valueAfter('--workload')
 const requestedPolicy = valueAfter('--policy')
 const requestedOut = valueAfter('--out')
 const mode = transcriptMode(valueAfter('--transcript-mode'))
+// --footprint adds macOS vmmap summaries outside the scored interval.
+const footprint = process.argv.includes('--footprint')
 const profile = process.argv.includes('--profile')
 if (run && !requestedOut) throw new Error('--run requires --out so raw samples survive scratch cleanup')
 const workloads = requestedWorkload ? availableWorkloads.filter(item => item.id === requestedWorkload) : manifest.workloads
@@ -25,7 +27,7 @@ const sourcePaths = [
   'shared/ipcChannels.ts', 'renderer/src/App.tsx', 'renderer/src/rawMessageLog.ts', 'preload/preload.ts',
   'scripts/streaming-benchmark.ts', 'scripts/streaming-benchmark-main.ts', 'scripts/streaming-benchmark-observer.ts',
   'scripts/streaming-benchmark-cleanup.ts', 'scripts/streaming-benchmark.vite.config.ts', 'package.json',
-  'scripts/streaming-benchmark-runtime.ts',
+  'scripts/streaming-benchmark-runtime.ts', 'scripts/rendererMemoryTrajectory.ts',
   'scripts/streaming-benchmark-fixture.ts',
   'scripts/streaming-benchmark-instrumentation.ts',
   '../src/utils/usageWindow.ts', '../src/constants/apiLimits.ts',
@@ -87,6 +89,7 @@ try {
         const outcome = await runOwnedElectron(electron, join(bundleOut, 'main.mjs'), sample, allowlistedEnv({
           CLAUDE_CONFIG_DIR: join(sample, 'config'), CATCODE_STREAMING_BENCHMARK_RUN_DIR: sample,
           CATCODE_STREAMING_BENCHMARK_RENDERER_OUT: rendererOut, CATCODE_STREAMING_BENCHMARK_PRELOAD: join(bundleOut, 'preload.cjs'),
+          CATCODE_STREAMING_BENCHMARK_FOOTPRINT: footprint ? '1' : '0',
           CATCODE_STREAMING_BENCHMARK_WORKLOAD: workload.id, CATCODE_STREAMING_BENCHMARK_POLICY: policy,
           CATCODE_STREAMING_BENCHMARK_TRANSCRIPT_MODE: mode, CATCODE_STREAMING_BENCHMARK_PROFILE: profile ? '1' : '0',
         }), manifest.warmupMs + manifest.durationMs + 30_000)

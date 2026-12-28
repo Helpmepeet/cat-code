@@ -1,13 +1,16 @@
 /** Focused Electron delivery-pipeline benchmark. It never starts an engine or provider. */
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { parseVmmapSummary } from './rendererMemoryTrajectory.js'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { AttachmentGate } from '../main/attachmentGate.js'
 import { createLiveFrameDeliveryCoordinator, type LiveFrameDeliveryCoordinator } from '../main/liveFrameBatcher.js'
 import { createDeliveryTraceSink, deliveryMessageKindOfFrame } from '../main/deliveryTraceSink.js'
 import { availableWorkloads, createFixture, digest, manifest } from './streaming-benchmark-fixture.js'
-import { performanceMetricDeltas, transcriptMode } from './streaming-benchmark-instrumentation.js'
+import { electronMemorySnapshot, performanceMetricDeltas, transcriptMode } from './streaming-benchmark-instrumentation.js'
 import type { SessionDescriptor } from '../shared/hostApi.js'
 import { PROTOCOL_VERSION, type ServerFrame } from '../shared/protocol.js'
 import { mintDeliveryTrace, type DeliveryAcknowledgement } from '../shared/deliveryTrace.js'
@@ -55,6 +58,21 @@ mkdirSync(sessionDataDir, { recursive: true })
 app.setPath('userData', userDataDir)
 app.setPath('sessionData', sessionDataDir)
 
+// Sample only our Electron children and main, after timing and trace collection.
+// RSS can miss hundreds of MiB of graphics allocations on macOS.
+async function physicalMemory(pid: number) {
+  try {
+    const { stdout } = await promisify(execFile)('/usr/bin/vmmap', ['-summary', String(pid)], {
+      timeout: 5_000, maxBuffer: 4 * 1024 * 1024,
+    })
+    const { footprintBytes, footprintPeakBytes, rows } = parseVmmapSummary(stdout)
+    const iosurfaceResidentBytes = rows.find(row => row.type === 'IOSurface')?.residentBytes ?? null
+    return { pid, footprintBytes, footprintPeakBytes, iosurfaceResidentBytes }
+  } catch {
+    return { pid, footprintBytes: null, footprintPeakBytes: null, iosurfaceResidentBytes: null }
+  }
+}
+
 async function run(): Promise<void> {
   await app.whenReady()
   stage('app-ready')
@@ -80,11 +98,12 @@ const descriptors: SessionDescriptor[] = Array.from({ length: workload.sessions 
 }))
 
 const window = new BrowserWindow({
-  show: true,
+  show: false,
   width: 1100,
   height: 720,
   webPreferences: { preload: preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false },
 })
+window.showInactive()
 const rendererDiagnostics: string[] = []
 const rememberRendererDiagnostic = (message: string) => {
   rendererDiagnostics.push(message.replace(/\s+/g, ' ').slice(0, 512))
@@ -221,7 +240,8 @@ if (profileEnabled) {
   await window.webContents.debugger.sendCommand('Profiler.start')
   metricsBefore = (await window.webContents.debugger.sendCommand('Performance.getMetrics')).metrics
 }
-const processMetricsBefore = cpuSnapshot()
+const appMetricsBefore = app.getAppMetrics()
+const processMetricsBefore = cpuSnapshot(appMetricsBefore)
 const cpuStart = process.cpuUsage()
 const wallStart = performance.now()
 await deliverFixture(fixture, true, wallStart)
@@ -264,6 +284,12 @@ const result = {
   noRawStateChangeFrames: observer.noRawStateChangeCount, observerOverflowed: observer.overflowed, queue: coordinator.stats(),
   wallMs: wallEnd - wallStart, mainCpuMicros: cpu.user + cpu.system,
   electronCpu: cpuDeltas(processMetricsBefore, processMetricsAfter),
+  electronMemory: {
+    before: electronMemorySnapshot(appMetricsBefore),
+    after: electronMemorySnapshot(processMetrics),
+    postScorePhysical: process.platform === 'darwin' && process.env.CATCODE_STREAMING_BENCHMARK_FOOTPRINT === '1'
+      ? await Promise.all(processMetrics.map(item => physicalMemory(item.pid))) : null,
+  },
   latencyMs: latencies, calibration: { before: calibrationBefore, after: calibrationAfter },
   clockAlignmentUncertaintyMs: clockAlignmentUncertaintyMs(calibrationBefore, calibrationAfter),
   expectedTraceHash: digest(expectedTraceIds), observedTraceHash: digest(observedTraceIds), frameOrderVerified: true,
