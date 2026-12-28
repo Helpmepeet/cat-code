@@ -207,7 +207,7 @@ import {
   ActionCopyIcon,
   ActionRewindIcon,
 } from './SessionActionIcons.js'
-import { parseToolAck, type ToolAck } from './toolAck.js'
+import { toolAckForResult, type ToolAck } from './toolAck.js'
 import {
   AdditionSourceRow,
   GrepSourceRow,
@@ -3051,7 +3051,6 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
     return <CompletedGeneratedImageCard row={row} />
   }
 
-  const content = row.result?.content ?? ''
   const isImageDone = row.toolFamily === 'imagegen' && row.status === 'success'
   const hasResultImages = (row.result?.images?.length ?? 0) > 0
   const ack = toolAckForResult(row.result)
@@ -3101,7 +3100,7 @@ function ToolCardContent({ row }: { row: ToolUseNestedRow }) {
           ) : null
         }
       >
-        {!launchOnly ? <ToolCardBody row={row} content={content} ack={ack} omitDuplicateDenial showPath={targetPath === undefined} /> : null}
+        {!launchOnly ? <ToolCardBody row={row} ack={ack} omitDuplicateDenial showPath={targetPath === undefined} /> : null}
       </ToolCardShell>
       {row.children.length > 0 ? (
         <div className="mt-2 border-l border-accent/20 pl-3">
@@ -3801,7 +3800,6 @@ const ToolRunRow = memo(function ToolRunRow({
     setOpen(next)
     store?.set(runKey, true)
   }
-  const content = row.result?.content ?? ''
   const resultEntrance = useContext(TranscriptMotionContext).results
   const resolving = resultEntrance.active.has(row.id)
   const st = STATE_STYLE[row.status]
@@ -3861,7 +3859,6 @@ const ToolRunRow = memo(function ToolRunRow({
           <AutoModeReviewReason review={row.autoModeReview} />
           <ToolCardBody
             row={row}
-            content={content}
             ack={toolAckForResult(row.result)}
             omitDuplicateDenial
           />
@@ -4050,9 +4047,10 @@ function toolRunDigest(family: ToolRunFamily, row: ToolRunMember): string | null
   }
   const result = row.result
   if (result === null || result === undefined) return null
-  if (result.isError === true || result.content.length === 0) return null
+  if (result.isError === true) return null
   const cached = readDigestByResult.get(result)
   if (cached !== undefined) return cached
+  if (result.content.length === 0) return null
   const source = parseReadSource(result.content)
   const label =
     source.numbers === null
@@ -4682,13 +4680,13 @@ function MemoryNoteBody({ row }: { row: ToolUseNestedRow }) {
 /** Per-family body from real data. */
 function ToolCardBody({
   row,
-  content,
+  content = row.result?.content ?? '',
   ack,
   omitDuplicateDenial = false,
   showPath = true,
 }: {
   row: ToolUseNestedRow
-  content: string
+  content?: string
   ack: ToolAck | null
   omitDuplicateDenial?: boolean | 'script'
   showPath?: boolean
@@ -5125,17 +5123,7 @@ function ComputerStepPeek({ row }: { row: ToolUseNestedRow }) {
  * retained by reference until its row changes; WeakMap entries therefore die
  * with the result and require no eviction path.
  */
-const toolAckByResult = new WeakMap<ToolResultProjection, ToolAck | null>()
 const bashTailByResult = new WeakMap<ToolResultProjection, string[]>()
-
-function toolAckForResult(result: ToolResultProjection | null): ToolAck | null {
-  if (result === null) return null
-  const cached = toolAckByResult.get(result)
-  if (cached !== undefined) return cached
-  const ack = parseToolAck(result.content)
-  toolAckByResult.set(result, ack)
-  return ack
-}
 
 function bashTailForResult(result: ToolResultProjection | null): string[] {
   if (result === null || result.content.length === 0) return []

@@ -148,6 +148,7 @@ import {
   reduceRawMessageLog,
   selectRawMessageLog,
 } from './rawMessageLog.js'
+import { retainReadResults } from './retainedReadResults.js'
 import {
   type TranscriptState,
   createTranscriptState,
@@ -1317,7 +1318,7 @@ export function App() {
             dispatchOutputTokens({ type: 'session-reset', sessionId })
           },
           applyFrames: () =>
-            applyServerFrameBatch(frames, {
+            applyServerFrameBatch(retainReadResults(frames), {
               getRosterById: () => shellRef.current.byId,
               setActiveSessionId: updater => setActiveSessionId(current => {
                 const sessionId = updater(current)
