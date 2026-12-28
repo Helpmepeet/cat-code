@@ -677,7 +677,9 @@ test('a new persistent chat keeps its direct tools when Code Mode enrollment can
       CODE_MODE_TEST_CHAT_ID: crypto.randomUUID(),
       CODE_MODE_TEST_FRESH: '1',
     })
-    expect(evidence.modelBodies[0].tools.map((tool: { name: string }) => tool.name)).toContain('Bash')
+    const tools = evidence.modelBodies[0].tools.map((tool: { name: string }) => tool.name)
+    expect(tools).toContain('Bash')
+    expect(tools).not.toContain('REPL')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

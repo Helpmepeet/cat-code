@@ -67,7 +67,7 @@ import type {
 import { logError } from './utils/log.js'
 import { workerAnswerPrefixes, workerAnswerText } from './utils/workerAnswer.js'
 import { isDetachedCodeModeReceipt, retryFailedCodeModePublications } from './tools/REPLTool/codeModeHost.js'
-import { codeModeModelTools, codeModeServerUpdate, hasScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
+import { codeModeModelTools, codeModeServerUpdate, hasScriptTool, isNativeScriptTool, usesScriptForCodingTools } from './tools/REPLTool/codeModeModelTools.js'
 import { initializeCodeModePreference } from './tools/REPLTool/codeModePreference.js'
 import { isReplModeEnabled, REPL_TOOL_NAME } from './tools/REPLTool/constants.js'
 import { getCacheControl, getPromptCachingEnabled } from './services/api/claude.js'
@@ -97,7 +97,7 @@ import {
 } from './services/api/errorUtils.js'
 import { generateToolUseSummary } from './services/toolUseSummary/toolUseSummaryGenerator.js'
 import { buildProviderInstructionAssembly } from './services/api/instructionAssembly.js'
-import { withScriptFirstToolGuidance } from './constants/promptStyles/scriptToolGuidance.js'
+import { withoutScriptToolGuidance, withScriptFirstToolGuidance } from './constants/promptStyles/scriptToolGuidance.js'
 import { withHarnessFeedback } from './constants/harnessFeedback.js'
 import {
   createAgentPendingMessageAttachment,
@@ -446,7 +446,7 @@ async function* queryLoop(
 > {
   // Immutable params — never reassigned during the query loop.
   const {
-    systemPrompt: baseSystemPrompt,
+    systemPrompt: initialSystemPrompt,
     systemContext,
     canUseTool,
     fallbackModel,
@@ -623,6 +623,9 @@ async function* queryLoop(
       isReplModeEnabled() && hasScriptTool(params.toolUseContext.options.tools)) {
     await initializeCodeModePreference(params.toolUseContext)
   }
+  const preference = params.toolUseContext.getAppState().codeModePreference
+  const nativeOnly = preference?.sessionId === getSessionId() && !preference.enabled
+  const baseSystemPrompt = nativeOnly ? withoutScriptToolGuidance(initialSystemPrompt) : initialSystemPrompt
 
   // Cache-sharing children inherit transcript rows, but the starting roster is
   // main-only. Filter the child view without changing the parent's saved history.
@@ -737,6 +740,14 @@ async function* queryLoop(
         ...toolUseContext,
         persistentClock: undefined,
         options: { ...toolUseContext.options, tools: toolUseContext.options.tools.filter(tool => !isPersistentClockTool(tool.name)) },
+      }
+    }
+    // A runtime refresh can restore the full registry between requests. Remove
+    // Script from execution as well as declarations, including for stale calls.
+    if (nativeOnly && hasScriptTool(toolUseContext.options.tools)) {
+      toolUseContext = {
+        ...toolUseContext,
+        options: { ...toolUseContext.options, tools: toolUseContext.options.tools.filter(tool => !isNativeScriptTool(tool)) },
       }
     }
     toolUseContext = withUserInstructions(toolUseContext)

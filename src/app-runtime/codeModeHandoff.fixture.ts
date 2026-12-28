@@ -458,7 +458,7 @@ if (reviewedShellOverlap) {
   }, 0)
   pollBeforeRelease = PollTool.mapToolResultToToolResultBlockParam(poll, 'poll-before-release').content
   await writeFile('release', '')
-} else if (slow) {
+} else if (slow && scenario !== 'direct-tools') {
   await waitForFile('effects.txt')
   if (queuedScript) {
     await secondQueued.promise

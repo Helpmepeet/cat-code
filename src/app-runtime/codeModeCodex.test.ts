@@ -46,7 +46,8 @@ test('final Codex requests hide direct coding tools in fresh and reopened Code M
       const requests = await run(root, phase === 'legacy' ? crypto.randomUUID() : chat, phase)
       expect(requests).toHaveLength(phase === 'fresh' ? 3 : 2)
       for (const body of requests) {
-        expect(topLevel(body)).toContain('REPL')
+        expect(topLevel(body).includes('REPL')).toBe(phase !== 'legacy')
+        expect(additional(body)).not.toContain('REPL')
         const context = JSON.stringify(body.input)
         expect(context.split('connecting-codex')).toHaveLength(phase === 'legacy' ? 1 : 2)
         expect(context).not.toContain('unused-private-command')

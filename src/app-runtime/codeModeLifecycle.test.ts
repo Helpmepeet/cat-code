@@ -92,7 +92,7 @@ test(`${mode}: untyped delegation starts fresh and inherits Code Mode without lo
   expect(JSON.stringify(evidence.workerRequests[0].messages)).not.toContain('Parent-only conversation marker')
   for (const request of evidence.workerRequests) {
     const names = request.tools.map((tool: { name: string }) => tool.name)
-    expect(names).toContain('REPL')
+    expect(names.includes('REPL')).toBe(mode !== 'worker-legacy')
     expect(names.includes('Bash')).toBe(mode === 'worker-legacy')
     expect(names.includes('Read')).toBe(mode === 'worker-legacy')
   }

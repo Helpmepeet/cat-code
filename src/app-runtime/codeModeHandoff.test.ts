@@ -319,18 +319,26 @@ test('streaming Poll waits for the provider terminal after an early Script hando
   expect(audit(result.records, false).map(receipt => receipt.status)).toEqual(['running', 'completed'])
 }, 20_000)
 
-test.each(['quick', 'explicit-foreground', 'accept-edits', 'default', 'no-poll', 'denied-poll', 'direct-tools'] as const)('%s Script stays foreground', async scenario => {
+test('Code Mode off rejects a stale Script without dispatching any children', async () => {
+  const result = await runScenario('direct-tools')
+  const names = result.requests[0].tools.map((tool: { name: string }) => tool.name)
+  expect(names).toContain('Bash')
+  expect(names).not.toContain('REPL')
+  expect(names).not.toContain('Poll')
+  expect(JSON.stringify(result.events)).toContain('No such tool available: REPL')
+  expect(result.effects).toBe('')
+  expect(result.reviews).toBe('')
+  expect(result.taskIds).toEqual([])
+  expect(audit(result.records, false)).toEqual([])
+}, 20_000)
+
+test.each(['quick', 'explicit-foreground', 'accept-edits', 'default', 'no-poll', 'denied-poll'] as const)('%s Script stays foreground', async scenario => {
   const result = await runScenario(scenario)
   expect(result.permissionRequests).toEqual([])
   expect(result.taskIds).toEqual([])
   expect(result.effects).toBe(scenario === 'quick' ? '' : 'x')
   expect(result.reviews).toBe('x')
   expect(result.requests).toHaveLength(2)
-  if (scenario === 'direct-tools') {
-    const names = result.requests[0].tools.map((tool: { name: string }) => tool.name)
-    expect(names).toContain('Bash')
-    expect(names).not.toContain('Poll')
-  }
   for (const receipts of [audit(result.records, false), audit(result.events, true)]) {
     expect(receipts.map(receipt => receipt.status)).toEqual(['completed'])
     expect(receipts[0].taskId).toBeUndefined()

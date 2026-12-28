@@ -737,10 +737,6 @@ if (isBackgroundCompaction) {
   })
 }
 enableConfigs()
-if (scenario === 'notebook') {
-  const { getSessionId, switchSession } = await import('../bootstrap/state.js')
-  switchSession(getSessionId())
-}
 if (isCodeFirstReopen) {
   const { setSessionPersistenceDisabled, switchSession } = await import('../bootstrap/state.js')
   const { asSessionId } = await import('../types/ids.js')

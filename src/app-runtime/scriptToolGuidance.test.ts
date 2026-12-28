@@ -47,7 +47,7 @@ for (const provider of ['claude', 'gpt'] as const) {
       const directTools = ['Read', 'Bash', 'Edit', 'apply_patch']
       const legacyTools = ['Bash', provider === 'gpt' ? 'apply_patch' : 'Edit', 'Read'].sort()
       for (const phase of ['fresh', 'reopened', 'legacy'] as const) {
-        expect(evidence[phase]!.tools).toContain('REPL')
+        expect(evidence[phase]!.tools.includes('REPL')).toBe(phase !== 'legacy')
         expect(evidence[phase]!.tools).toContain('Agent')
         expect(evidence[phase]!.prompt.includes(provider === 'gpt'
           ? 'Work directly unless delegation has a concrete benefit'
@@ -57,7 +57,11 @@ for (const provider of ['claude', 'gpt'] as const) {
         expect(evidence[phase]!.tools.filter(name => directTools.includes(name)).sort())
           .toEqual(phase === 'legacy' ? legacyTools : [])
       }
-      expect(evidence.legacy!.scriptGuidance).toContain('direct coding tools remain available')
+      expect(evidence.legacy!.scriptGuidance).toBeUndefined()
+      expect(evidence.legacy!.scriptDescription).toBeUndefined()
+      expect(evidence.legacy!.prompt).not.toContain('REPL')
+      expect(evidence.legacy!.prompt).not.toContain('persistent programming environment')
+      if (provider === 'gpt') expect(evidence.legacy!.prompt).toContain('Issue independent tool calls together')
       if (provider === 'claude') {
         expect(evidence.legacy!.prompt.includes('Bash: shell commands.')).toBe(true)
         expect(evidence.legacy!.prompt.includes('make all independent tool calls in parallel')).toBe(true)

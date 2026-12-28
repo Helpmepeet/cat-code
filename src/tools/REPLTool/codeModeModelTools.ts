@@ -12,7 +12,7 @@ export function isScriptCodingTool(tool: Tool): boolean {
   return !tool.isMcp && !tool.mcpInfo && scriptFirstTools.has(tool.name)
 }
 
-function isNativeScriptTool(tool: Tool): boolean {
+export function isNativeScriptTool(tool: Tool): boolean {
   return tool.name === REPL_TOOL_NAME && !tool.isMcp && !tool.mcpInfo
 }
 

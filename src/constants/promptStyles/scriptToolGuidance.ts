@@ -15,11 +15,25 @@ const scriptFirstGuidance = `Use ${REPL_TOOL_NAME} for granted file and shell op
 export const DIRECT_GPT_BATCHING = 'Issue independent tool calls together in one turn.'
 export const DIRECT_CLAUDE_BATCHING = 'You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead. Never run file edits concurrently when their paths overlap; sequence them and re-read before the next edit.'
 
-export function withScriptFirstToolGuidance(systemPrompt: SystemPrompt, gpt: boolean): SystemPrompt {
-  const directLine = `\n - ${DIRECT_SCRIPT_TOOL_GUIDANCE}\n`
-  const section = systemPrompt.findIndex(part =>
+const directLine = `\n - ${DIRECT_SCRIPT_TOOL_GUIDANCE}\n`
+
+function scriptSection(systemPrompt: SystemPrompt): number {
+  return systemPrompt.findIndex(part =>
     /^# using your tools\n/i.test(part) && part.includes(directLine),
   )
+}
+
+// The base prompt is built before the session's Code Mode preference is loaded.
+export function withoutScriptToolGuidance(systemPrompt: SystemPrompt): SystemPrompt {
+  const section = scriptSection(systemPrompt)
+  if (section === -1) return systemPrompt
+  const updated = [...systemPrompt]
+  updated[section] = updated[section]!.replace(directLine, '\n')
+  return asSystemPrompt(updated)
+}
+
+export function withScriptFirstToolGuidance(systemPrompt: SystemPrompt, gpt: boolean): SystemPrompt {
+  const section = scriptSection(systemPrompt)
   if (section === -1) return asSystemPrompt([
     ...systemPrompt,
     `# Using Your Tools\n - ${scriptFirstGuidance}\n - ${workflow}`,
