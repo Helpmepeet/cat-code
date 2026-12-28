@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
-import type { ComputerWindowCapture } from '../../shared/computerWindowCapture.js'
+import type { ComputerWindowCapture, ComputerWindowCaptureRequest } from '../../shared/computerWindowCapture.js'
 import type { ComputerStep } from './computerPaneModel.js'
 
 const LIMIT = 40
@@ -7,6 +7,7 @@ const empty: ReadonlyMap<string, ComputerWindowCapture> = new Map()
 const sessions = new Map<string, ReadonlyMap<string, ComputerWindowCapture>>()
 const order = new Map<string, { session: string; step: string }>()
 const listeners = new Set<() => void>()
+const pending = new Map<string, { remaining: number }>()
 let queue = Promise.resolve()
 
 function subscribe(listener: () => void) {
@@ -32,6 +33,32 @@ function publish(session: string, step: string, capture: ComputerWindowCapture) 
   for (const listener of listeners) listener()
 }
 
+export function disposeComputerWindowCaptures(session: string) {
+  pending.delete(session)
+  const changed = sessions.delete(session)
+  for (const [key, entry] of order) {
+    if (entry.session === session) order.delete(key)
+  }
+  if (changed) for (const listener of listeners) listener()
+}
+
+function enqueueCapture(session: string, stepId: string, app: string, read: (request: ComputerWindowCaptureRequest) => Promise<ComputerWindowCapture>) {
+  const group = pending.get(session) ?? { remaining: 0 }
+  pending.set(session, group)
+  group.remaining++
+  queue = queue.then(async () => {
+    try {
+      if (pending.get(session) !== group) return
+      const capture = await read({ app })
+      if (pending.get(session) === group) publish(session, stepId, capture)
+    } catch { /* Screenshot fallback remains available. */ }
+    finally {
+      group.remaining--
+      if (group.remaining === 0 && pending.get(session) === group) pending.delete(session)
+    }
+  })
+}
+
 export function useComputerWindowCaptures(session: string | undefined, steps: readonly ComputerStep[], live: boolean) {
   const tracker = useRef<{ session: string | undefined; live: boolean; known: Set<string> } | null>(null)
   const captures = useSyncExternalStore(subscribe, () => sessions.get(session ?? '') ?? empty, () => empty)
@@ -45,9 +72,7 @@ export function useComputerWindowCaptures(session: string | undefined, steps: re
     for (const step of steps.slice(Math.max(0, firstKnown))) {
       const app = step.app
       if (!app || (step.status !== 'success' && step.status !== 'error') || previous.known.has(step.id)) continue
-      queue = queue.then(async () => {
-        try { publish(session, step.id, await read({ app })) } catch { /* Screenshot fallback remains available. */ }
-      })
+      enqueueCapture(session, step.id, app, read)
     }
   }, [session, steps, live])
   return captures

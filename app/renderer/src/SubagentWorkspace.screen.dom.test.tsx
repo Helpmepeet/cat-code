@@ -7,6 +7,8 @@ import { applyBrowserPaneEvent } from './browserPaneState.js'
 import { closeFilePane, disposeFilePaneSession, getFilePaneSession, showSlotOccupant, updateFilePaneSession } from './filePaneState.js'
 import { rememberOpenedFile } from './filePaneOpened.js'
 import type { NestedToolUseRow, NestedTranscriptRow } from './transcriptProjector.js'
+import { disposeComputerWindowCaptures } from './useComputerWindowCaptures.js'
+import type { ComputerWindowCapture } from '../../shared/computerWindowCapture.js'
 import type { BrowserPaneLayout, BrowserPaneSnapshot } from '../../shared/browserPanePresentation.js'
 
 let harness: DomTestHarness
@@ -17,7 +19,7 @@ const image = { mediaType: 'image/png' as const, data: 'iVBORw0KGgo=' }
 let commands: string[] = []
 let layouts: BrowserPaneLayout[] = []
 beforeAll(async () => { harness = await createDomTestHarness(); bridge = window.catcode })
-afterEach(async () => { await harness.unmountAll(); disposeFilePaneSession(id); disposeFilePaneSession(other); commands = []; layouts = []; window.catcode = bridge })
+afterEach(async () => { await harness.unmountAll(); disposeFilePaneSession(id); disposeFilePaneSession(other); disposeComputerWindowCaptures(id); disposeComputerWindowCaptures(other); commands = []; layouts = []; window.catcode = bridge })
 afterAll(async () => { await harness.teardown() })
 function setup() {
   window.catcode = {
@@ -140,6 +142,44 @@ test('live completions request app captures even while Computer is hidden', asyn
   expect(captured).toEqual(['Reminders'])
   await act(async () => tree.container.querySelector<HTMLButtonElement>('.dock-slot[aria-label="Computer"]')!.click())
   expect(tree.container.querySelector('.computer-pane-screen img')?.getAttribute('src')).toBe('data:image/jpeg;base64,Y2F0')
+  await act(async () => disposeComputerWindowCaptures(id))
+  expect(tree.container.querySelector('.computer-pane-screen img')?.getAttribute('src')).toBe(`data:${image.mediaType};base64,${image.data}`)
+})
+
+test('disposing captures invalidates in-flight and queued work across session ID reuse', async () => {
+  setup()
+  const captured: string[] = []
+  const resolutions: Array<(capture: ComputerWindowCapture) => void> = []
+  window.catcode.captureComputerWindow = ({ app }) => {
+    captured.push(app)
+    return new Promise(resolve => resolutions.push(resolve))
+  }
+  const complete = (key: string, app: string): NestedToolUseRow => ({
+    ...step(key), input: { title: key, code: `cua.getApp("${app}")` },
+  })
+  const first = await harness.mount(view([]))
+  await first.render(view([complete('one', 'Reminders'), complete('two', 'Notes')]))
+  expect(captured).toEqual(['Reminders'])
+
+  await harness.unmountAll()
+  disposeComputerWindowCaptures(id)
+  disposeFilePaneSession(id)
+  const reused = await harness.mount(view([]))
+  const row = complete('one', 'Calendar')
+  await reused.render(view([row]))
+  expect(captured).toEqual(['Reminders'])
+
+  await act(async () => resolutions[0]!({ status: 'captured', dataUrl: 'data:image/jpeg;base64,b2xk', fingerprint: [1] }))
+  expect(captured).toEqual(['Reminders', 'Calendar'])
+  expect(reused.container.querySelector('.computer-pane-screen img')?.getAttribute('src')).toBe(`data:${image.mediaType};base64,${image.data}`)
+
+  await act(async () => resolutions[1]!({ status: 'captured', dataUrl: 'data:image/jpeg;base64,bmV3', fingerprint: [2] }))
+  expect(reused.container.querySelector('.computer-pane-screen img')?.getAttribute('src')).toBe('data:image/jpeg;base64,bmV3')
+
+  await reused.render(view([row, complete('three', 'Photos')]))
+  expect(captured).toEqual(['Reminders', 'Calendar', 'Photos'])
+  await act(async () => resolutions[2]!({ status: 'captured', dataUrl: 'data:image/jpeg;base64,bGF0ZXI=', fingerprint: [3] }))
+  expect(reused.container.querySelector('.computer-pane-screen img')?.getAttribute('src')).toBe('data:image/jpeg;base64,bGF0ZXI=')
 })
 
 test('browser hiding keeps its session, never steals a file, and reopens without sending a close command', async () => {

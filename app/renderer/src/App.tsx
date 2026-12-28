@@ -51,6 +51,7 @@ import {
 import { AskQuestionFlow } from './AskQuestionFlow.js'
 import { PlanBar, PlanPanel } from './PlanPanel.js'
 import { useToast } from './toastContext.js'
+import { disposeComputerWindowCaptures } from './useComputerWindowCaptures.js'
 import { captureFilePaneScroll, disposeFilePaneSession, getFilePaneSession, paneTargetLabel, requestOpenFile, toggleFilePane, useFilePaneSession } from './filePaneState.js'
 import { installBrowserPaneSubscription } from './browserPaneState.js'
 import { newestPaneFilePath, paneFileIndex } from './transcriptPaneFiles.js'
@@ -1618,6 +1619,7 @@ export function App() {
       }
       if (event.type === 'session-removed') {
         disposeFilePaneSession(event.appSessionId)
+        disposeComputerWindowCaptures(event.appSessionId)
         setNotificationRetryLocalBlocks(current => {
           if (!current[event.appSessionId]) return current
           const next = { ...current }
