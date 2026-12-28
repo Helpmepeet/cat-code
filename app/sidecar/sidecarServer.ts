@@ -46,6 +46,7 @@ import type { WorkspaceHandoffDisposition, WorkspaceHandoffReason, WorkspaceHand
 import { isWorkspaceHandoffSnapshot, isSettledWorkspaceRecoveryCandidate } from '../shared/workspaceHandoff.js'
 import { open } from 'node:fs/promises'
 import z from 'zod/v4'
+import { lazySchema } from '../../src/utils/lazySchema.js'
 import type {
   AppSessionController,
   AppSessionPrompt,
@@ -2325,7 +2326,7 @@ export class SidecarServer {
 
   private async handleWorkspaceHandoff(connection: Connection, raw: unknown): Promise<void> {
     if (Buffer.byteLength(JSON.stringify(raw)) > MAX_HANDOFF_STATE_BYTES) { this.log('[sidecar] rejected oversized workspace handoff control'); return }
-    const parsed = workspaceHandoffSchema.safeParse(raw)
+    const parsed = workspaceHandoffSchema().safeParse(raw)
     if (!parsed.success) { this.log('[sidecar] rejected workspace handoff control'); return }
     const message: WorkspaceHandoffMessage = parsed.data
     let disposition: WorkspaceHandoffDisposition = 'refused'
@@ -3357,7 +3358,7 @@ export class SidecarServer {
       return
     }
 
-    const parsed = promptRecallMessageSchema.safeParse(rawMessage)
+    const parsed = promptRecallMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(
         connection,
@@ -3554,7 +3555,7 @@ export class SidecarServer {
     const raw = rawMessage as { requestId?: unknown }
     const requestId =
       typeof raw.requestId === 'string' ? raw.requestId : undefined
-    const parsed = promptForceMessageSchema.safeParse(rawMessage)
+    const parsed = promptForceMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(
         connection,
@@ -3905,7 +3906,7 @@ export class SidecarServer {
    * submit in a LATER dispatch sees `parking` and is rejected (handleSubmit).
    */
   private handlePark(rawMessage: unknown): void {
-    const parsed = appParkMessageSchema.safeParse(rawMessage)
+    const parsed = appParkMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       // F20 — a boundary rejection like any other frame, but reported to the
       // side that sent it. Park is main's policy driver alone, so an error
@@ -4010,7 +4011,7 @@ export class SidecarServer {
       return
     }
 
-    const parsed = permissionSetModeMessageSchema.safeParse(rawMessage)
+    const parsed = permissionSetModeMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(
         connection,
@@ -4115,7 +4116,7 @@ export class SidecarServer {
    * crosses either direction.
    */
   private handleAccountVerb(connection: Connection, rawMessage: unknown): void {
-    const parsed = this.parseVerbMessage(connection, rawMessage, accountVerbMessageSchema, 'invalid account verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, accountVerbMessageSchema(), 'invalid account verb')
     if (!parsed) {
       return
     }
@@ -4240,7 +4241,7 @@ export class SidecarServer {
     connection: Connection,
     rawMessage: unknown,
   ): void {
-    const parsed = accountProfileDeletedMessageSchema.safeParse(rawMessage)
+    const parsed = accountProfileDeletedMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(
         connection,
@@ -4282,7 +4283,7 @@ export class SidecarServer {
     _connection: Connection,
     rawMessage: unknown,
   ): void {
-    const parsed = accountProfileSignedOutMessageSchema.safeParse(rawMessage)
+    const parsed = accountProfileSignedOutMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.log(
         `[sidecar] rejected account.profileSignedOut: ${
@@ -4326,7 +4327,7 @@ export class SidecarServer {
    * crosses either direction (trust is a boolean).
    */
   private handleWorkspaceTrustVerb(connection: Connection, rawMessage: unknown): void {
-    const parsed = this.parseVerbMessage(connection, rawMessage, workspaceTrustMessageSchema, 'invalid workspace-trust verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, workspaceTrustMessageSchema(), 'invalid workspace-trust verb')
     if (!parsed) {
       return
     }
@@ -4385,7 +4386,7 @@ export class SidecarServer {
     connection: Connection,
     rawMessage: unknown,
   ): Promise<void> {
-    const parsed = this.parseVerbMessage(connection, rawMessage, taskControlVerbMessageSchema, 'invalid task-control verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, taskControlVerbMessageSchema(), 'invalid task-control verb')
     if (!parsed) {
       return
     }
@@ -4428,7 +4429,7 @@ export class SidecarServer {
    * authors ONLY the value/selection; no engine object, no path, no token crosses.
    */
   private handleRunControlVerb(connection: Connection, rawMessage: unknown): void {
-    const parsed = this.parseVerbMessage(connection, rawMessage, runControlVerbMessageSchema, 'invalid run-control verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, runControlVerbMessageSchema(), 'invalid run-control verb')
     if (!parsed) {
       return
     }
@@ -4495,7 +4496,7 @@ export class SidecarServer {
     connection: Connection,
     rawMessage: unknown,
   ): void {
-    const parsed = this.parseVerbMessage(connection, rawMessage, sessionActionVerbMessageSchema, 'invalid session-action verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, sessionActionVerbMessageSchema(), 'invalid session-action verb')
     if (!parsed) {
       return
     }
@@ -4889,7 +4890,7 @@ export class SidecarServer {
    * frame → re-broadcast the snapshot when the bridge flag changed.
    */
   private handleRemoteSettingsVerb(connection: Connection, rawMessage: unknown): void {
-    const parsed = this.parseVerbMessage(connection, rawMessage, remoteVerbMessageSchema, 'invalid remote settings verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, remoteVerbMessageSchema(), 'invalid remote settings verb')
     if (!parsed) {
       return
     }
@@ -4938,7 +4939,7 @@ export class SidecarServer {
    * re-validated here at the trust boundary before disk is touched.
    */
   private handleSettingsVerb(connection: Connection, rawMessage: unknown): void {
-    const parsed = this.parseVerbMessage(connection, rawMessage, settingsVerbMessageSchema, 'invalid settings verb')
+    const parsed = this.parseVerbMessage(connection, rawMessage, settingsVerbMessageSchema(), 'invalid settings verb')
     if (!parsed) {
       return
     }
@@ -4992,7 +4993,7 @@ export class SidecarServer {
     rawMessage: unknown,
   ): void {
     const requestId = (rawMessage as { requestId?: unknown }).requestId
-    const parsed = planApproveMessageSchema.safeParse(rawMessage)
+    const parsed = planApproveMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(connection, typeof requestId === 'string' ? requestId : undefined,
         'bad_request', parsed.error.issues[0]?.message ?? 'Invalid plan approval', false)
@@ -5225,7 +5226,7 @@ export class SidecarServer {
     const raw = rawMessage as { requestId?: unknown }
     const requestId =
       typeof raw.requestId === 'string' ? raw.requestId : undefined
-    const parsed = askUserQuestionAnswerMessageSchema.safeParse(rawMessage)
+    const parsed = askUserQuestionAnswerMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(
         connection,
@@ -5699,7 +5700,7 @@ export class SidecarServer {
    * degrades gracefully to its aggregate row when no snapshot arrives.
    */
   private handleContextBreakdownRequest(message: unknown): void {
-    const parsed = contextBreakdownMessageSchema.safeParse(message)
+    const parsed = contextBreakdownMessageSchema().safeParse(message)
     if (!parsed.success) {
       this.log('[sidecar] context-breakdown.request rejected (invalid frame)')
       return
@@ -5768,7 +5769,7 @@ export class SidecarServer {
       return
     }
 
-    const parsed = historyLoadEarlierMessageSchema.safeParse(rawMessage)
+    const parsed = historyLoadEarlierMessageSchema().safeParse(rawMessage)
     if (!parsed.success) {
       this.sendError(
         connection,
@@ -6285,7 +6286,7 @@ export class SidecarServer {
         // that asked for it never reaches this resolve.
         settle: outcome => resolve(outcome as HostRequestOutcome<V>),
         timer,
-        valueSchema: HOST_RESULT_VALUE_SCHEMAS[verb],
+        valueSchema: HOST_RESULT_VALUE_SCHEMAS[verb](),
       })
       let sent = false
       for (const connection of this.connections) {
@@ -6305,7 +6306,7 @@ export class SidecarServer {
 
   /** HR5 — main's answer to one request this sidecar minted an id for. */
   private handleHostResult(message: unknown): void {
-    const parsed = hostResultEnvelopeSchema.safeParse(message)
+    const parsed = hostResultEnvelopeSchema().safeParse(message)
     if (!parsed.success) {
       // No `sendError`: this frame answers a request, so there is no renderer
       // click to retire, and the only honest record is the log line. The pending
@@ -6445,7 +6446,7 @@ export class SidecarServer {
       this.log('[sidecar] peer message refused: session parking or workspace settlement')
       return
     }
-    const parsed = peerDeliverMessageSchema.safeParse(message)
+    const parsed = peerDeliverMessageSchema().safeParse(message)
     if (!parsed.success) {
       // F20 — logged, not `sendError`d, for the same reason the park refusal
       // above is silent: this frame answers main, and an error frame here
@@ -7429,6 +7430,9 @@ function checkStrictKeys(message: unknown): string | null {
   return null
 }
 
+// Each session receives only a subset of these verbs. Build a validator once
+// on first use so every engine needn't retain the entire control protocol.
+
 /**
  * C2 — sidecar-LOCAL schema for `permission.setMode`
  * (PERMISSION-BOUNDARY.md §3). Deliberately NOT part of the engine's shared
@@ -7436,11 +7440,11 @@ function checkStrictKeys(message: unknown): string | null {
  * this frame). The mode allowlist is the wire constant; the classifier-backed
  * `auto` availability check runs before this parse.
  */
-const permissionSetModeMessageSchema = z.object({
+const permissionSetModeMessageSchema = lazySchema(() => z.object({
   type: z.literal('permission.setMode'),
   requestId: z.string().min(1),
   mode: z.enum(PERMISSION_SET_MODE_MODES),
-})
+}))
 
 /**
  * IDLE-PARK (decisions/IDLE-PARK.md §6) — sidecar-LOCAL schema for `app.park`.
@@ -7449,10 +7453,10 @@ const permissionSetModeMessageSchema = z.object({
  * every other renderer-controlled string); `checkStrictKeys` has already rejected
  * any key beyond `{type, requestId}`, so this parse only enforces the value types.
  */
-const appParkMessageSchema = z.object({
+const appParkMessageSchema = lazySchema(() => z.object({
   type: z.literal('app.park'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
-})
+}))
 
 /**
  * Sidecar-LOCAL schema for `history.loadEarlier`
@@ -7472,7 +7476,7 @@ const appParkMessageSchema = z.object({
  * this sidecar read off its own transcript — anything else could never match,
  * so admitting it would buy nothing.
  */
-const historyLoadEarlierMessageSchema = z.object({
+const historyLoadEarlierMessageSchema = lazySchema(() => z.object({
   type: z.literal('history.loadEarlier'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   viewId: z.string().min(1).max(128).optional(),
@@ -7481,7 +7485,7 @@ const historyLoadEarlierMessageSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{0,12}$/i)
     .optional(),
-})
+}))
 
 /**
  * HOST-REQUEST-PLANE HR5 — sidecar-LOCAL schemas for the two main-originated
@@ -7502,18 +7506,18 @@ const historyLoadEarlierMessageSchema = z.object({
  * be a string or null here rather than trusted from a frame; nothing downstream
  * has to re-derive that.
  */
-const workspaceHandoffBase = { type: z.literal('workspace.handoff'), requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS), operationId: z.string().uuid(), forGeneration: z.string().uuid() }
-const workspaceHandoffSchema = z.union([
-  z.object({ ...workspaceHandoffBase, action: z.literal('verify'), tipUuid: z.string().uuid(), toolUseId: z.string().min(1).max(256) }).strict(),
-  z.object({ ...workspaceHandoffBase, action: z.literal('continue'), continuationId: z.string().uuid() }).strict(),
-  z.object({ ...workspaceHandoffBase, action: z.literal('status') }).strict(),
-  z.object({ ...workspaceHandoffBase, action: z.literal('cancel'), cancelId: z.string().uuid() }).strict(),
-  z.object({ ...workspaceHandoffBase, action: z.literal('settle'), outcome: z.enum(['failed', 'cancelled', 'uncertain']) }).strict(),
-  z.object({ ...workspaceHandoffBase, action: z.literal('release'), authorizationRevision: z.number().int().safe().positive() }).strict(),
-  z.object({ ...workspaceHandoffBase, action: z.enum(['prepare_recovery', 'cancel_recovery']), recoveryId: z.string().uuid() }).strict(),
-])
+const workspaceHandoffBase = lazySchema(() => ({ type: z.literal('workspace.handoff'), requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS), operationId: z.string().uuid(), forGeneration: z.string().uuid() }))
+const workspaceHandoffSchema = lazySchema(() => z.union([
+  z.object({ ...workspaceHandoffBase(), action: z.literal('verify'), tipUuid: z.string().uuid(), toolUseId: z.string().min(1).max(256) }).strict(),
+  z.object({ ...workspaceHandoffBase(), action: z.literal('continue'), continuationId: z.string().uuid() }).strict(),
+  z.object({ ...workspaceHandoffBase(), action: z.literal('status') }).strict(),
+  z.object({ ...workspaceHandoffBase(), action: z.literal('cancel'), cancelId: z.string().uuid() }).strict(),
+  z.object({ ...workspaceHandoffBase(), action: z.literal('settle'), outcome: z.enum(['failed', 'cancelled', 'uncertain']) }).strict(),
+  z.object({ ...workspaceHandoffBase(), action: z.literal('release'), authorizationRevision: z.number().int().safe().positive() }).strict(),
+  z.object({ ...workspaceHandoffBase(), action: z.enum(['prepare_recovery', 'cancel_recovery']), recoveryId: z.string().uuid() }).strict(),
+]))
 
-const hostResultEnvelopeSchema = z.object({
+const hostResultEnvelopeSchema = lazySchema(() => z.object({
   type: z.literal('host.result'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   ok: z.boolean(),
@@ -7525,25 +7529,25 @@ const hostResultEnvelopeSchema = z.object({
     })
     .strict()
     .optional(),
-})
+}))
 
-const peerNameSchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
-const peerIdSchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
+const peerNameSchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
+const peerIdSchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
 
 // Peer Announce uses the same bounded opaque-text contract as main; see the
 // approved design/2026-10-17-peer-announce.md. No new inbound frame kind.
-const peerNoticeSchema = z.unknown().transform((value, context) => {
+const peerNoticeSchema = lazySchema(() => z.unknown().transform((value, context) => {
   const notice = parsePeerNotice(value)
   if (notice) return notice
   context.addIssue({ code: 'custom', message: 'Invalid peer notice' })
   return z.NEVER
-})
+}))
 
-const peerDescriptorSchema = z
+const peerDescriptorSchema = lazySchema(() => z
   .object({
-    name: peerNameSchema,
-    appSessionId: peerIdSchema,
-    engineSessionId: peerIdSchema.nullable(),
+    name: peerNameSchema(),
+    appSessionId: peerIdSchema(),
+    engineSessionId: peerIdSchema().nullable(),
     status: z.enum(['live', 'parked', 'closed']),
     presence: z.enum(ACTIVITY_PRESENCES).optional(),
     // Main-stamped from the row's own run-controls snapshot. Bounded like every
@@ -7554,58 +7558,58 @@ const peerDescriptorSchema = z
     model: z.string().min(1).max(MAX_TEXT_FIELD_CHARS).optional(),
     effort: z.string().min(1).max(MAX_TEXT_FIELD_CHARS).optional(),
     createdBy: z
-      .object({ appSessionId: peerIdSchema, name: peerNameSchema.nullable() })
+      .object({ appSessionId: peerIdSchema(), name: peerNameSchema().nullable() })
       .strict()
       .optional(),
     title: z.string().max(MAX_TEXT_FIELD_CHARS).nullable(),
     lastActivity: z.number().finite(),
     detailsOmitted: z.literal(true).optional(),
-    notice: peerNoticeSchema.optional(),
+    notice: peerNoticeSchema().optional(),
     noticeOmitted: z.literal(true).optional(),
   })
-  .strict()
+  .strict())
 
-const peerDeliverOutcomeSchema = z.union([
+const peerDeliverOutcomeSchema = lazySchema(() => z.union([
   z.literal('queued_live'),
   z.literal('queued_wake'),
   ...PEER_DELIVER_REFUSAL_REASONS.map(reason => z.literal(`refused:${reason}` as const)),
-])
+]))
 
 /** One schema per verb, keyed so the pending request selects its own. */
 const HOST_RESULT_VALUE_SCHEMAS = {
-  'browser.navigate': z.object({ url: z.string().max(8192) }).strict(),
-  'browser.read': z.object({ url: z.string().max(8192), text: z.string().max(512 * 1024),
+  'browser.navigate': lazySchema(() => z.object({ url: z.string().max(8192) }).strict()),
+  'browser.read': lazySchema(() => z.object({ url: z.string().max(8192), text: z.string().max(512 * 1024),
     snapshot: z.string().max(512 * 1024), truncated: z.boolean(), generation: z.number().int().nonnegative(),
     viewport: z.object({ width: z.number().int().nonnegative(), height: z.number().int().nonnegative(),
       horizontalOverflow: z.boolean() }).strict().optional(),
-  }).strict(),
-  'browser.screenshot': z.object({ data: z.string().max(MAX_BROWSER_RESULT_BYTES), mimeType: z.literal('image/png'),
-    width: z.number().int().positive().max(4096), height: z.number().int().positive().max(4096) }).strict(),
-  'browser.act': z.object({ url: z.string().max(8192), description: z.string().max(8192) }).strict(),
-  'browser.describe': z.object({
+  }).strict()),
+  'browser.screenshot': lazySchema(() => z.object({ data: z.string().max(MAX_BROWSER_RESULT_BYTES), mimeType: z.literal('image/png'),
+    width: z.number().int().positive().max(4096), height: z.number().int().positive().max(4096) }).strict()),
+  'browser.act': lazySchema(() => z.object({ url: z.string().max(8192), description: z.string().max(8192) }).strict()),
+  'browser.describe': lazySchema(() => z.object({
     description: z.string().max(8192),
     url: z.string().max(8192),
     paneAtCheck: z.enum(BROWSER_PANE_AT_CHECK).optional(),
     sameOriginToken: z.string().regex(BROWSER_NAVIGATION_TOKEN).optional(),
-  }).strict(),
-  'peers.list': z.object({
-    peers: z.array(peerDescriptorSchema),
+  }).strict()),
+  'peers.list': lazySchema(() => z.object({
+    peers: z.array(peerDescriptorSchema()),
     nextCursor: z.string().min(1).max(MAX_HOST_REQUEST_ARG_CHARS).optional(),
     remainingPeers: z.number().int().safe().positive().optional(),
-  }).strict(),
-  'peer.announce': z.object({ postedAt: z.number().int().safe().min(0).max(8.64e15), saved: z.literal(false).optional() }).strict(),
-  'peer.create': z
+  }).strict()),
+  'peer.announce': lazySchema(() => z.object({ postedAt: z.number().int().safe().min(0).max(8.64e15), saved: z.literal(false).optional() }).strict()),
+  'peer.create': lazySchema(() => z
     .object({
-      name: peerNameSchema,
-      appSessionId: peerIdSchema,
+      name: peerNameSchema(),
+      appSessionId: peerIdSchema(),
       failedStep: z.enum(['ready', 'prompt']).optional(),
     })
-    .strict(),
-  'peer.deliver': z
-    .object({ messageId: peerIdSchema, outcome: peerDeliverOutcomeSchema })
-    .strict(),
-  'peer.ack': z.object({ messageId: peerIdSchema }).strict(),
-  'workspaces.list': z.object({
+    .strict()),
+  'peer.deliver': lazySchema(() => z
+    .object({ messageId: peerIdSchema(), outcome: peerDeliverOutcomeSchema() })
+    .strict()),
+  'peer.ack': lazySchema(() => z.object({ messageId: peerIdSchema() }).strict()),
+  'workspaces.list': lazySchema(() => z.object({
     eligible: z.boolean(),
     workspaces: z.array(z.object({
       handle: z.string().uuid(),
@@ -7617,13 +7621,13 @@ const HOST_RESULT_VALUE_SCHEMAS = {
     }).strict()).max(128),
     nextCursor: z.string().uuid().optional(),
     remainingProjects: z.number().int().safe().positive().optional(),
-  }).strict(),
-  'workspace.jump': z.object({ operationId: z.string().uuid(), status: z.literal('accepted') }).strict(),
-  'workspace.ready': z.object({ operationId: z.string().uuid(), status: z.enum(['ready', 'cancelled', 'settled']) }).strict(),
-  'workspace.cancel': z.object({ operationId: z.string().uuid(), status: z.enum(['cancelled', 'not_accepted']) }).strict(),
-  'workspace.transition.begin': z.object({ operationId: z.string().uuid() }).strict(),
-  'workspace.transition.finish': z.object({ operationId: z.string().uuid() }).strict(),
-} as const satisfies Record<HostRequestVerb, z.ZodType>
+  }).strict()),
+  'workspace.jump': lazySchema(() => z.object({ operationId: z.string().uuid(), status: z.literal('accepted') }).strict()),
+  'workspace.ready': lazySchema(() => z.object({ operationId: z.string().uuid(), status: z.enum(['ready', 'cancelled', 'settled']) }).strict()),
+  'workspace.cancel': lazySchema(() => z.object({ operationId: z.string().uuid(), status: z.enum(['cancelled', 'not_accepted']) }).strict()),
+  'workspace.transition.begin': lazySchema(() => z.object({ operationId: z.string().uuid() }).strict()),
+  'workspace.transition.finish': lazySchema(() => z.object({ operationId: z.string().uuid() }).strict()),
+} as const satisfies Record<HostRequestVerb, () => z.ZodType>
 
 /**
  * `peer.deliver` — one routed peer message. Every field is main-stamped except
@@ -7640,7 +7644,7 @@ const HOST_RESULT_VALUE_SCHEMAS = {
  * forgets the flag is wrapped and therefore judged by the auto-mode classifier
  * as never user intent, which is the conservative half of that rule.
  */
-const peerDeliverMessageSchema = z.object({
+const peerDeliverMessageSchema = lazySchema(() => z.object({
   type: z.literal('peer.deliver'),
   messageId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   from: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
@@ -7651,7 +7655,7 @@ const peerDeliverMessageSchema = z.object({
   ),
   assignment: z.object({ parentSessionId: z.uuid(), userMessageId: z.uuid() }).strict().optional(),
   untagged: z.boolean().optional(),
-})
+}))
 
 /**
  * C5 (P4-20, ASK-USER-QUESTION-ANSWER.md) — sidecar-LOCAL schema for the
@@ -7664,7 +7668,7 @@ const peerDeliverMessageSchema = z.object({
  * answer and note objects are `.strict()` so an extra nested key is
  * rejected, not stripped (checkStrictKeys guards only the top level).
  */
-const askUserQuestionAnswerSchema = z
+const askUserQuestionAnswerSchema = lazySchema(() => z
   .object({
     optionIndices: z.array(z.number().int().nonnegative()).max(MAX_ANSWER_QUESTIONS),
     other: z.string().max(MAX_QUESTION_ANSWER_CHARS).optional(),
@@ -7676,19 +7680,19 @@ const askUserQuestionAnswerSchema = z
       .max(MAX_ANSWER_QUESTIONS)
       .optional(),
   })
-  .strict()
+  .strict())
 
-const planApproveMessageSchema = z.object({
+const planApproveMessageSchema = lazySchema(() => z.object({
   type: z.literal('notification.planApprove'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   optionIndex: z.number().int().min(0).max(PLAN_APPROVE_OPTIONS.length - 1),
-}).strict()
+}).strict())
 
-const askUserQuestionAnswerMessageSchema = z.object({
+const askUserQuestionAnswerMessageSchema = lazySchema(() => z.object({
   type: z.literal('askUserQuestion.answer'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
-  answers: z.array(askUserQuestionAnswerSchema).min(1).max(MAX_ANSWER_QUESTIONS),
-})
+  answers: z.array(askUserQuestionAnswerSchema()).min(1).max(MAX_ANSWER_QUESTIONS),
+}))
 
 /**
  * Sidecar-local account schemas are app-owned and follow
@@ -7699,40 +7703,40 @@ const askUserQuestionAnswerMessageSchema = z.object({
  * from the frame. `requestId`/`accountId` are length-bounded strings.
  * Host sign-out invalidations carry the expected credential generation.
  */
-const accountRequestIdSchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
-const accountIdSchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
-const accountCredentialGenerationSchema = z
+const accountRequestIdSchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
+const accountIdSchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
+const accountCredentialGenerationSchema = lazySchema(() => z
   .number()
   .int()
   .nonnegative()
-  .max(Number.MAX_SAFE_INTEGER)
+  .max(Number.MAX_SAFE_INTEGER))
 
-const accountVerbMessageSchema = z.object({
+const accountVerbMessageSchema = lazySchema(() => z.object({
   type: z.literal('account.switch'),
-  requestId: accountRequestIdSchema,
-  accountId: accountIdSchema,
+  requestId: accountRequestIdSchema(),
+  accountId: accountIdSchema(),
   provider: z.enum(['anthropic', 'openai']).optional(),
   expectedLoginGeneration: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-})
+}))
 
-const accountProfileDeletedMessageSchema = z.object({
+const accountProfileDeletedMessageSchema = lazySchema(() => z.object({
   type: z.literal('account.profileDeleted'),
-  requestId: accountRequestIdSchema,
-  accountId: accountIdSchema,
-})
+  requestId: accountRequestIdSchema(),
+  accountId: accountIdSchema(),
+}))
 
-const accountProfileSignedOutMessageSchema = z
+const accountProfileSignedOutMessageSchema = lazySchema(() => z
   .object({
     type: z.literal('account.profileSignedOut'),
-    requestId: accountRequestIdSchema,
-    operationId: accountRequestIdSchema,
-    accountId: accountIdSchema,
-    oldCredentialGeneration: accountCredentialGenerationSchema,
-    signedOutLifecycleGeneration: accountCredentialGenerationSchema,
+    requestId: accountRequestIdSchema(),
+    operationId: accountRequestIdSchema(),
+    accountId: accountIdSchema(),
+    oldCredentialGeneration: accountCredentialGenerationSchema(),
+    signedOutLifecycleGeneration: accountCredentialGenerationSchema(),
     outcome: z.enum(['committed', 'already_committed', 'cleanup_pending']),
     lifecycleState: z.literal('signed_out'),
   })
-  .strict()
+  .strict())
 
 /**
  * P4-15 — sidecar-LOCAL schema for the workspace-trust accept verb (protocol.ts:
@@ -7740,10 +7744,10 @@ const accountProfileSignedOutMessageSchema = z
  * Structural only: shape + a bounded `requestId`. There is NO path field — HC1:
  * the sidecar trusts only its OWN spawn cwd, never a renderer-supplied directory.
  */
-const workspaceTrustMessageSchema = z.object({
+const workspaceTrustMessageSchema = lazySchema(() => z.object({
   type: z.literal('workspace.trust'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
-})
+}))
 
 /**
  * Sidecar-LOCAL schema for the context-breakdown request (protocol.ts:
@@ -7759,10 +7763,10 @@ const workspaceTrustMessageSchema = z.object({
  */
 const CONTEXT_BREAKDOWN_MIN_INTERVAL_MS = 15_000
 
-const contextBreakdownMessageSchema = z.object({
+const contextBreakdownMessageSchema = lazySchema(() => z.object({
   type: z.literal('context-breakdown.request'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
-})
+}))
 
 /**
  * P4-8b — sidecar-LOCAL schema for the task-control STOP verb (protocol.ts:
@@ -7773,7 +7777,7 @@ const contextBreakdownMessageSchema = z.object({
  * only, never trusting the frame. A non-string/absent `taskId` is rejected here
  * fail-closed before the domain runs any kill.
  */
-const taskControlVerbMessageSchema = z.discriminatedUnion('type', [
+const taskControlVerbMessageSchema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({
     type: z.literal('task.stop'),
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
@@ -7796,7 +7800,7 @@ const taskControlVerbMessageSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
     toolUseId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   }),
-])
+]))
 
 /**
  * D1b — sidecar-LOCAL schema for the prompt-recall verb (protocol.ts:
@@ -7805,20 +7809,20 @@ const taskControlVerbMessageSchema = z.discriminatedUnion('type', [
  * `requestId`; WHAT gets recalled is decided entirely server-side from the live
  * queue. Same posture as `context-breakdown.request`.
  */
-const promptRecallMessageSchema = z.object({
+const promptRecallMessageSchema = lazySchema(() => z.object({
   type: z.literal('prompt.recall'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   recoveredPromptId: z.string().uuid().optional(),
   discard: z.literal(true).optional(),
 }).strict().refine(message => !message.discard || message.recoveredPromptId !== undefined, {
   message: 'Removing saved input requires its recovery identity',
-})
+}))
 
-const promptForceMessageSchema = z.object({
+const promptForceMessageSchema = lazySchema(() => z.object({
   type: z.literal('prompt.force'),
   requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
   promptId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
-})
+}))
 
 /**
  * D1b — what the user is told about a recall, and nothing more. The ordinary
@@ -7869,7 +7873,7 @@ function loadEarlierMessage(added: number, complete: boolean): string {
  * trusting the frame. A non-string model/effort or non-boolean `active` is rejected
  * here fail-closed before the domain runs any setter.
  */
-const runControlVerbMessageSchema = z.discriminatedUnion('type', [
+const runControlVerbMessageSchema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({
     type: z.literal('model.set'),
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
@@ -7890,7 +7894,7 @@ const runControlVerbMessageSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
     active: z.boolean(),
   }),
-])
+]))
 
 /**
  * P4-6b — sidecar-LOCAL schema for the session-action verbs (protocol.ts:
@@ -7901,7 +7905,7 @@ const runControlVerbMessageSchema = z.discriminatedUnion('type', [
  * non-string or over-long title, or a missing requestId, is rejected here
  * fail-closed before the domain runs any engine op. Export/branch carry no params.
  */
-const sessionActionVerbMessageSchema = z.discriminatedUnion('type', [
+const sessionActionVerbMessageSchema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({
     type: z.literal('session.rename'),
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
@@ -7941,7 +7945,7 @@ const sessionActionVerbMessageSchema = z.discriminatedUnion('type', [
     requestId: z.string().min(1).max(MAX_TEXT_FIELD_CHARS),
     tag: z.string().max(MAX_TEXT_FIELD_CHARS),
   }),
-])
+]))
 
 /**
  * P4-13 — sidecar-LOCAL schemas for the RemoteSettings verbs (protocol.ts:
@@ -7949,7 +7953,7 @@ const sessionActionVerbMessageSchema = z.discriminatedUnion('type', [
  * Structural only: shape + bounds; the domain re-derives everything else
  * (the real bridge flag, the real cwd) rather than trusting the frame.
  */
-const remoteRequestIdSchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
+const remoteRequestIdSchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
 
 /**
  * `serverUrl` is the one renderer-authored string this boundary turns into a
@@ -7986,27 +7990,27 @@ function isAllowedRemoteServerUrl(raw: string): boolean {
   return url.hostname !== ''
 }
 
-const remoteServerUrlSchema = z
+const remoteServerUrlSchema = lazySchema(() => z
   .string()
   .min(1)
   .max(MAX_TEXT_FIELD_CHARS)
   .refine(isAllowedRemoteServerUrl, {
     message:
       'Enter an http or https address with no username, password, query, or fragment.',
-  })
+  }))
 
-const remoteVerbMessageSchema = z.discriminatedUnion('type', [
+const remoteVerbMessageSchema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({
     type: z.literal('remoteSettings.bridgeToggle'),
-    requestId: remoteRequestIdSchema,
+    requestId: remoteRequestIdSchema(),
     enable: z.boolean(),
   }),
   z.object({
     type: z.literal('remoteSettings.directConnect'),
-    requestId: remoteRequestIdSchema,
-    serverUrl: remoteServerUrlSchema,
+    requestId: remoteRequestIdSchema(),
+    serverUrl: remoteServerUrlSchema(),
   }),
-])
+]))
 
 /**
  * P4-19 — sidecar-LOCAL schema for the settings write verb (protocol.ts:
@@ -8018,28 +8022,28 @@ const remoteVerbMessageSchema = z.discriminatedUnion('type', [
  * last gate before disk. `source` is the closed editable-layer enum — policy/flag
  * can never be named here.
  */
-const settingsRequestIdSchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
-const settingsKeySchema = z.string().min(1).max(MAX_TEXT_FIELD_CHARS)
+const settingsRequestIdSchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
+const settingsKeySchema = lazySchema(() => z.string().min(1).max(MAX_TEXT_FIELD_CHARS))
 // P4-41 — `null` is admitted as the CLEAR request (remove the key from the
 // layer), never as a value. It is structurally outside the scalar union above,
 // so the two can never be confused here or downstream; `validateEditableSettingWrite`
 // is the one place that branches on it.
-const settingsValueSchema = z.union([
+const settingsValueSchema = lazySchema(() => z.union([
   z.boolean(),
   z.string().max(MAX_TEXT_FIELD_CHARS),
   z.number(),
   z.null(),
-])
+]))
 
-const settingsVerbMessageSchema = z.discriminatedUnion('type', [
+const settingsVerbMessageSchema = lazySchema(() => z.discriminatedUnion('type', [
   z.object({
     type: z.literal('settings.setValue'),
-    requestId: settingsRequestIdSchema,
+    requestId: settingsRequestIdSchema(),
     source: z.enum([...EDITABLE_SETTING_SOURCES]),
-    key: settingsKeySchema,
-    value: settingsValueSchema,
+    key: settingsKeySchema(),
+    value: settingsValueSchema(),
   }),
-])
+]))
 
 /**
  * C3 — convert the engine's live `ToolPermissionContext` into the wire
