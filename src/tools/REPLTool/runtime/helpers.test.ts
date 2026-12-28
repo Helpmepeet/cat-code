@@ -236,3 +236,63 @@ test('notebook assignments to shortcut names still persist', async () => {
     h.dispose()
   }
 })
+
+test('file text preserves literal characters across large response frames', async () => {
+  const head = '\uFEFF\r\n"\'\\/; output("not executed"); {"value":false}\n'
+  const boundary = 87381
+  const tail = '\n}</script>\r\n\\\\"'
+  const literal = head + 'a'.repeat(boundary - 1 - head.length) + '😀' + 'b'.repeat(300000) + tail
+  const h = harness(request => {
+    expect(request.kind).toBe('file')
+    return literal
+  })
+  try {
+    const result = await h.run('large-literal-file', `
+      const text = await file("x").text()
+      output([text.length, text.slice(0, ${head.length}), text.slice(-${tail.length}), text.slice(${boundary - 3}, ${boundary + 3})])
+    `, { hasRead: true })
+    expect(result.status).toBe('ok')
+    expect(h.output).toEqual([[
+      literal.length, head, tail, literal.slice(boundary - 3, boundary + 3),
+    ]])
+  } finally {
+    h.dispose()
+  }
+})
+
+test('distinct file text values survive sequential requests', async () => {
+  const values = ['', 'false', 'a\0b', '\ud800']
+  let next = 0
+  const h = harness(request => {
+    expect(request.kind).toBe('file')
+    return values[next++]!
+  })
+  try {
+    const result = await h.run('distinct-literal-files', `
+      output(await file("empty").text())
+      output(await file("false").text())
+      output(await file("nul").text())
+      output((await file("surrogate").text()).charCodeAt(0))
+    `, { hasRead: true })
+    expect(result.status).toBe('ok')
+    expect(h.output).toEqual(['', 'false', 'a\0b', 0xd800])
+    expect(next).toBe(values.length)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('a file response is charged for escaped JSON bytes before delivery', async () => {
+  // The literal fits in the default helper budget. The JSON representation does not.
+  const h = harness(() => '"'.repeat(5 * 1024 * 1024))
+  try {
+    const result = await h.run('file-escaped-limit', `
+      try { output((await file("quoted").text()).length) }
+      catch (error) { output(error.message) }
+    `, { hasRead: true })
+    expect(result.status).toBe('ok')
+    expect(h.output).toEqual(['Host request failed'])
+  } finally {
+    h.dispose()
+  }
+})
