@@ -334,7 +334,9 @@ describe('generated MCP tool Auto review', () => {
           expect(Array.isArray(content)).toBe(true)
           const block = (content as Array<{ type: string; text?: string }>).at(-1)!
           expect(block.type).toBe('text')
-          const pending = block.text!.trimEnd()
+          const envelope = block.text!.split('\n')
+          expect(envelope).toEqual(['<pending_action>', expect.any(String), '</pending_action>', ''])
+          const pending = envelope[1]!
           pendingActions.push(pending)
           // Decode the real classifier framing, then require a faithful JSON
           // representation of every argument rather than a summary of its shape.
@@ -346,7 +348,6 @@ describe('generated MCP tool Auto review', () => {
             if (encoded.startsWith('"')) encoded = JSON.parse(encoded)
           }
           expect(JSON.parse(encoded)).toEqual(input)
-          expect(pending.split('\n')).toHaveLength(1)
         }
         expect(pendingActions[0]).not.toBe(pendingActions[1])
       }
