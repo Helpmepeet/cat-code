@@ -425,6 +425,13 @@ export class SidecarSupervisor {
     }
 
     const generation = globalThis.crypto.randomUUID()
+    const env: NodeJS.ProcessEnv = { ...process.env, ...this.options.sidecarEnv }
+    delete env.CATCODE_SIDECAR_PURGE_DEFAULT
+    // Release unused allocator pages promptly when running concurrent sessions.
+    if (process.platform === 'darwin' && env.MIMALLOC_PURGE_DELAY === undefined) {
+      env.MIMALLOC_PURGE_DELAY = '0'
+      env.CATCODE_SIDECAR_PURGE_DEFAULT = '1'
+    }
     const child = spawn(this.options.sidecarCommand, this.options.sidecarArgs ?? [], {
       // FD 3 is a separate NDJSON diagnostics stream. stdout/stderr deliberately
       // stay inherited for development and are never persisted wholesale.
@@ -434,8 +441,7 @@ export class SidecarSupervisor {
       // child must actually start here — the env alone is not enough.
       cwd: spawnCwd,
       env: {
-        ...process.env,
-        ...this.options.sidecarEnv,
+        ...env,
         CATCODE_SIDECAR_SOCKET: socketPath,
         CATCODE_SIDECAR_SESSION_ID: sessionId,
         CATCODE_SIDECAR_GENERATION: generation,
