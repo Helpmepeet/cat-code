@@ -14,6 +14,7 @@
  */
 
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { sidecarEnvironment } from '../shared/sidecarEnvironment.js'
 
 /** Every runner capped its worker's stderr at the same 64 KiB. */
 const MAX_WORKER_STDERR_BYTES = 64 * 1024
@@ -118,8 +119,7 @@ export async function runNdjsonWorker(
   const child = spawnWorker(options.command, options.args, {
     cwd: options.cwd,
     env: {
-      ...(options.inheritEnv === false ? {} : process.env),
-      ...options.env,
+      ...(options.inheritEnv === false ? options.env : sidecarEnvironment(options.env)),
       // Existing disposable workers stay in SIMPLE mode. The Settings
       // inventory opts out to read user/project skills and agents; its worker
       // never calls full init or starts a session.

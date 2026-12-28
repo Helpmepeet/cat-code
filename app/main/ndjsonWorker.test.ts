@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { spawn } from 'node:child_process'
 import { runNdjsonWorker, type NdjsonWorkerOptions } from './ndjsonWorker.js'
@@ -158,6 +159,27 @@ test('default escalation bounds a stuck request and releases the caller single-f
   expect(runs).toBe(2)
 })
 
+test.each([undefined, '0', '37'])('worker allocator policy restores the supplied delay %s before bootstrap', async delay => {
+  const entry = join(import.meta.dir, '../sidecar/workerRuntime.ts')
+  const script = `
+    const before = process.env.MIMALLOC_PURGE_DELAY
+    await import(${JSON.stringify(entry)})
+    console.log(JSON.stringify([
+      before, process.env.MIMALLOC_PURGE_DELAY, process.env.CATCODE_SIDECAR_PURGE_DEFAULT,
+    ]))
+  `
+  let observed: unknown
+  const result = await runNdjsonWorker(options({
+    timeoutMs: 5000,
+    env: { MIMALLOC_PURGE_DELAY: delay, CATCODE_SIDECAR_PURGE_DEFAULT: '1' },
+    args: ['-e', script],
+    onRecord: line => { observed = JSON.parse(line.toString()); return 'continue' },
+  }))
+  expect(result.code).toBe(0)
+  const initial = delay ?? (process.platform === 'darwin' ? '0' : null)
+  expect(observed).toEqual([initial, delay ?? null, null])
+})
+
 test('an isolated worker receives only its explicit environment and cannot exceed an unmonitored RSS budget', async () => {
   const previous = process.env.PREVIEW_DOCUMENT_TEST_SECRET
   process.env.PREVIEW_DOCUMENT_TEST_SECRET = 'must-not-reach-parser'
@@ -165,7 +187,12 @@ test('an isolated worker receives only its explicit environment and cannot excee
     let observed: unknown = null
     const isolated = await runNdjsonWorker(options({
       timeoutMs: 1000, inheritEnv: false, env: { PREVIEW_ALLOWED: 'yes' },
-      args: ['-e', 'console.log(JSON.stringify({secret:process.env.PREVIEW_DOCUMENT_TEST_SECRET,allowed:process.env.PREVIEW_ALLOWED}))'],
+      args: ['-e', `console.log(JSON.stringify({
+        secret: process.env.PREVIEW_DOCUMENT_TEST_SECRET,
+        allowed: process.env.PREVIEW_ALLOWED,
+        delay: process.env.MIMALLOC_PURGE_DELAY,
+        marker: process.env.CATCODE_SIDECAR_PURGE_DEFAULT,
+      }))`],
       onRecord: line => { observed = JSON.parse(line.toString()); return 'continue' },
     }))
     expect(isolated.code).toBe(0)
