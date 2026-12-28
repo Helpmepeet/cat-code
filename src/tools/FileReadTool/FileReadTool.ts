@@ -1878,7 +1878,11 @@ async function callInner(
     if (!fileIdentitiesEqual(identityBeforeRead, identity)) {
       throw new Error('File changed while it was being read. Read it again.')
     }
-    const content = range.content.slice(0, 2048)
+    // A retained preview slice can keep the whole file backing string alive in Bun.
+    const content =
+      range.content.length > 2048
+        ? structuredClone(range.content.slice(0, 2048))
+        : range.content
     const data = {
       type: 'text' as const,
       file: {
