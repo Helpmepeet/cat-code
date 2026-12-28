@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
-import { deriveTranscriptOutline } from './transcriptOutlineModel.js'
+import { createTranscriptOutlineSelector, deriveTranscriptOutline } from './transcriptOutlineModel.js'
 
 function row(kind: string, id: string, content = '', extra: Record<string, unknown> = {}): NestedTranscriptRow {
   return { kind, id, frameId: id, sessionId: 'session', messageId: id, blockIndex: 0,
@@ -72,5 +72,68 @@ describe('deriveTranscriptOutline', () => {
     expect(entry.prompt.length).toBeLessThanOrEqual(240)
     expect(entry.answer.length).toBeLessThanOrEqual(240)
     expect(entry.prompt.startsWith('<script>alert(1)</script>')).toBe(true)
+  })
+})
+
+describe('createTranscriptOutlineSelector', () => {
+  test('reuses the outline when the bounded streaming preview is unchanged', () => {
+    const select = createTranscriptOutlineSelector()
+    const p = prompt('p')
+    const initial = select([p, answer('a', 'Partial', { isStreaming: true })])
+    const updated = select([p, answer('a', 'Partial answer', { isStreaming: true })])
+    expect(updated[0]!.answer).toBe('Partial answer')
+    expect(initial[0]!.answer).toBe('Partial')
+
+    const full = 'x'.repeat(241)
+    const bounded = select([p, answer('a', full, { isStreaming: true })])
+    expect(bounded[0]!.answer).toBe('x'.repeat(239) + '…')
+    expect(select([p, answer('a', full + 'more', { isStreaming: true })])).toBe(bounded)
+    expect(select([p, answer('a', full + 'more text', { isStreaming: true })])).toBe(bounded)
+    expect(updated[0]!.answer).toBe('Partial answer')
+  })
+
+  test('matches full derivation as the prefix and streaming tail change', () => {
+    const select = createTranscriptOutlineSelector()
+    const p = prompt('p', 'Question')
+    const replacement = prompt('p', 'Question')
+    const edited = prompt('p', 'Changed question')
+    const history = [prompt('old'), answer('old-answer')]
+    const earlier = answer('earlier', 'Earlier answer', { phase: 'commentary' })
+    const tail = answer('a', 'Streaming answer', { isStreaming: true })
+    const prefix = [...history, edited, earlier]
+    const cases: NestedTranscriptRow[][] = [
+      [p, tail],
+      [replacement, tail],
+      [edited, tail],
+      [...history, edited, tail],
+      [...prefix, tail],
+      [...prefix, { ...tail, id: 'new', frameId: 'new' }],
+      [...prefix, answer('a', 'Streaming answer', { isStreaming: true, phase: 'final_answer' })],
+      [...prefix, answer('a', 'Streaming answer', { isStreaming: true, phase: 'commentary' })],
+      [...prefix, { ...tail, isHidden: true }],
+      [...prefix, answer('a', 'Streaming answer', { isStreaming: true, agentName: 'worker' })],
+      [...prefix, answer('a', 'Streaming answer', { isStreaming: true, parentToolUseId: 'tool' })],
+      [...prefix, row('thinking', 'a', 'Private thought', { isStreaming: true })],
+      [...prefix, tail],
+    ]
+    for (const rows of cases) {
+      expect(select(rows)).toEqual(deriveTranscriptOutline(rows))
+    }
+  })
+
+  test('matches frame collisions with a hidden prefix row and changing tail sessions', () => {
+    const select = createTranscriptOutlineSelector()
+    const p = prompt('p')
+    const hidden = answer('hidden', 'Hidden answer', { frameId: 'a', isHidden: true })
+    const tail = answer('a', 'Streaming answer', { isStreaming: true })
+    const cases: NestedTranscriptRow[][] = [
+      [p, hidden, tail],
+      [p, hidden, answer('a', 'Streaming answer continued', { isStreaming: true })],
+      [p, hidden, { ...tail, sessionId: 'other' }],
+      [p, hidden, tail],
+    ]
+    for (const rows of cases) {
+      expect(select(rows)).toEqual(deriveTranscriptOutline(rows))
+    }
   })
 })

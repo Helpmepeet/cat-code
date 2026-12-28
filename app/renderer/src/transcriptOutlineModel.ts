@@ -35,6 +35,34 @@ function topLevel(row: NestedTranscriptRow): boolean {
     !('agentName' in row && row.agentName)
 }
 
+// After the card excerpt fills, most incoming tokens cannot change the outline.
+// Only reuse it for a matching immutable prefix and an equivalent last row.
+function sameOutlineInput(previous: readonly NestedTranscriptRow[], rows: readonly NestedTranscriptRow[]) {
+  if (previous.length !== rows.length) return false
+  const last = rows.length - 1
+  const a = previous[last]
+  const b = rows[last]
+  if (a !== b) {
+    if (!a || !b || a.sessionId !== b.sessionId || a.frameId !== b.frameId ||
+      a.isHidden !== b.isHidden || topLevel(a) !== topLevel(b) || 'origin' in a || 'origin' in b) return false
+    if (a.kind === 'assistant-text' && b.kind === 'assistant-text') {
+      if (a.phase !== b.phase || markdownPreview(a.content) !== markdownPreview(b.content)) return false
+    } else if (a.kind !== 'thinking' || b.kind !== 'thinking') return false
+  }
+  for (let i = 0; i < last; i++) if (previous[i] !== rows[i]) return false
+  return true
+}
+
+export function createTranscriptOutlineSelector() {
+  let previous: readonly NestedTranscriptRow[] = []
+  let entries: TranscriptOutlineEntry[] = []
+  return (rows: readonly NestedTranscriptRow[]) => {
+    if (!sameOutlineInput(previous, rows)) entries = deriveTranscriptOutline(rows)
+    previous = rows
+    return entries
+  }
+}
+
 /** Derive navigation data without editing rows or traversing worker children. */
 export function deriveTranscriptOutline(rows: readonly NestedTranscriptRow[]): TranscriptOutlineEntry[] {
   const excluded = new Set<string>()
