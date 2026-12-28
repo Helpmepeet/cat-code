@@ -504,11 +504,12 @@ for (const shell of ['bash', 'zsh']) {
   }, 30_000)
 }
 
-test('legacy Auto reviews Bash reads newly recognized by contextual Auto', async () => {
+test('legacy Auto runs verified Bash reads without a child review or ambient shell configuration', async () => {
   const proof = await run('native-script-bash-pinned-legacy')
-  expect(proof.requests.filter((request: any) => request.tool === 'Bash')
-    .map((request: any) => request.contextual)).toEqual([false])
+  expect(proof.requests.map((request: any) => request.tool)).toEqual(['REPL'])
   expect(proof.scripts.at(-1)?.status).toBe('completed')
+  expect(proof.scripts.at(-1)?.output).toContain('pinned1:old')
+  expect(proof.scripts.at(-1)?.output).not.toContain('ambient shell')
 }, 30_000)
 
 test('verified Bash runs Git, file, and ripgrep with only the intended configuration', async () => {

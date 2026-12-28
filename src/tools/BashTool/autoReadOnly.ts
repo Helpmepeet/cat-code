@@ -281,7 +281,7 @@ type AutoReadProof = { decision: PermissionResult; execution?: VerifiedShellRead
 type BlockingRuleMatcher = (command: string, policy: ToolPermissionContext) => boolean
 const executions = new WeakMap<ToolUseContext, VerifiedShellRead>()
 const approvals = new WeakMap<PermissionDecisionReason, {
-  attempt: ContextualAutoAttempt
+  owner: Pick<ToolUseContext, 'toolUseId' | 'abortController' | 'contextualAutoAttempt'>
   command: string
   execution: VerifiedShellRead
   matchesBlockingRule: BlockingRuleMatcher
@@ -386,7 +386,7 @@ export function proveAutoReadOnly(
   command: string,
   policy: ToolPermissionContext,
   matchesBlockingRule: BlockingRuleMatcher,
-  attempt?: ContextualAutoAttempt,
+  context?: ToolUseContext,
 ): AutoReadProof | undefined {
   // A configured wrapper can change the execution host or impose restrictions.
   if (process.env.CLAUDE_CODE_SHELL_PREFIX) return
@@ -498,20 +498,25 @@ export function proveAutoReadOnly(
   if (unproven) return
   const execution = { command: compiled.join(' '), cwd, env, terminalSearch }
   const decisionReason = { type: 'other' as const, reason: AUTO_READ_REASON }
-  if (attempt) approvals.set(decisionReason, { attempt, command, execution, matchesBlockingRule })
+  if (context?.toolUseId) {
+    const { toolUseId, abortController, contextualAutoAttempt } = context
+    approvals.set(decisionReason, { owner: { toolUseId, abortController, contextualAutoAttempt },
+      command, execution, matchesBlockingRule })
+  }
   return { decision: { behavior: 'allow', decisionReason }, execution }
 }
 
 export function bindAutoReadExecution(
-  decision: PermissionDecision, input: BashToolInput, context: ToolUseContext, attempt: ContextualAutoAttempt,
+  decision: PermissionDecision, input: BashToolInput, context: ToolUseContext, attempt?: ContextualAutoAttempt,
 ): void {
   if (decision.decisionReason?.type !== 'other' || decision.decisionReason.reason !== AUTO_READ_REASON) return
   const approved = approvals.get(decision.decisionReason)
   approvals.delete(decision.decisionReason)
   const policy = context.getAppState().toolPermissionContext
-  if (approved?.attempt !== attempt || approved.command !== input.command ||
-    approved.execution.cwd !== getCwd() || attempt.mode !== 'experimental' ||
-    attempt.id !== context.toolUseId || context.inlineCommand ||
+  if (!approved || approved.owner.toolUseId !== context.toolUseId ||
+    approved.owner.abortController !== context.abortController ||
+    approved.owner.contextualAutoAttempt !== attempt ||
+    approved.command !== input.command || approved.execution.cwd !== getCwd() || context.inlineCommand ||
     context.abortController.signal.aborted ||
     policy.mode !== 'auto' || input.run_in_background ||
     input.dangerouslyDisableSandbox || input.work_lifetime === 'service') {

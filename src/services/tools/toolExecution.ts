@@ -1942,11 +1942,13 @@ async function checkPermissionsAndCallTool(
     if (releaseAttempt && !releaseAttempt.release(callInput, executionContext)) {
       throw new Error('The approval no longer matches the current action, assignment or permissions.')
     }
-    if (releaseAttempt && tool.name === BASH_TOOL_NAME && !isMcpTool(tool)) {
+    if (tool.name === BASH_TOOL_NAME && !isMcpTool(tool)) {
       bindAutoReadExecution(permissionDecision, callInput as BashToolInput, executionContext, releaseAttempt)
-      toolExecutionEvidence = {
-        ...toolExecutionEvidence, toolUseId: toolUseID,
-        bashDispatch: { sandboxOverrideRequested: callInput.dangerouslyDisableSandbox === true },
+      if (releaseAttempt) {
+        toolExecutionEvidence = {
+          ...toolExecutionEvidence, toolUseId: toolUseID,
+          bashDispatch: { sandboxOverrideRequested: callInput.dangerouslyDisableSandbox === true },
+        }
       }
     }
     slot?.beginExecution(concurrentRead)

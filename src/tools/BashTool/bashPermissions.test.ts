@@ -96,7 +96,7 @@ if (feature('TRANSCRIPT_CLASSIFIER')) {
     const attempt = { mode: 'experimental', id: 'locale-read', recordAllowedOutsideRead() {} } as NonNullable<ToolUseContext['contextualAutoAttempt']>
     const context = { ...toolUseContext([], [], [], 'auto'), toolUseId: attempt.id, contextualAutoAttempt: attempt }
     const policy = context.getAppState().toolPermissionContext
-    const prove = () => proveAutoReadOnly(command, policy, () => false, attempt)
+    const prove = () => proveAutoReadOnly(command, policy, () => false, context)
     const runVerified = () => {
       const proof = prove()
       if (!proof?.execution) throw new Error('Expected a verified read')

@@ -1853,9 +1853,10 @@ function checkAdditionalAutoRead(
     input.run_in_background || input.work_lifetime === 'service' ||
     result.behavior === 'allow' || hasBlockingBashDecision(result)) return
   const policy = context.getAppState().toolPermissionContext
-  if (policy.mode !== 'auto' || context.contextualAutoAttempt?.mode !== 'experimental' ||
-    context.contextualAutoAttempt.id !== context.toolUseId) return
-  const proven = proveAutoReadOnly(input.command, policy, matchesBlockingAutoReadRule, context.contextualAutoAttempt)?.decision
+  const attempt = context.contextualAutoAttempt
+  if (policy.mode !== 'auto' || !context.toolUseId ||
+    (attempt && (attempt.mode !== 'experimental' || attempt.id !== context.toolUseId))) return
+  const proven = proveAutoReadOnly(input.command, policy, matchesBlockingAutoReadRule, context)?.decision
   return proven?.behavior === 'allow' ? { ...proven, updatedInput: input } : proven
 }
 
