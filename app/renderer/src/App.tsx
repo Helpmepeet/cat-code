@@ -141,16 +141,19 @@ import { ScriptInspector } from './ScriptInspector.js'
 import { buildPaletteItems, type PaletteItem } from './commandPaletteModel.js'
 import { applyServerFrameBatch, batch, withBatch } from './serverFrameBatch.js'
 import {
+  type RawMessageSessionLog,
   createRawMessageLogState,
   reduceRawMessageLog,
   selectRawMessageLog,
 } from './rawMessageLog.js'
 import {
+  type TranscriptState,
   createTranscriptState,
   selectHasHiddenRows,
   selectTranscriptRows,
 } from './transcriptProjector.js'
 import {
+  type PreviewTranscriptState,
   applyPreviewHandover,
   claimLazyRestore,
   createPreviewTranscriptState,
@@ -539,6 +542,15 @@ function defaultPromptDraftStorage(): Pick<Storage, 'getItem' | 'setItem'> | nul
   }
 }
 
+// A long-lived shell callback can keep every variable captured by *any*
+// closure in its render alive. Keep the history snapshots on the render path
+// and let event handlers read the last committed version through a stable ref.
+function useCommittedValue<T>(value: T) {
+  const ref = useRef(value)
+  useLayoutEffect(() => { ref.current = value }, [value])
+  return ref
+}
+
 export function App() {
   useEffect(() => {
     if (typeof window.catcode.browserPaneSnapshot === 'function' && typeof window.catcode.onBrowserPane === 'function') return installBrowserPaneSubscription()
@@ -568,8 +580,9 @@ export function App() {
     undefined,
     createPreviewTranscriptState,
   )
-  const previewTranscriptRef = useRef(previewTranscript)
-  previewTranscriptRef.current = previewTranscript
+  const logRef = useCommittedValue(state)
+  const transcriptRef = useCommittedValue(transcript)
+  const previewTranscriptRef = useCommittedValue(previewTranscript)
   const [permissions, dispatchPermission] = useReducer(
     reducePermissionStateBatched,
     undefined,
@@ -1799,7 +1812,7 @@ export function App() {
     for (const sessionId in shell.previews) {
       if (
         shell.tabs[sessionId] &&
-        !hasPreviewTranscript(previewTranscript, sessionId)
+        !hasPreviewTranscript(previewTranscriptRef.current, sessionId)
       ) {
         dispatchShell({ type: 'preview-close', sessionId })
         lazyRestoreClaimsRef.current.delete(sessionId)
@@ -3526,7 +3539,8 @@ export function App() {
       toast('Finish the pending message first.', { tone: 'info' })
       return
     }
-    const sessionLog = selectRawMessageLog(state, sessionId)
+    const sessionLog = selectRawMessageLog(logRef.current, sessionId)
+    const preview = hasPreviewTranscript(previewTranscriptRef.current, sessionId)
     const sessionConnection = selectConnection(connection, sessionId)
     const images = selectImageAttachments(imageAttachmentState, sessionId)
     const file = selectFileAttachment(fileAttachmentState, sessionId)
@@ -3541,7 +3555,7 @@ export function App() {
       draft: selectPromptDraft(promptDrafts, sessionId),
       pasteEntries: selectSessionPasteState(pasteState, sessionId).entries,
       hasImages: images.length > 0 || file !== null,
-      preview: hasPreviewTranscript(previewTranscript, sessionId),
+      preview,
       connectionStatus: sessionConnection.status,
       connectionInputEnabled: sessionConnection.inputEnabled,
       logInputEnabled: sessionLog.inputEnabled,
@@ -3561,8 +3575,8 @@ export function App() {
       return
     }
     const text = action.text
-    const observedProposal = hasPreviewTranscript(previewTranscript, sessionId) ? null
-      : selectObservedProposal(sessionLog.messages, selectTranscriptRows(transcript, sessionId))
+    const observedProposal = preview ? null
+      : selectObservedProposal(sessionLog.messages, selectTranscriptRows(transcriptRef.current, sessionId))
     const submitPrompt = buildSubmitPrompt(text, images)
     // Both paths retire the draft the same way: the prompt has left the
     // composer, so the pastes it expanded are spent and it joins ↑/↓ history.
@@ -3908,7 +3922,7 @@ export function App() {
         if (!activeSessionId) return
         event.preventDefault()
         const paneTranscript = selectPaneTranscript({ previewState: previewTranscriptRef.current, sessionId: activeSessionId,
-          previewOpen: shellRef.current.previews[activeSessionId] === true, liveTranscript: transcript }).transcript
+          previewOpen: shellRef.current.previews[activeSessionId] === true, liveTranscript: transcriptRef.current }).transcript
         const rows = selectNestedTranscriptRows(paneTranscript, activeSessionId, true)
         const order = selectTranscriptRows(paneTranscript, activeSessionId, true).map(row => row.id)
         const candidate = newestPaneFilePath(rows, order, shellRef.current.byId[activeSessionId]?.contextTransitions)
@@ -3955,12 +3969,12 @@ export function App() {
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [newChat, closeTab, closePage, openPage, selectTab, tabBarEntries, activeView, paletteOpen, activeSessionId, transcript, toast, peekWorkspaceTabs])
+  }, [newChat, closeTab, closePage, openPage, selectTab, tabBarEntries, activeView, paletteOpen, activeSessionId, transcriptRef, toast, peekWorkspaceTabs])
 
   function copyForLlm(sessionId: SessionId): void {
     const text = buildDebugExport(
-      selectTranscriptRows(transcript, sessionId),
-      selectRawMessageLog(state, sessionId),
+      selectTranscriptRows(transcriptRef.current, sessionId),
+      selectRawMessageLog(logRef.current, sessionId),
     )
     void navigator.clipboard.writeText(text)
   }
@@ -3990,9 +4004,16 @@ export function App() {
       .catch(() => toast('Could not write to the clipboard', { tone: 'warn' }))
   }
 
-  const shownPane = (shownSessionId ? [shownSessionId] : [])
-    .map(sessionId => {
-	      const sessionLog = selectRawMessageLog(state, sessionId)
+  const shownPane = shownSessionId && tabDescriptorsById.has(shownSessionId)
+    ? renderSessionPane(shownSessionId, selectRawMessageLog(state, shownSessionId), transcript, previewTranscript)
+    : null
+
+  function renderSessionPane(
+    sessionId: SessionId,
+    sessionLog: RawMessageSessionLog,
+    liveTranscript: TranscriptState,
+    previewState: PreviewTranscriptState,
+  ) {
 	      const sessionConnection = selectConnection(connection, sessionId)
 	      const sessionPermissionQueue =
 	        sessionConnection.status === 'ready'
@@ -4034,10 +4055,10 @@ export function App() {
           // projection when its engine parks. Only an explicitly opened preview
           // pane reads the bounded cache and its related metadata.
           const panelTranscript = selectPaneTranscript({
-            previewState: previewTranscript,
+            previewState,
             sessionId,
             previewOpen: shell.previews[sessionId] === true,
-            liveTranscript: transcript,
+            liveTranscript,
           })
 	      // The whole composer rail's display-vs-capability split, derived in one
 	      // testable place (`composerRailModel.ts`) rather than as a dozen
@@ -4537,7 +4558,7 @@ export function App() {
 	            submit={event => submitSession(sessionId, event)}
 	            retryTurn={notificationRetryBlockedIds.has(sessionId) ? undefined : async (_text, resultId) => {
               const draft = selectPromptDraft(promptDraftsRef.current, sessionId)
-              if (notificationRetryBlockedIds.has(sessionId) || draft.trim() || selectImageAttachments(imageAttachmentState, sessionId).length || selectFileAttachment(fileAttachmentState, sessionId) || retrySendBlocked(selectConnection(connection, sessionId), selectRawMessageLog(state, sessionId).inputEnabled)) {
+              if (notificationRetryBlockedIds.has(sessionId) || draft.trim() || selectImageAttachments(imageAttachmentState, sessionId).length || selectFileAttachment(fileAttachmentState, sessionId) || retrySendBlocked(selectConnection(connection, sessionId), sessionLog.inputEnabled)) {
                 toast('Finish the current message before retrying.', { tone: 'danger' })
                 return { status: 'refused' as const, reason: 'blocked' as const }
               }
@@ -4625,8 +4646,7 @@ export function App() {
           </FilePaneFilesContext.Provider>
 	        ),
 	      }
-	    })
-	    .find(panel => panel.descriptor) ?? null
+  }
 
   // The ⌘K palette inventory — every entry is a real action wired to an existing
   // App handler (no mocked rows). Actions needing an active session / open panel
@@ -4989,15 +5009,15 @@ export function App() {
            * rename/export dispatch the real WRITE verbs to that session's
            * sidecar; metadata + copy + open read state the renderer already holds. */}
           {sessionActionsTarget
-            ? (() => {
+            ? ((liveTranscript: TranscriptState, previewState: PreviewTranscriptState) => {
                 const targetRow = sessionCatalogRows.find(
                   row => row.appSessionId === sessionActionsTarget.sessionId ||
                     row.sessionId === sessionActionsTarget.sessionId,
                 )
                 if (!targetRow) return null
                 const targetId = targetRow.appSessionId ?? targetRow.sessionId
-                const menuTranscript = selectPaneTranscript({ previewState: previewTranscript, sessionId: targetId,
-                  previewOpen: shell.previews[targetId] === true, liveTranscript: transcript }).transcript
+                const menuTranscript = selectPaneTranscript({ previewState, sessionId: targetId,
+                  previewOpen: shell.previews[targetId] === true, liveTranscript }).transcript
                 const fileRows = selectNestedTranscriptRows(menuTranscript, targetId, true)
                 const fileOrder = selectTranscriptRows(menuTranscript, targetId, true).map(row => row.id)
                 const showFilePath = fileMenuPane.lastPath ?? newestPaneFilePath(fileRows, fileOrder, shell.byId[targetId]?.contextTransitions)
@@ -5016,7 +5036,7 @@ export function App() {
                         // the row appears only for a session that really has hidden
                         // messages (and only while the menu is open, which is the
                         // only time this is computed).
-                        hasHiddenRows: selectHasHiddenRows(transcript, targetId),
+                        hasHiddenRows: selectHasHiddenRows(liveTranscript, targetId),
                         hiddenRevealed: revealHiddenSessions[targetId] === true,
                       })
                       const archived =
@@ -5125,7 +5145,7 @@ export function App() {
                     onClose={() => setSessionActionsTarget(null)}
                   />
                 )
-              })()
+              })(transcript, previewTranscript)
             : null}
 
           {renamingSession ? (

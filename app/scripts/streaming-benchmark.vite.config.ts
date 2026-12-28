@@ -50,9 +50,9 @@ export function streamingBenchmarkTransform(): Plugin {
       let transformed = observerImport + source
       transformed = transformed.replace(
         rawReducer,
-        `${rawReducer.replace('reduceRawMessageLog', 'benchmarkRawReducer')}\n  benchmarkUseLayoutEffect(() => { benchmarkObserveCommit(performance.now(), state) }, [state])`,
+        `${rawReducer.replace('reduceRawMessageLog', 'benchmarkRawReducer')}\n  useBenchmarkRawCommit(state)`,
       )
-      transformed = transformed.replace(`export function App() {`, `const benchmarkRawReducer = benchmarkWrapRawReducer(reduceRawMessageLog)\n\nexport function App() {`)
+      transformed = transformed.replace(`export function App() {`, `const benchmarkRawReducer = benchmarkWrapRawReducer(reduceRawMessageLog)\nfunction useBenchmarkRawCommit(state: unknown) { benchmarkUseLayoutEffect(() => { benchmarkObserveCommit(performance.now(), state) }, [state]) }\n\nexport function App() {`)
       transformed = transformed.replace(
         subscription,
         `${subscription}\n      benchmarkObserveBatch(frames)`,

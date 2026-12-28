@@ -63,3 +63,52 @@ test('real App token batches do not execute unrelated shell work-mark consumers'
     reads.mockRestore()
   }
 })
+
+test('real App file pane keyboard shortcut reads the latest committed transcript without registering again', async () => {
+  const sessionId = 'isolation-file-shortcut'
+  let receive!: (frames: ServerFrame[]) => void
+  const preparedPaths: string[] = []
+  const message = (id: string, text: string): ServerFrame => ({
+    kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId,
+    event: { type: 'message', message: {
+      type: 'assistant', uuid: `shortcut-${id}`, session_id: sessionId, parent_tool_use_id: null,
+      message: { id: `message-${id}`, role: 'assistant', content: [{ type: 'text', text }] },
+    } as never },
+  })
+  window.catcode = {
+    subscribe: listener => { receive = listener; return () => {} },
+    subscribeHost: () => () => {}, rendererReady() {}, recordRenderCommit() {},
+    listSessions: async () => [sessionDescriptor(sessionId, { title: 'File shortcut chat' })],
+    readProjectRoutes: async () => [], readSessionsCatalog: async () => null,
+    getSessionFolderState: async () => ({ ok: true, value: 'available' }),
+    listWorkspaceBranches: async () => ({ ok: true, value: { current: null, branches: [], dirty: false } }),
+    prepareFilePreview: async (_sessionId, path) => {
+      preparedPaths.push(path)
+      return { ok: false, reason: 'missing' }
+    },
+  } satisfies Partial<CatCodeBridge> as unknown as CatCodeBridge
+
+  const tree = await harness.mount(<App />)
+  await act(async () => {
+    receive([{ kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId, engineSessionId: 'shortcut-engine', payload: {
+      type: 'app.ready', protocolVersion: 1, activeTurn: false, inputEnabled: true,
+      abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [],
+    } }])
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+
+  const listeners = spyOn(document, 'addEventListener')
+  try {
+    await act(async () => { receive([message('early', '[notes](early.md)')]) })
+    await act(async () => { receive([message('latest', '[notes](latest.md)')]) })
+    expect(tree.container.textContent).toContain('notes')
+    expect(listeners.mock.calls.filter(([type]) => type === 'keydown')).toEqual([])
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    expect(preparedPaths).toEqual(['latest.md'])
+  } finally {
+    listeners.mockRestore()
+  }
+})
