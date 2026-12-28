@@ -5130,7 +5130,7 @@ function bashTailForResult(result: ToolResultProjection | null): string[] {
   const cached = bashTailByResult.get(result)
   if (cached !== undefined) return cached
   const content = result.content
-  const lines = selectPeekLines(content.split('\n'))
+  const lines = selectPeekLines(content)
   // V8 can back the visible lines with slices of the entire decoded output.
   // Copy small tails so a collapsed card can release the rest of the text.
   const tail = content.length >= 4096 && lines.reduce((n, line) => n + line.length, 0) < content.length / 2
