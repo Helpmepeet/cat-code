@@ -2,7 +2,7 @@ import { app, BaseWindow, nativeImage, protocol, session, WebContentsView } from
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { BROWSER_LOCAL_SCHEME } from './browserPanePolicy.js'
+import { BROWSER_LOCAL_SCHEME, type BrowserPanePolicy } from './browserPanePolicy.js'
 import type { BrowserPaneAdapter, BrowserPaneView, BrowserPaneViewHooks, BrowserNavigationOptions } from './browserPaneHost.js'
 import type { BrowserPanePresentationNative } from './browserPanePresentation.js'
 import { BROWSER_SCREENSHOT_MAX_PIXELS, hasBrowserFrame } from './browserPaneCdp.js'
@@ -12,10 +12,35 @@ export function registerBrowserPaneScheme(otherSchemes: Electron.CustomScheme[] 
   protocol.registerSchemesAsPrivileged([...otherSchemes, { scheme: BROWSER_LOCAL_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 }
 
+// Keep denying requests after close without retaining the retired view, even
+// if cleanup of an old view finishes after the same partition has reopened.
+function bindViewRequests(ses: Electron.Session, allow: (details: Electron.OnBeforeRequestListenerDetails) => boolean) {
+  let active: typeof allow | undefined = allow
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !active?.(details) }))
+  return () => { active = undefined }
+}
+
 /** Construct once per main process; startup must finish before any browser partition is opened. */
 export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
   let startup: Promise<void> | undefined
   const configured = new WeakSet<Electron.Session>()
+  // Electron pins each partition. Its persistent callbacks must live outside
+  // create() so they do not share a closure with the first pane's WebContents.
+  async function configurePartition(ses: Electron.Session, id: string, policy: BrowserPanePolicy) {
+    ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    ses.setPermissionCheckHandler(() => false)
+    ses.setDevicePermissionHandler(() => false)
+    ses.setDisplayMediaRequestHandler((_request, callback) => callback({}))
+    if (!configured.has(ses)) {
+      await ses.protocol.handle('file', () => new Response(null, { status: 403 }))
+      await ses.protocol.handle(BROWSER_LOCAL_SCHEME, request => policy.respond(id, request.url))
+      ses.on('select-hid-device', (event, _details, callback) => { event.preventDefault(); callback() })
+      ses.on('select-usb-device', (event, _details, callback) => { event.preventDefault(); callback() })
+      ses.on('select-serial-port', (event, _ports, _contents, callback) => { event.preventDefault(); callback('') })
+      ses.on('will-download', (event, item) => { event.preventDefault(); item.cancel() })
+      configured.add(ses)
+    }
+  }
   const start = () => startup ??= (async () => {
     const partitions = join(app.getPath('sessionData'), 'Partitions')
     let entries
@@ -34,20 +59,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('Invalid browser session id')
       const partition = `persist:cat-browser-${id}`
       const ses = session.fromPartition(partition)
-      ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-      ses.setPermissionCheckHandler(() => false)
-      ses.setDevicePermissionHandler(() => false)
-      ses.setDisplayMediaRequestHandler((_request, callback) => callback({}))
-      // A partition survives clearData; install these handlers once, not on each reopen.
-      if (!configured.has(ses)) {
-        await ses.protocol.handle('file', () => new Response(null, { status: 403 }))
-        await ses.protocol.handle(BROWSER_LOCAL_SCHEME, request => policy.respond(id, request.url))
-        ses.on('select-hid-device', (event, _details, callback) => { event.preventDefault(); callback() })
-        ses.on('select-usb-device', (event, _details, callback) => { event.preventDefault(); callback() })
-        ses.on('select-serial-port', (event, _ports, _contents, callback) => { event.preventDefault(); callback('') })
-        ses.on('will-download', (event, item) => { event.preventDefault(); item.cancel() })
-        configured.add(ses)
-      }
+      await configurePartition(ses, id, policy)
       const view = new WebContentsView({ webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, webSecurity: true, navigateOnDragDrop: false } })
       view.setBounds({ x: 0, y: 0, width: 1024, height: 768 })
       view.setVisible(false)
@@ -70,12 +82,21 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
         !mainFrame || !scopedOrigin || policy.loopbackOrigin(url) === scopedOrigin
       const allowNavigation = (url: string, mainFrame: boolean) =>
         withinNavigationScope(url, mainFrame) && policy.allowRequest(id, url, wc.getURL(), mainFrame ? requested : undefined)
-      ses.webRequest.onBeforeRequest((details, callback) => {
+      const releaseRequests = bindViewRequests(ses, details => {
         const source = details.frame?.url || wc.getURL()
         const mainFrame = details.resourceType === 'mainFrame'
-        callback({ cancel: !withinNavigationScope(details.url, mainFrame) ||
-          !policy.allowRequest(id, details.url, source, mainFrame ? requested : undefined) })
+        return withinNavigationScope(details.url, mainFrame) &&
+          policy.allowRequest(id, details.url, source, mainFrame ? requested : undefined)
       })
+      const release = () => {
+        hooks = undefined
+        releaseRequests()
+      }
+      const destroy = () => {
+        release()
+        if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false })
+      }
+      wc.once('destroyed', release)
       wc.setWindowOpenHandler(() => ({ action: 'deny' }))
       wc.on('select-bluetooth-device', (event, _devices, callback) => { event.preventDefault(); callback('') })
       wc.on('login', (event, _details, _auth, callback) => { event.preventDefault(); callback() })
@@ -88,7 +109,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
         wc.debugger.attach('1.3')
         await wc.debugger.sendCommand('Page.enable')
         await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true })
-      } catch (error) { wc.close({ waitForBeforeUnload: false }); throw error }
+      } catch (error) { destroy(); throw error }
       // An intercepted chooser is intentionally never fulfilled with file paths.
       // loadURL can resolve on an outgoing iframe's same-document navigation.
       // Its rejection is authoritative, but only the main frame signals success.
@@ -205,7 +226,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
           try { await waitForNavigation(() => wc.navigationHistory.goForward()) } finally { requested = undefined }
         }, options),
         reload: options => navigation(() => waitForNavigation(() => wc.reload(), { reload: true }), options),
-        destroy: () => { if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }) },
+        destroy,
         clearData: () => ses.clearData(),
       }
     },
