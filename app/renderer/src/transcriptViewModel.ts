@@ -149,16 +149,22 @@ const OUTCOME_CLASSES: ReadonlySet<string> = new Set([
  * colourful one further back — a peek with a hole in it misrepresents the output
  * it is previewing. Contiguous tail, just sometimes a slightly longer one.
  */
-export function selectPeekLines(lines: string[]): string[] {
-  const nonEmpty = lines.filter(line => line.length > 0)
-  if (nonEmpty.length === 0) return []
-  const window = nonEmpty.slice(-PEEK_MAX_LINES)
+export function selectPeekLines(output: string): string[] {
+  // A collapsed card needs at most five nonempty lines, even for a large log.
+  const window: string[] = []
+  let end = output.length
+  while (end > 0 && window.length < PEEK_MAX_LINES) {
+    const start = output.lastIndexOf('\n', end - 1) + 1
+    if (start < end) window.push(output.slice(start, end))
+    end = start - 1
+  }
+  window.reverse()
   let lastOutcome = -1
   window.forEach((line, index) => {
     if (OUTCOME_CLASSES.has(logLineClass(line))) lastOutcome = index
   })
   const reach = lastOutcome === -1 ? PEEK_LINES : window.length - lastOutcome
-  return nonEmpty.slice(-Math.min(Math.max(reach, PEEK_LINES), PEEK_MAX_LINES))
+  return window.slice(-Math.min(Math.max(reach, PEEK_LINES), PEEK_MAX_LINES))
 }
 
 /**
