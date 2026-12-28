@@ -1,5 +1,7 @@
 import { z } from '../../node_modules/zod/v4'
 import { buildTool, type Tool, type ToolUseContext } from '../../src/Tool.js'
+import { contextualAutoReviewMode, type ContextualAutoAttempt } from '../../src/utils/permissions/contextualAuthorization.js'
+import { getAskRuleForTool, toolAlwaysAllowedRule } from '../../src/utils/permissions/permissions.js'
 import { parseBrowserArgs, type BrowserRequestArgs, type BrowserRequestValues } from '../shared/browserPane.js'
 import { requestPeerHost, type PeerHostRequester } from './peerHostRequester.js'
 
@@ -22,6 +24,7 @@ const actSchema = z.strictObject({
 export function createBrowserTools(requestHost: PeerHostRequester = requestPeerHost): Tool[] {
   function create(name: string, verb: BrowserToolVerb, schema: typeof navigateSchema | typeof actSchema | z.ZodObject<{}>, description: string): Tool {
     const descriptions = new Map<string, string | Pick<BrowserRequestValues['browser.describe'], 'description' | 'paneAtCheck'>>()
+    const navigationGrants = new WeakMap<ContextualAutoAttempt, { target: string; token: string; used?: boolean }>()
     const operation = verb.slice('browser.'.length) as 'navigate' | 'read' | 'screenshot' | 'act'
     function inputForDescribe(input: Record<string, unknown>): BrowserRequestArgs['browser.describe'] {
       if (verb === 'browser.navigate') return { operation, navigate: parseBrowserArgs(verb, input) }
@@ -52,6 +55,19 @@ export function createBrowserTools(requestHost: PeerHostRequester = requestPeerH
         if (verb === 'browser.act' && context.contextualAutoAttempt?.isReviewException) {
           return { behavior: 'allow' as const, updatedInput: input }
         }
+        const attempt = context.contextualAutoAttempt
+        const token = result.value.sameOriginToken
+        // Shadow runs under an experimental-looking context but cannot grant execution.
+        if (verb === 'browser.navigate' && input.action === 'navigate' && typeof input.target === 'string' &&
+            result.value.paneAtCheck === 'selected' && token && attempt?.mode === 'experimental' &&
+            attempt.id === context.toolUseId && contextualAutoReviewMode() === 'experimental') {
+          const policy = context.getAppState().toolPermissionContext
+          if (policy.mode === 'auto' && !getAskRuleForTool(policy, { name }) && !toolAlwaysAllowedRule(policy, { name }) &&
+              !attempt.requiresHuman && !attempt.needsInstructionReview() && attempt.isCurrent(input, context)) {
+            navigationGrants.set(attempt, { target: input.target, token })
+            return { behavior: 'allow' as const, updatedInput: input }
+          }
+        }
         return { behavior: 'passthrough' as const, message: result.value.description }
       },
       toAutoClassifierInput: input => JSON.stringify(input),
@@ -60,7 +76,20 @@ export function createBrowserTools(requestHost: PeerHostRequester = requestPeerH
         if (context.toolUseId) descriptions.delete(context.toolUseId)
         if (context.agentId) return { data: { ok: false, message: 'Only the main conversational agent may use the browser.' } }
         try {
-          const result = await requestHost(verb, parseBrowserArgs(verb, input), { timeoutMs: 30_000 })
+          const attempt = context.contextualAutoAttempt
+          const grant = attempt && navigationGrants.get(attempt)
+          if (attempt && grant) {
+            const unused = !grant.used
+            grant.used = true
+            if (!unused || attempt.id !== context.toolUseId || input.action !== 'navigate' || input.target !== grant.target ||
+                attempt.needsInstructionReview() || !attempt.isCurrent(input, context)) {
+              return { data: { ok: false, message: 'The navigation or instructions changed before it could run.' } }
+            }
+          }
+          const opts = { timeoutMs: 30_000 }
+          const result = grant
+            ? await requestHost('browser.navigate', { ...parseBrowserArgs('browser.navigate', input), sameOriginToken: grant.token }, opts)
+            : await requestHost(verb, parseBrowserArgs(verb, input), opts)
           return { data: result.ok === true ? { ok: true, value: result.value } : { ok: false, message: result.error.message } }
         } catch (error) { return { data: { ok: false, message: String(error) } } }
       },

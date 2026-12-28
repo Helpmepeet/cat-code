@@ -65,16 +65,23 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
       })
       wc.debugger.on('message', (_event, method, params, sessionId) => hooks?.cdpEvent(method, params, sessionId))
       let requested: string | undefined
+      let scopedOrigin: string | undefined
+      const withinNavigationScope = (url: string, mainFrame: boolean) =>
+        !mainFrame || !scopedOrigin || policy.loopbackOrigin(url) === scopedOrigin
+      const allowNavigation = (url: string, mainFrame: boolean) =>
+        withinNavigationScope(url, mainFrame) && policy.allowRequest(id, url, wc.getURL(), mainFrame ? requested : undefined)
       ses.webRequest.onBeforeRequest((details, callback) => {
         const source = details.frame?.url || wc.getURL()
-        callback({ cancel: !policy.allowRequest(id, details.url, source, details.resourceType === 'mainFrame' ? requested : undefined) })
+        const mainFrame = details.resourceType === 'mainFrame'
+        callback({ cancel: !withinNavigationScope(details.url, mainFrame) ||
+          !policy.allowRequest(id, details.url, source, mainFrame ? requested : undefined) })
       })
       wc.setWindowOpenHandler(() => ({ action: 'deny' }))
       wc.on('select-bluetooth-device', (event, _devices, callback) => { event.preventDefault(); callback('') })
       wc.on('login', (event, _details, _auth, callback) => { event.preventDefault(); callback() })
       wc.on('certificate-error', (event, _url, _error, _cert, callback) => { event.preventDefault(); callback(false) })
-      wc.on('will-navigate', (event, url) => { if (!policy.allowRequest(id, url, wc.getURL(), requested)) event.preventDefault() })
-      wc.on('will-redirect', (event, url) => { if (!policy.allowRequest(id, url, wc.getURL(), event.isMainFrame ? requested : undefined)) event.preventDefault() })
+      wc.on('will-navigate', (event, url) => { if (!allowNavigation(url, true)) event.preventDefault() })
+      wc.on('will-redirect', (event, url) => { if (!allowNavigation(url, event.isMainFrame)) event.preventDefault() })
       try {
         // An unattached view has no page renderer until its first document is loaded.
         await wc.loadURL('about:blank')
@@ -85,7 +92,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
       // An intercepted chooser is intentionally never fulfilled with file paths.
       // loadURL can resolve on an outgoing iframe's same-document navigation.
       // Its rejection is authoritative, but only the main frame signals success.
-      const waitForNavigation = (action: () => void | Promise<void>, { reload = false } = {}) => new Promise<void>((resolve, reject) => {
+      const waitForNavigation = (action: () => void | Promise<void>, { reload = false, signal }: { reload?: boolean; signal?: AbortSignal } = {}) => new Promise<void>((resolve, reject) => {
         let waitForLoad = reload
         const cleanup = () => {
           clearTimeout(timer)
@@ -94,6 +101,7 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
           wc.removeListener('did-navigate-in-page', finishedInPage)
           wc.removeListener('did-fail-load', failed)
           wc.removeListener('will-prevent-unload', prevented)
+          signal?.removeEventListener('abort', cancelled)
         }
         const finished = () => { cleanup(); resolve() }
         const started = (_event: Electron.Event, _url: string, inPlace: boolean, mainFrame: boolean) => {
@@ -115,6 +123,9 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
         wc.on('did-fail-load', failed)
         wc.once('will-prevent-unload', prevented)
         const rejected = (error: unknown) => { cleanup(); reject(error) }
+        const cancelled = () => rejected(new Error('Browser navigation was interrupted'))
+        signal?.addEventListener('abort', cancelled, { once: true })
+        if (signal?.aborted) return cancelled()
         try { action()?.catch(rejected) } catch (error) { rejected(error) }
       })
       const navigation = async (action: () => Promise<void>, options?: BrowserNavigationOptions) => {
@@ -168,8 +179,20 @@ export function createBrowserPaneElectronAdapter(): BrowserPaneAdapter {
           return hasBrowserFrame(result) ? result : undefined
         },
         navigate: (url, options) => navigation(async () => {
+          const scope = options?.sameOrigin
+          if (scope && policy.loopbackOrigin(url) !== scope.origin) throw new Error('The browser navigation target changed')
           requested = url
-          try { await waitForNavigation(() => wc.loadURL(url)) } finally { requested = undefined }
+          scopedOrigin = scope?.origin
+          try {
+            await waitForNavigation(() => wc.loadURL(url), { signal: scope?.signal })
+            if (scope && !withinNavigationScope(wc.getURL(), true)) throw new Error('The browser navigated outside the approved origin')
+          } catch (error) {
+            if (scope && !wc.isDestroyed()) wc.stop()
+            throw error
+          } finally {
+            requested = undefined
+            scopedOrigin = undefined
+          }
         }, options),
         back: options => navigation(async () => {
           if (!wc.navigationHistory.canGoBack()) return

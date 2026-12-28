@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Run the Electron mock in a child so its module binding cannot leak into other suites.
-async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 'navigate') {
+async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 'navigate' | 'scoped') {
   const root = await mkdtemp(join(tmpdir(), 'browser-renderer-start-'))
   const source = `
     import { mock } from 'bun:test';
@@ -54,7 +54,8 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 
       isDestroyed() { return false; }
       close() {}
     }
-    const partition = new Proxy({ protocol: { handle() {} }, webRequest: { onBeforeRequest() {} } }, {
+    let beforeRequest;
+    const partition = new Proxy({ protocol: { handle() {} }, webRequest: { onBeforeRequest(handler) { beforeRequest = handler; } } }, {
       get(target, key) { return target[key] ?? (() => {}); },
     });
     mock.module('electron', () => ({
@@ -129,6 +130,48 @@ async function fixture(navigationWait?: 'reload' | 'history' | 'history-load' | 
         await view.navigate(pageUrl);
         contents.loadURL = async () => { throw new Error('direct load rejected') };
         await assert.rejects(view.navigate(pageUrl), /direct load rejected/);
+      } else if (navigationWait === 'scoped') {
+        const origin = 'http://localhost:3000';
+        const same = origin + '/redirect';
+        const other = 'http://localhost:3001/redirect';
+        let current = origin + '/old';
+        let stopped = 0;
+        contents.getURL = () => current;
+        contents.stop = () => { stopped++; };
+        contents.loadURL = async () => { contents.emit('did-start-navigation', {}, pageUrl, false, true); };
+        const redirectCancelled = (url, isMainFrame = true, eventName = 'will-redirect') => {
+          let cancelled = false;
+          contents.emit(eventName, { url, isMainFrame, preventDefault() { cancelled = true; } }, url);
+          return cancelled;
+        };
+        const requestCancelled = (url, resourceType = 'mainFrame') => {
+          let cancelled;
+          beforeRequest({ url, resourceType }, result => { cancelled = result.cancel; });
+          return cancelled;
+        };
+        const abort = new AbortController();
+        const options = { sameOrigin: { origin, signal: abort.signal } };
+        assert.equal(redirectCancelled(other), false, 'ordinary navigation policy changed');
+        const opening = view.navigate(pageUrl, options);
+        assert.equal(redirectCancelled(same), false);
+        assert.equal(requestCancelled(same), false);
+        assert.equal(redirectCancelled(other), true);
+        assert.equal(redirectCancelled(other, true, 'will-navigate'), true);
+        assert.equal(requestCancelled(other), true);
+        assert.equal(redirectCancelled(other, false), false, 'subframe policy changed');
+        assert.equal(requestCancelled(other, 'xhr'), false, 'subresource policy changed');
+        assert.equal(requestCancelled('file:///tmp/page.html'), true);
+        assert.equal(requestCancelled('http://user:pass@localhost:3000/secret'), true);
+        current = same;
+        contents.emit('did-finish-load');
+        await opening;
+        assert.equal(redirectCancelled(other), false, 'restriction outlived the approved load');
+        const interrupted = view.navigate(pageUrl, options);
+        const refused = assert.rejects(interrupted, /interrupted/);
+        abort.abort();
+        await refused;
+        assert.equal(stopped, 1);
+        assert.equal(requestCancelled(other), false, 'aborted restriction leaked to the next navigation');
       } else if (navigationWait === 'reload') {
         const reloading = view.reload();
         inPage(true);
@@ -252,6 +295,10 @@ test('Retina screenshots are capped in encoded pixels with matching image dimens
   const { capture, pixels } = await fixture()
   expect(pixels).toEqual({ width: capture.width, height: capture.height })
   expect(pixels.width * pixels.height).toBeLessThanOrEqual(2_000_000)
+})
+
+test('scoped navigation restricts only top-level redirects and releases the restriction on completion or cancellation', async () => {
+  await fixture('scoped')
 })
 
 test('reload waits for the document load even when the page updates history during startup', async () => {

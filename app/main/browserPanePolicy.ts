@@ -27,6 +27,9 @@ export class BrowserPanePolicy {
         isLoopbackHost(url.hostname) && !isDev
     } catch { return false }
   }
+  loopbackOrigin(value: string): string | undefined {
+    return this.loopback(value) ? new URL(value).origin : undefined
+  }
   private async authorized(id: string, path: string): Promise<boolean> {
     const folders = this.deps.folders(id)
     if (!folders) return false

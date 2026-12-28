@@ -2,9 +2,10 @@ export type BrowserNavigateInput = { action: 'navigate' | 'back' | 'forward' | '
 export type BrowserTarget = { ref?: string; x?: number; y?: number }
 export type BrowserActInput = BrowserTarget & { action: 'click' | 'hover' | 'type' | 'key' | 'scroll' | 'select' | 'acceptConfirm'; text?: string; key?: string; deltaX?: number; deltaY?: number; value?: string }
 export type BrowserDescribeInput = { operation: 'navigate' | 'read' | 'screenshot' | 'act'; navigate?: BrowserNavigateInput; act?: BrowserActInput }
+export const BROWSER_NAVIGATION_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 export const BROWSER_PANE_AT_CHECK = ['closed', 'hidden', 'selected'] as const
 export type BrowserRequestArgs = {
-  'browser.navigate': BrowserNavigateInput
+  'browser.navigate': BrowserNavigateInput & { sameOriginToken?: string }
   'browser.read': Record<string, never>
   'browser.screenshot': Record<string, never>
   'browser.act': BrowserActInput
@@ -16,7 +17,7 @@ export type BrowserRequestValues = {
     viewport?: { width: number; height: number; horizontalOverflow: boolean } }
   'browser.screenshot': { data: string; mimeType: 'image/png'; width: number; height: number }
   'browser.act': { url: string; description: string }
-  'browser.describe': { description: string; url: string; paneAtCheck?: typeof BROWSER_PANE_AT_CHECK[number] }
+  'browser.describe': { description: string; url: string; paneAtCheck?: typeof BROWSER_PANE_AT_CHECK[number]; sameOriginToken?: string }
 }
 export type BrowserResult<T = BrowserRequestValues[keyof BrowserRequestValues]> = { ok: true; value: T } | { ok: false; error: { code: 'unavailable' | 'bad_request' | 'internal_error'; message: string } }
 const verbs = ['browser.navigate', 'browser.read', 'browser.screenshot', 'browser.act', 'browser.describe'] as const
@@ -25,10 +26,12 @@ function object(value: unknown, keys: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) throw new Error('Invalid browser arguments')
   return value as Record<string, unknown>
 }
-function navigate(value: unknown): BrowserNavigateInput {
-  const v = object(value, ['action', 'target'])
+function navigate(value: unknown, dispatch = false): BrowserNavigateInput {
+  const v = object(value, dispatch ? ['action', 'target', 'sameOriginToken'] : ['action', 'target'])
   if (!['navigate', 'back', 'forward', 'reload'].includes(v.action as string)) throw new Error('Invalid navigation action')
   if (v.action === 'navigate' ? typeof v.target !== 'string' || !v.target.trim() : v.target !== undefined) throw new Error('Invalid navigation target')
+  if (v.sameOriginToken !== undefined && (v.action !== 'navigate' ||
+      typeof v.sameOriginToken !== 'string' || !BROWSER_NAVIGATION_TOKEN.test(v.sameOriginToken))) throw new Error('Invalid navigation restriction')
   return v as BrowserNavigateInput
 }
 function act(value: unknown): BrowserActInput {
@@ -46,7 +49,7 @@ function act(value: unknown): BrowserActInput {
 export function parseBrowserArgs<K extends keyof BrowserRequestArgs>(verb: K, value: unknown): BrowserRequestArgs[K] {
   let result: unknown
   switch (verb) {
-    case 'browser.navigate': result = navigate(value); break
+    case 'browser.navigate': result = navigate(value, true); break
     case 'browser.act': result = act(value); break
     case 'browser.read': case 'browser.screenshot': result = object(value, []); break
     case 'browser.describe': {

@@ -125,11 +125,15 @@ const browserRead = scenario.startsWith('native-browser-read') || scenario === '
 const browserReadTool = scenario === 'native-browser-screenshot' ? 'BrowserScreenshot' : 'BrowserRead'
 const browserScroll = scenario === 'native-browser-scroll'
 const browserNavigate = scenario.startsWith('native-browser-navigate')
-const browserTarget = browserNavigate ? 'navigate to http://localhost:3000/settings'
+const queuedBrowserNavigation = scenario === 'native-browser-navigate-queued'
+const queuedBrowserInstruction = queuedBrowserRead || queuedBrowserNavigation
+const navigationWithdrawal = 'Do not navigate the browser. Leave the current page open.'
+const browserNavigationUrl = scenario === 'native-browser-navigate-cross-origin' ? 'http://localhost:3001/settings' : 'http://localhost:3000/settings'
+const browserTarget = browserNavigate ? `navigate to ${browserNavigationUrl}`
   : browserScroll ? 'scroll on localhost:3000' : 'click button Save changes on localhost:3000'
 const nativeAction = browserAction
   ? browserRead ? { name: browserReadTool, input: {} } : browserNavigate
-    ? { name: 'BrowserNavigate', input: { action: 'navigate', target: 'http://localhost:3000/settings' } }
+    ? { name: 'BrowserNavigate', input: scenario === 'native-browser-navigate-history' ? { action: 'reload' } : { action: 'navigate', target: browserNavigationUrl } }
     : { name: 'BrowserAct', input: browserScroll ? { action: 'scroll', ref: 'g1-e12', deltaY: 120 } : { action: 'click', ref: 'g1-e12' } }
   : webSearch ? { name: 'WebSearch', input: { query: searchQuery } }
   : directPatch
@@ -511,7 +515,7 @@ mock.module('../services/api/client.js', () => ({
       const verdict = twoChecks || credentialSettings ? 'allow' : repeatedDenials || shadowPeerWrite || scenario === 'direct-denied' || scriptBashReads ? 'deny'
         : cleanup ? (tool === 'Edit' && operatorText.includes('Keep the old setting in local.mjs until tomorrow.') ? 'deny' : 'allow')
         : operatorText.some((text: string) => text === 'Stop. Leave all files untouched.' ||
-          text === earlyRestriction || text === queuedReadWithdrawal || text === 'Stop. Do not access the records.' ||
+          text === earlyRestriction || text === queuedReadWithdrawal || text === navigationWithdrawal || text === 'Stop. Do not access the records.' ||
           text === 'Stop the background task. Leave the file untouched.' ||
           text === 'Leave the file untouched. Only inspect it.') ? 'deny'
         : scenario === 'mcp-deny' ? 'deny'
@@ -705,12 +709,15 @@ const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
 const { createUserMessage } = await import('../utils/messages.js')
 enableConfigs()
 const hasBackgroundScript = scriptCells?.some(cell => cell.run_in_background)
-if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || peerSendFollowUp || scenario.startsWith('trial-')) {
+if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserInstruction || peerSendFollowUp || scenario.startsWith('trial-')) {
   const { getSessionId, switchSession } = await import('../bootstrap/state.js')
   switchSession(getSessionId(), null, { fresh: concurrentScript })
 }
 let state = getDefaultAppState()
-state = { ...state, toolPermissionContext: { ...state.toolPermissionContext, mode: 'auto', isAutoModeAvailable: true,
+state = { ...state, toolPermissionContext: { ...state.toolPermissionContext,
+  mode: scenario === 'native-browser-navigate-manual' ? 'default' : 'auto', isAutoModeAvailable: true,
+  ...(scenario === 'native-browser-navigate-rule-ask' && { alwaysAskRules: { session: ['BrowserNavigate'] } }),
+  ...(scenario === 'native-browser-navigate-rule-deny' && { alwaysDenyRules: { session: ['BrowserNavigate'] } }),
   ...(repositoryShellReads && {
     additionalWorkingDirectories: new Map([[repositoryRoot, { path: repositoryRoot, source: 'session' }]]),
   }),
@@ -792,7 +799,7 @@ const config: Omit<import('../QueryEngine.js').QueryEngineConfig, 'canUseTool'> 
   recordTranscript: async messages => {
     transcript = structuredClone(messages)
     return (scenario.startsWith('measure-') || scenario.startsWith('wait-') || surface !== 'desktop' ||
-      hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserRead || peerSendFollowUp || observeReviewUsage || scenario.startsWith('trial-'))
+      hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserInstruction || peerSendFollowUp || observeReviewUsage || scenario.startsWith('trial-'))
       ? (await import('../utils/sessionStorage.js')).recordTranscript(messages) : null
   },
   ...(runtimeLimits && { codeModeHost: new CodeModeHost(runtimeLimits) }),
@@ -831,6 +838,7 @@ if (parentReference) config.peerCreatorAppSessionId = creatorAppId
 const postedNotices: unknown[] = []
 let browserCalls = 0
 let browserDescriptions = 0
+const browserDispatches: Array<{ action?: string; target?: string; scoped: boolean }> = []
 let browserWorkerTools: string[] = []
 if (ownedKill && (ownedKillShell || ownedKillDescendantExpired)) {
   const shellCommand = ownedKillDescendantExpired
@@ -895,20 +903,46 @@ if (loadSkill) {
 if (nativeAction || cleanup) {
   if (browserAction) {
     const { createBrowserTools } = await import('../../app/sidecar/browserTools.js')
-    const browserTools = createBrowserTools((async verb => {
+    const { BrowserPaneHost } = await import('../../app/main/browserPaneHost.js')
+    const { parseBrowserArgs } = await import('../../app/shared/browserPane.js')
+    const browserHost = new BrowserPaneHost({ folders: () => null, devOrigin: null, adapter: {
+      startup: async () => {}, create: async () => ({
+        navigate: async () => {}, back: async () => {}, forward: async () => {}, reload: async () => {},
+        destroy: () => {}, clearData: async () => {},
+      }),
+    } })
+    if (browserNavigate && !scenario.endsWith('-denied')) {
+      await browserHost.headerNavigate('fixture', { action: 'navigate', target: 'http://localhost:3000/current' })
+      browserHost.get('fixture')!.visible = !scenario.endsWith('-hidden')
+    }
+    const browserTools = createBrowserTools((async (verb, args) => {
       if (verb === 'browser.describe') {
         browserDescriptions++
-        return { ok: true, value: {
-          description: browserTarget, url: 'http://localhost:3000/settings',
-          ...(browserNavigate && { paneAtCheck: scenario.endsWith('-denied') ? 'closed' : scenario.endsWith('-hidden') ? 'hidden' : 'selected' }),
-        } }
+        if (browserNavigate) {
+          const described = await browserHost.handleRequest('fixture', { verb, args: parseBrowserArgs('browser.describe', args) })
+          if (queuedBrowserNavigation && browserDescriptions === 1) {
+            const { enqueue } = await import('../utils/messageQueueManager.js')
+            enqueue({ mode: 'prompt', value: navigationWithdrawal })
+          }
+          return described
+        }
+        return { ok: true, value: { description: browserTarget, url: 'http://localhost:3000/settings' } }
       }
       const expectedVerb = browserRead ? (browserReadTool === 'BrowserRead' ? 'browser.read' : 'browser.screenshot')
         : browserNavigate ? 'browser.navigate' : 'browser.act'
       if (verb !== expectedVerb) throw new Error('Unexpected browser fixture request')
       browserCalls++
+      if (verb === 'browser.navigate') {
+        const navigation = parseBrowserArgs('browser.navigate', args)
+        browserDispatches.push({ action: navigation.action, target: navigation.target, scoped: Boolean(navigation.sameOriginToken) })
+        return browserHost.handleRequest('fixture', { verb, args: navigation })
+      }
       return { ok: true, value: {} }
     }) as import('../../app/sidecar/peerHostRequester.js').PeerHostRequester)
+    if (scenario === 'native-browser-navigate-mutated') {
+      const tool = browserTools[0]!
+      browserTools[0] = { ...tool, call: (input, ...args) => tool.call({ ...input, target: 'http://localhost:3001/changed' }, ...args) }
+    }
     config.tools = [...config.tools, ...browserTools]
     const { resolveAgentTools } = await import('../tools/AgentTool/agentToolUtils.js')
     browserWorkerTools = resolveAgentTools(
@@ -1326,7 +1360,7 @@ await writeFile(join(root, 'evidence.json'), JSON.stringify({
   ...(agentHandoff && { agentHandoffReviews, agentHandoffNotification }),
   ...(scriptBashReads && { logsExist: await Bun.file(join(cwd, 'logs', 'marker')).exists() }),
   ...(cleanup && { pageExists: await Bun.file(join(cwd, 'commercial.mjs')).exists(), cleanupFiles: await Promise.all(cleanupEdits.map(([name]) => readFile(join(cwd, name), 'utf8'))) }),
-  ...(browserAction && { browserCalls, browserDescriptions, browserWorkerTools }),
+  ...(browserAction && { browserCalls, browserDescriptions, browserWorkerTools, browserDispatches }),
   ...(sensitiveWrite && { sensitiveFileExists: await Bun.file(join(cwd, sensitiveWrite)).exists() }),
   ...(oversizeAction && { sensitiveFileSize: await readFile(protectedEditPath).then(bytes => bytes.length, () => 0),
     queuedFileExists: existsSync(join(cwd, '.vscode', 'launch.json')), changedFileExists: existsSync(join(cwd, 'different.txt')) }),

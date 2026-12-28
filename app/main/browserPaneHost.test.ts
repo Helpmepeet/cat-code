@@ -1,12 +1,14 @@
-import { test, expect } from 'bun:test'
+import { test, expect, spyOn } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserPaneHost, type BrowserPaneAdapter, type BrowserPaneView } from './browserPaneHost.js'
+import type { BrowserNavigateInput } from '../shared/browserPane.js'
+import { BrowserPaneHost, type BrowserPaneAdapter, type BrowserPaneView, type BrowserNavigationOptions } from './browserPaneHost.js'
 
 function fixture(folders: readonly string[] | null = null) {
   const events: string[] = []
+  const navigationOptions: Array<BrowserNavigationOptions | undefined> = []
   let release: (() => void) | undefined
   let clearing!: () => void
   const clearStarted = new Promise<void>(resolve => { clearing = resolve })
@@ -14,12 +16,12 @@ function fixture(folders: readonly string[] | null = null) {
     startup: async () => { events.push('startup') },
     create: async id => {
       events.push(`create:${id}`)
-      return { navigate: async url => { events.push(url) }, back: async () => {}, forward: async () => {}, reload: async () => {},
+      return { navigate: async (url, options) => { events.push(url); navigationOptions.push(options) }, back: async () => {}, forward: async () => {}, reload: async () => {},
         destroy: () => { events.push(`destroy:${id}`) }, clearData: async () => { events.push(`clear:${id}`); if (release) await new Promise<void>(r => { release = r; clearing() }) },
       } satisfies BrowserPaneView
     },
   }
-  return { host: new BrowserPaneHost({ adapter, folders: () => folders, devOrigin: null }), events, clearStarted,
+  return { host: new BrowserPaneHost({ adapter, folders: () => folders, devOrigin: null }), events, navigationOptions, clearStarted,
     delayClear: () => { release = () => {} }, releaseClear: () => { const resolve = release; release = undefined; resolve?.() } }
 }
 const request = { verb: 'browser.navigate' as const, args: { action: 'navigate' as const, target: 'http://localhost:3000' } }
@@ -126,6 +128,122 @@ test('loopback routes resolve against current page without overriding existing a
   await host.dispose()
 })
 
+async function describeNavigation(host: BrowserPaneHost, id: string, navigate: BrowserNavigateInput) {
+  const result = await host.handleRequest(id, { verb: 'browser.describe', args: { operation: 'navigate', navigate } })
+  if (!result.ok || !('paneAtCheck' in result.value)) throw new Error('Expected navigation description')
+  return result.value
+}
+
+const route = { action: 'navigate', target: 'settings#refresh' } as const
+const scopedNavigate = (host: BrowserPaneHost, id: string, token: string, input: BrowserNavigateInput = route) =>
+  host.navigate(id, { ...input, sameOriginToken: token })
+
+test('only a selected same-origin loopback destination receives a one-use no-reveal navigation restriction', async () => {
+  const { host, navigationOptions } = fixture()
+  try {
+    expect(await describeNavigation(host, 'a', request.args)).toEqual({
+      description: 'navigate to http://localhost:3000/', url: 'http://localhost:3000/', paneAtCheck: 'closed',
+    })
+    await host.navigate('a', request.args)
+    expect(await describeNavigation(host, 'a', route)).toMatchObject({ paneAtCheck: 'hidden' })
+    expect(await describeNavigation(host, 'a', route)).not.toHaveProperty('sameOriginToken')
+    const pane = host.get('a')!
+    pane.visible = true
+    for (const input of [{ action: 'back' }, { action: 'forward' }, { action: 'reload' },
+      { action: 'navigate', target: 'http://localhost:3001/' }, { action: 'navigate', target: 'http://127.0.0.1:3000/' }] as const) {
+      expect(await describeNavigation(host, 'a', input)).not.toHaveProperty('sameOriginToken')
+    }
+    const { sameOriginToken: token } = await describeNavigation(host, 'a', route)
+    expect(token).toBeDefined()
+    const sequence = pane.agentUseSequence
+    expect(await scopedNavigate(host, 'b', token!)).toMatchObject({ ok: false })
+    expect(host.get('b')).toBeUndefined()
+    expect(await scopedNavigate(host, 'a', token!)).toEqual({ ok: true, value: { url: 'http://localhost:3000/settings#refresh' } })
+    expect(navigationOptions.at(-1)?.sameOrigin?.origin).toBe('http://localhost:3000')
+    expect(pane.agentUseSequence).toBe(sequence)
+    expect(await scopedNavigate(host, 'a', token!)).toMatchObject({ ok: false })
+    expect(navigationOptions).toHaveLength(2)
+  } finally { await host.dispose() }
+})
+
+test('stale or altered scoped navigation fails without opening or revealing a pane', async () => {
+  const { host, navigationOptions } = fixture()
+  try {
+    await host.navigate('a', { action: 'navigate', target: 'http://localhost:3000/base/page' })
+    const pane = host.get('a')!
+    pane.visible = true
+    const token = async () => (await describeNavigation(host, 'a', route)).sameOriginToken!
+    const before = pane.agentUseSequence
+    let grant = await token()
+    expect(await scopedNavigate(host, 'a', grant, { ...route, target: 'elsewhere' })).toMatchObject({ ok: false })
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false })
+    grant = await token()
+    pane.visible = false
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false })
+    pane.visible = true
+    grant = await token()
+    // Relative resolution can change, even when the current page stays on the same origin.
+    pane.url = 'http://localhost:3000/different/page'
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false })
+    grant = await token()
+    pane.url = 'http://localhost:3001/different/page'
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false })
+    pane.url = 'http://localhost:3000/base/page'
+    grant = await token()
+    host.takeOver('a')
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false, error: { message: 'The user is using the browser' } })
+    host.handBack('a')
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false })
+    grant = await token()
+    await host.close('a')
+    expect(await scopedNavigate(host, 'a', grant)).toMatchObject({ ok: false })
+    expect(host.get('a')).toBeUndefined()
+    expect(pane.agentUseSequence).toBe(before)
+    expect(navigationOptions).toHaveLength(1)
+  } finally { await host.dispose() }
+})
+
+test('scope is checked after asynchronous browser preparation and dialogs still interrupt a dispatched navigation', async () => {
+  const preparing = Promise.withResolvers<void>()
+  const prepared = Promise.withResolvers<void>()
+  const dispatched = Promise.withResolvers<AbortSignal>()
+  let hooks!: import('./browserPaneHost.js').BrowserPaneViewHooks
+  const host = new BrowserPaneHost({ folders: () => null, devOrigin: null, adapter: {
+    startup: async () => {}, create: async () => ({
+      setHooks: value => { hooks = value },
+      navigate: async (_url, options) => {
+        if (!options?.sameOrigin) return
+        const { signal } = options.sameOrigin
+        dispatched.resolve(signal)
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      },
+      back: async () => {}, forward: async () => {}, reload: async () => {}, destroy: () => {}, clearData: async () => {},
+      debugger: { sendCommand: async () => ({}) }, capturePage: async () => undefined,
+    }),
+  } })
+  try {
+    await host.navigate('a', request.args)
+    const pane = host.get('a')!
+    pane.visible = true
+    const token = async () => (await describeNavigation(host, 'a', route)).sameOriginToken!
+    const clear = spyOn(pane.cdp!, 'clearMark').mockImplementationOnce(async () => {
+      preparing.resolve(); await prepared.promise
+    })
+    const changed = scopedNavigate(host, 'a', await token())
+    await preparing.promise
+    pane.visible = false
+    prepared.resolve()
+    expect(await changed).toMatchObject({ ok: false })
+    clear.mockRestore()
+    pane.visible = true
+    const running = scopedNavigate(host, 'a', await token())
+    const signal = await dispatched.promise
+    hooks.nativeDialog(true)
+    expect(await running).toMatchObject({ ok: false, error: { message: 'A dialog is waiting for you' } })
+    expect(signal.aborted).toBe(true)
+  } finally { prepared.resolve(); await host.dispose() }
+})
+
 test('file URL preflight and dispatch resolve the same isolated page with its query and fragment', async () => {
   const root = await mkdtemp(join(tmpdir(), 'browser-file-navigation-'))
   const { host, events } = fixture([root])
@@ -141,6 +259,8 @@ test('file URL preflight and dispatch resolve the same isolated page with its qu
     expect(events).toEqual([])
     expect(await host.navigate('a', navigate)).toEqual({ ok: true, value: { url } })
     expect(events).toEqual(['startup', 'create:a', url])
+    host.get('a')!.visible = true
+    expect(await describeNavigation(host, 'a', { action: 'navigate', target: url })).not.toHaveProperty('sameOriginToken')
   } finally { await host.dispose(); await rm(root, { recursive: true, force: true }) }
 })
 

@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { BrowserPanePolicy, type BrowserPanePolicyDependencies } from './browserPanePolicy.js'
-import { parseBrowserArgs, type BrowserRequestArgs, type BrowserResult } from '../shared/browserPane.js'
+import { parseBrowserArgs, type BrowserNavigateInput, type BrowserRequestArgs, type BrowserResult } from '../shared/browserPane.js'
 import { BrowserPaneCdp, BrowserScreenshotUnavailable, isUserBrowserInput, type BrowserCapturedPage, type BrowserCdpCommand } from './browserPaneCdp.js'
 
-export type BrowserNavigationOptions = { ignoreBeforeUnload?: boolean }
+export type BrowserNavigationOptions = { ignoreBeforeUnload?: boolean; sameOrigin?: { origin: string; signal: AbortSignal } }
 export interface BrowserPaneViewHooks {
   input(input: { type: string; _modifiers?: number }): void
   navigated(replacedDocument: boolean): void
@@ -37,6 +38,7 @@ export interface BrowserPaneAdapter {
   create(id: string, policy: BrowserPanePolicy): Promise<BrowserPaneView>
 }
 export type BrowserPaneRecord = { id: string; view: BrowserPaneView; url: string; visible: boolean; controller: 'agent' | 'user'; lastUsed: number; agentUseSequence: number; documentVersion: number; documentLoaded: boolean; cdp?: BrowserPaneCdp; automationReady?: boolean; nativeDialog: boolean }
+type SameOriginNavigation = { token: string; input: string; url: string; origin: string; expiresAt: number }
 class BrowserUnavailable extends Error {}
 export class BrowserPaneHost {
   readonly records = new Map<string, BrowserPaneRecord>()
@@ -48,6 +50,7 @@ export class BrowserPaneHost {
   private pageGeneration = 0
   private nextAgentUseSequence = 0
   private active = new Map<string, (message: string) => void>()
+  private sameOriginNavigations = new WeakMap<BrowserPaneRecord, SameOriginNavigation>()
   constructor(private readonly deps: BrowserPanePolicyDependencies & {
     adapter: BrowserPaneAdapter
     now?: () => number
@@ -60,6 +63,7 @@ export class BrowserPaneHost {
     const record = this.records.get(id)
     if (!record) return
     record.controller = 'user'
+    this.sameOriginNavigations.delete(record)
     void record.cdp?.clearMark(() => {}).catch(error => console.error('[browser-pane] action mark could not be cleared', error))
     this.active.get(id)?.('The user is using the browser')
     this.publish(id)
@@ -73,7 +77,7 @@ export class BrowserPaneHost {
   navigate(id: string, args: BrowserRequestArgs['browser.navigate']): Promise<BrowserResult> {
     return this.handleRequest(id, { verb: 'browser.navigate', args })
   }
-  headerNavigate(id: string, args: BrowserRequestArgs['browser.navigate']): Promise<BrowserResult> {
+  headerNavigate(id: string, args: BrowserNavigateInput): Promise<BrowserResult> {
     return this.request(id, { verb: 'browser.navigate', args }, true)
   }
   restoreHistoryEntry(id: string, entry: string): Promise<void> {
@@ -95,6 +99,7 @@ export class BrowserPaneHost {
   private async remove(id: string): Promise<void> {
     const record = this.records.get(id)
     if (!record) return
+    this.sameOriginNavigations.delete(record)
     record.view.destroy()
     // Retain the record on clear failure so no same-partition reopen can bypass cleanup.
     await record.view.clearData()
@@ -146,17 +151,34 @@ export class BrowserPaneHost {
         if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return fail('bad_request', 'Invalid session id')
         let args: BrowserRequestArgs[keyof BrowserRequestArgs]
         try { args = parseBrowserArgs(request.verb, request.args) } catch (error) { return fail('bad_request', String(error)) }
+        const input = args as BrowserRequestArgs['browser.navigate']
+        const token = request.verb === 'browser.navigate' ? input.sameOriginToken : undefined
+        const scopedPane = token ? this.records.get(id) : undefined
+        const scope = scopedPane && this.sameOriginNavigations.get(scopedPane)
+        const scopeChanged = () => new BrowserUnavailable('The browser pane or navigation target changed. Request the navigation again.')
+        if (token) {
+          if (header || !scopedPane || scope?.token !== token) throw scopeChanged()
+          this.sameOriginNavigations.delete(scopedPane)
+          if (scope.input !== input.target) throw scopeChanged()
+        }
+        const scopeAbort = scope && new AbortController()
+        const checkScope = (target?: string) => {
+          if (scope && (now() >= scope.expiresAt || !scopedPane?.visible || this.records.get(id) !== scopedPane ||
+              this.policy.loopbackOrigin(scopedPane.view.getURL?.() || scopedPane.url) !== scope.origin ||
+              (target !== undefined && target !== scope.url))) throw scopeChanged()
+        }
+        checkScope()
         const interrupted = new Promise<never>((_resolve, reject) => {
           const abort = (message: string) => {
             if (header && message === 'The user is using the browser') return
             finished = true
             reject(new BrowserUnavailable(message))
+            scopeAbort?.abort()
           }
           this.active.set(id, abort)
           timer = setTimeout(() => abort('Browser operation timed out'), Math.max(0, deadline - now()))
         })
         const work = async (): Promise<BrowserResult> => {
-          const input = args as BrowserRequestArgs['browser.navigate']
           let target: string | undefined
           if (request.verb === 'browser.navigate' && input.action === 'navigate') {
             try { target = await this.navigationTarget(id, input.target!) } catch (error) { return fail('bad_request', String(error)) }
@@ -168,14 +190,22 @@ export class BrowserPaneHost {
             const displayUrl = await this.policy.displayUrl(id, url)
             gate()
             const pane = this.records.get(id)
+            const origin = navigation.action === 'navigate' ? this.policy.loopbackOrigin(url) : undefined
+            let sameOriginToken: string | undefined
+            if (origin && pane?.visible && this.policy.loopbackOrigin(pane.view.getURL?.() || pane.url) === origin) {
+              sameOriginToken = randomUUID()
+              this.sameOriginNavigations.set(pane, { token: sameOriginToken, input: navigation.target!, url, origin, expiresAt: now() + 30_000 })
+            }
             return { ok: true, value: {
               description: (navigation.action === 'navigate' ? `navigate to ${displayUrl}` : `${navigation.action} on ${displayUrl}`).slice(0, 8192),
               url, paneAtCheck: !pane ? 'closed' : pane.visible ? 'selected' : 'hidden',
+              ...(sameOriginToken && { sameOriginToken }),
             } }
           }
           gate()
           await (this.started ??= this.deps.adapter.startup())
           gate()
+          checkScope(target)
           let record = this.records.get(id)
           if (!record) {
             if (request.verb !== 'browser.navigate' || input.action !== 'navigate') return fail('unavailable', 'No browser page is open')
@@ -192,7 +222,10 @@ export class BrowserPaneHost {
             const nativeDialog = (open: boolean) => {
               if (this.records.get(id) !== owned) return
               owned.nativeDialog = open
-              if (open) this.active.get(id)?.('A dialog is waiting for you')
+              if (open) {
+                this.sameOriginNavigations.delete(owned)
+                this.active.get(id)?.('A dialog is waiting for you')
+              }
               this.publish(id)
             }
             if (view.debugger && view.capturePage) {
@@ -242,16 +275,19 @@ export class BrowserPaneHost {
           if (record.cdp && !record.automationReady) return fail('unavailable', 'Browser automation could not start; close the browser and reopen it')
           record.lastUsed = ++this.clock
           // The renderer can reveal a pane in response to agent use. Capture follows the current layout.
-          if (!header && request.verb !== 'browser.describe' && request.verb !== 'browser.screenshot') {
+          if (!header && !scope && request.verb !== 'browser.describe' && request.verb !== 'browser.screenshot') {
             record.agentUseSequence = ++this.nextAgentUseSequence
             this.publish(id)
           }
           let value: any
           if (request.verb === 'browser.navigate') {
-            const options = { ignoreBeforeUnload: header }
+            const options: BrowserNavigationOptions = { ignoreBeforeUnload: header,
+              ...(scope && scopeAbort && { sameOrigin: { origin: scope.origin, signal: scopeAbort.signal } }),
+            }
             await record.cdp?.clearMark(gate)
-            record.cdp?.navigated()
             gate()
+            checkScope(target)
+            record.cdp?.navigated()
             switch (input.action) {
               case 'navigate': await record.view.navigate(target!, options); gate(); record.url = target!; break
               case 'back': await record.view.back(options); break

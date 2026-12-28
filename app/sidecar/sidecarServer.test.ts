@@ -10157,7 +10157,18 @@ test('BrowserNavigate passes host preflight and opens local HTML through the sid
   }
 })
 
-test.each([{ paneAtCheck: 'unknown' }, { paneAtCheck: 'closed', extra: true }])(
+test('browser describe carries the scoped navigation token through the host boundary', async () => {
+  const { server, received, conn } = connect(new AppSessionController(probeAdapter()))
+  const target = 'http://localhost:3000/settings'
+  const pending = server.requestHost('browser.describe', { operation: 'navigate', navigate: { action: 'navigate', target } })
+  const frame = received.at(-1)
+  if (frame?.kind !== 'host.request') throw new Error('Expected a browser host request')
+  const value = { description: 'navigate to ' + target, url: target, paneAtCheck: 'selected', sameOriginToken: randomUUID() }
+  server.handleData(conn, hostPlaneFrame({ type: 'host.result', requestId: frame.requestId, ok: true, value }))
+  expect(await pending).toEqual({ ok: true, value })
+})
+
+test.each([{ paneAtCheck: 'unknown' }, { paneAtCheck: 'closed', extra: true }, { sameOriginToken: 'not-a-token' }])(
   'browser describe refuses invalid host fields: %o',
   async extra => {
     const { server, received, conn } = connect(new AppSessionController(probeAdapter()))

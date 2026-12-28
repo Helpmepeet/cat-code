@@ -32,6 +32,13 @@ test('every browser tool passes through permissions in every mode and projects i
   expect(calls.every(call => call.verb === 'browser.describe' && call.timeout === 30_000)).toBe(true)
 })
 
+test('the internal same-origin restriction is not available in model navigation input', () => {
+  const { tools } = fixture()
+  expect(tools[0]!.inputSchema.safeParse({
+    ...samples[0], sameOriginToken: '036f9526-6abd-4538-9a4e-4b096ff46c07',
+  }).success).toBe(false)
+})
+
 test('hover accepts a ref or point and runs the existing permission preflight', async () => {
   const { tools, calls } = fixture()
   const act = tools[3]!
