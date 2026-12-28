@@ -1,13 +1,17 @@
 /**
- * macOS, from repo root: bun app/scripts/backend-memory.ts <packaged-sidecar> 10 [read|mcp|both] [turns]
+ * macOS, from repo root: bun app/scripts/backend-memory.ts <packaged-sidecar> 10 [read|mcp|both|chat] [turns] [readKiB]
  * Measurement starts below Electron. The supervisor, local provider and sampler
  * are the driver. Keep every session attached, in its own trusted workspace.
  * Compare the per-run median of the three "active" footprintMiB totals
  * across repeated trials. Record sampled peak, ready, settled, RSS and timings
- * separately. Multiple turns use numbered phases (active-1, active-2, ...).
+ * separately. Optional readKiB appends that many KiB to each probe for read or both.
+ * Multiple turns use numbered phases (active-1, active-2, ...).
  * "both" calls the reader and the stdio MCP child in the same Script. Host
  * replies describe the other sessions and an empty project catalog. Results
  * describe the selected offline workload. External tools vary widely in size.
+ * 'chat' keeps a stream active without using tools. requestedMs and toolMs
+ * both start at submission. toolMs is zero in chat mode. Ping the engines
+ * while they are streaming. Per-process lifetime peaks need not coincide.
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,16 +21,18 @@ import type { SubmitOptions } from '../shared/protocol.js'
 import { SidecarSupervisor } from '../supervisor/supervisor.js'
 import { sampleBackend } from './backendMemorySample.js'
 
-const [artifact, countArg, mode = 'read', turnsArg = '1'] = process.argv.slice(2)
+const [artifact, countArg, mode = 'read', turnsArg = '1', readKiBArg = '0'] = process.argv.slice(2)
 const count = Number(countArg)
 const turns = Number(turnsArg)
+const readKiB = Number(readKiBArg)
 if (!artifact || !existsSync(artifact) || !Number.isInteger(count) || count < 1 || count > 32 ||
-    !Number.isInteger(turns) || turns < 1 || turns > 100 || !['read', 'mcp', 'both'].includes(mode) || process.platform !== 'darwin') {
-  throw new Error('Usage on macOS: bun app/scripts/backend-memory.ts <packaged-sidecar> <1..32> [read|mcp|both] [1..100]')
+    !Number.isInteger(turns) || turns < 1 || turns > 100 || !['read', 'mcp', 'both', 'chat'].includes(mode) || process.platform !== 'darwin' ||
+    !Number.isInteger(readKiB) || readKiB < 0 || readKiB > 4096 || (readKiB > 0 && mode !== 'read' && mode !== 'both') || count * turns * readKiB > 512 * 1024) {
+  throw new Error('Usage on macOS: bun app/scripts/backend-memory.ts <packaged-sidecar> <1..32> [read|mcp|both|chat] [1..100] [readKiB: 0..4096]')
 }
 const model = CLAUDE_SONNET_4_6_CONFIG.firstParty
-const usesMcp = mode !== 'read'
-const usesScript = mode !== 'mcp'
+const usesMcp = mode === 'mcp' || mode === 'both'
+const usesScript = mode === 'read' || mode === 'both'
 const mcpTool = 'mcp__memory__ping'
 const tool = usesScript ? 'REPL' : mcpTool
 const root = mkdtempSync('/private/tmp/cc-mem-')
@@ -95,11 +101,22 @@ async function handle(request: Request) {
   }
   const id = 'toolu_' + session.submitId
   if (!session.requestedMs) {
+    if (mode === 'chat') {
+      session.requestedMs = now() - submitted
+      return stream(undefined, true)
+    }
     if (!body.tools.some(t => t.name === tool)) throw new Error('Missing ' + tool + ' in model tools')
     session.requestedMs = now() - submitted
     const code = [
       turn === 1 ? 'var probeTurn = 1' : 'probeTurn += 1',
-      "output(await tools.Read({file_path: 'probe-' + probeTurn + '.txt'}))",
+      readKiB > 0
+        ? `{
+            const text = await file('probe-' + probeTurn + '.txt').text()
+            const newline = text.indexOf('\\n')
+            if (newline < 0 || text.length - newline - 1 !== ${readKiB * 1024}) throw new Error('Unexpected probe size')
+            output(text.slice(0, newline))
+          }`
+        : "output(await tools.Read({file_path: 'probe-' + probeTurn + '.txt'}))",
       ...(usesMcp ? [`output(await tools.call({name: '${mcpTool}', input: {}}))`] : []),
     ].join('\n')
     return stream({ name: tool, id, input: usesScript ? { code, description: 'Read the markers' } : {} })
@@ -107,11 +124,12 @@ async function handle(request: Request) {
   const result = body.messages?.flatMap(m => Array.isArray(m.content) ? m.content : [])
     .find(block => block.type === 'tool_result' && block.tool_use_id === id)
   const text = JSON.stringify(result?.content) ?? ''
-  if (!result || session.toolMs || result.is_error ||
-      (usesScript && !text.includes(session.marker + '-file-' + turn)) ||
-      (usesMcp && !text.includes(session.marker + '-mcp-' + turn))) {
-    throw new Error('Missing, duplicated or incorrect tool result')
-  }
+  const at = ' on turn ' + turn + ' in session ' + (sessions.indexOf(session) + 1)
+  if (!result) throw new Error('Missing tool result' + at)
+  if (session.toolMs) throw new Error('Duplicate tool result' + at)
+  if (result.is_error) throw new Error('Tool reported an error' + at)
+  if (usesScript && !text.includes(session.marker + '-file-' + turn)) throw new Error('Wrong file result' + at)
+  if (usesMcp && !text.includes(session.marker + '-mcp-' + turn)) throw new Error('Wrong MCP result' + at)
   session.toolMs = now() - submitted
   return stream(undefined, true)
 }
@@ -121,12 +139,14 @@ async function measure() {
   writeFileSync(join(config, '.config.json'), JSON.stringify({ projects: Object.fromEntries(
     sessions.map(s => [s.cwd, { hasTrustDialogAccepted: true }]),
   ) }))
-  writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: mode === 'both' ? [tool, mcpTool] : [tool] } }))
+  writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: mode === 'chat' ? [] : mode === 'both' ? [tool, mcpTool] : [tool] } }))
   for (const s of sessions) {
     mkdirSync(s.cwd)
-    writeFileSync(join(s.cwd, 'probe.txt'), s.marker)
     if (usesScript) {
-      for (let i = 1; i <= turns; i++) writeFileSync(join(s.cwd, `probe-${i}.txt`), s.marker + '-file-' + i)
+      const padding = readKiB ? '\n' + 'abc\n'.repeat(readKiB * 256) : ''
+      for (let i = 1; i <= turns; i++) {
+        writeFileSync(join(s.cwd, `probe-${i}.txt`), s.marker + '-file-' + i + padding)
+      }
     }
     if (usesMcp) {
       mkdirSync(join(s.cwd, '.cat-code'))
@@ -242,7 +262,7 @@ async function measure() {
         const options: SubmitOptions = { submitId: s.submitId }
         supervisor.send(s.id, { type: 'app.submit', requestId: s.submitId, prompt: s.prompt, options })
       }
-      await until(() => sessions.every(s => s.accepted && s.active && s.toolMs), 'concurrent active tool turns', () => sample(phase('turn')))
+      await until(() => sessions.every(s => s.accepted && s.active && (mode === 'chat' ? s.requestedMs : s.toolMs)), 'concurrent turns', () => sample(phase('turn')))
       pinged = now()
       for (const s of sessions) supervisor.send(s.id, { type: 'app.ping', nonce: s.submitId })
       await until(() => sessions.every(s => s.pingMs), 'pong')
@@ -276,7 +296,7 @@ async function measure() {
       footprintMiB: processes.reduce((sum, p) => sum + p.footprintBytes, 0) / 2 ** 20,
       rssMiB: processes.reduce((sum, p) => sum + p.rssBytes, 0) / 2 ** 20,
     }))
-    return { count, mode, turns, roots, timings, perTurn, totals, samples }
+    return { count, mode, turns, readKiB, roots, timings, perTurn, totals, samples }
   } finally {
     process.off('SIGINT', interrupted)
     process.off('SIGTERM', interrupted)

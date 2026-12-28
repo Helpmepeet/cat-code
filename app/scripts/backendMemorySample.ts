@@ -13,6 +13,7 @@ export async function sampleBackend(roots: readonly number[]): Promise<Array<{
   pid: number
   ppid: number
   footprintBytes: number
+  lifetimePeakBytes: number
   rssBytes: number
   startTime: number
 }>> {
@@ -28,13 +29,13 @@ export async function sampleBackend(roots: readonly number[]): Promise<Array<{
 
   lib ??= openLibproc()
   const samples = []
-  // macOS sys/resource.h rusage_info_v0 has a UUID then ten uint64_t
-  // fields. Physical footprint includes compressed memory. RSS can count
-  // the same executable pages once per process.
-  const usage = Buffer.alloc(96)
+  // macOS sys/resource.h rusage_info_v4 is 296 bytes. Physical footprint
+  // includes compressed memory. RSS can count the same executable pages
+  // once per process. ri_lifetime_max_phys_footprint is at byte 240.
+  const usage = Buffer.alloc(296)
   for (const [pid, ppid] of parents) {
     if (!rootSet.has(pid) && !roots.some(root => isProcessDescendant(pid, root, parents))) continue
-    if (lib.symbols.proc_pid_rusage(pid, 0, ptr(usage)) !== 0) {
+    if (lib.symbols.proc_pid_rusage(pid, 4, ptr(usage)) !== 0) {
       if (!rootSet.has(pid)) {
         try { process.kill(pid, 0) }
         catch (error) {
@@ -48,6 +49,7 @@ export async function sampleBackend(roots: readonly number[]): Promise<Array<{
       ppid,
       rssBytes: Number(usage.readBigUInt64LE(64)),
       footprintBytes: Number(usage.readBigUInt64LE(72)),
+      lifetimePeakBytes: Number(usage.readBigUInt64LE(240)),
       startTime: Number(usage.readBigUInt64LE(80)),
     })
   }
