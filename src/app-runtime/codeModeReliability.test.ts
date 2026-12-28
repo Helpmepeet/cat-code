@@ -120,6 +120,33 @@ test.each([['Anthropic', false], ['Codex', true]] as const)('large Script failur
   })
 }, TIMEOUT)
 
+test.each([['Anthropic', false], ['Codex', true]] as const)('unsafe JSON output distinguishes interruption from omission on %s', async (_provider, codex) => {
+  await withScenario(workspace => ({ codex, cells: [
+    script(`const saved = JSON.parse('{"constructor":"retained"}');
+      await ${write(join(workspace, 'before.txt'))};
+      output(saved);
+      await ${write(join(workspace, 'after.txt'))};`),
+    script('saved'),
+    script('output(saved.constructor)'),
+  ] }), async (evidence, workspace) => {
+    expect(scriptResults(evidence).map(r => r.status)).toEqual(['failed', 'completed', 'completed'])
+    expect(await readFile(join(workspace, 'before.txt'), 'utf8')).toBe('fixture-effect')
+    expect(await exists(join(workspace, 'after.txt'))).toBe(false)
+    const bodies = requests(evidence)
+    const failed = resultInRequest(bodies[1]!, 'cell_0').text
+    expect(failed).toContain('before.txt')
+    expect(failed).toContain('Check which operations completed')
+    const omitted = resultInRequest(bodies[2]!, 'cell_1').text
+    expect(omitted).toContain('Final result omitted')
+    expect(omitted).not.toContain('Check which operations completed')
+    for (const text of [failed, omitted]) {
+      expect(text).toContain('Inspect saved values locally')
+      expect(text).not.toContain('retained')
+    }
+    expect(resultInRequest(bodies[3]!, 'cell_2').text).toContain('retained')
+  })
+}, TIMEOUT)
+
 test('Script failures with blank errors or non-Error values preserve finished writes and failure status', async () => {
   const failures = [
     'throw Error("")',

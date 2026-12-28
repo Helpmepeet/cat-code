@@ -661,10 +661,13 @@ test('unsafe output keys leave saved data available without weakening tool input
     expect(failed.error).toContain('Unsafe JSON key at reasons: __proto__')
     expect(failed.error).toContain('Inspect saved values locally')
     const omitted: string[] = []
-    await h.runtime.run({
+    const implicit = await h.runtime.run({
       source: 'saved', cellId: 'implicit', signal: new AbortController().signal,
+      onOutput: value => h.outputs.push(value),
       dispatch: async () => null, onOmission: reason => omitted.push(reason),
     })
+    expect(implicit.status).toBe('ok')
+    expect(h.outputs).toHaveLength(0)
     expect(omitted).toEqual([expect.stringContaining('Inspect saved values locally')])
     expect((await h.run('output(saved.reasons["__proto__"].length)')).status).toBe('ok')
     expect(h.outputs.map(o => o.value)).toEqual([1])
