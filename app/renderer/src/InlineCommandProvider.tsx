@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { inlineCommandSourceKey, type InlineCommandRequest, type InlineCommandRun, type InlineCommandSource } from '../../shared/inlineCommand.js'
 import { getBridge } from './bridge.js'
+import { subscribeToServerFrames } from './serverFrameSubscription.js'
 import { InlineCommandContext } from './inlineCommandState.js'
 
 type Pending = { requestId: string; generation: string; previousRunId?: string }
@@ -49,7 +50,7 @@ export function InlineCommandProvider({ sessionId, engineSessionId, snapshot, re
     }
     // Query only: reconnects and remounts must never resend a Start.
     getBridge().getInlineCommands(sessionId)
-    return getBridge().subscribe(frames => {
+    return subscribeToServerFrames(getBridge(), frames => {
       for (const frame of frames) {
         if (frame.sessionId !== sessionId) continue
         if (frame.kind === 'transcript.reset') {

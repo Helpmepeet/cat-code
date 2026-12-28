@@ -2937,7 +2937,7 @@ test('D5 wiring tripwire: a refused submit is retained at send and restored from
     submitBody.indexOf('retainedSubmitsRef.current = reduceRetainedSubmitHeld('),
   ).toBeLessThan(submitBody.lastIndexOf('retireDraft()'))
 
-  const subscribeStart = source.indexOf('const unsubscribe = bridge.subscribe(frames => {')
+  const subscribeStart = source.indexOf('const unsubscribe = subscribeToServerFrames(bridge, frames => {')
   const subscribeEnd = source.indexOf('bridge.rendererReady()', subscribeStart)
   expect(subscribeStart).toBeGreaterThan(-1)
   expect(subscribeEnd).toBeGreaterThan(subscribeStart)
@@ -2997,7 +2997,7 @@ test('D1b wiring tripwire: only a recall this page asked for is acted on, and it
   const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
 
   const subscribeStart = source.indexOf(
-    'const unsubscribe = bridge.subscribe(frames => {',
+    'const unsubscribe = subscribeToServerFrames(bridge, frames => {',
   )
   const subscribeEnd = source.indexOf('bridge.rendererReady()', subscribeStart)
   expect(subscribeStart).toBeGreaterThan(-1)
@@ -3074,7 +3074,7 @@ test('load-earlier wiring tripwire: only an engaged pane can ask, and only its o
   expect(gate).toContain("type: 'unreachable',")
 
   const subscribeStart = source.indexOf(
-    'const unsubscribe = bridge.subscribe(frames => {',
+    'const unsubscribe = subscribeToServerFrames(bridge, frames => {',
   )
   const subscribeEnd = source.indexOf('bridge.rendererReady()', subscribeStart)
   const subscribeBody = source.slice(subscribeStart, subscribeEnd)

@@ -39,7 +39,7 @@ export function streamingBenchmarkTransform(): Plugin {
       if (path === rawLogSource) return { code: instrumentRawLog(source), map: null }
       if (path !== appSource) return executionTargets[basename(path)] ? { code: instrumentExecutions(source, basename(path)), map: null } : null
       const rawReducer = `  const [state, dispatch] = useReducer(\n    reduceRawMessageLog,\n    undefined,\n    createRawMessageLogState,\n  )`
-      const subscription = `    const unsubscribe = bridge.subscribe(frames => {`
+      const subscription = `    const unsubscribe = subscribeToServerFrames(bridge, frames => {`
       const anchors = [
         `import {\n  useCallback,\n  useEffect,`,
         `export function App() {`,
