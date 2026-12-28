@@ -32,18 +32,30 @@ export function capturePaneVisibleAnchor(scroller: HTMLElement): PaneVisibleAnch
   const doc = scroller.ownerDocument
   if (!doc || scroller.clientHeight <= 0 || typeof doc.createRange !== 'function') return null
   const paneRect = scroller.getBoundingClientRect()
+  const paneBottom = paneRect.top + scroller.clientHeight
   const range = doc.createRange()
   if (typeof range.getBoundingClientRect !== 'function') return null
   const points: TextAnchor[] = []
   const walker = doc.createTreeWalker(scroller, 4 /* SHOW_TEXT */)
   let visited = 0
   let node: Node | null
+  let code: Element | null = null
+  let codeOffscreen = false
   while (points.length < MAX_ANCHORS && visited++ < MAX_TEXT_NODES && (node = walker.nextNode())) {
     const text = node as Text
+    // Skip measurements of inline syntax tokens in a wholly offscreen pre.
+    if (!code?.contains(text)) {
+      code = text.parentElement?.closest('pre > code.hljs') ?? null
+      if (code?.parentElement) {
+        const bounds = code.parentElement.getBoundingClientRect()
+        codeOffscreen = bounds.bottom <= paneRect.top || bounds.top >= paneBottom
+      }
+    }
+    if (code && codeOffscreen) continue
     if (!text.data.trim()) continue
     range.selectNodeContents(text)
     const box = range.getBoundingClientRect()
-    if (box.height <= 0 || box.bottom <= paneRect.top || box.top >= paneRect.top + scroller.clientHeight) continue
+    if (box.height <= 0 || box.bottom <= paneRect.top || box.top >= paneBottom) continue
     if (isNestedScroller(text.parentElement, scroller)) continue
     // A pinned control stays put while content moves beneath it, so it can
     // never measure how far the reading position moved.
