@@ -391,3 +391,49 @@ test('a pinned control is never the reading anchor, so content moving under it i
   const anchor = capturePaneVisibleAnchor(pane)
   expect(anchor?.points.map(point => point.node.data)).toEqual(['reading content'])
 })
+
+test('syntax tokens in wholly offscreen code blocks skip measurements and remain eligible when visible', () => {
+  const pane = document.createElement('div')
+  const pre = document.createElement('pre')
+  const code = document.createElement('code')
+  code.className = 'hljs'
+  const keyword = document.createElement('span')
+  keyword.textContent = 'keyword'
+  code.append(keyword, 'value')
+  pre.append(code)
+  const paragraph = document.createElement('p')
+  paragraph.textContent = 'reading content'
+  pane.append(pre, paragraph)
+  document.body.append(pane)
+  Object.defineProperties(pane, {
+    scrollTop: { configurable: true, value: 0 },
+    clientHeight: { configurable: true, get: () => 80 },
+    getBoundingClientRect: { value: () => ({ top: 0, bottom: 80, left: 0, right: 500, width: 500, height: 80 }) },
+  })
+  let preTop = -40
+  pre.getBoundingClientRect = () => ({ top: preTop, bottom: preTop + 40, height: 40, left: 0, right: 500, width: 500 }) as DOMRect
+  let tokenMeasurements = 0
+  const originalRange = document.createRange.bind(document)
+  restore = () => { document.createRange = originalRange }
+  document.createRange = () => {
+    const range = originalRange()
+    range.getBoundingClientRect = () => {
+      if (code.contains(range.startContainer)) tokenMeasurements++
+      return { top: 20, bottom: 36, height: 16, left: 0, right: 500, width: 500 } as DOMRect
+    }
+    return range
+  }
+  const above = capturePaneVisibleAnchor(pane)
+  expect(above?.points.map(point => point.node.data)).toEqual(['reading content'])
+  expect(tokenMeasurements).toBe(0)
+
+  preTop = 80
+  const below = capturePaneVisibleAnchor(pane)
+  expect(below?.points.map(point => point.node.data)).toEqual(['reading content'])
+  expect(tokenMeasurements).toBe(0)
+
+  preTop = -5
+  const partlyVisible = capturePaneVisibleAnchor(pane)
+  expect(partlyVisible?.points.map(point => point.node.data)).toEqual(['keyword', 'value', 'reading content'])
+  expect(tokenMeasurements).toBeGreaterThan(0)
+})
