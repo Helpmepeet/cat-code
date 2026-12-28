@@ -15,7 +15,8 @@ function lensSide(span: number, pitch: number) {
 /** Lay out the real button hit boxes in one batch, without a React render. */
 export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => void) {
   const ticks = Array.from(rail.children) as HTMLButtonElement[]
-  rail.style.setProperty('--outline-ideal-height', `${ticks.length * SLOT}px`)
+  // Non-inherited geometry avoids restyling every button before measuring the rail.
+  rail.style.maxHeight = `${ticks.length * SLOT}px`
   let pitch = 0
   let pivot: number | null = null
   let focusedIndex: number | null = null
@@ -42,8 +43,8 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
       const next = position(i + 1)
       const end = i === ticks.length - 1 ? pitch * ticks.length : (mark + next) / 2
       const { style } = ticks[i]!
-      style.setProperty('--outline-tick-top', `${start}px`)
-      style.setProperty('--outline-tick-height', `${end - start}px`)
+      style.top = `${start}px`
+      style.height = `${end - start}px`
       style.setProperty('--outline-mark-y', `${mark - start}px`)
       start = end
       mark = next

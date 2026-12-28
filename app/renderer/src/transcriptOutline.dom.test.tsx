@@ -80,7 +80,7 @@ test('a 300-prompt outline fits the pane and spreads around pointer and keyboard
     const marks = ticks(tree.container)
     const y = (index: number) => {
       const style = marks[index]!.style
-      return parseFloat(style.getPropertyValue('--outline-tick-top')) + parseFloat(style.getPropertyValue('--outline-mark-y'))
+      return parseFloat(style.top) + parseFloat(style.getPropertyValue('--outline-mark-y'))
     }
     const gap = (index: number) => y(index + 1) - y(index)
     const first = y(0)

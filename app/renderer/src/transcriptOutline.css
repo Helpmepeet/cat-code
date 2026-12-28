@@ -12,7 +12,7 @@
   left: 10px;
   top: 16px;
   width: 24px;
-  height: min(var(--outline-ideal-height, 0px), max(0px, 100% - 32px));
+  height: max(0px, 100% - 32px);
   overflow: clip;
   pointer-events: auto;
 }
@@ -25,9 +25,9 @@
   display: block;
   position: absolute;
   left: 0;
-  top: var(--outline-tick-top, 0px);
+  top: 0;
   width: 100%;
-  height: var(--outline-tick-height, 0px);
+  height: 0;
   cursor: pointer;
 }
 

@@ -55,8 +55,8 @@ test.skipIf(!layoutBrowser)('the narrow outline clears the full Focused hit targ
       :root { --transcript-width: 900px }
       .session-transcript-region { height: 520px }
       .session-transcript-scroll { height: 100%; overflow: auto }
-      .transcript-outline-rail { --outline-ideal-height: 500px }
-      .transcript-outline-tick { --outline-tick-height: 10px }
+      .transcript-outline-rail { max-height: 500px }
+      .transcript-outline-rail .transcript-outline-tick { height: 10px }
       *, *::before { transition: none !important }
       ${css('./focusedTranscript.css')}
       ${css('./transcriptOutline.css')}
