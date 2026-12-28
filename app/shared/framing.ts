@@ -19,10 +19,13 @@ const FATAL_UTF8 = new TextDecoder('utf-8', { fatal: true })
 
 /** Encode one payload object into a length-prefixed frame. */
 export function encodeFrame(payload: unknown): Buffer {
-  const json = Buffer.from(JSON.stringify(payload), 'utf8')
-  const prefix = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES)
-  prefix.writeUInt32BE(json.byteLength, 0)
-  return Buffer.concat([prefix, json])
+  const json = JSON.stringify(payload)
+  const byteLength = Buffer.byteLength(json, 'utf8')
+  const frame = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES + byteLength)
+  frame.writeUInt32BE(byteLength, 0)
+  const bytesWritten = frame.write(json, LENGTH_PREFIX_BYTES, byteLength, 'utf8')
+  if (bytesWritten !== byteLength) throw new Error('Incomplete UTF-8 frame write')
+  return frame
 }
 
 export type FrameDecodeResult =

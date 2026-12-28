@@ -2,6 +2,31 @@ import { expect, test } from 'bun:test'
 import { encodeFrame, FrameDecoder, type FrameDecodeResult } from './framing.js'
 import { MAX_FRAME_BYTES } from './limits.js'
 
+test('encodes the same wire bytes as a separately allocated header and body', () => {
+  const payloads = [
+    { hello: 'world' },
+    { value: 'สวัสดี 🌍😀' },
+    { value: 'quote: " backslash: \\ newline: \n tab: \t null: \0' },
+    { value: '\uD800' },
+    { value: 'สวัสดี 😀'.repeat(128 * 1024) },
+    null,
+  ]
+  for (const payload of payloads) {
+    const body = Buffer.from(JSON.stringify(payload), 'utf8')
+    const header = Buffer.alloc(4)
+    header.writeUInt32BE(body.byteLength)
+    expect(encodeFrame(payload).equals(Buffer.concat([header, body]))).toBe(true)
+  }
+})
+
+test('rejects values that cannot be serialized as JSON', () => {
+  const cyclic: { self?: unknown } = {}
+  cyclic.self = cyclic
+  for (const payload of [undefined, Symbol('value'), () => {}, 1n, cyclic]) {
+    expect(() => encodeFrame(payload)).toThrow(TypeError)
+  }
+})
+
 test('round-trips a single frame', () => {
   const decoder = new FrameDecoder(MAX_FRAME_BYTES)
   const results = decoder.push(encodeFrame({ hello: 'world' }))
