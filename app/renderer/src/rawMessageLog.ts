@@ -150,10 +150,8 @@ export function reduceServerFrameWithLimits(
   while (session.messages.length + 1 - head > limits.maxMessages || retainedBytes > limits.maxBytes) {
     retainedBytes -= session.messageBytes[head++]!
   }
-  const messages = session.messages.slice(head)
-  const sizes = session.messageBytes.slice(head)
-  messages.push(frame.event.message)
-  sizes.push(messageBytes)
+  const messages = appendRetained(session.messages, head, frame.event.message)
+  const sizes = appendRetained(session.messageBytes, head, messageBytes)
   return updateSession(state, frame.sessionId, {
     ...session,
     messages,
@@ -161,6 +159,15 @@ export function reduceServerFrameWithLimits(
     retainedBytes,
     truncated: session.truncated || head > 0,
   })
+}
+
+function appendRetained<T>(values: T[], head: number, value: T): T[] {
+  // Concat avoids V8 spare capacity on immutable append. Slice first on bulk
+  // eviction to avoid copying the full array.
+  if (head > 1) return values.slice(head).concat([value])
+  const next = values.concat([value])
+  if (head === 1) next.shift()
+  return next
 }
 
 function reduceLogStatus(
