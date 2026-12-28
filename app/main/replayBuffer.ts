@@ -55,6 +55,7 @@ import {
 } from '../shared/protocol.js'
 import { MAX_OUTBOUND_FRAME_BYTES } from '../shared/limits.js'
 import { serializedServerFrameUtf8Bytes } from './serverFrameBytes.js'
+import { shareToolResultStrings } from '../shared/shareToolResultStrings.js'
 
 /**
  * Default cap on retained `ring` frames per session (`head`/`sticky` are
@@ -470,7 +471,7 @@ export class FrameReplayBuffer {
       return frameBytes
     }
 
-    entry.recent.push(frame)
+    entry.recent.push(shareToolResultStrings(frame))
     entry.charges.push(partial ? { bytes: frameBytes, streamKey: partial.streamKey } : frameBytes)
     entry.recentBytes += frameBytes
     if (partial) entry.partialCount++
