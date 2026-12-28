@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { currentCodexRelease } from './model/configs.js'
 
 // generateTitleAndBranch used to compute its model via getSmallFastModel(),
 // which always resolves to the Anthropic Haiku default regardless of the
@@ -67,7 +68,7 @@ describe('generateTitleAndBranch provider routing', () => {
       branchName: 'claude/fix-login-bug',
     })
     expect(capturedProvider).toBe('openai')
-    expect(capturedModel).toBe('gpt-5.6-luna')
+    expect(capturedModel).toBe(currentCodexRelease('luna').id)
   })
 
   test('keeps the Anthropic default off the Codex fork', async () => {
