@@ -184,7 +184,10 @@ function fitReviewEvidence(
     ...(recentShellRuns && { recentShellRuns: recentShellRuns.map(withReviewId) }),
     ...(recentWorkerRuns && { recentWorkerRuns: recentWorkerRuns.map(withReviewId) }),
     ...(priorDecisions !== undefined && { priorDecisions }),
-    action: evidence.action,
+    // The tool arguments describe one held child. Put the scope of the grant first.
+    action: evidence.action.script?.source !== undefined
+      ? { scope: 'entire Script', script: evidence.action.script, ...evidence.action }
+      : evidence.action,
   })
 
   function serializeHistory(

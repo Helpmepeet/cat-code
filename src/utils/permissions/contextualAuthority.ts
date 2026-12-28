@@ -119,6 +119,7 @@ function conversationEvidence(
       (queued && 'priorAssistantContext' in queued ? queued.priorAssistantContext : undefined))
     const prior = reply ? proposals.get(reply.messageUuid) : undefined
     evidence.push({ origin: 'operator', id: message.uuid, text: operatorText(content, source),
+      ...(Array.isArray(text) && text.some(block => block.type === 'image') && { imageOmitted: true as const }),
       ...(source?.kind === 'peer' && { actor: source.name }),
       ...(queued?.source_uuid && { submittedId: queued.source_uuid }),
       ...(prior && reply && prior.binding.textHash === reply.textHash &&

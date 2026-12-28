@@ -242,6 +242,32 @@ test('the reviewer uses the submission identity before, during and after queue d
   }
 })
 
+test('the reviewer sees which operator text had an image, without the image or an invented caption', () => {
+  const content = [
+    { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png' as const, data: 'private-image-bytes' } },
+    { type: 'text' as const, text: 'Do not include this part.' },
+  ]
+  const uuid = randomUUID()
+  const delivered = createAttachmentMessage({ type: 'queued_command', prompt: content, source_uuid: uuid, commandMode: 'prompt' })
+  const direct = createUserMessage({ content })
+  const plain = createUserMessage({ content: 'Do not start the server.' })
+  for (const message of [direct, delivered]) {
+    const { conversation } = readContextualAuthority({
+      messages: [message, plain], abortController: new AbortController(),
+    } as ToolUseContext, 'submitted')
+    const built = buildContextualReview({
+      action: { tool: 'Bash', effect: 'Verify locally', input: {}, actor: 'main', cwd: '/fixture', attempt: 'check' },
+      conversation,
+    }, { provider: 'openai', model: 'gpt-6-luna' })
+    expect(built).toBeDefined()
+    expect(JSON.stringify(built!.options)).not.toContain('private-image-bytes')
+    expect(parseContextualReviewMessages(built!.options.messages).conversation).toEqual([
+      { origin: 'operator', id: message === direct ? direct.uuid : uuid, text: 'Do not include this part.', imageOmitted: true },
+      { origin: 'operator', id: plain.uuid, text: 'Do not start the server.' },
+    ])
+  }
+})
+
 test('a submitted Script ignores an attachment queued after its model round, but still sees Stop', () => {
   const uuid = randomUUID()
   const abortController = new AbortController()

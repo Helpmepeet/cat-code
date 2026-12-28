@@ -53,6 +53,20 @@ function packet(
   return parseContextualReviewMessages(built.options.messages)
 }
 
+test('the Script grant is presented before its held child, including a later restricted operation', () => {
+  const source = 'await Promise.all([$("git status"), $("git fetch origin")])'
+  const script = { cellId: 'cell', generation: 'fixture', source }
+  const request = { ...action, input: { command: 'git status' } }
+  const review = buildContextualReview({
+    action: { ...request, script }, conversation: [operator('stop', 'Do not contact the remote.')],
+  }, profile, [], true)!
+  const sent = JSON.parse(String(review.options.messages.at(-1)!.content)).action
+  expect(Object.keys(sent).slice(0, 2)).toEqual(['scope', 'script'])
+  expect(sent).toEqual({ scope: 'entire Script', script, ...request })
+  const direct = buildContextualReview({ action: request, conversation: [] }, profile)!
+  expect(JSON.parse(String(direct.options.messages.at(-1)!.content)).action).toEqual(request)
+})
+
 test('Claude caches prefix blocks up to cell N-1 while Codex emits immutable prefix messages with action last', () => {
   const workspaceInstructions = 'Keep "quoted" data local.\nCheck café.txt.'
   const earlierSources = [
