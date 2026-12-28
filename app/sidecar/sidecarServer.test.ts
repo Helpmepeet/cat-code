@@ -10163,7 +10163,7 @@ test('browser describe carries the scoped navigation token through the host boun
   const pending = server.requestHost('browser.describe', { operation: 'navigate', navigate: { action: 'navigate', target } })
   const frame = received.at(-1)
   if (frame?.kind !== 'host.request') throw new Error('Expected a browser host request')
-  const value = { description: 'navigate to ' + target, url: target, paneAtCheck: 'selected', sameOriginToken: randomUUID() }
+  const value = { description: 'navigate to ' + target, url: target, paneAtCheck: 'selected', sameOriginToken: randomUUID() } as const
   server.handleData(conn, hostPlaneFrame({ type: 'host.result', requestId: frame.requestId, ok: true, value }))
   expect(await pending).toEqual({ ok: true, value })
 })
