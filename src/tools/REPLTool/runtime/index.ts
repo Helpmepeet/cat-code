@@ -185,7 +185,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             owner.rangeBytes += charge
           } else if (++owner.calls > limits.totalRequests) throw new Error('Request limit')
           if (++owner.pending > limits.pendingRequests) throw new Error('Pending request limit')
-          let response: { text?: string; error?: string; names?: string }
+          let response: { fileText?: true; text?: string; error?: string; names?: string }
           try {
             let update: RuntimeNamedToolUpdate | undefined
             const value = await owner.cell.dispatch(
@@ -196,10 +196,13 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             if (!live(owner) || owner.controller.signal.aborted) return
             const helper = data.kind === 'file' || data.kind === 'shell'
             const cap = helper ? helperTransferLimit(limits) : limits.messageBytes
-            const text = encode(value, cap)
-            // The transport is private to this worker. Frame large reads and
-            // reassemble once, without compiling their contents as JS source.
-            response = { text }
+            // Charge the original JSON size even for text sent as a primitive.
+            // QuickJS's string bridge needs well-formed, NUL-free UTF-8.
+            const encoded = encode(value, cap)
+            const fileText = data.kind === 'file' && typeof value === 'string' &&
+              value.isWellFormed() && !value.includes('\0')
+            const text = fileText ? value : encoded
+            response = fileText ? { text, fileText: true } : { text }
             if (helper && Buffer.byteLength(text) > limits.messageBytes) {
               let last: string | undefined
               for (const part of textFrames(text, limits.messageBytes)) {
@@ -283,7 +286,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
       if ((owners.size || reservation) && (!reservation?.granted || reservation.cellId !== cell.cellId ||
           reservation.source !== cell.source)) return { cellId: cell.cellId, status: 'error', error: 'Runtime is busy' }
       if (usedCells.has(cell.cellId)) return { cellId: cell.cellId, status: 'error', error: 'Cell ID already used' }
-      if (!isValidRuntimeCellId(cell.cellId) || new TextEncoder().encode(cell.source).length > limits.sourceBytes) return { cellId: cell.cellId, status: 'limit', error: 'Invalid cell ID or source byte limit' }
+      if (!isValidRuntimeCellId(cell.cellId) || Buffer.byteLength(cell.source) > limits.sourceBytes) return { cellId: cell.cellId, status: 'limit', error: 'Invalid cell ID or source byte limit' }
       if (cell.signal.aborted) return { cellId: cell.cellId, status: 'cancelled' }
       if (usedCells.size >= 10_000) { stop('limit', 'Runtime cell count limit'); return { cellId: cell.cellId, status: 'limit', error: 'Runtime cell count limit' } }
       reservation?.cleanup()
