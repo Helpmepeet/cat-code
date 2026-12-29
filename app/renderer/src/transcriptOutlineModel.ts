@@ -88,7 +88,9 @@ export function deriveTranscriptOutline(rows: readonly NestedTranscriptRow[]): T
 function buildOutline(rows: readonly NestedTranscriptRow[]) {
   let tail: TailAnswer | undefined
   const excluded = new Set<string>()
+  let hasImages = false
   for (const row of rows) {
+    if (row.kind === 'user-image') hasImages = true
     if (row.isHidden || row.kind === 'injected-turn' || row.kind === 'task-notification' ||
       row.kind === 'question-reply' || ('origin' in row && row.origin != null)) {
       excluded.add(frameKey(row))
@@ -100,17 +102,13 @@ function buildOutline(rows: readonly NestedTranscriptRow[]) {
   const finalAnswers = new Set<string>()
   const promptParts = new Map<string, Set<string>>()
   let current: TranscriptOutlineEntry | undefined
-  const items = groupUserImages(rows.map(row => ({ kind: 'single' as const, row })))
-  const last = items.at(-1)
-  for (const item of items) {
-    if (item.kind !== 'single' && item.kind !== 'user-images') continue
-    const row = item.kind === 'single' ? item.row : item.members[0]!
-    if (!topLevel(row) || row.isHidden || excluded.has(frameKey(row))) continue
+  function visit(row: NestedTranscriptRow, rowKey: string, last: boolean) {
+    if (!topLevel(row) || row.isHidden || (excluded.size !== 0 && excluded.has(frameKey(row)))) return
     if (row.kind === 'user-text' || row.kind === 'user-image' || row.kind === 'command-echo') {
       const id = frameKey(row)
       let entry = byFrame.get(id)
       if (!entry) {
-        entry = { id, rowKey: item.kind === 'single' ? row.id : item.id, prompt: 'Image attachment', answer: '' }
+        entry = { id, rowKey, prompt: 'Image attachment', answer: '' }
         entries.push(entry)
         byFrame.set(id, entry)
         promptParts.set(id, new Set())
@@ -131,17 +129,31 @@ function buildOutline(rows: readonly NestedTranscriptRow[]) {
       const firstFinal = row.phase === 'final_answer' && !finalAnswers.has(current.id)
       // An empty final answer falls back to the earlier commentary. A repeated
       // prompt frame can make the current entry different from the last one.
-      if (item === last && (firstFinal || !current.answer)) {
+      if (last && (firstFinal || !current.answer)) {
         tail = { index: entries.indexOf(current), fallback: current.answer }
       }
       const text = markdownPreview(row.content)
-      if (!text) continue
+      if (!text) return
       if (firstFinal) {
         current.answer = text
         finalAnswers.add(current.id)
       } else if (!current.answer) {
         current.answer = text
       }
+    }
+  }
+  if (hasImages) {
+    const items = groupUserImages(rows.map(row => ({ kind: 'single' as const, row })))
+    const last = items.at(-1)
+    for (const item of items) {
+      if (item.kind !== 'single' && item.kind !== 'user-images') continue
+      const row = item.kind === 'single' ? item.row : item.members[0]!
+      visit(row, item.kind === 'single' ? row.id : item.id, item === last)
+    }
+  } else {
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!
+      visit(row, row.id, index === rows.length - 1)
     }
   }
   return { entries, tail }
