@@ -973,3 +973,89 @@ test('sparse out-of-order traces evict the lowest sequence without reviving late
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('document switches reset delivery stages only on dispatch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-document-switch-'))
+  const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
+  const trace = mintDeliveryTrace(1, 'stream')
+  const first = { sessionId: 'session', trace, documentId: 'A', subscriptionEpoch: 1 }
+  const second = { sessionId: 'session', trace, documentId: 'B', subscriptionEpoch: 1 }
+  try {
+    sink.mark({ ...first, stage: 'host.received' })
+    sink.mark({ ...first, stage: 'main.ipc.queued' })
+    sink.mark({ ...second, stage: 'main.ipc.queued' })
+    sink.mark({ ...second, stage: 'main.ipc.sent' })
+    sink.mark({ ...second, stage: 'main.ipc.queued' })
+    sink.mark({ ...second, stage: 'host.received' })
+    expect(kinds(root, 'trace.sequence.duplicate').map(record => record.stage)).toEqual([
+      'main.ipc.queued', 'host.received',
+    ])
+
+    sink.mark({ ...first, stage: 'main.ipc.sent' })
+    sink.mark({ ...first, stage: 'main.ipc.queued' })
+    expect(kinds(root, 'trace.sequence.duplicate')).toHaveLength(2)
+  } finally {
+    sink.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('dispatch order is tracked separately for successive subscriptions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-subscription-order-'))
+  const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
+  const first = mintDeliveryTrace(1, 'stream')
+  const second = mintDeliveryTrace(2, 'stream')
+  const previous = { sessionId: 'session', documentId: 'doc', subscriptionEpoch: 1 }
+  const current = { ...previous, subscriptionEpoch: 2 }
+  try {
+    for (const trace of [first, second]) {
+      sink.mark({ ...previous, trace, stage: 'main.ipc.sent' })
+    }
+    for (const trace of [second, first]) {
+      sink.mark({ ...previous, trace, stage: 'renderer.state.queued' })
+    }
+    expect(kinds(root, 'trace.sequence.out_of_order')).toHaveLength(1)
+
+    for (const trace of [second, first]) {
+      sink.mark({ ...current, trace, stage: 'main.ipc.sent' })
+    }
+    for (const trace of [second, first]) {
+      sink.mark({ ...current, trace, stage: 'renderer.state.queued' })
+    }
+    expect(kinds(root, 'trace.sequence.out_of_order')).toHaveLength(1)
+    expect(kinds(root, 'trace.sequence.duplicate')).toEqual([])
+  } finally {
+    sink.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('renderer receipt inversion includes dispatches of evicted replay sequences', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-evicted-order-'))
+  const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
+  const first = mintDeliveryTrace(1, 'stream')
+  const highest = mintDeliveryTrace(MAX_DELIVERY_TRACE_SEQUENCES_PER_STREAM + 1, 'stream')
+  const context = { sessionId: 'session', documentId: 'doc', subscriptionEpoch: 2 }
+  try {
+    sink.mark({ sessionId: 'session', trace: first, stage: 'host.received' })
+    for (let sequence = 2; sequence <= MAX_DELIVERY_TRACE_SEQUENCES_PER_STREAM; sequence++) {
+      sink.mark({ sessionId: 'session', trace: mintDeliveryTrace(sequence, 'stream'), stage: 'host.received' })
+    }
+    sink.mark({ sessionId: 'session', trace: highest, stage: 'host.received' })
+    const firstReplay = replayDeliveryTrace(first)
+    const highestReplay = replayDeliveryTrace(highest)
+    for (const trace of [firstReplay, highestReplay]) {
+      sink.mark({ ...context, trace, stage: 'main.ipc.sent' })
+    }
+    for (const trace of [highestReplay, firstReplay]) {
+      sink.mark({ ...context, trace, stage: 'renderer.state.queued' })
+    }
+    expect(kinds(root, 'trace.sequence.out_of_order')).toMatchObject([
+      { stage: 'renderer.state.queued', sequence: 1 },
+    ])
+    expect(sink.traceFor('session', 'stream', 1)).toBeNull()
+  } finally {
+    sink.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
