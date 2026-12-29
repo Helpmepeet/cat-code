@@ -76,6 +76,34 @@ describe('deriveTranscriptOutline', () => {
 })
 
 describe('createTranscriptOutlineSelector', () => {
+  test('streams final answers and falls back to commentary when the tail is blank', () => {
+    const select = createTranscriptOutlineSelector()
+    const prefix = [prompt('p'), answer('comment', 'Working', { phase: 'commentary' })]
+    const rows = (content: string) => [...prefix, answer('a', content, { isStreaming: true, phase: 'final_answer' })]
+    const initial = select(rows('First'))
+    expect(initial).toEqual(deriveTranscriptOutline(rows('First')))
+    expect(initial[0]!.answer).toBe('First')
+    for (const [content, expected] of [['First answer', 'First answer'], ['   ', 'Working'], ['Done', 'Done']] as const) {
+      const input = rows(content)
+      const result = select(input)
+      expect(result).toEqual(deriveTranscriptOutline(input))
+      expect(result[0]!.answer).toBe(expected)
+    }
+    expect(initial[0]!.answer).toBe('First')
+  })
+
+  test('assigns the streaming tail to a previously seen prompt frame', () => {
+    const select = createTranscriptOutlineSelector()
+    const prefix = [prompt('first', 'First'), prompt('second', 'Second'),
+      prompt('block', 'First', { frameId: 'first' })]
+    for (const content of ['Hi', 'Hello', '']) {
+      const rows = [...prefix, answer('a', content, { isStreaming: true })]
+      const result = select(rows)
+      expect(result).toEqual(deriveTranscriptOutline(rows))
+      expect(result.map(entry => [entry.prompt, entry.answer])).toEqual([['First', content], ['Second', '']])
+    }
+  })
+
   test('reuses the outline when the bounded streaming preview is unchanged', () => {
     const select = createTranscriptOutlineSelector()
     const p = prompt('p')

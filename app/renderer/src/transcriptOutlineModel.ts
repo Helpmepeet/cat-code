@@ -35,9 +35,9 @@ function topLevel(row: NestedTranscriptRow): boolean {
     !('agentName' in row && row.agentName)
 }
 
-// After the card excerpt fills, most incoming tokens cannot change the outline.
-// Only reuse it for a matching immutable prefix and an equivalent last row.
-function sameOutlineInput(previous: readonly NestedTranscriptRow[], rows: readonly NestedTranscriptRow[]) {
+// A response may change its excerpt while its prompt and answer priority
+// stay the same. Check the whole immutable prefix before reusing that work.
+function sameOutlineStructure(previous: readonly NestedTranscriptRow[], rows: readonly NestedTranscriptRow[]) {
   if (previous.length !== rows.length) return false
   const last = rows.length - 1
   const a = previous[last]
@@ -46,18 +46,35 @@ function sameOutlineInput(previous: readonly NestedTranscriptRow[], rows: readon
     if (!a || !b || a.sessionId !== b.sessionId || a.frameId !== b.frameId ||
       a.isHidden !== b.isHidden || topLevel(a) !== topLevel(b) || 'origin' in a || 'origin' in b) return false
     if (a.kind === 'assistant-text' && b.kind === 'assistant-text') {
-      if (a.phase !== b.phase || markdownPreview(a.content) !== markdownPreview(b.content)) return false
+      if (a.phase !== b.phase) return false
     } else if (a.kind !== 'thinking' || b.kind !== 'thinking') return false
   }
   for (let i = 0; i < last; i++) if (previous[i] !== rows[i]) return false
   return true
 }
 
+type TailAnswer = { index: number; fallback: string }
+
 export function createTranscriptOutlineSelector() {
   let previous: readonly NestedTranscriptRow[] = []
   let entries: TranscriptOutlineEntry[] = []
+  let tail: TailAnswer | undefined
   return (rows: readonly NestedTranscriptRow[]) => {
-    if (!sameOutlineInput(previous, rows)) entries = deriveTranscriptOutline(rows)
+    if (!sameOutlineStructure(previous, rows)) {
+      const outline = buildOutline(rows)
+      entries = outline.entries
+      tail = outline.tail
+    } else if (tail) {
+      const row = rows.at(-1)
+      const entry = entries[tail.index]!
+      if (row?.kind === 'assistant-text') {
+        const answer = markdownPreview(row.content) || tail.fallback
+        if (entry.answer !== answer) {
+          entries = entries.slice()
+          entries[tail.index] = { ...entry, answer }
+        }
+      }
+    }
     previous = rows
     return entries
   }
@@ -65,6 +82,11 @@ export function createTranscriptOutlineSelector() {
 
 /** Derive navigation data without editing rows or traversing worker children. */
 export function deriveTranscriptOutline(rows: readonly NestedTranscriptRow[]): TranscriptOutlineEntry[] {
+  return buildOutline(rows).entries
+}
+
+function buildOutline(rows: readonly NestedTranscriptRow[]) {
+  let tail: TailAnswer | undefined
   const excluded = new Set<string>()
   for (const row of rows) {
     if (row.isHidden || row.kind === 'injected-turn' || row.kind === 'task-notification' ||
@@ -79,6 +101,7 @@ export function deriveTranscriptOutline(rows: readonly NestedTranscriptRow[]): T
   const promptParts = new Map<string, Set<string>>()
   let current: TranscriptOutlineEntry | undefined
   const items = groupUserImages(rows.map(row => ({ kind: 'single' as const, row })))
+  const last = items.at(-1)
   for (const item of items) {
     if (item.kind !== 'single' && item.kind !== 'user-images') continue
     const row = item.kind === 'single' ? item.row : item.members[0]!
@@ -105,9 +128,15 @@ export function deriveTranscriptOutline(rows: readonly NestedTranscriptRow[]): T
         }
       }
     } else if (row.kind === 'assistant-text' && current) {
+      const firstFinal = row.phase === 'final_answer' && !finalAnswers.has(current.id)
+      // An empty final answer falls back to the earlier commentary. A repeated
+      // prompt frame can make the current entry different from the last one.
+      if (item === last && (firstFinal || !current.answer)) {
+        tail = { index: entries.indexOf(current), fallback: current.answer }
+      }
       const text = markdownPreview(row.content)
       if (!text) continue
-      if (row.phase === 'final_answer' && !finalAnswers.has(current.id)) {
+      if (firstFinal) {
         current.answer = text
         finalAnswers.add(current.id)
       } else if (!current.answer) {
@@ -115,5 +144,5 @@ export function deriveTranscriptOutline(rows: readonly NestedTranscriptRow[]): T
       }
     }
   }
-  return entries
+  return { entries, tail }
 }
