@@ -873,7 +873,7 @@ function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
   update.dispose()
 }
 type Frame = {
-  type: 'response'; cellId: string; id: number; text: string; fileText?: true; error?: string; names?: string
+  type: 'response'; cellId: string; id: number; text: string; fileText?: true; textField?: 'fullText' | 'text'; error?: string; names?: string
 } | {
   type: 'response-part'; cellId: string; id: number; text: string
 } | {
@@ -1012,8 +1012,8 @@ function receive(data: Frame) {
     if (rejected) {
       value = ctx.newError(data.error)
     } else {
-      if (parts) parts.push(data.text)
-      const text = ctx.newString(parts ? parts.join('') : data.text)
+      if (parts && !data.textField) parts.push(data.text)
+      const text = ctx.newString(parts && !data.textField ? parts.join('') : data.text)
       if (data.fileText) {
         value = text
       } else {
@@ -1021,6 +1021,15 @@ function receive(data: Frame) {
           value = ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, text))
         } finally {
           text.dispose()
+        }
+        if (data.textField) {
+          if (!parts) throw new Error('Missing helper text response fragments')
+          const full = ctx.newString(parts.join(''))
+          try {
+            ctx.setProp(value, data.textField, full)
+          } finally {
+            full.dispose()
+          }
         }
       }
     }

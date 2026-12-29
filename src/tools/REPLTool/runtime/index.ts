@@ -7,6 +7,21 @@ import {
 } from './protocol'
 export type * from './protocol'
 
+function transferableText(value: unknown): value is string {
+  return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
+}
+
+// Only called after encode has checked the entire record and its JSON byte
+// limit. Keep an own slot so no inherited setter can handle the guest copy.
+function splitTextField(value: unknown, maxBytes: number) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const key = Object.hasOwn(value, 'fullText') ? 'fullText' : 'text'
+  const text = Object.getOwnPropertyDescriptor(value, key)?.value
+  if (!transferableText(text) || text.length <= maxBytes) return
+  const envelope = JSON.stringify({ ...value, [key]: '' })
+  if (Buffer.byteLength(envelope) <= maxBytes) return { key, text, envelope } as const
+}
+
 /** One instance per session/worker. Runs serialize unless the host first
  * reserves a turn at a managed wait. No job may migrate between owners.
  * A cancelled managed wait can be retired with its siblings intact.
@@ -185,7 +200,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             owner.rangeBytes += charge
           } else if (++owner.calls > limits.totalRequests) throw new Error('Request limit')
           if (++owner.pending > limits.pendingRequests) throw new Error('Pending request limit')
-          let response: { fileText?: true; text?: string; error?: string; names?: string }
+          let response: { fileText?: true; textField?: 'fullText' | 'text'; text?: string; error?: string; names?: string }
           try {
             let update: RuntimeNamedToolUpdate | undefined
             const value = await owner.cell.dispatch(
@@ -199,18 +214,21 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             // Charge the original JSON size even for text sent as a primitive.
             // QuickJS's string bridge needs well-formed, NUL-free UTF-8.
             const encoded = encode(value, cap)
-            const fileText = data.kind === 'file' && typeof value === 'string' &&
-              value.isWellFormed() && !value.includes('\0')
-            const text = fileText ? value : encoded
-            response = fileText ? { text, fileText: true } : { text }
-            if (helper && Buffer.byteLength(text) > limits.messageBytes) {
-              let last: string | undefined
+            const fileText = data.kind === 'file' && transferableText(value)
+            const field = helper && !fileText ? splitTextField(value, limits.messageBytes) : undefined
+            const text = fileText ? value : field?.text ?? encoded
+            response = field ? { text: field.envelope, textField: field.key }
+              : fileText ? { text, fileText: true } : { text }
+            if (field || (helper && Buffer.byteLength(text) > limits.messageBytes)) {
+              let sent = 0
               for (const part of textFrames(text, limits.messageBytes)) {
                 if (!live(owner) || owner.controller.signal.aborted) return
-                if (last) worker.postMessage({ type: 'response-part', cellId: data.cellId, id: data.id, text: last })
-                last = part
+                sent += part.length
+                // A split record ends with its metadata. Other replies send
+                // their last fragment in the terminal frame as usual.
+                if (!field && sent === text.length) response.text = part
+                else worker.postMessage({ type: 'response-part', cellId: data.cellId, id: data.id, text: part })
               }
-              response.text = last
             }
             if (update) {
               // Revocations must fit even when the public schema uses the
