@@ -225,7 +225,8 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
   function finishPredicate(test: Conditional) {
     finishWord()
     const words = test.words[0] === '!' ? test.words.slice(1) : test.words
-    test.safe &&= (words.length === 1 && words[0] === "''") ||
+    // A single operand tests a nonempty string, not shell arithmetic.
+    test.safe &&= words.length === 1 ||
       (words.length === 2 && unaryFileTest.test(words[0]!)) ||
       (words.length === 3 && binaryStringTest.test(words[1]!))
     test.words = []
@@ -388,14 +389,16 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
             offset += 2
             continue
           }
-          if (dollar && !groups.length) {
-            if (index === values.length) {
+          if (dollar) {
+            if (index === values.length && !groups.length) {
               finishWord()
               if (context.redirect) missingRedirectTarget()
               return result + part
             }
             const end = cases ? undefined : literalHeredocEnd(part, offset)
-            if (end !== undefined) {
+            // Older shells can treat a closing parenthesis in the body as
+            // the end of a substitution. Only skip an unambiguous body.
+            if (end !== undefined && (!groups.length || !part.slice(offset, end).includes(')'))) {
               endCommand()
               offset = end
               continue

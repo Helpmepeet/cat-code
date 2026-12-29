@@ -97,6 +97,7 @@ test.each([
   { literals: ['cat <<EOF\nprevious\\\nEOF\nprintf %s ', '\nEOF'], message: 'heredoc' },
   { literals: ['cat <<A <<B\nA\n', '\nB'], message: 'heredoc' },
   { literals: ['echo "$(cat <<EOF\n', '\nEOF\n)"'], message: 'heredoc' },
+  { literals: ['v=$(cat <<EOF\nambiguous )\nEOF\n)\nprintf %s ', ''], message: 'heredoc' },
   { literals: ['[[ ', ' -eq 0 ]]'], message: 'arithmetic' },
   { literals: ['[[ 0 -gt ', ' ]]'], message: 'arithmetic' },
   { literals: ['[[ -v ', ' ]]'], message: 'complex' },
@@ -198,6 +199,8 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
     expect(run(['printf %s stem', '.txt'], [])).toBe('stem.txt')
     expect(run(['for f in ', '; do printf unexpected; done; printf ok'], [])).toBe('ok')
     expect(run(['if [[ -f ', ' && -r ', ' ]]; then printf yes; fi'], '/bin/cat', '/bin/cat')).toBe('yes')
+    expect(run(['mode=go; [[ -f ', ' && "$mode" ]] && printf yes'], '/bin/cat')).toBe('yes')
+    expect(run(["v=$(cat <<'EOF'\nbody\nEOF\n)\nprintf %s \"$v\" ", ''], value)).toBe('body' + value)
     expect(run(['if [[ -f ', ' || -f ', ' && ! -d ', ' ]]; then printf yes; fi'],
       './nonexistent-file-for-code-mode', '/bin/cat', '/bin/cat')).toBe('yes')
     expect(run(["cat <<-'EOF'\n\tbody \\\n\tEOF\nprintf %s ", ''], value)).toBe('body \\\n' + value)
