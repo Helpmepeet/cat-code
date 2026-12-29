@@ -212,6 +212,34 @@ test('unsafe-looking excerpts are literal text and a live answer updates the act
   tree.scroller.remove()
 })
 
+test('answer and prompt edits update the focused preview and preserve the tick', async () => {
+  const initial = rows.slice(0, -1)
+  const tree = await mountOutline(initial)
+  const tick = ticks(tree.container)[1]!
+  await act(async () => { tick.focus() })
+  expect(document.activeElement).toBe(tick)
+  expect(card(tree.container)?.textContent).toContain('Second answer')
+
+  const updated = initial.map(row => row.id === 'a2' ? answer('a2', 'Updated answer') : row)
+  await tree.update(updated)
+  expect(ticks(tree.container)[1]).toBe(tick)
+  expect(document.activeElement).toBe(tick)
+  expect(card(tree.container)?.textContent).toContain('Updated answer')
+  expect(tick.getAttribute('aria-label')).toContain('Second prompt')
+
+  await tree.update(updated.map(row => row.id === 'p2' ? prompt('p2', 'Updated prompt') : row))
+  expect(ticks(tree.container)[1]).toBe(tick)
+  expect(document.activeElement).toBe(tick)
+  expect(card(tree.container)?.textContent).toContain('Updated prompt')
+  expect(card(tree.container)?.textContent).toContain('Updated answer')
+  expect(tick.getAttribute('aria-label')).toContain('Updated prompt')
+  await click(tick)
+  expect(tree.jumps).toEqual([
+    { id: '["outline","p2"]', rowKey: 'p2', prompt: 'Updated prompt', answer: 'Updated answer' },
+  ])
+  tree.scroller.remove()
+})
+
 test('the rail waits for enough prompts to be worth navigating', async () => {
   const data = (count: number) => Array.from({ length: count }, (_, index) => prompt(`p${index}`))
   const tree = await mountOutline(data(TRANSCRIPT_OUTLINE_MIN_PROMPTS - 1), TRANSCRIPT_OUTLINE_MIN_PROMPTS)
