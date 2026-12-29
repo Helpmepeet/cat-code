@@ -4499,6 +4499,22 @@ test('recovered response copying respects turn boundaries and omits continuation
   }
   const thinking: NestedTranscriptRow = { ...blockSource, id: 'thinking', kind: 'thinking', content: 'Thinking' }
   expect(recoveredResponseCopyByRowId([before, notice, thinking, after]).get('after')).toBe('Preserved part\n\nContinued part')
+  expect(Array.from(recoveredResponseCopyByRowId([
+    before,
+    { ...before, id: 'second-prose', content: 'Second part' },
+    notice,
+    thinking,
+    after,
+    { ...notice, id: 'notice2' },
+    { ...after, id: 'last', content: 'Last part' },
+    barriers[0]!,
+    { ...before, id: 'nextBefore', content: 'Next preserved part' },
+    { ...notice, id: 'nextNotice' },
+    { ...after, id: 'nextAfter', content: 'Next continued part' },
+  ]))).toEqual([
+    ['last', 'Preserved part\n\nSecond part\n\nContinued part\n\nLast part'],
+    ['nextAfter', 'Next preserved part\n\nNext continued part'],
+  ])
   expect(recoveredResponseCopyByRowId([before, thinking, notice, after]).size).toBe(0)
   expect(recoveredResponseCopyByRowId([before, notice, { ...after, isStreaming: true }]).size).toBe(0)
   expect(recoveredResponseCopyByRowId([
@@ -4949,21 +4965,21 @@ test('an ordinary failure respects the closed tool preference', () => {
 const BUN_TAIL = [' 18 pass', ' 0 fail', ' 28 expect() calls', 'Ran 18 tests. [355ms]']
 
 test('the peek reaches back for the outcome line instead of cutting it', () => {
-  expect(selectPeekLines(BUN_TAIL)).toEqual(BUN_TAIL)
+  expect(selectPeekLines(BUN_TAIL.join('\n'))).toEqual(BUN_TAIL)
   // …and that really is a change: last-three would have dropped ` 18 pass`.
   expect(BUN_TAIL.slice(-3)).not.toContain(' 18 pass')
 })
 
 test('the peek stays THREE lines when the tail carries no outcome', () => {
   const plain = ['alpha', 'beta', 'gamma', 'delta', 'epsilon']
-  expect(selectPeekLines(plain)).toEqual(['gamma', 'delta', 'epsilon'])
+  expect(selectPeekLines(plain.join('\n'))).toEqual(['gamma', 'delta', 'epsilon'])
 })
 
 test('the peek is always a CONTIGUOUS tail, never lines picked out of order', () => {
   // An outcome further back than the cap is left behind rather than reached for
   // across a gap — a preview with a hole in it misrepresents its output.
   const far = [' 9 pass', 'a', 'b', 'c', 'd', 'e', 'f']
-  const peek = selectPeekLines(far)
+  const peek = selectPeekLines(far.join('\n'))
   expect(peek).toEqual(['d', 'e', 'f'])
   expect(peek.length).toBeLessThanOrEqual(5)
 })
@@ -4971,7 +4987,12 @@ test('the peek is always a CONTIGUOUS tail, never lines picked out of order', ()
 test('a stack trace does not stretch the peek: context is not an outcome', () => {
   // `text-text-faint` trace lines are excluded from the outcome set on purpose.
   const trace = ['x', '  at Object.<anonymous> (a.ts:1)', 'y', 'z', 'w']
-  expect(selectPeekLines(trace)).toEqual(['y', 'z', 'w'])
+  expect(selectPeekLines(trace.join('\n'))).toEqual(['y', 'z', 'w'])
+})
+
+test('the peek skips empty lines while preserving whitespace', () => {
+  expect(selectPeekLines('first\n\n  \n\nsecond\r\n\nthird\n\n')).toEqual(['  ', 'second\r', 'third'])
+  expect(selectPeekLines('\n\n\n')).toEqual([])
 })
 
 test('the COLLAPSED bash peek tints too, since that is the default view', () => {

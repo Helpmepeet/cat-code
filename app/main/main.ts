@@ -115,6 +115,7 @@ import {
   statSync,
 } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
+import { isDebugCleanupDue } from '../shared/debugCleanup.js'
 
 import {
   isSidecarSendError,
@@ -169,6 +170,7 @@ import {
   CH_INLINE_COMMAND_START,
   CH_INLINE_COMMAND_STOP,
   CH_INLINE_COMMAND_GET,
+  CH_DIAGNOSTICS_GET,
   CH_RUN_CONTROL_VERB,
   CH_PROMPT_FORCE,
   CH_PROMPT_RECALL,
@@ -1466,13 +1468,15 @@ function sidecarLaunch(): SidecarLaunchPlan {
   return sidecarLaunchPlan
 }
 
-function scheduleDebugCleanup(): void {
+async function scheduleDebugCleanup(): Promise<void> {
   // A disposable, main-supervised worker gives all session sidecars one shared
   // daily lock/marker.  Its result is intentionally non-fatal diagnostics.
   try {
+    const directory = defaultRegistryDir()
+    if (!(await isDebugCleanupDue(directory))) return
     const child = spawn(sidecarLaunch().command, sidecarLaunch().argsFor('debug-cleanup'), {
       stdio: 'ignore', detached: false,
-      env: { ...process.env, CATCODE_DEBUG_CLEANUP_MARKER_DIR: defaultRegistryDir() },
+      env: { ...process.env, CATCODE_DEBUG_CLEANUP_MARKER_DIR: directory },
     })
     // F7 — a spawn failure (ENOENT: bun missing) arrives asynchronously as an
     // 'error' event, which the try/catch cannot see. Without this listener Node
@@ -3087,6 +3091,13 @@ function registerIpcHandlers(): void {
       if (payload) forward(payload.sessionId, payload.verb)
     })
   }
+
+  // A stale inspector request is local to the drawer. A transport error
+  // here must never change the session's connection state or wake it.
+  ipcMain.handle(CH_DIAGNOSTICS_GET, (event, sessionId: unknown) =>
+    isMainWindowSender(event) && typeof sessionId === 'string' &&
+    forwardInternal(sessionId, { type: 'diagnostics.get' }) === null,
+  )
 
   ipcMain.on(CH_PING, (_e, arg: { sessionId: SessionId; nonce: string }) => {
     if (typeof arg?.sessionId !== 'string' || typeof arg?.nonce !== 'string') return
@@ -5707,7 +5718,7 @@ if (!gotSingleInstanceLock) {
       app.dock?.setIcon(nativeImage.createFromPath(APP_ICON_PATH))
     }
     applySecurityBaseline()
-    scheduleDebugCleanup()
+    void scheduleDebugCleanup()
     registerIpcHandlers() // once — handlers read the module-level host/supervisor
     // Host construction (and thus the registry's launch sweep) runs only after we
     // hold the single-instance lock, so the sweep is never raced by a sibling.

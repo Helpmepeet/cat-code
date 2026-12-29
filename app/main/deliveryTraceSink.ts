@@ -12,6 +12,7 @@ import {
   deliveryAnomalyScope,
   deliveryObservationKind,
   isDeliveryMessageKind,
+  DELIVERY_STAGES,
   DELIVERY_TRACE_SCHEMA_VERSION,
   type DeliveryFrameFlushReason,
   type DeliveryMessageKind,
@@ -188,20 +189,38 @@ type PendingFrame = {
   rendererProcessStartedAt?: string
 }
 
+// Most sequences have one attempt, with a source and one document. Keep
+// those masks on the frame and allocate groups only for additional scopes.
+type StageGroup = { context: string | null; attempt: number; mask: number; next: StageGroup | null }
+type SequenceState = {
+  trace: DeliveryTrace
+  frameKind: string | undefined
+  messageKind: DeliveryMessageKind | undefined
+  ordinal: number | undefined
+  sourceMask: number
+  documentMask: number
+  document: string | null
+  extraStages: StageGroup | null
+}
+
+const stageBits = new Map(DELIVERY_STAGES.map((stage, index) => [stage, 1 << index]))
+if (DELIVERY_STAGES.length > 32) throw new Error('Delivery stage mask exhausted')
+
 type StreamState = {
   sessionId: string
   streamEpoch: string
-  traces: Map<number, DeliveryTrace>
-  frameKinds: Map<number, string>
-  messageKinds: Map<number, DeliveryMessageKind>
-  stages: Map<number, Set<string>>
+  sequences: Map<number, SequenceState>
   /** Keyed `sequence:deliveryAttempt`, so a replay accumulates on its own. */
   pending: Map<string, PendingFrame>
   highestByStage: Map<string, number>
   dispatch: {
     context: string
+    documentId: string
+    subscriptionEpoch: number
     nextOrdinal: number
-    bySequence: Map<number, number>
+    // A replay can dispatch sequences already below the eviction watermark.
+    // Preserve their order without reopening them for acknowledgements.
+    lateOrdinals?: Map<number, number>
     highestByStage: Map<string, number>
   } | null
   watermarks: DeliveryWatermarks
@@ -444,10 +463,7 @@ export function createDeliveryTraceSink({
       state = {
         sessionId,
         streamEpoch,
-        traces: new Map(),
-        frameKinds: new Map(),
-        messageKinds: new Map(),
-        stages: new Map(),
+        sequences: new Map(),
         pending: new Map(),
         highestByStage: new Map(),
         dispatch: null,
@@ -485,8 +501,9 @@ export function createDeliveryTraceSink({
   ): void => {
     state.pending.delete(key)
     const { trace, sequence } = pending
-    const frameKind = state.frameKinds.get(sequence)
-    const messageKind = state.messageKinds.get(sequence)
+    const frame = state.sequences.get(sequence)
+    const frameKind = frame?.frameKind
+    const messageKind = frame?.messageKind
     write({
       schemaVersion: DELIVERY_TRACE_SCHEMA_VERSION,
       recordKind: 'delivery.trace',
@@ -673,8 +690,12 @@ export function createDeliveryTraceSink({
       state.lastMarkedAtMs = monotonicNow()
       state.quiescenceReported = false
       state.highestSequence = Math.max(state.highestSequence, trace.sequence)
-      const context = documentId && subscriptionEpoch !== undefined
-        ? JSON.stringify([documentId, subscriptionEpoch]) : null
+      const active = state.dispatch
+      const context = !documentId || subscriptionEpoch === undefined
+        ? null
+        : active?.documentId === documentId && active.subscriptionEpoch === subscriptionEpoch
+          ? active.context
+          : JSON.stringify([documentId, subscriptionEpoch])
       if (stage === 'main.ipc.sent' && context && state.dispatch?.context !== context) {
         // The old document cannot acknowledge this one. Flush its unfinished
         // delivery records, then release its per-sequence stage keys.
@@ -683,24 +704,38 @@ export function createDeliveryTraceSink({
             flushFrame(state, key, pending, 'evicted')
           }
         }
-        for (const stages of state.stages.values()) {
-          for (const key of stages) {
-            if (key.startsWith('delivery:') && !key.startsWith(`delivery:${context}:`)) stages.delete(key)
+        for (const frame of state.sequences.values()) {
+          frame.ordinal = undefined
+          if (frame.document !== context) {
+            frame.document = null
+            frame.documentMask = 0
+          }
+          frame.extraStages = skipOtherDocuments(frame.extraStages, context)
+          for (let group = frame.extraStages; group; group = group.next) {
+            group.next = skipOtherDocuments(group.next, context)
           }
         }
-        state.dispatch = { context, nextOrdinal: 0, bySequence: new Map(), highestByStage: new Map() }
+        state.dispatch = {
+          context, documentId: documentId!, subscriptionEpoch: subscriptionEpoch!,
+          nextOrdinal: 0, highestByStage: new Map(),
+        }
       }
-      const seenStages = state.stages.get(trace.sequence) ?? new Set<string>()
       const sourceOrdered = isSourceOrderedStage(stage)
-      const stageKey = sourceOrdered || !context
-        ? `${trace.deliveryAttempt}:${stage}`
-        : `delivery:${context}:${trace.deliveryAttempt}:${stage}`
-      const duplicateStage = seenStages.has(stageKey)
+      const scope = sourceOrdered ? null : context
+      let frame = state.sequences.get(trace.sequence)
+      if (!frame) {
+        frame = {
+          trace, frameKind: undefined, messageKind: undefined, ordinal: undefined,
+          sourceMask: 0, documentMask: 0, document: null, extraStages: null,
+        }
+        state.sequences.set(trace.sequence, frame)
+      } else if (stage === 'attachment.replayed' || stage === 'main.ipc.sent') {
+        frame.trace = trace
+      }
+      const duplicateStage = markStage(frame, trace.deliveryAttempt, scope, stage)
       if (duplicateStage) {
         appendAnomaly(state, sessionId, trace, stage, 'trace.sequence.duplicate')
       }
-      seenStages.add(stageKey)
-      state.stages.set(trace.sequence, seenStages)
 
       if (sourceOrdered) {
         const previousAtStage = state.highestByStage.get(stage) ?? 0
@@ -710,9 +745,13 @@ export function createDeliveryTraceSink({
         state.highestByStage.set(stage, Math.max(previousAtStage, trace.sequence))
       } else if (context && state.dispatch?.context === context) {
         if (stage === 'main.ipc.sent' && !duplicateStage) {
-          state.dispatch.bySequence.set(trace.sequence, ++state.dispatch.nextOrdinal)
+          frame.ordinal = ++state.dispatch.nextOrdinal
+          if (trace.sequence <= state.evictedThrough) {
+            state.dispatch.lateOrdinals ??= new Map()
+            state.dispatch.lateOrdinals.set(trace.sequence, frame.ordinal)
+          }
         } else if (isRendererOrderedStage(stage)) {
-          const ordinal = state.dispatch.bySequence.get(trace.sequence)
+          const ordinal = frame.ordinal ?? state.dispatch.lateOrdinals?.get(trace.sequence)
           if (ordinal !== undefined) {
             const previous = state.dispatch.highestByStage.get(stage) ?? 0
             if (ordinal < previous) appendAnomaly(state, sessionId, trace, stage, 'trace.sequence.out_of_order')
@@ -738,15 +777,11 @@ export function createDeliveryTraceSink({
           appendAnomaly(state, sessionId, trace, stage, 'trace.source.incomplete', state.watermarks.produced + 1)
         }
       }
-      if (trace.sequence > state.evictedThrough &&
-          (!state.traces.has(trace.sequence) || stage === 'attachment.replayed' || stage === 'main.ipc.sent')) {
-        state.traces.set(trace.sequence, trace)
-      }
-      if (trace.sequence > state.evictedThrough && frameKind && isSafeFrameKind(frameKind)) state.frameKinds.set(trace.sequence, frameKind)
+      if (trace.sequence > state.evictedThrough && frameKind && isSafeFrameKind(frameKind)) frame.frameKind = frameKind
       // Gated against the closed vocabulary exactly as `frameKind` is: this
       // field is persisted and exported, so it is never an arbitrary string.
       if (trace.sequence > state.evictedThrough && messageKind && isDeliveryMessageKind(messageKind)) {
-        state.messageKinds.set(trace.sequence, messageKind)
+        frame.messageKind = messageKind
         // Keyed on the sequence, not on arrival order: a renderer acknowledgement
         // for an older frame is marked after newer ones, and it must not make an
         // earlier `assistant` look like the stream's last word.
@@ -798,17 +833,19 @@ export function createDeliveryTraceSink({
           if (stageInstanceId) pending.rendererProcessInstanceId = stageInstanceId
           if (stageStartedAt) pending.rendererProcessStartedAt = stageStartedAt
         }
-        if (trace.sequence <= state.evictedThrough || isTerminalStage(stage, state.frameKinds.get(trace.sequence))) {
+        if (trace.sequence <= state.evictedThrough || isTerminalStage(stage, frame.frameKind)) {
           flushFrame(state, pendingKey, pending, trace.sequence <= state.evictedThrough ? 'evicted' : stage === 'attachment.buffered' ? 'buffered' : 'terminal')
         }
       }
-      if (trace.sequence <= state.evictedThrough) state.stages.delete(trace.sequence)
+      // Late evidence can fill a watermark hole above, but must never reopen
+      // an evicted sequence for future acknowledgements.
+      if (trace.sequence <= state.evictedThrough) state.sequences.delete(trace.sequence)
       trimState(state, sessionId, trace.streamEpoch, trace.sequence, noteLoss, flushPendingFrames)
       if (streams.size > MAX_DELIVERY_TRACE_STREAMS) {
         const oldest = [...streams.entries()].sort((a, b) => a[1].lastTouched - b[1].lastTouched)[0]
         if (oldest && oldest[0] !== `${sessionId}\u0000${trace.streamEpoch}`) {
           const [oldSession, oldEpoch] = oldest[0].split('\u0000')
-          const sequence = Math.max(...oldest[1].traces.keys(), 1)
+          const sequence = Math.max(...oldest[1].sequences.keys(), 1)
           // Before the eviction, not after: the frames this stream was still
           // waiting on are the ones a stall investigation opens, and this is the
           // last moment they can be written at all.
@@ -819,10 +856,10 @@ export function createDeliveryTraceSink({
       }
     },
     accepts(sessionId, streamEpoch, sequence, _documentId, _subscriptionEpoch) {
-      return streams.get(`${sessionId}\u0000${streamEpoch}`)?.traces.has(sequence) ?? false
+      return streams.get(`${sessionId}\u0000${streamEpoch}`)?.sequences.has(sequence) ?? false
     },
     traceFor(sessionId, streamEpoch, sequence) {
-      return streams.get(`${sessionId}\u0000${streamEpoch}`)?.traces.get(sequence) ?? null
+      return streams.get(`${sessionId}\u0000${streamEpoch}`)?.sequences.get(sequence)?.trace ?? null
     },
     recordAcknowledgementRejected({ sessionId, streamEpoch, sequence, reason }) {
       if (!sessionId || !streamEpoch || !sequence) return
@@ -929,15 +966,58 @@ function stageCovered(state: StreamState, sequence: number, stage: DeliveryStage
   if (hasStage(state, sequence, stage)) return true
   // `session-title` terminates in main by design: host persists it and publishes
   // a HostEvent instead of forwarding the sidecar frame to the renderer.
-  if (state.frameKinds.get(sequence) !== 'session-title') return false
+  if (state.sequences.get(sequence)?.frameKind !== 'session-title') return false
   return stage === 'main.ipc.sent' ||
     stage === 'preload.received' ||
     stage === 'renderer.subscription.received' ||
     stage === 'renderer.state.applied'
 }
 
+function skipOtherDocuments(group: StageGroup | null, context: string): StageGroup | null {
+  while (group && group.context !== null && group.context !== context) group = group.next
+  return group
+}
+
+/** Record a stage and return whether this same attempt and scope already saw it. */
+function markStage(frame: SequenceState, attempt: number, scope: string | null, stage: DeliveryStage): boolean {
+  const bit = stageBits.get(stage)!
+  if (attempt === 1) {
+    if (scope === null) {
+      const previous = frame.sourceMask
+      frame.sourceMask |= bit
+      return (previous & bit) !== 0
+    }
+    // A queued mark can precede a document switch. If there are extra
+    // groups, the newly active document might already have one there.
+    if (frame.document === null && !frame.extraStages) frame.document = scope
+    if (frame.document === scope) {
+      const previous = frame.documentMask
+      frame.documentMask |= bit
+      return (previous & bit) !== 0
+    }
+  }
+  let group = frame.extraStages
+  while (group && (group.attempt !== attempt || group.context !== scope)) group = group.next
+  if (!group) {
+    frame.extraStages = { context: scope, attempt, mask: bit, next: frame.extraStages }
+    return false
+  }
+  const previous = group.mask
+  group.mask |= bit
+  return (previous & bit) !== 0
+}
+
 function hasStage(state: StreamState, sequence: number, stage: DeliveryStage): boolean {
-  return [...(state.stages.get(sequence) ?? [])].some(value => value.endsWith(`:${stage}`))
+  const frame = state.sequences.get(sequence)
+  if (!frame) return false
+  const bit = stageBits.get(stage)!
+  if (((frame.sourceMask | frame.documentMask) & bit) !== 0) return true
+  let group = frame.extraStages
+  while (group) {
+    if ((group.mask & bit) !== 0) return true
+    group = group.next
+  }
+  return false
 }
 
 function isSourceOrderedStage(stage: DeliveryStage): boolean {
@@ -961,16 +1041,18 @@ function trimState(
   noteLoss: (sequence: number, reason: string, attribution?: { state: StreamState; sessionId: string; streamEpoch: string }) => void,
   flushPendingFrames: (state: StreamState, reason: DeliveryFrameFlushReason, sequence?: number) => void,
 ): void {
-  while (state.traces.size > MAX_DELIVERY_TRACE_SEQUENCES_PER_STREAM) {
-    const oldest = Math.min(...state.traces.keys())
+  while (state.sequences.size > MAX_DELIVERY_TRACE_SEQUENCES_PER_STREAM) {
+    // Ordinarily the next sequence is present. Gaps and reordered delivery
+    // still evict the lowest sequence, independent of insertion order.
+    let oldest = state.evictedThrough + 1
+    if (!state.sequences.has(oldest)) {
+      oldest = Infinity
+      for (const key of state.sequences.keys()) oldest = Math.min(oldest, key)
+    }
     // The record for a frame that never reached a terminal stage is written
     // here or nowhere: past this line its stages are gone from memory.
     flushPendingFrames(state, 'evicted', oldest)
-    state.traces.delete(oldest)
-    state.frameKinds.delete(oldest)
-    state.messageKinds.delete(oldest)
-    state.stages.delete(oldest)
-    state.dispatch?.bySequence.delete(oldest)
+    state.sequences.delete(oldest)
     state.evictedThrough = Math.max(state.evictedThrough, oldest)
     noteLoss(oldest, 'in_memory_eviction', { state, sessionId, streamEpoch })
   }

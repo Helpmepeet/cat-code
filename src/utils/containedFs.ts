@@ -1,7 +1,8 @@
-import { constants } from 'fs'
+import { constants, fstat } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { open, readlink, realpath, stat } from 'fs/promises'
 import { dirname, isAbsolute, join, parse, relative, sep } from 'path'
+import { promisify } from 'util'
 import type { Pointer } from 'bun:ffi'
 
 type PosixFfi = {
@@ -50,7 +51,6 @@ type PosixFfi = {
   }
   ptr(value: NodeJS.TypedArray): Pointer
   CString(pointer: Pointer, byteOffset: number): string
-  close: () => void
 }
 
 export type ContainedFile = {
@@ -156,6 +156,8 @@ export type ContainedEntryStat = {
   isSymbolicLink(): boolean
   mode: number
 }
+
+const statDescriptor = promisify(fstat)
 
 const DIRECTORY_FLAGS =
   constants.O_RDONLY |
@@ -277,7 +279,7 @@ export async function openContainedFs(
   }
   const requestedCanonicalRoot = await realpath(rootPath)
 
-  const ffi = loadPosixFfi()
+  const ffi = (posixFfi ??= loadPosixFfi())
   let rootHandle
   let canonicalRoot: string
   try {
@@ -298,7 +300,6 @@ export async function openContainedFs(
     }
   } catch (error) {
     await rootHandle?.close()
-    ffi.close()
     throw error
   }
 
@@ -492,9 +493,9 @@ export async function openContainedFs(
               ) {
                 throw new Error('Contained file descriptor escaped its root')
               }
-              const openedPathStat = await stat(pathForFd(nextFd), {
-                bigint: true,
-              })
+              // Query the retained descriptor directly. Looking up /dev/fd/N
+              // again on macOS can fail even for an open, readable file.
+              const openedPathStat = await statDescriptor(nextFd, { bigint: true })
               if (
                 !openedPathStat.isFile() &&
                 !(
@@ -530,7 +531,6 @@ export async function openContainedFs(
     if (closed) return
     closed = true
     await rootHandle.close()
-    ffi.close()
   }
 
   const createFileCapability = (
@@ -1221,6 +1221,11 @@ export async function openContainedFs(
   }
 }
 
+// Bun compiles a native wrapper for each symbol on every dlopen. Share
+// only the libc bindings for this process. Each view still owns and closes
+// its directory and file descriptors independently.
+let posixFfi: PosixFfi | undefined
+
 function loadPosixFfi(): PosixFfi {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const ffi = require('bun:ffi') as typeof import('bun:ffi')
@@ -1274,6 +1279,5 @@ function loadPosixFfi(): PosixFfi {
     } as unknown as PosixFfi['symbols'],
     ptr: ffi.ptr,
     CString: ffi.CString,
-    close: loaded.close,
   }
 }

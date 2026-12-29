@@ -1,3 +1,4 @@
+import type { ProcessMetric } from 'electron'
 import ts from 'typescript'
 
 export const executionTargets: Record<string, string[]> = {
@@ -38,5 +39,23 @@ export function performanceMetricDeltas(before: Array<{ name: string; value: num
     const end = after.find(item => item.name === name)?.value
     if (start === undefined || end === undefined || end < start) throw new Error(`invalid CDP metric: ${name}`)
     return [name, end - start]
+  }))
+}
+
+type MemoryMetric = Pick<ProcessMetric, 'pid' | 'type'> & { memory?: Partial<ProcessMetric['memory']> }
+export type ProcessMemoryPoint = {
+  pid: number
+  type: ProcessMetric['type']
+  workingSetKiB: number | null
+  peakWorkingSetKiB: number | null
+}
+
+/** Snapshots may count shared pages in multiple processes; peak is process lifetime. */
+export function electronMemorySnapshot(metrics: readonly MemoryMetric[]): ProcessMemoryPoint[] {
+  return metrics.map(item => ({
+    pid: item.pid,
+    type: item.type,
+    workingSetKiB: item.memory?.workingSetSize ?? null,
+    peakWorkingSetKiB: item.memory?.peakWorkingSetSize ?? null,
   }))
 }

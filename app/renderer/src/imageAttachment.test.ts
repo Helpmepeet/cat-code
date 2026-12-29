@@ -90,10 +90,11 @@ test('resizes an oversized screenshot and preserves PNG encoding', async () => {
       },
     }),
   })
+  const drawnSizes: number[][] = []
   const canvas = {
     width: 0,
     height: 0,
-    getContext: () => ({ drawImage: () => {} }),
+    getContext: () => ({ drawImage: () => drawnSizes.push([canvas.width, canvas.height]) }),
     toDataURL: () => 'data:image/png;base64,BBBB',
   }
   Object.defineProperty(globalThis, 'document', {
@@ -108,8 +109,8 @@ test('resizes an oversized screenshot and preserves PNG encoding', async () => {
     data: 'BBBB',
     name: 'cat.png',
   })
-  expect(canvas.width).toBe(2_000)
-  expect(canvas.height).toBe(1_000)
+  expect(drawnSizes).toEqual([[2_000, 1_000]])
+  expect(canvas.width).toBe(0)
   expect(closed).toBe(true)
   expect(reads).toBe(0)
 })
@@ -154,13 +155,15 @@ test('closes the bitmap when canvas preparation fails', async () => {
       close: () => { closed = true },
     }),
   })
+  const canvas = { width: 0, height: 0, getContext: () => null }
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
-    value: { createElement: () => ({ getContext: () => null }) },
+    value: { createElement: () => canvas },
   })
   await expect(prepareImageAttachment(
     new File(['x'], 'shot.png', { type: 'image/png' }),
   )).rejects.toThrow('Could not prepare this image.')
+  expect(canvas.width).toBe(0)
   expect(closed).toBe(true)
 })
 
@@ -175,17 +178,30 @@ test('refuses output that never fits and bounds encoding attempts', async () => 
     }),
   })
   const oversized = `data:image/jpeg;base64,${'A'.repeat(MAX_SUBMIT_IMAGE_BYTES + 4)}`
+  const canvases: { width: number; height: number }[] = []
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
-    value: { createElement: () => ({
-      getContext: () => ({ drawImage: () => {} }),
-      toDataURL: () => { attempts++; return oversized },
-    }) },
+    value: { createElement: () => {
+      expect(canvases.every(canvas => canvas.width === 0)).toBe(true)
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage: () => {} }),
+        toDataURL: () => {
+          expect(canvas.width).toBeGreaterThan(0)
+          attempts++
+          return oversized
+        },
+      }
+      canvases.push(canvas)
+      return canvas
+    } },
   })
   const file = new File(['x'], 'large.jpg', { type: 'image/jpeg' })
   Object.defineProperty(file, 'size', { value: 4 * 1024 * 1024 })
   await expect(prepareImageAttachment(file)).rejects.toThrow('This image is too large to attach.')
   expect(attempts).toBe(20)
+  expect(canvases.map(canvas => canvas.width)).toEqual([0, 0, 0, 0, 0])
   expect(closed).toBe(true)
 })
 

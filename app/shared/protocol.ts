@@ -1058,6 +1058,7 @@ export type PlanApproveMessage = {
 }
 
 export type SidecarClientMessage =
+  | { type: 'diagnostics.get' }
   | InlineCommandMessage
   | WorkStatusRequest
   | LidWorkControl
@@ -3315,16 +3316,24 @@ export type DiagnosticsSnapshot = {
   memoryWarnings: string[]
 }
 
+export type DiagnosticsFacts = Omit<DiagnosticsSnapshot, 'installationWarnings' | 'healthWarnings'>
+
 /**
- * P4-14 outbound frame. Emitted on attach (after the other snapshots, before
- * history replay), point-in-time — the doctor/install checks run once at spawn,
- * matching the settings seam's spawn-frozen posture (no live re-poll).
+ * P4-14 outbound frame. Installation checks run once on demand, with facts
+ * prepared at session creation.
  */
 export type DiagnosticsSnapshotFrame = {
   kind: 'diagnostics.snapshot'
   protocolVersion: typeof PROTOCOL_VERSION
   sessionId: SessionId
   diagnostics: DiagnosticsSnapshot
+}
+
+export type DiagnosticsFactsFrame = {
+  kind: 'diagnostics.facts'
+  protocolVersion: typeof PROTOCOL_VERSION
+  sessionId: SessionId
+  diagnostics: DiagnosticsFacts
 }
 
 /* ------------------------------------------------------------------------- *
@@ -3926,6 +3935,7 @@ export type ServerFramePayload =
   | WorkspaceTrustSnapshotFrame
   | WorkspaceTrustResultFrame
   | DiagnosticsSnapshotFrame
+  | DiagnosticsFactsFrame
   | RemoteSettingsSnapshotFrame
   | RemoteSettingsResultFrame
   | SessionsCatalogSnapshotFrame
@@ -3994,6 +4004,7 @@ const SERVER_FRAME_KINDS: Record<ServerFrameKind, true> = {
   'workspace-trust.snapshot': true,
   'workspace.trust.result': true,
   'diagnostics.snapshot': true,
+  'diagnostics.facts': true,
   'remoteSettings.snapshot': true,
   'remoteSettings.result': true,
   'sessions.snapshot': true,
@@ -4255,6 +4266,7 @@ export type CatCodeBridge = {
   startInlineCommand(sessionId: SessionId, input: Omit<InlineCommandStartMessage, 'type'>): boolean
   stopInlineCommand(sessionId: SessionId, input: Omit<InlineCommandStopMessage, 'type'>): boolean
   getInlineCommands(sessionId: SessionId): boolean
+  getInstallationDiagnostics(sessionId: SessionId): Promise<boolean>
   taskControlVerb(sessionId: SessionId, verb: TaskControlVerbMessage): void
   /**
    * P4-24c — set one composer run-control (model / reasoning effort / fast) on the

@@ -3,7 +3,7 @@ import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { observePaneScroll } from './markdownScrollCoordinator.js'
 import { readTranscriptRowOffset } from './transcriptRowNavigation.js'
-import { TRANSCRIPT_OUTLINE_MIN_PROMPTS, deriveTranscriptOutline, type TranscriptOutlineEntry } from './transcriptOutlineModel.js'
+import { TRANSCRIPT_OUTLINE_MIN_PROMPTS, createTranscriptOutlineSelector, type TranscriptOutlineEntry } from './transcriptOutlineModel.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { transcriptOutlineBookmarks } from './transcriptOutlineBookmarks.js'
 import { mountTranscriptOutlineLens } from './transcriptOutlineLens.js'
@@ -74,6 +74,34 @@ const OutlineTick = memo(function OutlineTick({ index, prompt, bookmarked, tabba
     data-bookmarked={bookmarked ? '' : undefined} />
 })
 
+const OutlineTicks = memo(function OutlineTicks({ entries, bookmarks, tabId, viewport, previewIndex, previewId }: {
+  entries: readonly TranscriptOutlineEntry[]
+  bookmarks: ReadonlySet<string>
+  tabId: string | null
+  viewport: Viewport
+  previewIndex: number
+  previewId: string
+}) {
+  return entries.map((entry, index) =>
+    <OutlineTick key={entry.id} index={index} prompt={entry.prompt}
+      bookmarked={bookmarks.has(entry.id)} tabbable={entry.id === tabId}
+      current={index === viewport.reading} inView={index >= viewport.first && index <= viewport.last}
+      distance={previewIndex < 0 ? 4 : Math.min(4, Math.abs(index - previewIndex))} previewId={previewId} />
+  )
+}, (previous, next) => {
+  return previous.bookmarks === next.bookmarks
+    && previous.tabId === next.tabId
+    && previous.viewport === next.viewport
+    && previous.previewIndex === next.previewIndex
+    && previous.previewId === next.previewId
+    // Answer changes do not affect the tick labels.
+    && (previous.entries === next.entries || (
+      previous.entries.length === next.entries.length
+      && previous.entries.every((entry, index) =>
+        entry.id === next.entries[index]!.id && entry.prompt === next.entries[index]!.prompt)
+    ))
+})
+
 function tickIndex(target: EventTarget | null) {
   if (target instanceof HTMLElement && target.classList.contains('transcript-outline-tick')) return Number(target.dataset.index)
   return -1
@@ -85,7 +113,8 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
   onJump: (entry: TranscriptOutlineEntry) => void
   minPrompts?: number
 }) {
-  const entries = useMemo(() => deriveTranscriptOutline(rows), [rows])
+  const selectEntries = useMemo(createTranscriptOutlineSelector, [])
+  const entries = useMemo(() => selectEntries(rows), [selectEntries, rows])
   const roster = useMemo(() => entries.map(entry => entry.id).join('\n'), [entries])
   const visible = entries.length >= Math.max(1, minPrompts)
   const entriesRef = useRef(entries)
@@ -94,9 +123,11 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
     previewId: null, tabId: null, viewport: { first: -1, last: -1, reading: -1 },
   })
   const bookmarks = useSyncExternalStore(transcriptOutlineBookmarks.subscribe, transcriptOutlineBookmarks.getSnapshot, transcriptOutlineBookmarks.getSnapshot)
-  const previewIndex = entries.findIndex(entry => entry.id === state.previewId)
+  const previewIndex = state.previewId === null ? -1 : entries.findIndex(entry => entry.id === state.previewId)
   const preview = entries[previewIndex]
-  const tabId = entries.some(entry => entry.id === state.tabId) ? state.tabId : entries[0]?.id
+  const tabId = state.tabId !== null && entries.some(entry => entry.id === state.tabId)
+    ? state.tabId
+    : entries[0]?.id ?? null
   const rootRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -175,10 +206,16 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
         if (key !== null) mounted.set(key, row)
       }
       const origin = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop
+      // The three searches share many midpoints. Geometry is valid for this read only.
+      const offsets = new Map<number, number | null>()
       const offset = (index: number) => {
+        const cached = offsets.get(index)
+        if (cached !== undefined) return cached
         const key = items[index]!.rowKey
         const element = mounted.get(key)
-        return element ? element.getBoundingClientRect().top - origin : readTranscriptRowOffset(scroller, key)
+        const top = element ? element.getBoundingClientRect().top - origin : readTranscriptRowOffset(scroller, key)
+        offsets.set(index, top)
+        return top
       }
       // Only logarithmically many virtual offsets are needed, even in a long chat.
       const at = (position: number) => {
@@ -286,10 +323,8 @@ export const TranscriptOutline = memo(function TranscriptOutline({ rows, scrolle
           else focusPreview.current = true
         }
       }}>
-      {entries.map((entry, index) => <OutlineTick key={entry.id} index={index} prompt={entry.prompt}
-        bookmarked={bookmarks.has(entry.id)} tabbable={entry.id === tabId}
-        current={index === state.viewport.reading} inView={index >= state.viewport.first && index <= state.viewport.last}
-        distance={preview ? Math.min(4, Math.abs(index - previewIndex)) : 4} previewId={previewId} />)}
+      <OutlineTicks entries={entries} bookmarks={bookmarks} tabId={tabId}
+        viewport={state.viewport} previewIndex={previewIndex} previewId={previewId} />
     </nav>
     {preview ? <div id={previewId} className="transcript-outline-preview" role="group" aria-label="Prompt preview" ref={cardRef}
       onPointerEnter={() => { keyboard.current = false; clearTimers() }} onPointerLeave={hideSoon}

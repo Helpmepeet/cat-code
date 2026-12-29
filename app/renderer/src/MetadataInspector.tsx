@@ -3,13 +3,8 @@
  * inspector of CC-19 §4.
  *
  * A read-only right drawer over the ACTIVE session's per-message + per-session
- * state. It reads ONLY data the renderer already holds — the retained raw
- * `SDKMessage[]` (via `messageMetadata.ts`) plus the session-level read-seams
- * (`permission.context`, `settings.snapshot`, `workspace-trust.snapshot`,
- * `diagnostics.snapshot`, `thread-goal.snapshot`, the catalog row) — so it needs
- * no new wire frame. Every value is text; nothing is a live control (read-only),
- * degrades to `—`, and never throws on a partial message (tolerant narrowing
- * lives in the selector).
+ * state. The drawer reads the retained messages and session snapshots.
+ * Opening it requests missing installation diagnostics for this session.
  *
  * **Why the live halves live here** (`docs/migration/specs/2026-07-27-settings-redesign.md`
  * §4, Law 1 — *Settings edits sources; sessions show state*): the running
@@ -33,11 +28,13 @@
  * fields).
  */
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type {
+  DiagnosticsFacts,
   TasksSnapshot,
   ThreadGoalSnapshot,
 } from '../../shared/protocol.js'
+import { getBridge } from './bridge.js'
 import type { SessionMetadataView } from './messageMetadata.js'
 import {
   selectMessageMetadata,
@@ -217,7 +214,7 @@ export function MetadataInspector({
               <PermissionFacts state={sessionState} />
               <EffectiveSettings state={sessionState} />
               <SessionFlags state={sessionState} />
-              <EngineDiagnostics state={sessionState} />
+              <EngineDiagnostics state={sessionState} sessionId={session?.sessionId} />
             </>
           )}
 
@@ -525,7 +522,7 @@ function SessionFlags({ state }: { state: SessionInspectorState }) {
  * already shows above, so reusing it would put three facts on screen twice.
  * Nothing is re-derived — every value is read straight off the snapshot.
  */
-function EngineDiagnostics({ state }: { state: SessionInspectorState }) {
+function EngineDiagnostics({ state, sessionId }: { state: SessionInspectorState; sessionId?: string }) {
   const diagnostics = state.diagnostics
   if (!diagnostics) {
     return (
@@ -542,11 +539,33 @@ function EngineDiagnostics({ state }: { state: SessionInspectorState }) {
       <Row label="Bash sandbox" mono>
         {diagnostics.sandboxEnabled ? 'enabled' : 'disabled'}
       </Row>
-      <WarningRow items={diagnostics.installationWarnings} label="Installation" />
-      <WarningRow items={diagnostics.healthWarnings} label="Health" />
+      {'installationWarnings' in diagnostics ? (
+        <>
+          <WarningRow items={diagnostics.installationWarnings} label="Installation" />
+          <WarningRow items={diagnostics.healthWarnings} label="Health" />
+        </>
+      ) : sessionId ? (
+        <PendingInstallation key={sessionId} sessionId={sessionId} facts={diagnostics} />
+      ) : (
+        <Empty>{INSPECTOR_SEAM_UNREAD_NOTE.diagnostics}</Empty>
+      )}
       <WarningRow items={diagnostics.memoryWarnings} label="Context usage" />
     </Section>
   )
+}
+
+function PendingInstallation({ sessionId, facts }: { sessionId: string; facts: DiagnosticsFacts }) {
+  const [refused, setRefused] = useState<DiagnosticsFacts | null>(null)
+  useEffect(() => {
+    let current = true
+    void getBridge().getInstallationDiagnostics(sessionId).then(accepted => {
+      if (current && !accepted) setRefused(facts)
+    })
+    return () => { current = false }
+  }, [sessionId, facts])
+  return <Note>{refused === facts
+    ? 'Installation checks unavailable. Reopen session details to retry.'
+    : 'Installation checks run when this chat is idle.'}</Note>
 }
 
 function WarningRow({

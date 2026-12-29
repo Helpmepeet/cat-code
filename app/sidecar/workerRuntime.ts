@@ -12,6 +12,7 @@
  * module-scope statement in each worker, above every engine import.
  */
 
+import './restoreAllocatorEnv.js'
 import { workerTiming, workerTimingSync, type WorkerTimingSink } from '../shared/workerTiming.js'
 
 /** The one error-to-string form all three workers use for their diagnostics. */

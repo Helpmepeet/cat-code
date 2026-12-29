@@ -6,12 +6,13 @@ import type {
   ThreadGoalSnapshot,
 } from '../../shared/protocol.js'
 import type { MergedSessionRow } from './sessionsCatalogState.js'
+import { removeSessionKey, type SessionRemoved } from './sessionRemoval.js'
 
 export type GoalMemoryState = {
   goals: Record<SessionId, ThreadGoalSnapshot | null>
 }
 
-export type GoalMemoryAction = { type: 'frame'; frame: ServerFrame }
+export type GoalMemoryAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export type ThreadGoalRow = {
   displayLabel: string
@@ -28,6 +29,10 @@ export function reduceGoalMemoryState(
   state: GoalMemoryState,
   action: GoalMemoryAction,
 ): GoalMemoryState {
+  if (action.type === 'session-removed') {
+    const goals = removeSessionKey(state.goals, action.sessionId)
+    return goals === state.goals ? state : { ...state, goals }
+  }
   const { frame } = action
 
   if (frame.kind === 'thread-goal.snapshot') {

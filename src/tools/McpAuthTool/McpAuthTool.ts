@@ -1,5 +1,4 @@
 import { z } from 'zod/v4'
-import { performMCPOAuthFlow } from '../../services/mcp/auth.js'
 import {
   clearMcpAuthCache,
   reconnectMcpServerImpl,
@@ -115,6 +114,7 @@ export function createMcpAuthTool(
         resolveAuthUrl = resolve
       })
 
+      const { performMCPOAuthFlow } = await import('../../services/mcp/auth.js')
       const controller = new AbortController()
       const { setAppState } = context
 

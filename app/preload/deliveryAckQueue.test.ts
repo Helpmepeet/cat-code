@@ -331,11 +331,12 @@ describe('DeliveryAckQueue', () => {
 
     queue.push('sess-1', 3, 1, 'e1', 't1', 'preload.received')
     queue.push('sess-1', 5, 1, 'e1', 't2', 'renderer.state.applied')
+    queue.push('sess-2', 1, 1, 'e1', 't3', 'preload.received')
     queue.push('sess-2', 1, 1, 'e1', 't3', 'renderer.ui.committed')
 
     const wm = queue.getWatermarks()
     expect(wm.get('sess-1')).toEqual({ received: 3, applied: 5, committed: 0 })
-    expect(wm.get('sess-2')).toEqual({ received: 0, applied: 0, committed: 1 })
+    expect(wm.get('sess-2')).toEqual({ received: 1, applied: 0, committed: 1 })
   })
 
   test('watermarks take max of sequence numbers (not last-write)', () => {
@@ -347,6 +348,59 @@ describe('DeliveryAckQueue', () => {
 
     const wm = queue.getWatermarks()
     expect(wm.get('sess-1')!.received).toBe(10)
+  })
+
+  test('forgetting a session removes its watermarks while preserving ordered acknowledgements', () => {
+    const deps = makeDeps()
+    const queue = new DeliveryAckQueue(deps, DEFAULT_OPTS)
+
+    queue.push('sess-1', 1, 1, 'e1', 't1', 'preload.received')
+    queue.push('sess-2', 2, 1, 'e1', 't2', 'preload.received')
+    queue.forgetSession('sess-1')
+    queue.forgetSession('sess-1')
+    queue.push('sess-1', 1, 1, 'e1', 't1', 'renderer.state.applied')
+    queue.push('sess-1', 1, 1, 'e1', 't1', 'renderer.ui.committed')
+
+    expect([...queue.getWatermarks()]).toEqual([
+      ['sess-2', { received: 2, applied: 0, committed: 0 }],
+    ])
+
+    deps.fireTimer()
+    expect(deps.sent.length).toBe(1)
+    const batch = (deps.sent[0].payload as { acknowledgements: DeliveryAcknowledgement[] }).acknowledgements
+    expect(batch.map(a => [a.sessionId, a.sequence, a.traceId, a.stage])).toEqual([
+      ['sess-1', 1, 't1', 'preload.received'],
+      ['sess-2', 2, 't2', 'preload.received'],
+      ['sess-1', 1, 't1', 'renderer.state.applied'],
+      ['sess-1', 1, 't1', 'renderer.ui.committed'],
+    ])
+  })
+
+  test('a new preload receipt restarts watermarks for a forgotten session', () => {
+    const deps = makeDeps()
+    const queue = new DeliveryAckQueue(deps, DEFAULT_OPTS)
+
+    queue.push('sess-1', 99, 1, 'e1', 't1', 'preload.received')
+    queue.forgetSession('sess-1')
+    queue.push('sess-1', 1, 1, 'e2', 't2', 'preload.received')
+
+    expect(queue.getWatermarks().get('sess-1')).toEqual({ received: 1, applied: 0, committed: 0 })
+  })
+
+  test('repeatedly forgetting retired sessions leaves only the live session watermarks', () => {
+    const deps = makeDeps()
+    const queue = new DeliveryAckQueue(deps, DEFAULT_OPTS)
+
+    pushN(queue, 1, 'live')
+    for (let i = 0; i < 100; i++) {
+      const sessionId = `retired-${i}`
+      pushN(queue, 1, sessionId)
+      queue.forgetSession(sessionId)
+    }
+
+    expect([...queue.getWatermarks()]).toEqual([
+      ['live', { received: 1, applied: 0, committed: 0 }],
+    ])
   })
 
   test('immediate flush fires when batch size is reached and not retrying', () => {

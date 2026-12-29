@@ -1,3 +1,4 @@
+import './restoreAllocatorEnv.js'
 import { validateWorkspaceJumpStartup } from './workspaceJumpStartup.js'
 import { setWorkspaceJumpAdmission } from './workspaceJumpTools.js'
 import { readWorkspaceJump } from '../../src/utils/workspaceJumpState.js'
@@ -917,6 +918,10 @@ async function main(): Promise<void> {
     fields: { pid: process.pid },
   })
   trustedRuntimeStartGate?.onSocketReady()
+
+  // Ask JSC to release startup allocations when idle. Once per engine, before
+  // the first turn warms its own code and caches.
+  Bun.shrink?.()
 
   process.on('SIGTERM', () => {
     void exitCleanly(0)

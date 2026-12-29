@@ -32,29 +32,39 @@ export function recoveredResponseCopyByRowId(
 ): ReadonlyMap<string, string> {
   const copies = new Map<string, string>()
   const visit = (scope: readonly NestedTranscriptRow[]) => {
-    let prose: Extract<NestedTranscriptRow, { kind: 'assistant-text' }>[] = []
+    // Track a prose range and collect its content only when a recovery needs a combined copy.
+    let first = -1
+    let latest: Extract<NestedTranscriptRow, { kind: 'assistant-text' }> | undefined
     let recovered = false
-    const flush = () => {
-      if (recovered && prose.length > 1 && !prose.at(-1)!.isStreaming) {
-        copies.set(prose.at(-1)!.id, prose.map(row => row.content).join('\n\n'))
+    const flush = (end: number) => {
+      if (recovered && latest && !latest.isStreaming) {
+        const parts: string[] = []
+        for (let index = first; index < end; index++) {
+          const row = scope[index]!
+          if (row.kind === 'assistant-text') parts.push(row.content)
+        }
+        if (parts.length > 1) copies.set(latest.id, parts.join('\n\n'))
       }
-      prose = []
+      latest = undefined
+      first = -1
       recovered = false
     }
-    for (const row of scope) {
+    for (let index = 0; index < scope.length; index++) {
+      const row = scope[index]!
       if (row.kind === 'assistant-text') {
-        if (prose.length > 0 && prose[0]!.phase !== row.phase) flush()
-        prose.push(row)
+        if (latest && latest.phase !== row.phase) flush(index)
+        if (!latest) first = index
+        latest = row
       } else if (row.kind === 'system-notice' && row.noticeType === 'api_retry' && row.retry?.state === 'success') {
-        if (prose.length > 0) recovered = true
+        if (latest) recovered = true
       } else if (recovered && (row.kind === 'thinking' || row.kind === 'redacted-thinking')) {
         // A continuation can reason before resuming prose. Copy only the answer.
       } else {
-        flush()
+        flush(index)
       }
       if (row.children.length > 0) visit(row.children)
     }
-    flush()
+    flush(scope.length)
   }
   visit(rows)
   return copies
@@ -149,16 +159,22 @@ const OUTCOME_CLASSES: ReadonlySet<string> = new Set([
  * colourful one further back — a peek with a hole in it misrepresents the output
  * it is previewing. Contiguous tail, just sometimes a slightly longer one.
  */
-export function selectPeekLines(lines: string[]): string[] {
-  const nonEmpty = lines.filter(line => line.length > 0)
-  if (nonEmpty.length === 0) return []
-  const window = nonEmpty.slice(-PEEK_MAX_LINES)
+export function selectPeekLines(output: string): string[] {
+  // A collapsed card needs at most five nonempty lines, even for a large log.
+  const window: string[] = []
+  let end = output.length
+  while (end > 0 && window.length < PEEK_MAX_LINES) {
+    const start = output.lastIndexOf('\n', end - 1) + 1
+    if (start < end) window.push(output.slice(start, end))
+    end = start - 1
+  }
+  window.reverse()
   let lastOutcome = -1
   window.forEach((line, index) => {
     if (OUTCOME_CLASSES.has(logLineClass(line))) lastOutcome = index
   })
   const reach = lastOutcome === -1 ? PEEK_LINES : window.length - lastOutcome
-  return nonEmpty.slice(-Math.min(Math.max(reach, PEEK_LINES), PEEK_MAX_LINES))
+  return window.slice(-Math.min(Math.max(reach, PEEK_LINES), PEEK_MAX_LINES))
 }
 
 /**

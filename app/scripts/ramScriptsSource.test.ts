@@ -55,6 +55,14 @@ test('raw pid SIGKILL remains confined to the legacy fleet helper', () => {
   expect(probe).toContain('ownedPids = [...new Set([parentPid, ...lastOwnedProcessGroupPids])]')
 })
 
+test('RAM script child environments use a fresh sidecar generation', () => {
+  for (const name of ['ram-probe.ts', 'ramInstrument.ts']) {
+    const source = read(name)
+    expect(source).toContain("import { randomUUID } from 'node:crypto'")
+    expect(source).toContain('CATCODE_SIDECAR_GENERATION: randomUUID()')
+  }
+})
+
 test('probe scratch output defaults inside the gitignored app package', () => {
   for (const name of ['ram-fleet.ts', 'ram-probe.ts', 'ram-measure.ts']) {
     const source = read(name)

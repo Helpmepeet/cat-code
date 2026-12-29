@@ -136,6 +136,32 @@ test('Codex shape: the zero-seeded message_start never erases the filling delta'
   expect(usage.usedTokens).toBe(29_961)
 })
 
+test('stops reading the transcript once the newest stream group reports real usage', () => {
+  const messages = [filler, ...codexTurn(654, 29_184, 123)]
+  Object.defineProperty(messages, 0, {
+    get() {
+      throw new Error('older transcript prefix should not be read')
+    },
+  })
+  expect(selectContextUsage(messages, 'gpt-5.6-sol', 200_000)).toEqual({
+    usedTokens: 29_961,
+    contextWindow: 200_000,
+    percentUsed: 15,
+  })
+})
+
+test('walks past a zero-seeded main group without mixing in subagent or newer deltas', () => {
+  const usage = selectContextUsage([
+    ...codexTurn(654, 29_184, 123),
+    ...codexTurn(0, 0, 0),
+    ...codexTurn(7_000, 12_000, 777).map(message => ({
+      ...message,
+      parent_tool_use_id: 'subagent',
+    })),
+  ], 'gpt-5.6-sol', 200_000)
+  expect(usage.usedTokens).toBe(29_961)
+})
+
 test('includes output_tokens — the engine numerator is getTokenCountFromUsage', () => {
   // src/utils/tokens.ts:52-59 sums all three input buckets PLUS output. Dropping
   // output undercounts by exactly one response, which the next request carries.

@@ -826,6 +826,53 @@ test('eviction counts both live copies and allows replay once the last copy leav
   })
 })
 
+test('single-message appends reach and pass the raw message count cap', () => {
+  const frames = Array.from({ length: 7999 }, (_, i) => resultFrame('s', String(i), `message ${i}`))
+  const initial = reduceRawMessageLog(createRawMessageLogState(), batch([readyFrame('s'), ...frames]))
+  const before = initial.sessions.s!
+  const beforeMessages = frames.map(frame => frame.event.message)
+  const byteLength = (message: unknown) => Buffer.byteLength(JSON.stringify(message), 'utf8')
+  const beforeBytes = beforeMessages.map(byteLength)
+  Object.freeze(before.messages)
+  Object.freeze(before.messageBytes)
+
+  const first = resultFrame('s', '7999', 'at cap')
+  const atCap = reduceServerFrame(initial, first)
+  const full = atCap.sessions.s!
+  const fullMessages = [...beforeMessages, first.event.message]
+  const fullBytes = [...beforeBytes, byteLength(first.event.message)]
+  expect(full).toMatchObject({
+    messages: fullMessages,
+    messageBytes: fullBytes,
+    retainedBytes: fullBytes.reduce((sum, size) => sum + size, 0),
+    truncated: false,
+  })
+  expect(full.messages).toHaveLength(8000)
+  expect(full.messageBytes).toHaveLength(8000)
+  expect(full.messages[0]).toBe(before.messages[0])
+  expect(full.messages.at(-1)).toBe(first.event.message)
+  Object.freeze(full.messages)
+  Object.freeze(full.messageBytes)
+
+  const second = resultFrame('s', '8000', 'past cap')
+  const capped = reduceServerFrame(atCap, second).sessions.s!
+  const cappedBytes = [...fullBytes.slice(1), byteLength(second.event.message)]
+  expect(capped).toMatchObject({
+    messages: [...fullMessages.slice(1), second.event.message],
+    messageBytes: cappedBytes,
+    retainedBytes: cappedBytes.reduce((sum, size) => sum + size, 0),
+    truncated: true,
+  })
+  expect(capped.messages).toHaveLength(8000)
+  expect(capped.messageBytes).toHaveLength(8000)
+  expect(capped.messages[0]).toBe(full.messages[1])
+  expect(capped.messages.at(-1)).toBe(second.event.message)
+  expect(before.messages).toEqual(beforeMessages)
+  expect(before.messageBytes).toEqual(beforeBytes)
+  expect(full.messages).toEqual(fullMessages)
+  expect(full.messageBytes).toEqual(fullBytes)
+})
+
 test('one large live result keeps the exact byte-limited suffix and its replay identities', () => {
   const frames = Array.from({ length: 100 }, (_, index) => resultFrame('s', String(index), 'part'))
   const initial = reduceRawMessageLog(createRawMessageLogState(), batch([readyFrame('s'), ...frames]))
@@ -877,4 +924,40 @@ test('UTF-8 retention trims before the next replay, including oversized messages
   expect(next.sessions.s).toMatchObject({
     truncated: true, messages: [replayOlder.event.message], messageBytes: [bytes], retainedBytes: bytes,
   })
+})
+
+test('UTF-8 accounting matches serialized bytes across encoder buffer boundaries', () => {
+  const ascii = resultFrame('s', 'ascii', 'ASCII with controls\n\t\0"\\'.repeat(4000))
+  const empty = resultFrame('s', 'mixed', '')
+  // Place a four-byte emoji one byte before the end of the scratch buffer.
+  const prefixBytes = Buffer.byteLength(JSON.stringify(empty.event.message)) - 2
+  const mixed = resultFrame('s', 'mixed',
+    'a'.repeat(64 * 1024 - prefixBytes - 1) + '😀' +
+    'ภาษาไทย😀\n\r\t\0"\\\ud800x\udfff'.repeat(8000),
+  )
+  const frames = [ascii, mixed]
+  const messages = frames.map(frame => frame.event.message)
+  const sizes = messages.map(message => Buffer.byteLength(JSON.stringify(message)))
+  const total = sizes.reduce((sum, size) => sum + size, 0)
+  const initial = reduceServerFrame(createRawMessageLogState(), readyFrame('s'))
+  const limits = { maxMessages: 10, maxBytes: total + 1 }
+  const sequential = frames.reduce(
+    (state, frame) => reduceServerFrameWithLimits(state, frame, limits), initial,
+  )
+  const batched = reduceServerFramesWithLimits(initial, frames, limits)
+  for (const state of [sequential, batched]) {
+    expect(state.sessions.s).toMatchObject({
+      messages, messageBytes: sizes, retainedBytes: total, truncated: false,
+    })
+  }
+
+  const belowLimit = { maxMessages: 10, maxBytes: total - 1 }
+  const trimmed = frames.reduce(
+    (state, frame) => reduceServerFrameWithLimits(state, frame, belowLimit), initial,
+  )
+  expect(trimmed.sessions.s).toMatchObject({
+    messages: [mixed.event.message], messageBytes: [sizes[1]],
+    retainedBytes: sizes[1], truncated: true,
+  })
+  expect(reduceServerFramesWithLimits(initial, frames, belowLimit)).toEqual(trimmed)
 })

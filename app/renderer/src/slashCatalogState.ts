@@ -17,13 +17,14 @@ import type {
   SessionId,
   SlashCatalogEntry,
 } from '../../shared/protocol.js'
+import { removeSessionSnapshot, type SessionRemoved } from './sessionRemoval.js'
 
 export type SlashCatalogState = {
   /** Latest catalog per session; null once dropped by a lifecycle reset. */
   sessions: Record<SessionId, readonly SlashCatalogEntry[] | null>
 }
 
-export type SlashCatalogAction = { type: 'frame'; frame: ServerFrame }
+export type SlashCatalogAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createSlashCatalogState(): SlashCatalogState {
   return { sessions: {} }
@@ -33,6 +34,7 @@ export function reduceSlashCatalogState(
   state: SlashCatalogState,
   action: SlashCatalogAction,
 ): SlashCatalogState {
+  if (action.type === 'session-removed') return removeSessionSnapshot(state, action.sessionId)
   const { frame } = action
 
   if (frame.kind === 'slash-catalog.snapshot') {

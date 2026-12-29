@@ -29,6 +29,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { encodeFrame, FrameDecoder } from '../shared/framing.js'
+import { sidecarEnvironment } from '../shared/sidecarEnvironment.js'
 import {
   MAX_FRAME_BYTES,
   MAX_QUESTION_REPLY_FRAME_BYTES,
@@ -425,6 +426,7 @@ export class SidecarSupervisor {
     }
 
     const generation = globalThis.crypto.randomUUID()
+    const env = sidecarEnvironment(this.options.sidecarEnv)
     const child = spawn(this.options.sidecarCommand, this.options.sidecarArgs ?? [], {
       // FD 3 is a separate NDJSON diagnostics stream. stdout/stderr deliberately
       // stay inherited for development and are never persisted wholesale.
@@ -434,8 +436,7 @@ export class SidecarSupervisor {
       // child must actually start here — the env alone is not enough.
       cwd: spawnCwd,
       env: {
-        ...process.env,
-        ...this.options.sidecarEnv,
+        ...env,
         CATCODE_SIDECAR_SOCKET: socketPath,
         CATCODE_SIDECAR_SESSION_ID: sessionId,
         CATCODE_SIDECAR_GENERATION: generation,
@@ -830,6 +831,9 @@ export class SidecarSupervisor {
       this.operational('sidecar.socket.connected', 'info', record.sessionId)
     })
 
+    // JSON decoding allocates both UUIDs for every frame. The replay buffer
+    // and delivery trace can keep thousands of those frames per connection.
+    const traceSource = { streamEpoch: '', sourceProcessInstanceId: '' }
     socket.on('data', chunk => {
       if (!current()) return
       const results = record.decoder.push(chunk)
@@ -848,7 +852,7 @@ export class SidecarSupervisor {
           )
           continue
         }
-        const serverFrame = unwrapServerFrame(result.payload)
+        const serverFrame = unwrapServerFrame(result.payload, traceSource)
         if (!serverFrame) {
           this.log(`[supervisor] dropped malformed outbound envelope from ${record.sessionId}`)
           continue
@@ -1061,7 +1065,10 @@ export function createPrivateSocketDir(): string {
  * be minted at its earliest desktop boundary. The wrapper is strict and is
  * removed here; all existing host/renderer code still receives `ServerFrame`.
  */
-function unwrapServerFrame(payload: unknown): ServerFrame | null {
+function unwrapServerFrame(
+  payload: unknown,
+  source: { streamEpoch: string; sourceProcessInstanceId: string },
+): ServerFrame | null {
   if (!isObjectRecord(payload)) return null
   const candidate = payload.kind === 'sidecar.delivery-envelope' ? payload.frame : payload
   if (isObjectRecord(candidate) && candidate.kind === 'event' && isObjectRecord(candidate.event) && candidate.event.type === 'tool.activity' && !isToolActivity(candidate.event)) return null
@@ -1081,7 +1088,14 @@ function unwrapServerFrame(payload: unknown): ServerFrame | null {
   if (Object.keys(payload).length !== 3 || !isObjectRecord(payload.frame) || !isDeliveryTrace(payload.deliveryTrace)) {
     return null
   }
-  return { ...(payload.frame as ServerFrame), deliveryTrace: payload.deliveryTrace }
+  const trace = payload.deliveryTrace
+  if (source.streamEpoch !== trace.streamEpoch) source.streamEpoch = trace.streamEpoch
+  if (source.sourceProcessInstanceId !== trace.sourceProcessInstanceId) {
+    source.sourceProcessInstanceId = trace.sourceProcessInstanceId
+  }
+  // This is the decoder's fresh JSON object, still private to this socket.
+  // Reuse the equal strings before publishing the read-only envelope.
+  return { ...(payload.frame as ServerFrame), deliveryTrace: Object.assign(trace, source) }
 }
 
 function isQueuePreviewList(value: unknown): value is Array<Record<string, unknown>> {

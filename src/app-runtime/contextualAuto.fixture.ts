@@ -711,7 +711,7 @@ enableConfigs()
 const hasBackgroundScript = scriptCells?.some(cell => cell.run_in_background)
 if (hasBackgroundScript || scriptAuthorityChange || scriptFollowUpPhase || (routed && scenario.endsWith('-direct')) || workerRouting || loadSkill || backgroundWithdrawal || lateCorrection || mcpWithdrawal || cleanup || queuedBrowserInstruction || peerSendFollowUp || scenario.startsWith('trial-')) {
   const { getSessionId, switchSession } = await import('../bootstrap/state.js')
-  switchSession(getSessionId(), null, { fresh: concurrentScript })
+  switchSession(getSessionId(), null, { fresh: Boolean(scriptCells) || backgroundWithdrawal || linkedFollowUp })
 }
 let state = getDefaultAppState()
 state = { ...state, toolPermissionContext: { ...state.toolPermissionContext,

@@ -60,9 +60,12 @@ if (!isMode(requested)) {
 }
 
 setPackagedRipgrepPath(join(packagedBinPath(process.execPath), 'rg'))
-// These workspace workers read trust/metadata or move saved history. Neither
-// runs project hooks or commands; only the replacement session needs user tools.
-if (requested === 'workspace-listing' || requested === 'relocation') {
+// These modes only read or maintain local files. Skip the login shell and its startup scripts.
+if (
+  requested === 'workspace-listing' || requested === 'relocation' ||
+  requested === 'usage-stats' || requested === 'catalog' ||
+  requested === 'debug-cleanup' || requested === 'workspace-observation'
+) {
   process.env.PATH = appendPackagedBinToPath(process.execPath, process.env.PATH)
 } else if (requested !== 'preview-document') {
   const locale = await initializeDesktopShellEnvironment(process.env, process.execPath, requested === 'session')

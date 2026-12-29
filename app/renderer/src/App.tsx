@@ -22,6 +22,7 @@ import {
   type ComponentProps,
 } from 'react'
 import { getBridge } from './bridge.js'
+import { subscribeToServerFrames } from './serverFrameSubscription.js'
 import { useNotificationVisibility } from './notificationVisibility.js'
 import { parseNotificationOpenEvent } from '../../shared/notificationNavigation.js'
 import { newChatWorkspaces } from './newChatWorkspaces.js'
@@ -51,6 +52,7 @@ import {
 import { AskQuestionFlow } from './AskQuestionFlow.js'
 import { PlanBar, PlanPanel } from './PlanPanel.js'
 import { useToast } from './toastContext.js'
+import { disposeComputerWindowCaptures } from './useComputerWindowCaptures.js'
 import { captureFilePaneScroll, disposeFilePaneSession, getFilePaneSession, paneTargetLabel, requestOpenFile, toggleFilePane, useFilePaneSession } from './filePaneState.js'
 import { installBrowserPaneSubscription } from './browserPaneState.js'
 import { newestPaneFilePath, paneFileIndex } from './transcriptPaneFiles.js'
@@ -140,17 +142,22 @@ import { CommandPalette } from './CommandPalette.js'
 import { ScriptInspector } from './ScriptInspector.js'
 import { buildPaletteItems, type PaletteItem } from './commandPaletteModel.js'
 import { applyServerFrameBatch, batch, withBatch } from './serverFrameBatch.js'
+import { removeSessionKey, type SessionRemoved } from './sessionRemoval.js'
 import {
+  type RawMessageSessionLog,
   createRawMessageLogState,
   reduceRawMessageLog,
   selectRawMessageLog,
 } from './rawMessageLog.js'
+import { retainToolText } from './retainedToolText.js'
 import {
+  type TranscriptState,
   createTranscriptState,
   selectHasHiddenRows,
   selectTranscriptRows,
 } from './transcriptProjector.js'
 import {
+  type PreviewTranscriptState,
   applyPreviewHandover,
   claimLazyRestore,
   createPreviewTranscriptState,
@@ -539,6 +546,15 @@ function defaultPromptDraftStorage(): Pick<Storage, 'getItem' | 'setItem'> | nul
   }
 }
 
+// A long-lived shell callback can keep every variable captured by *any*
+// closure in its render alive. Keep the history snapshots on the render path
+// and let event handlers read the last committed version through a stable ref.
+function useCommittedValue<T>(value: T) {
+  const ref = useRef(value)
+  useLayoutEffect(() => { ref.current = value }, [value])
+  return ref
+}
+
 export function App() {
   useEffect(() => {
     if (typeof window.catcode.browserPaneSnapshot === 'function' && typeof window.catcode.onBrowserPane === 'function') return installBrowserPaneSubscription()
@@ -568,8 +584,9 @@ export function App() {
     undefined,
     createPreviewTranscriptState,
   )
-  const previewTranscriptRef = useRef(previewTranscript)
-  previewTranscriptRef.current = previewTranscript
+  const logRef = useCommittedValue(state)
+  const transcriptRef = useCommittedValue(transcript)
+  const previewTranscriptRef = useCommittedValue(previewTranscript)
   const [permissions, dispatchPermission] = useReducer(
     reducePermissionStateBatched,
     undefined,
@@ -704,7 +721,6 @@ export function App() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [projectRoutes, setProjectRoutes] = useState<Record<SessionId, ProjectRouteSnapshot>>({})
   const projectRoutesRef = useRef(projectRoutes)
-  projectRoutesRef.current = projectRoutes
   const [desktopCommandPending, setDesktopCommandPending] = useState<
     ReadonlySet<SessionId>
   >(() => new Set())
@@ -1164,10 +1180,25 @@ export function App() {
   const preloadReservedBytesRef = useRef<Map<SessionId, number>>(new Map())
   const preloadQueueRef = useRef<Promise<void>>(Promise.resolve())
   const preloadCancelledRef = useRef(false)
-  // Ids a live `session-removed` dropped before the initial snapshot folded in —
-  // so the baseline hydrate never resurrects a row the host already reaped (F3).
-  const removedIdsRef = useRef<Set<SessionId>>(new Set())
+  // A live removal wins over an older roster snapshot (F3). The count also
+  // distinguishes a pending file picker from a new composer with the same id.
+  const removedIdsRef = useRef(new Map<SessionId, number>())
   const rosterReadAttemptRef = useRef(0)
+  const retireComposer = useCallback((sessionId: SessionId) => {
+    // A branch switch can keep its source visible until the host replies.
+    if (branchSwitchSourcesRef.current.has(sessionId)) return
+    setImageAttachmentState(current => removeSessionKey(current, sessionId))
+    setFileAttachmentState(current => removeSessionKey(current, sessionId))
+    setHistoryState(current => removeSessionKey(current, sessionId))
+    setBranchSeeds(current => removeSessionKey(current, sessionId))
+    setComposerFocusRequests(current => removeSessionKey(current, sessionId))
+    setTransportErrors(current => reduceTransportErrorCleared(current, sessionId))
+    // Preserve unsent text, pastes and recovery state, including a saved draft
+    // that may still be in use during history navigation.
+    setHistoryNavigation(current =>
+      current[sessionId]?.index === null ? removeSessionKey(current, sessionId) : current,
+    )
+  }, [])
 
   /**
    * One admission queue + one reservation ledger for startup and same-launch
@@ -1267,7 +1298,7 @@ export function App() {
     // batch into every store with ONE dispatch each — so a restore replay is 9
     // dispatches, not 9 per frame. Focus semantics are unchanged: a background
     // frame never steals focus from another live tab. See serverFrameBatch.ts.
-    const unsubscribe = bridge.subscribe(frames => {
+    const unsubscribe = subscribeToServerFrames(bridge, frames => {
       // This is the subscription callback's first action. It is intentionally
       // after preload receipt and before any reducer projection, so a delivery
       // timeline can distinguish a stalled renderer callback from a stalled
@@ -1302,7 +1333,7 @@ export function App() {
             dispatchOutputTokens({ type: 'session-reset', sessionId })
           },
           applyFrames: () =>
-            applyServerFrameBatch(frames, {
+            applyServerFrameBatch(retainToolText(frames), {
               getRosterById: () => shellRef.current.byId,
               setActiveSessionId: updater => setActiveSessionId(current => {
                 const sessionId = updater(current)
@@ -1511,7 +1542,12 @@ export function App() {
   // that emits no host event) is never clobbered by a stale roster.
   useEffect(() => {
     const bridge = getBridge()
-    const routeEventsSeen = new Set<SessionId>()
+    // Track precedence only while the initial route read is outstanding.
+    let routeEventsSeen: Set<SessionId> | null = new Set()
+    const publishRoutes = (routes: Record<SessionId, ProjectRouteSnapshot>) => {
+      projectRoutesRef.current = routes
+      setProjectRoutes(routes)
+    }
     let storageHealthEventSeen = false
     let routesDisposed = false
     // Subscribe-before-snapshot (F3): install the live stream FIRST so no
@@ -1543,12 +1579,11 @@ export function App() {
         return
       }
       if (event.type === 'project-routing') {
-        routeEventsSeen.add(event.appSessionId)
+        routeEventsSeen?.add(event.appSessionId)
         const next = { ...projectRoutesRef.current }
         if (event.snapshot) next[event.appSessionId] = event.snapshot
         else delete next[event.appSessionId]
-        projectRoutesRef.current = next
-        setProjectRoutes(next)
+        publishRoutes(next)
         return
       }
       // Catalog owner (decision #4): the global sessions catalog now arrives as a
@@ -1618,18 +1653,15 @@ export function App() {
       }
       if (event.type === 'session-removed') {
         disposeFilePaneSession(event.appSessionId)
+        disposeComputerWindowCaptures(event.appSessionId)
         setNotificationRetryLocalBlocks(current => {
           if (!current[event.appSessionId]) return current
           const next = { ...current }
           delete next[event.appSessionId]
           return next
         })
-        routeEventsSeen.add(event.appSessionId)
-        setProjectRoutes(current => {
-          const next = { ...current }
-          delete next[event.appSessionId]
-          return next
-        })
+        routeEventsSeen?.add(event.appSessionId)
+        publishRoutes(removeSessionKey(projectRoutesRef.current, event.appSessionId))
         dispatch({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchOutputTokens({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchSessionEvent({
@@ -1642,7 +1674,8 @@ export function App() {
         dispatchLease({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchWorkers({ type: 'session-removed', sessionId: event.appSessionId })
         dispatchSessionActionRuntime({ type: 'session-removed', sessionId: event.appSessionId })
-        removedIdsRef.current.add(event.appSessionId)
+        const removedIds = removedIdsRef.current
+        removedIds.set(event.appSessionId, (removedIds.get(event.appSessionId) ?? 0) + 1)
         lazyRestoreClaimsRef.current.delete(event.appSessionId)
         cancelledRestoresRef.current.delete(event.appSessionId)
         swappedPreviewsRef.current.delete(event.appSessionId)
@@ -1650,6 +1683,7 @@ export function App() {
         // only by a send or a release, so a row that leaves the roster with one
         // still held would leave the drain acting on a session that is gone.
         releasePendingSubmit(event.appSessionId)
+        retireComposer(event.appSessionId)
         // Same rule, two stores the release above does not reach: a submit
         // awaiting its answer holds the user's text and a full base64 image,
         // and the staged rows describe a queue that is going away with the
@@ -1680,6 +1714,16 @@ export function App() {
           sessionId: event.appSessionId,
         })
         dispatchAccounts({ type: 'session-removed', sessionId: event.appSessionId })
+        const removed: SessionRemoved = { type: 'session-removed', sessionId: event.appSessionId }
+        dispatchSettings(removed)
+        dispatchAgentConfig(removed)
+        dispatchGoalMemory(removed)
+        dispatchWorkspaceTrust(removed)
+        dispatchDiagnostics(removed)
+        dispatchContextBreakdown(removed)
+        dispatchRemoteSettings(removed)
+        dispatchSlashCatalog(removed)
+        dispatchVerbAckResult(removed)
         dispatchPermission({
           type: 'session-removed',
           sessionId: event.appSessionId,
@@ -1708,15 +1752,15 @@ export function App() {
     }
     void bridge.readProjectRoutes().then(snapshots => {
       if (routesDisposed) return
-      setProjectRoutes(current => {
-        const next = { ...current }
-        for (const snapshot of snapshots) {
-          if (!routeEventsSeen.has(snapshot.appSessionId)) next[snapshot.appSessionId] = snapshot
-        }
-        return next
-      })
+      const next = { ...projectRoutesRef.current }
+      for (const snapshot of snapshots) {
+        if (!routeEventsSeen?.has(snapshot.appSessionId)) next[snapshot.appSessionId] = snapshot
+      }
+      publishRoutes(next)
     }).catch(error => {
       if (!routesDisposed) toast(errorMessage(error), { tone: 'warn' })
+    }).finally(() => {
+      routeEventsSeen = null
     })
     void hydrateHostRoster()
     return () => {
@@ -1725,7 +1769,7 @@ export function App() {
       preloadCancelledRef.current = true
       unsubscribe()
     }
-  }, [hydrateHostRoster, queueTranscriptPreload])
+  }, [hydrateHostRoster, queueTranscriptPreload, retireComposer])
 
   // The host listener above is installed before activation can publish results.
   useEffect(() => {
@@ -1799,7 +1843,7 @@ export function App() {
     for (const sessionId in shell.previews) {
       if (
         shell.tabs[sessionId] &&
-        !hasPreviewTranscript(previewTranscript, sessionId)
+        !hasPreviewTranscript(previewTranscriptRef.current, sessionId)
       ) {
         dispatchShell({ type: 'preview-close', sessionId })
         lazyRestoreClaimsRef.current.delete(sessionId)
@@ -3014,6 +3058,7 @@ export function App() {
     const pastes = selectSessionPasteState(pasteStateRef.current, sessionId)
     const images = selectImageAttachments(imageAttachmentState, sessionId)
     const file = selectFileAttachment(fileAttachmentState, sessionId)
+    const priorRemovals = removedIdsRef.current.get(sessionId)
     branchSwitchSourcesRef.current.set(sessionId, source)
     setBranchSwitchTargets(current => ({ ...current, [sessionId]: branch }))
     setBranchSwitchPendingSessions(current => new Set(current).add(sessionId))
@@ -3061,6 +3106,7 @@ export function App() {
       return errorMessage(error)
     } finally {
       branchSwitchSourcesRef.current.delete(sessionId)
+      if (removedIdsRef.current.get(sessionId) !== priorRemovals) retireComposer(sessionId)
       setBranchSwitchTargets(current => {
         const next = { ...current }
         delete next[sessionId]
@@ -3072,7 +3118,7 @@ export function App() {
         return next
       })
     }
-  }, [imageAttachmentState, fileAttachmentState, closeTab, updateDismissals])
+  }, [imageAttachmentState, fileAttachmentState, closeTab, updateDismissals, retireComposer])
 
   const setPeerWakeBlocked = useCallback(
     async (sessionId: SessionId, blocked: boolean) => {
@@ -3526,7 +3572,8 @@ export function App() {
       toast('Finish the pending message first.', { tone: 'info' })
       return
     }
-    const sessionLog = selectRawMessageLog(state, sessionId)
+    const sessionLog = selectRawMessageLog(logRef.current, sessionId)
+    const preview = hasPreviewTranscript(previewTranscriptRef.current, sessionId)
     const sessionConnection = selectConnection(connection, sessionId)
     const images = selectImageAttachments(imageAttachmentState, sessionId)
     const file = selectFileAttachment(fileAttachmentState, sessionId)
@@ -3541,7 +3588,7 @@ export function App() {
       draft: selectPromptDraft(promptDrafts, sessionId),
       pasteEntries: selectSessionPasteState(pasteState, sessionId).entries,
       hasImages: images.length > 0 || file !== null,
-      preview: hasPreviewTranscript(previewTranscript, sessionId),
+      preview,
       connectionStatus: sessionConnection.status,
       connectionInputEnabled: sessionConnection.inputEnabled,
       logInputEnabled: sessionLog.inputEnabled,
@@ -3561,8 +3608,8 @@ export function App() {
       return
     }
     const text = action.text
-    const observedProposal = hasPreviewTranscript(previewTranscript, sessionId) ? null
-      : selectObservedProposal(sessionLog.messages, selectTranscriptRows(transcript, sessionId))
+    const observedProposal = preview ? null
+      : selectObservedProposal(sessionLog.messages, selectTranscriptRows(transcriptRef.current, sessionId))
     const submitPrompt = buildSubmitPrompt(text, images)
     // Both paths retire the draft the same way: the prompt has left the
     // composer, so the pastes it expanded are spent and it joins ↑/↓ history.
@@ -3768,7 +3815,7 @@ export function App() {
       sessionId: SessionId,
       value: string,
       reason: DraftWriteReason = 'edit',
-      restoredPastes?: PasteEntry[],
+      restoredPastes?: readonly PasteEntry[],
     ) => {
       if (branchSwitchSourcesRef.current.has(sessionId)) return
       if (reason === 'edit') clearOlderDraftNotice(sessionId)
@@ -3908,7 +3955,7 @@ export function App() {
         if (!activeSessionId) return
         event.preventDefault()
         const paneTranscript = selectPaneTranscript({ previewState: previewTranscriptRef.current, sessionId: activeSessionId,
-          previewOpen: shellRef.current.previews[activeSessionId] === true, liveTranscript: transcript }).transcript
+          previewOpen: shellRef.current.previews[activeSessionId] === true, liveTranscript: transcriptRef.current }).transcript
         const rows = selectNestedTranscriptRows(paneTranscript, activeSessionId, true)
         const order = selectTranscriptRows(paneTranscript, activeSessionId, true).map(row => row.id)
         const candidate = newestPaneFilePath(rows, order, shellRef.current.byId[activeSessionId]?.contextTransitions)
@@ -3955,12 +4002,12 @@ export function App() {
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [newChat, closeTab, closePage, openPage, selectTab, tabBarEntries, activeView, paletteOpen, activeSessionId, transcript, toast, peekWorkspaceTabs])
+  }, [newChat, closeTab, closePage, openPage, selectTab, tabBarEntries, activeView, paletteOpen, activeSessionId, transcriptRef, toast, peekWorkspaceTabs])
 
   function copyForLlm(sessionId: SessionId): void {
     const text = buildDebugExport(
-      selectTranscriptRows(transcript, sessionId),
-      selectRawMessageLog(state, sessionId),
+      selectTranscriptRows(transcriptRef.current, sessionId),
+      selectRawMessageLog(logRef.current, sessionId),
     )
     void navigator.clipboard.writeText(text)
   }
@@ -3990,10 +4037,18 @@ export function App() {
       .catch(() => toast('Could not write to the clipboard', { tone: 'warn' }))
   }
 
-  const shownPane = (shownSessionId ? [shownSessionId] : [])
-    .map(sessionId => {
-	      const sessionLog = selectRawMessageLog(state, sessionId)
+  const shownPane = shownSessionId && tabDescriptorsById.has(shownSessionId)
+    ? renderSessionPane(shownSessionId, selectRawMessageLog(state, shownSessionId), transcript, previewTranscript)
+    : null
+
+  function renderSessionPane(
+    sessionId: SessionId,
+    sessionLog: RawMessageSessionLog,
+    liveTranscript: TranscriptState,
+    previewState: PreviewTranscriptState,
+  ) {
 	      const sessionConnection = selectConnection(connection, sessionId)
+	      const priorRemovals = removedIdsRef.current.get(sessionId)
 	      const sessionPermissionQueue =
 	        sessionConnection.status === 'ready'
 	          ? selectPermissionQueue(permissions, sessionId)
@@ -4034,10 +4089,10 @@ export function App() {
           // projection when its engine parks. Only an explicitly opened preview
           // pane reads the bounded cache and its related metadata.
           const panelTranscript = selectPaneTranscript({
-            previewState: previewTranscript,
+            previewState,
             sessionId,
             previewOpen: shell.previews[sessionId] === true,
-            liveTranscript: transcript,
+            liveTranscript,
           })
 	      // The whole composer rail's display-vs-capability split, derived in one
 	      // testable place (`composerRailModel.ts`) rather than as a dozen
@@ -4537,7 +4592,7 @@ export function App() {
 	            submit={event => submitSession(sessionId, event)}
 	            retryTurn={notificationRetryBlockedIds.has(sessionId) ? undefined : async (_text, resultId) => {
               const draft = selectPromptDraft(promptDraftsRef.current, sessionId)
-              if (notificationRetryBlockedIds.has(sessionId) || draft.trim() || selectImageAttachments(imageAttachmentState, sessionId).length || selectFileAttachment(fileAttachmentState, sessionId) || retrySendBlocked(selectConnection(connection, sessionId), selectRawMessageLog(state, sessionId).inputEnabled)) {
+              if (notificationRetryBlockedIds.has(sessionId) || draft.trim() || selectImageAttachments(imageAttachmentState, sessionId).length || selectFileAttachment(fileAttachmentState, sessionId) || retrySendBlocked(selectConnection(connection, sessionId), sessionLog.inputEnabled)) {
                 toast('Finish the current message before retrying.', { tone: 'danger' })
                 return { status: 'refused' as const, reason: 'blocked' as const }
               }
@@ -4598,21 +4653,23 @@ export function App() {
 	                at,
 	              )
 	            }
-	            onAttachImage={attachment =>
+	            onAttachImage={attachment => {
+	              if (removedIdsRef.current.get(sessionId) !== priorRemovals) return
 	              setImageAttachmentState(prev =>
 	                reduceImageAttachmentAdded(prev, sessionId, attachment),
 	              )
-	            }
+	            }}
 	            onRemoveImage={id =>
 	              setImageAttachmentState(prev =>
 	                reduceImageAttachmentRemoved(prev, sessionId, id),
 	              )
 	            }
-            onAttachFile={attachment =>
+            onAttachFile={attachment => {
+              if (removedIdsRef.current.get(sessionId) !== priorRemovals) return
               setFileAttachmentState(prev =>
                 reduceFileAttachmentSelected(prev, sessionId, attachment),
               )
-            }
+            }}
             onRemoveFile={() =>
               setFileAttachmentState(prev =>
                 reduceFileAttachmentRemoved(prev, sessionId),
@@ -4625,8 +4682,7 @@ export function App() {
           </FilePaneFilesContext.Provider>
 	        ),
 	      }
-	    })
-	    .find(panel => panel.descriptor) ?? null
+  }
 
   // The ⌘K palette inventory — every entry is a real action wired to an existing
   // App handler (no mocked rows). Actions needing an active session / open panel
@@ -4989,15 +5045,15 @@ export function App() {
            * rename/export dispatch the real WRITE verbs to that session's
            * sidecar; metadata + copy + open read state the renderer already holds. */}
           {sessionActionsTarget
-            ? (() => {
+            ? ((liveTranscript: TranscriptState, previewState: PreviewTranscriptState) => {
                 const targetRow = sessionCatalogRows.find(
                   row => row.appSessionId === sessionActionsTarget.sessionId ||
                     row.sessionId === sessionActionsTarget.sessionId,
                 )
                 if (!targetRow) return null
                 const targetId = targetRow.appSessionId ?? targetRow.sessionId
-                const menuTranscript = selectPaneTranscript({ previewState: previewTranscript, sessionId: targetId,
-                  previewOpen: shell.previews[targetId] === true, liveTranscript: transcript }).transcript
+                const menuTranscript = selectPaneTranscript({ previewState, sessionId: targetId,
+                  previewOpen: shell.previews[targetId] === true, liveTranscript }).transcript
                 const fileRows = selectNestedTranscriptRows(menuTranscript, targetId, true)
                 const fileOrder = selectTranscriptRows(menuTranscript, targetId, true).map(row => row.id)
                 const showFilePath = fileMenuPane.lastPath ?? newestPaneFilePath(fileRows, fileOrder, shell.byId[targetId]?.contextTransitions)
@@ -5016,7 +5072,7 @@ export function App() {
                         // the row appears only for a session that really has hidden
                         // messages (and only while the menu is open, which is the
                         // only time this is computed).
-                        hasHiddenRows: selectHasHiddenRows(transcript, targetId),
+                        hasHiddenRows: selectHasHiddenRows(liveTranscript, targetId),
                         hiddenRevealed: revealHiddenSessions[targetId] === true,
                       })
                       const archived =
@@ -5125,7 +5181,7 @@ export function App() {
                     onClose={() => setSessionActionsTarget(null)}
                   />
                 )
-              })()
+              })(transcript, previewTranscript)
             : null}
 
           {renamingSession ? (
@@ -5582,7 +5638,7 @@ type ShellAction =
       type: 'hydrate'
       sessions: readonly SessionDescriptor[]
       /** Ids a live `session-removed` already dropped — never resurrect them. */
-      removed: ReadonlySet<SessionId>
+      removed: ReadonlyMap<SessionId, number>
     }
   | { type: 'event'; event: HostEvent }
   | { type: 'preview-open'; sessionId: SessionId }

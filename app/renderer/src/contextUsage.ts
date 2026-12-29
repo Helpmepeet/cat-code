@@ -245,17 +245,6 @@ function streamEventOf(message: SDKMessage): Record<string, unknown> | null {
   return isRecord(message.event) ? message.event : null
 }
 
-function newestCompactBoundary(messages: readonly SDKMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]
-    if (!message) continue
-    if (message.type === 'system' && message.subtype === 'compact_boundary') {
-      return i
-    }
-  }
-  return -1
-}
-
 /**
  * The preserved tail's index range, or null when there is nothing to skip.
  *
@@ -263,8 +252,8 @@ function newestCompactBoundary(messages: readonly SDKMessage[]): number {
  * and each needs its own guard:
  *
  *  - BELOW it, the pre-compaction stream groups measure a context that no longer
- *    exists. `newestCompactBoundary` + 1 is the floor that stops the walk-back
- *    there.
+ *    exists. The newest compact boundary stops the stream walk-back and
+ *    sets the floor for the assistant fallback.
  *  - ABOVE it, the kept messages are the ORIGINALS, spliced in after the
  *    boundary with their ORIGINAL usage, whose `input_tokens` still describes
  *    the pre-compaction window (`src/utils/tokens.ts:61-66`). A floor cannot
@@ -336,25 +325,20 @@ function preservedTailRange(
  * stale by one response is the correct answer here.
  */
 function selectUsedTokens(messages: readonly SDKMessage[]): number {
-  const boundaryIndex = newestCompactBoundary(messages)
-  const floor = boundaryIndex + 1
-  const preserved = preservedTailRange(messages, boundaryIndex)
-
-  const startIndices: number[] = []
-  for (let i = floor; i < messages.length; i++) {
-    const message = messages[i]
-    if (!message) continue
-    if (streamEventOf(message)?.type === 'message_start') startIndices.push(i)
-  }
+  let boundaryIndex = -1
+  let end = messages.length
 
   // Newest group first. Each group folds only its OWN events — folding to the
   // end of the array would let a newer group's delta leak into an older group's
   // total and report a context that never existed.
-  for (let group = startIndices.length - 1; group >= 0; group--) {
-    const start = startIndices[group]
-    const next = startIndices[group + 1]
-    const end = next === undefined ? messages.length : next
-    if (start === undefined) continue
+  for (let start = messages.length - 1; start >= 0; start--) {
+    const candidate = messages[start]
+    if (!candidate) continue
+    if (candidate.type === 'system' && candidate.subtype === 'compact_boundary') {
+      boundaryIndex = start
+      break
+    }
+    if (streamEventOf(candidate)?.type !== 'message_start') continue
     let usage = EMPTY_MESSAGE_USAGE
     for (let i = start; i < end; i++) {
       const message = messages[i]
@@ -370,8 +354,11 @@ function selectUsedTokens(messages: readonly SDKMessage[]): number {
     }
     const total = contextTokens(usage)
     if (total > 0) return total
+    end = start
   }
 
+  const floor = boundaryIndex + 1
+  const preserved = preservedTailRange(messages, boundaryIndex)
   for (let i = messages.length - 1; i >= floor; i--) {
     if (preserved && i >= preserved.start && i <= preserved.end) {
       i = preserved.start

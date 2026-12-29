@@ -5,7 +5,7 @@ import type { RootContent } from 'mdast'
 import type { NestedTranscriptRow, NestedToolUseRow } from './transcriptProjector.js'
 import type { SessionDescriptor } from '../../shared/hostApi.js'
 import { filePathMentions, isInlineFilePath, workspaceFileHref } from './transcriptFileLinks.js'
-import { scopedTranscriptFilePath, transcriptFileScopes } from './transcriptFileScope.js'
+import { sameFileMetadataRows, scopedTranscriptFilePath, transcriptFileScopes } from './transcriptFileScope.js'
 import { paneFileKey } from './paneFileKey.js'
 import { isPaneFilePath } from './filePaneState.js'
 import { toolCardFilePath } from './transcriptToolTarget.js'
@@ -73,6 +73,47 @@ export function sameFileCards(left: ReadonlyMap<string, string>, right: Readonly
   if (left.size !== right.size) return false
   for (const [key, id] of right) if (left.get(key) !== id) return false
   return true
+}
+
+type ArrivalOrder = readonly { id: string }[] | undefined
+
+function sameArrivalOrder(previous: ArrivalOrder, next: ArrivalOrder): boolean {
+  if (previous === next) return true
+  if (!previous || !next || previous.length !== next.length) return false
+  for (let index = next.length - 1; index >= 0; index--) {
+    if (previous[index]!.id !== next[index]!.id) return false
+  }
+  return true
+}
+
+/** Nesting can change the displayed order of worker edits. Keep checking
+ * arrival order, but skip path resolution while only reply text changes. */
+export function createLatestPaneFileCardsSelector() {
+  let previous: {
+    rows: readonly NestedTranscriptRow[]
+    cwd: string | null
+    order: ArrivalOrder
+    scopes: ReadonlyMap<string, string>
+    cards: ReadonlyMap<string, string>
+  } | undefined
+  return (
+    rows: readonly NestedTranscriptRow[],
+    cwd: string | null,
+    order: ArrivalOrder,
+    scopes: ReadonlyMap<string, string>,
+  ) => {
+    let cards: ReadonlyMap<string, string>
+    if (previous && previous.cwd === cwd && previous.scopes === scopes &&
+        sameFileMetadataRows(previous.rows, rows) && sameArrivalOrder(previous.order, order)) {
+      cards = previous.cards
+    } else {
+      cards = latestPaneFileCards(rows, cwd, order?.map(row => row.id), scopes)
+      // Context updates reach every mounted tool card, past its memo.
+      if (previous && sameFileCards(previous.cards, cards)) cards = previous.cards
+    }
+    previous = { rows, cwd, order, scopes, cards }
+    return cards
+  }
 }
 
 const parser = unified().use(remarkParse)

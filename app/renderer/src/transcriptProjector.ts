@@ -51,6 +51,7 @@ import {
   type SessionId,
 } from '../../shared/protocol.js'
 import { isAppReadyFrame } from './connectionState.js'
+import { shareToolContent } from './retainedToolText.js'
 import { parseInlineCommandResult, type InlineCommandRequest, type InlineCommandRun } from '../../shared/inlineCommand.js'
 import { observeRetryWait } from './retryClock.js'
 import { codeModeDisplayReceipt, codeModeInput, codeModeInputWasOmitted, codeModeRecoveryReceipt, parseCodeMode, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
@@ -1147,12 +1148,12 @@ function sameTranscriptRowActivities(a: TranscriptSessionState, b: TranscriptSes
   return true
 }
 
-function sameNestedInputs(a: TranscriptSessionState, b: TranscriptSessionState): boolean {
-  return a.rows === b.rows && a.toolResultsByUseId === b.toolResultsByUseId &&
+function sameNestedMetadata(a: TranscriptSessionState, b: TranscriptSessionState): boolean {
+  return a.toolResultsByUseId === b.toolResultsByUseId &&
     a.autoModeReviews === b.autoModeReviews &&
     a.agentCompletionsByToolUseId === b.agentCompletionsByToolUseId &&
     a.hiddenFrameIds === b.hiddenFrameIds && a.historyTruncated === b.historyTruncated &&
-    a.unavailableParentToolUseIds === b.unavailableParentToolUseIds && sameTranscriptRowActivities(a, b)
+    a.unavailableParentToolUseIds === b.unavailableParentToolUseIds
 }
 
 export function nestedRowsChange(rows: readonly NestedTranscriptRow[]): NestedRowsChange | null {
@@ -1194,6 +1195,33 @@ function transcriptRowActivity(row: ToolUseRow, result: ToolResultProjection | n
   if (row.codeMode && !result && activity?.phase === 'reviewing') return activity
 }
 
+// A text or thinking delta usually replaces just the final top-level leaf.
+// Check the whole prefix by identity before reusing its tool joins and nesting.
+function replaceStreamingTail(
+  before: TranscriptSessionState,
+  after: TranscriptSessionState,
+  prior: NestedTranscriptRow[],
+): NestedTranscriptRow[] | undefined {
+  const last = after.rows.at(-1)
+  const old = before.rows.at(-1)
+  if (!last || !old || old === last || before.rows.length !== after.rows.length ||
+    !isStreamingProjectionRow(last) || !isStreamingProjectionRow(old) ||
+    last.kind !== old.kind || last.id !== old.id || last.frameId !== old.frameId ||
+    last.parentToolUseId || old.parentToolUseId || last.codeMode || old.codeMode ||
+    after.hiddenFrameIds[last.frameId] || prior.length === 0 ||
+    nestedRowBySource.get(old) !== prior.at(-1)) return
+  // The truncation marker is keyed by the first surviving row.
+  if (after.historyTruncated && prior.length <= 2) return
+  for (let index = 0; index < after.rows.length - 1; index++) {
+    if (before.rows[index] !== after.rows[index]) return
+  }
+  const nested = nestedRowBySource.get(last) ?? { ...last, children: [] }
+  nestedRowBySource.set(last, nested)
+  const result = prior.slice()
+  result[result.length - 1] = nested
+  return result
+}
+
 export function selectNestedTranscriptRows(
   state: TranscriptState,
   sessionId: SessionId | null,
@@ -1206,7 +1234,8 @@ export function selectNestedTranscriptRows(
   if (cached) return cached
   const viewKey = `${sessionId}:${revealHidden ? 'revealed' : 'default'}`
   const previousInputs = lastNestedInputs.get(viewKey)?.deref()
-  const previousResult = previousInputs && sameNestedInputs(previousInputs, session)
+  const sameMetadata = previousInputs && sameNestedMetadata(previousInputs, session)
+  const previousResult = sameMetadata && previousInputs.rows === session.rows && sameTranscriptRowActivities(previousInputs, session)
     ? cache.get(previousInputs) : undefined
   lastNestedInputs.delete(viewKey)
   lastNestedInputs.set(viewKey, new WeakRef(session))
@@ -1218,6 +1247,10 @@ export function selectNestedTranscriptRows(
     return previousResult
   }
   const prior = lastNestedRows.get(viewKey)?.deref()
+  if (sameMetadata && prior && previousInputs.activities === session.activities && cache.get(previousInputs) === prior) {
+    const patched = replaceStreamingTail(previousInputs, session, prior)
+    if (patched) return rememberNestedRows(cache, viewKey, session, prior, patched, prior.length - 1)
+  }
 
   const rows = selectTranscriptRows(state, sessionId, revealHidden)
   // Only a pane whose history is known incomplete can hold an Agent card whose
@@ -1359,6 +1392,17 @@ export function selectNestedTranscriptRows(
   if (boundary) {
     result.unshift(boundary)
   }
+  return rememberNestedRows(cache, viewKey, session, prior, result, start)
+}
+
+function rememberNestedRows(
+  cache: typeof nestedRowsCache,
+  viewKey: string,
+  session: TranscriptSessionState,
+  prior: NestedTranscriptRow[] | undefined,
+  result: NestedTranscriptRow[],
+  start: number,
+): NestedTranscriptRow[] {
   if (prior) {
     let suffix = 0
     while (suffix < Math.min(prior.length - start, result.length - start) &&
@@ -3215,7 +3259,7 @@ function projectToolResultBlock(
     }
     images = undefined
   }
-  return {
+  return shareToolContent(block, {
     isError: block.is_error === true,
     ...(codeMode ? { codeMode } : {}),
     ...(isCancelled ? { isCancelled: true as const } : {}),
@@ -3232,7 +3276,7 @@ function projectToolResultBlock(
     ...(taskOutput !== null ? { taskOutput } : {}),
     ...(toolSearch !== null ? { toolSearch } : {}),
     ...(createdPeer !== null ? { createdPeer } : {}),
-  }
+  })
 }
 
 /**

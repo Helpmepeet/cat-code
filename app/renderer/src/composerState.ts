@@ -374,13 +374,23 @@ export function selectSessionPasteState(
   return state[sessionId] ?? { entries: {}, nextId: 1 }
 }
 
+// A new list wakes the composer layout effect and reads the live selection.
+// Paste reducers replace the session on edits, including undo and redo.
+const listsBySession = new WeakMap<SessionPasteState, readonly PasteEntry[]>()
+const NO_PASTES: readonly PasteEntry[] = []
+
 /** Paste entries for a session, oldest id first (the order the pills are built in). */
 export function selectSessionPasteList(
   state: PasteState,
   sessionId: SessionId | null,
-): PasteEntry[] {
-  const session = selectSessionPasteState(state, sessionId)
-  return Object.values(session.entries).sort((a, b) => a.id - b.id)
+): readonly PasteEntry[] {
+  const session = sessionId ? state[sessionId] : undefined
+  if (!session) return NO_PASTES
+  const cached = listsBySession.get(session)
+  if (cached) return cached
+  const list = Object.values(session.entries).sort((a, b) => a.id - b.id)
+  listsBySession.set(session, list)
+  return list
 }
 
 /**

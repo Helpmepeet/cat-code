@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { ownPaneHeightDelta, readNestedPaneHeights } from './paneHeightOwnership.js'
 import {
   observePaneScroll,
@@ -8,12 +8,14 @@ import {
   reportPaneLayoutChange,
 } from './markdownScrollCoordinator.js'
 import {
+  compositeChildOffset,
   createCompositeChildState,
   reduceCompositeChildState,
   sameCompositeChildWindow,
   selectCompositeChildEntries,
   selectCompositeChildWindow,
   selectInitialCompositeChildWindow,
+  withLiveChildHeights,
   INITIAL_CHILD_VIEWPORT_HEIGHT,
   MAX_MOUNTED_COMPOSITE_CHILDREN,
   type CompositeChildMeasurement,
@@ -69,13 +71,11 @@ export function BoundedChildList({
   cascading?: boolean
   footer?: ReactNode
 }) {
-  const [state, dispatch] = useReducer(
-    reduceCompositeChildState,
-    undefined,
-    createCompositeChildState,
-  )
+  // This lets React skip a render when the reducer returns the same state.
+  const [state, setState] = useState(createCompositeChildState)
+  const entriesRef = useRef<CompositeChildEntry[]>([])
   const entries = useMemo(
-    () => selectCompositeChildEntries(keys, estimatedChildHeight, state),
+    () => selectCompositeChildEntries(keys, estimatedChildHeight, state, entriesRef.current),
     [keys, estimatedChildHeight, state],
   )
   const [childWindow, setChildWindow] = useState<CompositeChildWindow>(() =>
@@ -102,7 +102,6 @@ export function BoundedChildList({
         : selectInitialCompositeChildWindow(entries, undefined, childGap),
   )
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const entriesRef = useRef(entries)
   const previousEntriesRef = useRef(entries)
   const entriesChangedRef = useRef(false)
   const childWindowRef = useRef(childWindow)
@@ -169,9 +168,8 @@ export function BoundedChildList({
     const scroller = findPaneScroller(root)
     paneScrollerRef.current = scroller
     const releaseRowOffsets = transcriptEntries ? registerTranscriptRowOffsets(scroller, key => {
-      const index = entriesRef.current.findIndex(entry => entry.key === key)
-      if (index < 0) return null
-      const prefix = entriesRef.current.slice(0, index).reduce((sum, entry) => sum + entry.height + childGap, 0)
+      const prefix = compositeChildOffset(entriesRef.current, key, childGap)
+      if (prefix === null) return null
       return root.getBoundingClientRect().top - scroller.getBoundingClientRect().top
         - scroller.clientTop + scroller.scrollTop + (Number.parseFloat(getComputedStyle(root).paddingTop) || 0) + prefix
     }) : () => {}
@@ -198,9 +196,8 @@ export function BoundedChildList({
             (Number.parseFloat(getComputedStyle(child).marginBlockEnd) || 0)
           if (height > 0) measurements.push({ key, height })
         }
-        const heights = new Map(measurements.map(measurement => [measurement.key, measurement.height]))
-        windowEntries = windowEntries.map(entry => ({ ...entry, height: heights.get(entry.key) ?? entry.height }))
-        if (measurements.length) dispatch({ kind: 'measured', measurements })
+        windowEntries = withLiveChildHeights(windowEntries, measurements, childWindowRef.current.start)
+        if (measurements.length) setState(current => reduceCompositeChildState(current, { kind: 'measured', measurements }))
       }
       setChildWindow(current => {
         const next = selectCompositeChildWindow(
@@ -289,11 +286,11 @@ export function BoundedChildList({
 
   useLayoutEffect(() => {
     if (!revealRequest?.key) return
-    const index = entriesRef.current.findIndex(entry => entry.key === revealRequest.key)
     const root = rootRef.current
-    if (index < 0 || !root) return
+    if (!root) return
+    const offset = compositeChildOffset(entriesRef.current, revealRequest.key, childGap)
+    if (offset === null) return
     const scroller = findPaneScroller(root)
-    const offset = entriesRef.current.slice(0, index).reduce((sum, entry) => sum + entry.height + childGap, 0)
     const navigate = () => {
       scroller.scrollTop += root.getBoundingClientRect().top - scroller.getBoundingClientRect().top + offset
       setChildWindow(selectCompositeChildWindow(entriesRef.current, offset,
@@ -374,7 +371,7 @@ export function BoundedChildList({
           (Number.parseFloat(getComputedStyle(record.target).marginBlockEnd) || 0)
         measurements.push({ key, height })
       }
-      if (measurements.length > 0) dispatch({ kind: 'measured', measurements })
+      if (measurements.length > 0) setState(current => reduceCompositeChildState(current, { kind: 'measured', measurements }))
     })
     // DIRECT children only. A descendant query would also reach a nested
     // container's children and file their heights under this container's cache.

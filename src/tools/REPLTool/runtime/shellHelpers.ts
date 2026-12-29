@@ -100,81 +100,96 @@ export const shellHelpers = String.raw`
         try { response = call('shell', request, stack, true); childOf(result, response); }
         catch (error) { problem = shellErrorText(error); }
       });
-      const result = watch((async () => {
-        await 0;
-        if (!started) flushShell(entry);
-        let receipt;
-        if (!problem) {
-          try { receipt = await response; }
-          catch (error) { problem = shellErrorText(error); }
-        }
-        if (problem) {
-          receipt = dollar ? { error: problem, exitCode: null, stdout: '', stderr: problem, truncated: false, whole: false }
-            : { isError: true, content: problem };
-        }
-        if (problem && !dollar && !throwing) {
-          unavailable = problem;
-          whole = false;
-          delivered = { stdout: '', stderr: problem, exitCode: null, error: problem };
-          return receipt;
-        }
-        receipt = { __proto__: null, ...receipt };
-        const stdout = receipt.stdout ?? (receipt.data && descriptor(receipt.data, 'stdout')?.value) ?? '';
-        const stderr = receipt.stderr ?? (receipt.data && descriptor(receipt.data, 'stderr')?.value) ?? '';
-        const exitCode = receipt.exitCode === undefined ? (receipt.isError ? null : 0) : receipt.exitCode;
-        const failed = dollar ? !!receipt.error || (!!exitCode && !receipt.note) : receipt.isError;
-        whole = receipt.whole ?? (!failed && receipt.dataComplete === true);
-        const out = dollar ? receipt : { __proto__: null, ...receipt, stdout, stderr, exitCode, whole, truncated: receipt.truncated ?? !whole };
-        if (dollar) {
-          exact = receipt.fullText ?? stdout;
-          delete out.fullText;
-          const token = receipt.spillToken;
-          delete out.spillToken;
-          if (typeof token === 'string') define(out, 'readRange', { value: (offset = 0, maxBytes) =>
-            call('shell', { __proto__: null, op: 'readRange', token, offset, ...(maxBytes === undefined ? {} : { maxBytes }) }) });
-          // Another operation can flush this command before its first reader
-          // attaches. Fetch approved text once, without rerunning the command.
-          const size = receipt.savedBytes;
-          if (typeof token === 'string' && !request.readFull && !whole && receipt.spillComplete &&
-              size >= 4 && size <= helperTextBytes) {
-            savedReader = () => call('shell', { __proto__: null, op: 'readRange', token, full: true, maxBytes: size });
+      // The promise owns its methods. Drop their back-reference when it
+      // settles so QuickJS can release unused jobs without a cycle collection.
+      let failed;
+      let result = watch((async () => {
+        try {
+          await 0;
+          if (!started) flushShell(entry);
+          let receipt;
+          if (!problem) {
+            try { receipt = await response; }
+            catch (error) { problem = shellErrorText(error); }
           }
-          // The promise's eager reader may have retrieved the entire file.
-          // The synchronous readers on the resolved object see its preview.
-          out.whole = whole && !out.truncated;
-          unavailable = receipt.error;
-        } else if (!failed && whole && receipt.data && typeof descriptor(receipt.data, 'stdout')?.value === 'string') {
-          exact = receipt.data.stdout;
-        } else if (failed && allowFailureText && exitCode !== null && !receipt.running && !receipt.withheld) {
-          exact = stdout;
-        } else {
-          unavailable = receipt.textUnavailable ||
-            (typeof receipt.content === 'string' && apply(trim, receipt.content, []) ? receipt.content : 'Complete shell output is unavailable.');
+          if (problem) {
+            receipt = dollar ? { error: problem, exitCode: null, stdout: '', stderr: problem, truncated: false, whole: false }
+              : { isError: true, content: problem };
+          }
+          if (problem && !dollar && !throwing) {
+            unavailable = problem;
+            whole = false;
+            delivered = { stdout: '', stderr: problem, exitCode: null, error: problem };
+            return receipt;
+          }
+          receipt = { __proto__: null, ...receipt };
+          const stdout = receipt.stdout ?? (receipt.data && descriptor(receipt.data, 'stdout')?.value) ?? '';
+          const stderr = receipt.stderr ?? (receipt.data && descriptor(receipt.data, 'stderr')?.value) ?? '';
+          const exitCode = receipt.exitCode === undefined ? (receipt.isError ? null : 0) : receipt.exitCode;
+          const failed = dollar ? !!receipt.error || (!!exitCode && !receipt.note) : receipt.isError;
+          whole = receipt.whole ?? (!failed && receipt.dataComplete === true);
+          const out = dollar ? receipt : { __proto__: null, ...receipt, stdout, stderr, exitCode, whole, truncated: receipt.truncated ?? !whole };
+          if (dollar) {
+            exact = receipt.fullText ?? stdout;
+            delete out.fullText;
+            const token = receipt.spillToken;
+            delete out.spillToken;
+            if (typeof token === 'string') define(out, 'readRange', { value: (offset = 0, maxBytes) =>
+              call('shell', { __proto__: null, op: 'readRange', token, offset, ...(maxBytes === undefined ? {} : { maxBytes }) }) });
+            // Another operation can flush this command before its first reader
+            // attaches. Fetch approved text once, without rerunning the command.
+            const size = receipt.savedBytes;
+            if (typeof token === 'string' && !request.readFull && !whole && receipt.spillComplete &&
+                size >= 4 && size <= helperTextBytes) {
+              savedReader = () => call('shell', { __proto__: null, op: 'readRange', token, full: true, maxBytes: size });
+            }
+            // The promise's eager reader may have retrieved the entire file.
+            // The synchronous readers on the resolved object see its preview.
+            out.whole = whole && !out.truncated;
+            unavailable = receipt.error;
+          } else if (!failed && whole && receipt.data && typeof descriptor(receipt.data, 'stdout')?.value === 'string') {
+            exact = receipt.data.stdout;
+          } else if (failed && allowFailureText && exitCode !== null && !receipt.running && !receipt.withheld) {
+            exact = stdout;
+          } else {
+            unavailable = receipt.textUnavailable ||
+              (typeof receipt.content === 'string' && apply(trim, receipt.content, []) ? receipt.content : 'Complete shell output is unavailable.');
+          }
+          out.output = renderShell(out);
+          delivered = { __proto__: null, stdout, stderr, exitCode, truncated: out.truncated, output: out.output,
+            running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
+          if (throwing && failed && !out.running) throw new ShellError(delivered, unavailable);
+          apply(put, shellResults, [out, dollar ? delivered : null]);
+          define(out, 'toString', { value: () => delivered.output });
+          for (const type of ['text', 'json', 'lines']) define(out, type, { value: () => {
+            if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
+            return readShell(stdout, type);
+          }});
+          return out;
+        } catch (error) {
+          failed = { __proto__: null, error };
+          throw error;
+        } finally {
+          response = result = undefined;
         }
-        out.output = renderShell(out);
-        delivered = { __proto__: null, stdout, stderr, exitCode, truncated: out.truncated, output: out.output,
-          running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
-        if (throwing && failed && !out.running) throw new ShellError(delivered, unavailable);
-        apply(put, shellResults, [out, dollar ? delivered : null]);
-        define(out, 'toString', { value: () => delivered.output });
-        for (const type of ['text', 'json', 'lines']) define(out, type, { value: () => {
-          if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
-          return readShell(stdout, type);
-        }});
-        return out;
       })());
       define(result, 'whole', { get: () => whole });
       for (const type of ['text', 'json', 'lines']) define(result, type, { value: () => {
         reader = true;
-        return watch(childOf((async () => {
-          await result;
+        // Preserve the managed wait for early readers and the original
+        // rejection for readers attached after the job has settled.
+        const pending = result;
+        const operation = (async () => {
+          await pending;
+          if (failed) throw failed.error;
           if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
           if (savedReader && !whole) {
             const full = await (reading ??= savedReader());
-            if (full) { exact = full.text; whole = true; }
+            if (full) { exact = full.text; whole = true; reading = savedReader = undefined; }
           }
           return readShell(exact, type);
-        })(), result));
+        })();
+        return watch(pending ? childOf(operation, pending) : operation);
       }});
       const option = (key, value) => {
         checkShellOptions(started);
@@ -200,8 +215,9 @@ export const shellHelpers = String.raw`
       };
       define(result, 'nothrow', { value: () => setThrows(false) });
       define(result, 'throws', { value: setThrows });
-      // Script never echoes a command implicitly to the model.
-      define(result, 'quiet', { value: () => result });
+      // Bind quiet on access. A method that closes over the promise here
+      // would recreate the cycle, even on jobs whose output was never read.
+      define(result, 'quiet', { get() { return () => this; } });
       for (const key of ['timeout', 'env', 'cwd']) define(result, key, { value: value => option(key, value) });
       return result;
     };

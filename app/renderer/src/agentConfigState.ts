@@ -5,12 +5,13 @@ import type {
   ServerFrame,
   SessionId,
 } from '../../shared/protocol.js'
+import { removeSessionSnapshot, type SessionRemoved } from './sessionRemoval.js'
 
 export type AgentConfigState = {
   sessions: Record<SessionId, AgentConfigSnapshot | null>
 }
 
-export type AgentConfigAction = { type: 'frame'; frame: ServerFrame }
+export type AgentConfigAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createAgentConfigState(): AgentConfigState {
   return { sessions: {} }
@@ -20,6 +21,7 @@ export function reduceAgentConfigState(
   state: AgentConfigState,
   action: AgentConfigAction,
 ): AgentConfigState {
+  if (action.type === 'session-removed') return removeSessionSnapshot(state, action.sessionId)
   const { frame } = action
 
   if (frame.kind === 'agent-config.snapshot') {

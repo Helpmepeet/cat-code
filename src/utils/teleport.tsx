@@ -20,7 +20,7 @@ import { getOrganizationUUID } from '../services/oauth/client.js';
 import { AppStateProvider } from '../state/AppState.js';
 import {
   SYNTHETIC_OUTPUT_TOOL_NAME,
-  createSyntheticOutputTool,
+  declareStructuredOutputTool,
 } from '../tools/SyntheticOutputTool/SyntheticOutputTool.js';
 import type { Message, SystemMessage } from '../types/message.js';
 import type { PermissionMode } from '../types/permissions.js';
@@ -118,10 +118,6 @@ export async function generateTitleAndBranch(description: string, signal: AbortS
       required: ['title', 'branch'],
       additionalProperties: false
     } as const;
-    const syntheticOutputResult = createSyntheticOutputTool(structuredOutputSchema);
-    if ('error' in syntheticOutputResult) {
-      throw new Error(syntheticOutputResult.error);
-    }
 
     const userMessage = createUserMessage({
       content: SESSION_TITLE_AND_BRANCH_PROMPT.replace('{description}', description)
@@ -141,7 +137,7 @@ export async function generateTitleAndBranch(description: string, signal: AbortS
       systemPrompt: instructionAssembly.systemPrompt,
       openAIInstructionAssembly: instructionAssembly.openAIInstructionAssembly,
       thinkingConfig: { type: 'disabled' },
-      tools: [syntheticOutputResult.tool],
+      tools: [declareStructuredOutputTool(structuredOutputSchema)],
       signal,
       options: {
         getToolPermissionContext: async () => getEmptyToolPermissionContext(),

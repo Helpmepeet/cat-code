@@ -5,7 +5,6 @@ import memoize from 'lodash-es/memoize.js'
 import pickBy from 'lodash-es/pickBy.js'
 import { basename, dirname, join, resolve } from 'path'
 import { getOriginalCwd, getSessionTrustAccepted } from '../bootstrap/state.js'
-import { getAutoMemEntrypoint } from '../memdir/paths.js'
 import { logEvent } from '../services/analytics/index.js'
 import type { McpServerConfig } from '../services/mcp/types.js'
 import type {
@@ -20,7 +19,6 @@ import { getGlobalClaudeFile, resolveGlobalClaudeFile } from './env.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { isManagedSession } from './managedSessionPolicy.js'
 import { ConfigParseError, getErrnoCode } from './errors.js'
-import { writeFileSyncAndFlush_DEPRECATED } from './file.js'
 import { getFsImplementation } from './fsOperations.js'
 import { findCanonicalGitRoot } from './git.js'
 import { safeParseJSON } from './json.js'
@@ -1165,6 +1163,10 @@ function saveConfigWithLock<A extends object>(
   createDefault: () => A,
   mergeFn: (current: A) => A,
 ): boolean {
+  // File and memory helpers reach the whole engine through feature flags.
+  // Keep them out of read-only workers and resolve the writer before locking.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { writeFileSyncAndFlush_DEPRECATED } = require('./file.js') as typeof import('./file.js')
   const defaultConfig = createDefault()
   const dir = dirname(file)
   const fs = getFsImplementation()
@@ -1786,8 +1788,11 @@ export function getMemoryPath(memoryType: MemoryType): string {
       return join(cwd, 'CLAUDE.md')
     case 'Managed':
       return join(getManagedFilePath(), 'CLAUDE.md')
-    case 'AutoMem':
+    case 'AutoMem': {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { getAutoMemEntrypoint } = require('../memdir/paths.js') as typeof import('../memdir/paths.js')
       return getAutoMemEntrypoint()
+    }
   }
   // TeamMem is only a valid MemoryType when feature('TEAMMEM') is true
   if (feature('TEAMMEM')) {

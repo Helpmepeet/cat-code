@@ -150,10 +150,8 @@ export function reduceServerFrameWithLimits(
   while (session.messages.length + 1 - head > limits.maxMessages || retainedBytes > limits.maxBytes) {
     retainedBytes -= session.messageBytes[head++]!
   }
-  const messages = session.messages.slice(head)
-  const sizes = session.messageBytes.slice(head)
-  messages.push(frame.event.message)
-  sizes.push(messageBytes)
+  const messages = appendRetained(session.messages, head, frame.event.message)
+  const sizes = appendRetained(session.messageBytes, head, messageBytes)
   return updateSession(state, frame.sessionId, {
     ...session,
     messages,
@@ -161,6 +159,15 @@ export function reduceServerFrameWithLimits(
     retainedBytes,
     truncated: session.truncated || head > 0,
   })
+}
+
+function appendRetained<T>(values: T[], head: number, value: T): T[] {
+  // Concat avoids V8 spare capacity on immutable append. Slice first on bulk
+  // eviction to avoid copying the full array.
+  if (head > 1) return values.slice(head).concat([value])
+  const next = values.concat([value])
+  if (head === 1) next.shift()
+  return next
 }
 
 function reduceLogStatus(
@@ -337,8 +344,29 @@ function updateSession(
   }
 }
 
+// Raw retention measures the wire representation, including JSON escapes.
+// Reuse a bounded buffer so a single image cannot allocate a second image-sized copy.
+const utf8Encoder = new TextEncoder()
+const utf8Scratch = new Uint8Array(64 * 1024)
+
 function serializedUtf8Bytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).byteLength
+  const json = JSON.stringify(value) ?? ''
+  if (!/[^\x00-\x7f]/.test(json)) return json.length
+
+  let bytes = 0
+  let offset = 0
+  while (offset < json.length) {
+    // Bound the input, too. Encoding the whole remaining suffix on each
+    // iteration can repeatedly flatten megabytes of multilingual text.
+    const { read, written } = utf8Encoder.encodeInto(
+      json.slice(offset, offset + utf8Scratch.length),
+      utf8Scratch,
+    )
+    offset += read
+    bytes += written
+  }
+  utf8Scratch.fill(0, 0, Math.min(bytes, utf8Scratch.length))
+  return bytes
 }
 
 /** The message's engine uuid, or null when absent/empty (then never deduped). */
