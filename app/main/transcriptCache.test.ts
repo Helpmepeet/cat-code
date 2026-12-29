@@ -220,15 +220,18 @@ test('distill keeps message events + both truncation boundaries; drops ready/per
   ])
 })
 
-test('only transcript availability from the sticky snapshots reaches a cached transcript, via the REAL buffer', () => {
+test.each(['diagnostics.facts', 'diagnostics.snapshot'] as const)('only transcript availability from the sticky snapshots reaches a cached transcript, via the REAL buffer (%s)', diagnosticsKind => {
   // The buffer keeps each once-per-attach snapshot in a sticky slot so a
   // renderer reload still gets session state. `snapshotSession` is also the
   // persist path's input, so drive the real buffer and prove the allowlist
   // still admits nothing but transcript rows. Driven off STICKY_FRAME_KINDS so
   // a newly-classified sticky kind is covered without editing this test.
+  // Basic diagnostics facts and the completed snapshot share a sticky slot.
+  const otherDiagnosticsKind = diagnosticsKind === 'diagnostics.facts' ? 'diagnostics.snapshot' : 'diagnostics.facts'
+  const expectedKinds = STICKY_FRAME_KINDS.filter(kind => kind !== otherDiagnosticsKind)
   const buffer = new FrameReplayBuffer()
   buffer.record(SID, readyFrame())
-  for (const kind of STICKY_FRAME_KINDS) {
+  for (const kind of expectedKinds) {
     buffer.record(SID, {
       kind,
       protocolVersion: PROTOCOL_VERSION,
@@ -241,7 +244,7 @@ test('only transcript availability from the sticky snapshots reaches a cached tr
   const persisted = buffer.snapshotSession(SID)
   // The sticky frames really are in the persist path's input...
   expect(
-    STICKY_FRAME_KINDS.every(kind => persisted.some(f => f.kind === kind)),
+    expectedKinds.every(kind => persisted.some(f => f.kind === kind)),
   ).toBe(true)
   // Display availability belongs to the transcript; session controls do not.
   const cache = distill(persisted)

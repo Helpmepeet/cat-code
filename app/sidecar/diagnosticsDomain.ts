@@ -30,7 +30,7 @@ import {
   buildMemoryDiagnostics,
 } from '../../src/utils/status.js'
 import { SandboxManager } from '../../src/utils/sandbox/sandbox-adapter.js'
-import type { DiagnosticsSnapshot } from '../shared/protocol.js'
+import type { DiagnosticsFacts, DiagnosticsSnapshot } from '../shared/protocol.js'
 import { getMemoryFiles } from '../../src/utils/claudemd.js'
 import { createOwnedCommandBudget } from '../../src/utils/ownedCommandBudget.js'
 
@@ -80,6 +80,8 @@ export type SidecarDiagnosticsDomain = {
   start(): void
   subscribe(listener: () => void): () => void
   dispose(): void
+  /** Available on attach until the installation checks have completed. */
+  getPendingFacts(): DiagnosticsFacts | null
   /** Null until the whole aggregate is available, including any failure warnings. */
   getSnapshot(): DiagnosticsSnapshot | null
 }
@@ -94,7 +96,7 @@ export async function createSidecarDiagnosticsDomain(
 ): Promise<SidecarDiagnosticsDomain> {
   // This is the existing eager instruction-loading point. Do not defer it or
   // discover twice: getMemoryFiles owns the shared cache and instruction hooks.
-  let facts: Omit<DiagnosticsSnapshot, 'installationWarnings' | 'healthWarnings'> | null = null
+  let facts: DiagnosticsFacts | null = null
   try {
     const files = await getMemoryFiles()
     const [memoryWarnings, gitBranch] = await Promise.all([
@@ -121,6 +123,7 @@ export async function createSidecarDiagnosticsDomain(
   let budget: ReturnType<typeof createOwnedCommandBudget> | null = null
   const listeners = new Set<() => void>()
   return {
+    getPendingFacts: () => disposed || snapshot ? null : facts,
     getSnapshot: () => snapshot,
     subscribe(listener) {
       if (!disposed) listeners.add(listener)

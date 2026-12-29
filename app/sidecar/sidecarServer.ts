@@ -623,6 +623,7 @@ export class SidecarServer {
   private readonly diagnostics: SidecarDiagnosticsDomain | null
   private unsubscribeDiagnostics: (() => void) | null = null
   private diagnosticsStartTimer: ReturnType<typeof setTimeout> | null = null
+  private diagnosticsRequested = false
   private diagnosticsStarted = false
   private readonly workspaceObserver: WorkspaceObserver | undefined
   private readonly remoteSettings: SidecarRemoteSettingsDomain | null
@@ -1292,10 +1293,17 @@ export class SidecarServer {
     // then re-broadcast the now-populated snapshot. Best-effort — a failure
     // (offline / stale tokens) leaves the initial snapshot untouched.
     this.refreshAccountsUsageOnce()
-    // P4-14 — read-only workspace-trust + diagnostics snapshots, after the
-    // other snapshots and before replay. Both spawn-time-frozen (no new
-    // inbound vocabulary, no renderer-authored state).
+    // The composer needs the branch and sandbox state even if the inspector
+    // is never opened. Reconnects get the complete result when available.
     this.sendWorkspaceTrustSnapshot(connection)
+    if (this.diagnostics) {
+      this.sendDomainSnapshot(connection, { getSnapshot: this.diagnostics.getPendingFacts }, 'diagnostics.facts', diagnostics => ({
+        kind: 'diagnostics.facts',
+        protocolVersion: PROTOCOL_VERSION,
+        sessionId: this.sessionId,
+        diagnostics,
+      }))
+    }
     this.sendDiagnosticsSnapshot(connection)
     // P4-13 — RemoteSettings read-seam (bridge status + command-filter truth),
     // after accounts and before replay. Read-only; re-broadcast after a
@@ -1696,6 +1704,10 @@ export class SidecarServer {
       [['app.park'], (server, _connection, message) => server.handlePark(message)],
       [['lid.work'], (server, connection, message) => server.handleLidWork(connection, message)],
       [['work.status'], (server, connection, message) => server.handleWorkStatus(connection, message)],
+      [['diagnostics.get'], server => {
+        server.diagnosticsRequested = true
+        server.scheduleDiagnostics()
+      }],
       [
         ['inline-command.get', 'inline-command.start', 'inline-command.stop'],
         (server, connection, message) => server.handleInlineCommand(connection, message),
@@ -1894,7 +1906,7 @@ export class SidecarServer {
     // kinds and falls through to the shared schema below.
     const messageType = (frame.message as { type?: unknown } | null | undefined)
       ?.type
-    if (this.recoveryPreparation && !['workspace.handoff', 'app.ping', 'work.status', 'host.result', 'inline-command.get'].includes(messageType as string)) {
+    if (this.recoveryPreparation && !['workspace.handoff', 'app.ping', 'work.status', 'host.result', 'inline-command.get', 'diagnostics.get'].includes(messageType as string)) {
       this.rejectFrameWithSubmitAnswer(connection, payload, requestId, 'session_not_ready', 'Recovery is preparing this Chat. Your draft is kept.', true)
       return
     }
@@ -2192,7 +2204,7 @@ export class SidecarServer {
   }
 
   private scheduleDiagnostics(): void {
-    if (!this.diagnostics || this.diagnosticsStarted || this.closed || this.diagnosticsStartTimer || this.connections.size === 0) return
+    if (!this.diagnosticsRequested || !this.diagnostics || this.diagnosticsStarted || this.closed || this.diagnosticsStartTimer || this.connections.size === 0) return
     // A task, not a microtask: queued input and turn finalizers get first
     // refusal. Readiness is neither attachment nor continuation settlement.
     this.diagnosticsStartTimer = setTimeout(() => {
@@ -7235,6 +7247,7 @@ function checkStrictKeys(message: unknown): string | null {
 
   const allowedByType = new Map<string, Set<string>>([
     ['work.status', new Set(['type', 'requestId', 'forGeneration'])],
+    ['diagnostics.get', new Set(['type'])],
     ['inline-command.get', new Set(['type', 'requestId'])],
     ['inline-command.start', new Set(['type', 'requestId', 'generation', 'source'])],
     ['inline-command.stop', new Set(['type', 'requestId', 'generation', 'runId'])],

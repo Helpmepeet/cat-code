@@ -33,7 +33,6 @@
  */
 
 import type {
-  DiagnosticsSnapshot,
   PermissionContextSnapshot,
   RunControlsSnapshot,
   SettingSourceId,
@@ -41,6 +40,7 @@ import type {
   WorkspaceTrustSnapshot,
 } from '../../shared/protocol.js'
 import type { EditableSettingValue } from '../../shared/settingsEditable.js'
+import type { SessionDiagnostics } from './diagnosticsState.js'
 import { SETTING_SOURCE_PRECEDENCE } from './settingsState.js'
 
 /* ------------------------------------------------------------------------- *
@@ -56,7 +56,7 @@ import { SETTING_SOURCE_PRECEDENCE } from './settingsState.js'
  * the `buildSessionMetadataView` idiom directly above it in `App.tsx`).
  *
  * Each field is nullable INDEPENDENTLY of the bundle: a wired drawer whose
- * session has no `diagnostics.snapshot` yet is a different state from an unwired
+ * session has received no diagnostics yet is a different state from an unwired
  * one, and the two must not collapse.
  */
 export type SessionInspectorState = {
@@ -65,7 +65,7 @@ export type SessionInspectorState = {
   readonly settings: SettingsSnapshot | null
   readonly permissionContext: PermissionContextSnapshot | null
   readonly workspaceTrust: WorkspaceTrustSnapshot | null
-  readonly diagnostics: DiagnosticsSnapshot | null
+  readonly diagnostics: SessionDiagnostics | null
   /**
    * The LIVE run-controls seam (P4-24c), re-broadcast on every model/effort/fast
    * change. It exists here because `diagnostics` is spawn-frozen, so the run
@@ -81,7 +81,7 @@ export function buildSessionInspectorState(input: {
   settings: SettingsSnapshot | null
   permissionContext: PermissionContextSnapshot | null
   workspaceTrust: WorkspaceTrustSnapshot | null
-  diagnostics: DiagnosticsSnapshot | null
+  diagnostics: SessionDiagnostics | null
   runControls: RunControlsSnapshot | null
 }): SessionInspectorState {
   return {
@@ -282,7 +282,7 @@ export type RunControlsView = {
 }
 
 export function selectRunControls(
-  diagnostics: DiagnosticsSnapshot | null,
+  diagnostics: SessionDiagnostics | null,
   runControls: RunControlsSnapshot | null,
 ): RunControlsView | null {
   // The live seam wins WHOLE, never field by field, because its nulls are

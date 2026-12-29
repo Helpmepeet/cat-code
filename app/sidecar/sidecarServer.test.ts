@@ -7843,10 +7843,29 @@ function fakeWorkspaceTrust(
 function fakeDiagnostics(
   snapshot: ReturnType<SidecarDiagnosticsDomain['getSnapshot']>,
 ): SidecarDiagnosticsDomain {
-  return { getSnapshot: () => snapshot, start() {}, subscribe: () => () => {}, dispose() {} }
+  return { getPendingFacts: () => null, getSnapshot: () => snapshot, start() {}, subscribe: () => () => {}, dispose() {} }
 }
 
-test('optional diagnostics starts only after attachment and an active turn finishes; reconnect retains completion', async () => {
+test('installation checks accept only the request type and ignore repeated requests', async () => {
+  let starts = 0
+  const diagnostics = { ...fakeDiagnostics(null), start() { starts++ } }
+  const { server, conn, received } = connect(new AppSessionController(probeAdapter()), { diagnostics })
+  try {
+    server.handleData(conn, rawFrame({ type: 'diagnostics.get', command: 'other' }))
+    await Bun.sleep(10)
+    expect(received.some(frame => frame.kind === 'error' && frame.code === 'bad_request')).toBe(true)
+    expect(starts).toBe(0)
+    server.handleData(conn, clientFrame({ type: 'diagnostics.get' }))
+    await waitFor(() => starts === 1)
+    server.handleData(conn, clientFrame({ type: 'diagnostics.get' }))
+    await Bun.sleep(5)
+    expect(starts).toBe(1)
+  } finally {
+    server.close()
+  }
+})
+
+test('requested diagnostics wait for the active turn and retain completion across reconnects', async () => {
   let finish!: () => void
   const held = new Promise<void>(resolve => { finish = resolve })
   const controller = new AppSessionController({ async *runTurn() { await held } })
@@ -7858,6 +7877,7 @@ test('optional diagnostics starts only after attachment and an active turn finis
   let starts = 0, disposed = false, complete = false
   const listeners = new Set<() => void>()
   const diagnostics: SidecarDiagnosticsDomain = {
+    getPendingFacts: () => null,
     getSnapshot: () => complete ? snapshot : null,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     start() {
@@ -7874,6 +7894,7 @@ test('optional diagnostics starts only after attachment and an active turn finis
   const { socket, received } = makeSocket()
   const connection = server.addConnection(socket)
   server.handleData(connection, clientFrame({ type: 'app.submit', requestId: 'busy-diagnostics', prompt: 'fixture' }))
+  server.handleData(connection, clientFrame({ type: 'diagnostics.get' }))
   await Bun.sleep(5)
   expect(starts).toBe(0)
   finish()
@@ -7903,7 +7924,8 @@ test('destination diagnostics waits through pending admission and recovery, then
   controller.subscribeHandoffStatus = listener => { changed = listener; return () => { changed = () => {} } }
   let starts = 0, disposed = 0
   const diagnostics = { ...fakeDiagnostics(null), start() { starts++ }, dispose() { disposed++ } }
-  const { server } = connect(controller, { diagnostics })
+  const { server, conn } = connect(controller, { diagnostics })
+  server.handleData(conn, clientFrame({ type: 'diagnostics.get' }))
   await Bun.sleep(5)
   expect(starts).toBe(0)
   status = { ...status, execution: 'unconfirmed' }
@@ -7931,7 +7953,8 @@ test('closing before the diagnostics task runs prevents start and releases subsc
   let starts = 0, disposed = 0, subscriptions = 0
   const diagnostics = { ...fakeDiagnostics(null), start() { starts++ }, dispose() { disposed++ },
     subscribe() { subscriptions++; return () => { subscriptions-- } } }
-  const { server } = connect(new AppSessionController(probeAdapter()), { diagnostics })
+  const { server, conn } = connect(new AppSessionController(probeAdapter()), { diagnostics })
+  server.handleData(conn, clientFrame({ type: 'diagnostics.get' }))
   server.close()
   await Bun.sleep(5)
   expect(starts).toBe(0)
