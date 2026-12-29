@@ -396,6 +396,18 @@ test('engine diagnostics render the real warnings and a clean list as "no issues
   expect(html).toContain('>enabled<')
 })
 
+test('basic diagnostics render while installation checks remain unavailable', () => {
+  const { installationWarnings: _installationWarnings, healthWarnings: _healthWarnings, ...facts } = diagnostics
+  const html = renderInspector({
+    ...fullState,
+    diagnostics: { ...facts, memoryWarnings: ['fixture memory warning'] },
+  })
+  expect(html).toContain('>enabled<')
+  expect(html).toContain('fixture memory warning')
+  expect(html).toContain('Installation checks run when this chat is idle.')
+  expect(html).not.toContain('no issues')
+})
+
 test('IDE / LSP status is simply absent, with no note about why', () => {
   const html = renderInspector(fullState)
   // An absent section is not a surprise worth a sentence, and the sentence that

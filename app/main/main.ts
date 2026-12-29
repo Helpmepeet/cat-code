@@ -169,6 +169,7 @@ import {
   CH_INLINE_COMMAND_START,
   CH_INLINE_COMMAND_STOP,
   CH_INLINE_COMMAND_GET,
+  CH_DIAGNOSTICS_GET,
   CH_RUN_CONTROL_VERB,
   CH_PROMPT_FORCE,
   CH_PROMPT_RECALL,
@@ -3087,6 +3088,13 @@ function registerIpcHandlers(): void {
       if (payload) forward(payload.sessionId, payload.verb)
     })
   }
+
+  // A stale inspector request is local to the drawer. A transport error
+  // here must never change the session's connection state or wake it.
+  ipcMain.handle(CH_DIAGNOSTICS_GET, (event, sessionId: unknown) =>
+    isMainWindowSender(event) && typeof sessionId === 'string' &&
+    forwardInternal(sessionId, { type: 'diagnostics.get' }) === null,
+  )
 
   ipcMain.on(CH_PING, (_e, arg: { sessionId: SessionId; nonce: string }) => {
     if (typeof arg?.sessionId !== 'string' || typeof arg?.nonce !== 'string') return

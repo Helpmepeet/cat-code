@@ -376,6 +376,11 @@ for (const fixture of compiledResources ? ['short'] : ['short', 'bypass', 'bypas
       if (event.type !== 'frame') return
       const { deliveryTrace: _trace, ...frame } = event.frame
       if (frame.kind === 'ready') readyFrames++
+      // Keep session details open across the move. The destination must
+      // defer this request until after the continuation settles.
+      if (unresolved && frame.kind === 'diagnostics.facts') {
+        supervisor.send(event.sessionId, { type: 'diagnostics.get' })
+      }
       if (frame.kind === 'permission.context') observedMode = frame.context.mode
       if (queuedHuman || fixture === 'short') frames.push(frame)
       if (queuedHuman && frame.kind === 'queued-prompts.snapshot') {

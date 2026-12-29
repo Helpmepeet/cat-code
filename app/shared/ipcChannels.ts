@@ -132,6 +132,7 @@ export const CH_LID_CHANGED = 'catcode:lid:changed'
 export const CH_INLINE_COMMAND_START = 'catcode:inline-command-start'
 export const CH_INLINE_COMMAND_STOP = 'catcode:inline-command-stop'
 export const CH_INLINE_COMMAND_GET = 'catcode:inline-command-get'
+export const CH_DIAGNOSTICS_GET = 'catcode:diagnostics-get'
 
 // Display-only file preview. Fixed operations never enter the engine socket.
 export const CH_FILE_PREVIEW_PREPARE = 'catcode:file-preview:prepare'
