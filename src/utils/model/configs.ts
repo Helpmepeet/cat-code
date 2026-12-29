@@ -306,7 +306,7 @@ export const CODEX_ROUTES = {
   adapterFallback: 'terra',
   smallFast: 'luna',
   fastMode: 'sol',
-  classifier: 'luna',
+  classifier: 'terra',
   explore: 'luna',
   guide: 'luna',
   fromOpus: 'sol',

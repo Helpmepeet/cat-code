@@ -15,6 +15,7 @@ test('Claude-only Auto defaults and missing-account fallback cross the real retr
       YOLO_CLASSIFIER_TOOL_NAME } = await import(${JSON.stringify(join(sourceRoot, 'utils/permissions/yoloClassifier.ts'))})
     const { sideQuery } = await import(${JSON.stringify(join(sourceRoot, 'utils/sideQuery.ts'))})
     const { CannotRetryError } = await import(${JSON.stringify(join(sourceRoot, 'services/api/withRetry.ts'))})
+    const { currentCodexRelease } = await import(${JSON.stringify(join(sourceRoot, 'utils/model/configs.ts'))})
     const { getGlobalConfig } = await import(${JSON.stringify(join(sourceRoot, 'utils/config.ts'))})
     const { resetSettingsCache } = await import(${JSON.stringify(join(sourceRoot, 'utils/settings/settingsCache.ts'))})
     const { writeFile } = await import('node:fs/promises')
@@ -40,7 +41,7 @@ test('Claude-only Auto defaults and missing-account fallback cross the real retr
     const cfg = getGlobalConfig()
     cfg.codexOAuth = { accessToken: 'synthetic', refreshToken: 'synthetic',
       expiresAt: Date.now() + 3600000, accountId: 'synthetic' }
-    expect(_forTest.getClassifierModel()).toBe('gpt-6-luna')
+    expect(_forTest.getClassifierModel()).toBe(currentCodexRelease('terra').id)
     delete cfg.codexOAuth
     await writeFile(process.env.CLAUDE_CONFIG_DIR + '/settings.json', JSON.stringify({
       autoMode: { model: 'claude-custom-explicit' } }))

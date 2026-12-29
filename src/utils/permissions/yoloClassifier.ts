@@ -1894,7 +1894,7 @@ type AutoModeConfig = {
 export function getConfiguredAutoModeModel(): string {
   const envModel = process.env.CLAUDE_CODE_AUTO_MODE_MODEL
   if (envModel) return envModel
-  // Keep Luna for Codex accounts, including temporarily capped accounts.
+  // A temporarily capped Codex account still counts as configured.
   // Claude-only installs should not spend an attempt on missing Codex auth.
   return getAutoModeConfig()?.model ?? (hasCodexTokens() ? currentCodexRelease(CODEX_ROUTES.classifier).id : 'sonnet')
 }
