@@ -277,10 +277,13 @@ export function planMarkdownLeaves(
       const textIndex = paragraphChildren.length - 1
       const text = paragraphChildren[textIndex]
       if (text?.type === 'text') {
+        // Markdown omits final spaces from the text node, but the paragraph
+        // still spans them. The next word makes the old spaces visible.
+        const addedText = cached.body.slice(cached.body.trimEnd().length) + suffix.trimEnd()
         paragraphChildren[textIndex] = {
           ...text,
-          value: text.value + suffix,
-          position: extendNodePosition(text.position, suffix.length),
+          value: text.value + addedText,
+          position: extendNodePosition(text.position, addedText.length),
         }
         children[lastIndex] = {
           ...paragraph,
@@ -1804,13 +1807,16 @@ const PLAIN_STREAM_TEXT = /^[\p{L}\p{N} ,.;:!?]+$/u
 
 function isPlainParagraphText(source: string): boolean {
   if (!source || !/^[\p{L}]/u.test(source) || !PLAIN_STREAM_TEXT.test(source)) return false
-  if (/\bwww\.$/i.test(source)) return false
-  const withoutSentenceEnd = source.endsWith('.') ? source.slice(0, -1) : source
-  return !withoutSentenceEnd.includes('.') && source.trimEnd() === source
+  const text = source.trimEnd()
+  if (/\bwww\.$/i.test(text)) return false
+  const withoutSentenceEnd = text.endsWith('.') ? text.slice(0, -1) : text
+  return !withoutSentenceEnd.includes('.')
 }
 
 function isPlainParagraphAppend(body: string, suffix: string, tree: Root): boolean {
-  if (!/^ ?[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*(?:[.,!?])?$/u.test(suffix)) return false
+  if (!/^ ?[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*(?:[.,!?])? *$/u.test(suffix)) return false
+  // GFM can recognize a link as soon as the final period arrives.
+  if (suffix.includes('.') && /www\.$/i.test(body.slice(-3) + suffix.trimEnd())) return false
   const lastBlockStart = Math.max(body.lastIndexOf('\n\n'), body.lastIndexOf('\r\n\r\n'))
   const lastBlock = body.slice(lastBlockStart < 0 ? 0 : lastBlockStart + (body.startsWith('\r\n\r\n', lastBlockStart) ? 4 : 2))
   if (!isPlainParagraphText(lastBlock)) return false
