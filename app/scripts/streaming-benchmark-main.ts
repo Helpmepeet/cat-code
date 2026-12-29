@@ -11,7 +11,7 @@ import { createLiveFrameDeliveryCoordinator, type LiveFrameDeliveryCoordinator }
 import { createDeliveryTraceSink, deliveryMessageKindOfFrame } from '../main/deliveryTraceSink.js'
 import { availableWorkloads, createFixture, digest, manifest } from './streaming-benchmark-fixture.js'
 import { electronMemorySnapshot, performanceMetricDeltas, transcriptMode } from './streaming-benchmark-instrumentation.js'
-import type { HostResult, SessionDescriptor, WorkspaceBranches } from '../shared/hostApi.js'
+import type { SessionDescriptor } from '../shared/hostApi.js'
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../shared/notificationPreferences.js'
 import type { RoutingStorageHealth } from '../shared/projectRouting.js'
 import type { LidModeView } from '../shared/lidClosed.js'
@@ -147,7 +147,7 @@ ipcMain.handle(channels.CH_HOST_SESSIONS_CATALOG, () => ({ entries: [], truncate
 ipcMain.handle(channels.CH_BROWSER_PANE_SNAPSHOT, () => [])
 ipcMain.handle(channels.CH_GET_NOTIFICATION_PREFERENCES, () => DEFAULT_NOTIFICATION_PREFERENCES)
 ipcMain.handle(channels.CH_HOST_PROJECT_ROUTES, () => [])
-ipcMain.handle(channels.CH_HOST_LIST_BRANCHES, (): HostResult<WorkspaceBranches> => ({
+ipcMain.handle(channels.CH_HOST_LIST_BRANCHES, (): import('../shared/hostApi.js').HostResult<never> => ({
   ok: false, error: { code: 'branch_unavailable', message: 'The synthetic workspace is outside a Git repository.' },
 }))
 ipcMain.handle(channels.CH_HOST_ROUTING_STORAGE_HEALTH, (): RoutingStorageHealth => ({ status: 'healthy', code: null }))
