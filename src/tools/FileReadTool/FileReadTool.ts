@@ -1526,12 +1526,18 @@ function textReadBudgetForContext(context: ToolUseContext) {
   )
 }
 
-// Large token-count payloads become unreachable after this read returns.
-// Leave ordinary reads to the runtime's normal collection schedule.
+let discardedReadCleanupPending = false
+
+// Count requests can leave several copies of a rejected selection. Give
+// the tool response time to leave the stack, and coalesce parallel reads.
+// An immediate heap shrink slows subsequent reads on the JIT runtime.
 function releaseDiscardedText(bytes: number): void {
-  if (bytes >= 8 * 1024 * 1024 && typeof Bun !== 'undefined') {
-    setImmediate(() => Bun.shrink?.()).unref()
-  }
+  if (bytes < 8 * 1024 * 1024 || discardedReadCleanupPending || typeof Bun === 'undefined') return
+  discardedReadCleanupPending = true
+  setTimeout(() => {
+    discardedReadCleanupPending = false
+    Bun.gc(true)
+  }, 180).unref()
 }
 
 async function fitTokenPrefix(

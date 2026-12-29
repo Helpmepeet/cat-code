@@ -95,6 +95,16 @@ test('long streamed lines keep their bytes, boundaries and final unterminated li
   expect(first.readBytes).toBe(head.length + 3)
   expect(first.totalBytes).toBe(Buffer.byteLength(text))
 
+  // The CR is the final byte of a chunk. Only a preserved CR costs a byte.
+  const exact = await readFileInRange(path, 0, 1, head.length, undefined, options)
+  expect(exact.content === head).toBe(true)
+  expect(exact.truncatedByBytes).toBeUndefined()
+  const preserved = await readFileInRange(path, 0, 1, head.length, undefined, {
+    ...options, preserveText: true,
+  })
+  expect(preserved.content).toBe('')
+  expect(preserved.truncatedByBytes).toBe(true)
+
   const bytes = Buffer.byteLength('ok\n' + tail)
   const last = await readFileInRange(path, 1, 2, bytes, undefined, options)
   expect(last.content === 'ok\n' + tail).toBe(true)

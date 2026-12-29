@@ -336,7 +336,10 @@ function streamOnData(this: StreamState, chunk: string | Buffer): void {
   if (selection.byteLimit !== undefined) {
     this.partialBytes += Buffer.byteLength(fragment)
     const sep = selection.lineCount ? 1 : 0
-    if (selection.selectedBytes + sep + this.partialBytes > selection.byteLimit) {
+    // A trailing CR can still be normalized away at the next LF or EOF.
+    // Keep it in partialBytes in case more text follows on the same line.
+    const pendingCR = !selection.preserveText && fragment.endsWith('\r') ? 1 : 0
+    if (selection.selectedBytes + sep + this.partialBytes - pendingCR > selection.byteLimit) {
       selection.truncatedByBytes = true
       selection.endLine = selection.totalLines
       this.partial.length = 0
