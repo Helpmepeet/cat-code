@@ -25,7 +25,8 @@ const adaptiveOverlap = scenario === 'queued-reviewed-overlap-adaptive'
 const scopedOverlap = scenario === 'queued-reviewed-overlap-shell'
 const bindingOverlap = scenario === 'queued-reviewed-overlap-binding'
 const pendingBinding = scenario === 'queued-reviewed-overlap-pending'
-const privateSleep = scenario === 'queued-reviewed-overlap-private-sleep'
+const handledExit = scenario === 'queued-reviewed-overlap-handled-exit'
+const privateSleep = scenario === 'queued-reviewed-overlap-private-sleep' || handledExit
 const conflictingOverlap = scenario === 'queued-reviewed-overlap-write' || scenario === 'queued-reviewed-overlap-deny'
 const reboundOverlap = scenario === 'queued-reviewed-overlap-rebind'
 const deniedOverlap = scenario === 'queued-reviewed-overlap-deny'
@@ -57,7 +58,7 @@ const heldShell = 'printf x >> effects.txt; for i in {1..500}; do test -f releas
 const shellCall = '$`' + heldShell + '`' + (scopedOverlap ? '.cwd("inspection")' : '') + '.nothrow()'
 const source = privateSleep ? [
   'let notebookMark = "a";',
-  'await $`printf x >> effects.txt`;',
+  handledExit ? 'await $`printf x >> effects.txt; exit 7`.nothrow();' : 'await $`printf x >> effects.txt`;',
   'await sleep(1550);',
   'await $`printf %s ${notebookMark} >> resumed.txt`;',
 ].join('\n') : reviewedShellOverlap

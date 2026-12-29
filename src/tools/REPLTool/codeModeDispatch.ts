@@ -228,6 +228,8 @@ export class CodeModeDispatch {
     for (const controller of this.preparing) controller.abort(this.cancelledBeforeStart)
   }
   readonly permissionFailures = new Map<CodeModeCall, string>()
+  // Process settlement is not successful completion for the review history.
+  readonly settledShellFailures = new WeakSet<CodeModeCall>()
 
   constructor(
     private context: ToolUseContext,
@@ -866,6 +868,10 @@ export class CodeModeDispatch {
           call, shellHelper, result as Record<string, JsonValue>, shellOutput, shellFailure,
           withheld || shellWithheld, childController.signal, this.shellSpills, shellPolicy, this.identity.cellId,
         )
+        if (started && failed && shellFailure && shellFailure.exitCode !== null &&
+            !shellFailure.running && !shellFailure.interrupted && !withheld && !shellWithheld && !childController.signal.aborted) {
+          this.settledShellFailures.add(call)
+        }
         result = projected.receipt
         shellGuest = projected.guest
         if (projected.notice) this.shellNotices.push(`Bash${line ? ' at line ' + line : ''}: ${projected.notice}`)

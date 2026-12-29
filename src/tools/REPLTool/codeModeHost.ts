@@ -1035,7 +1035,8 @@ export class CodeModeHost {
           // With no outstanding bridge requests, only the worker can attest
           // an idle guest wait. Admission advances the review revision; a
           // later covered action must re-review against the current notebook.
-          return !bridgeRequests && dispatch.calls.every(call => completedReviewChildren.has(call.toolUseId)) &&
+          return !bridgeRequests && dispatch.calls.every(call => completedReviewChildren.has(call.toolUseId) ||
+            (call.status === 'failed' && dispatch.settledShellFailures.has(call) && !dispatch.permissionFailures.has(call))) &&
             !hasScriptOutputHooks(cellContext, REPL_TOOL_NAME, REPL_TOOL_NAME) && notebookIsClear()
         }
         if (pending.some(call => !call.started)) return false
