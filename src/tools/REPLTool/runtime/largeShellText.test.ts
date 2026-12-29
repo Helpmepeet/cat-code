@@ -168,3 +168,31 @@ test('a busy eager reader can retry after the only extended transfer slot become
     expect(reads).toBe(2)
   } finally { runtime.dispose() }
 }, 15_000)
+
+test('NUL escaping cannot queue an extended reply behind an active transfer', async () => {
+  const runtime = createRuntime()
+  const selected: JsonValue[] = []
+  const hold = Promise.withResolvers<void>()
+  const raw = 'x'.repeat(9 * MiB)
+  const escaped = '\0'.repeat(4 * MiB)
+  try {
+    const outcome = await runtime.run({
+      cellId: 'encoded-overlap', signal: new AbortController().signal, hasBash: true,
+      source: 'const a = $("raw"), b = $("escaped");' +
+        'const x = a.text(), y = b.text(); output([(await x).length, (await y).length, a.whole, b.whole]);',
+      dispatch: async request => {
+        const first = (request.payload as { command: string }).command === 'raw'
+        const reply = { whole: false, truncated: true, exitCode: 0, stdout: 'preview', stderr: '' }
+        shellTextReaders.set(reply, { key: 'fullText', bytes: first ? raw.length : escaped.length, read: async () => {
+          if (first) { await hold.promise; return raw }
+          setTimeout(hold.resolve, 0)
+          return escaped
+        } })
+        return reply
+      },
+      onOutput: event => selected.push(event.value),
+    })
+    expect(outcome).toMatchObject({ status: 'ok' })
+    expect(selected).toEqual([[raw.length, 'preview'.length, true, false]])
+  } finally { hold.resolve(); runtime.dispose() }
+}, 15_000)

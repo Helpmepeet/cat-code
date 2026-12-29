@@ -267,10 +267,16 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
                 if (Buffer.byteLength(full) !== reader.bytes) throw new RuntimeRequestError('The complete saved shell text is unavailable.')
                 if (shellTextFitsHeap(storageBytes, limits.memoryBytes)) {
                   const encoded = !transferableText(full)
+                  // Escaping can turn a small capture into an extended transfer.
+                  // If a different read owns the slot, stop at the inline limit.
+                  const available = fullShellTransfer && !transfer ? HELPER_TEXT_BYTES : rawLimit
                   const payload = encoded
-                    ? encodeShellString(full, limits.messageBytes, Math.min(rawLimit, logicalLimit - metadataBytes + 4))
+                    ? encodeShellString(full, limits.messageBytes, Math.min(available, logicalLimit - metadataBytes + 4))
                     : full
                   if (payload) {
+                    if (encoded && !transfer && Buffer.byteLength(payload) > HELPER_TEXT_BYTES) {
+                      fullShellTransfer = transfer = { owner, id: data.id, posted: false }
+                    }
                     field = { key: reader.key, text: payload, envelope: metadata }
                     text = payload
                     shellTextBytes = encoded ? Math.max(storageBytes, shellTextStorageBytes(payload)) : storageBytes
