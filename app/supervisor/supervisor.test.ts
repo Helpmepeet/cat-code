@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Host } from '../host/host.js'
 import { SessionRegistry } from '../host/registry.js'
+import { mintDeliveryTrace, replayDeliveryTrace } from '../shared/deliveryTrace.js'
 
 import {
   MAX_FRAME_BYTES,
@@ -140,6 +141,37 @@ test('the socket boundary admits activity v1 and correlated queue snapshots and 
   })
   expect(delivered.filter(frame => frame.kind === 'submit.result')).toHaveLength(2)
   expect(delivered.filter(frame => frame.kind === 'tasks.snapshot')).toHaveLength(1)
+})
+
+test('the socket boundary preserves delivery identities across replay and stream changes', async () => {
+  const first = mintDeliveryTrace(1)
+  const second = mintDeliveryTrace(2, first.streamEpoch, first.sourceProcessInstanceId)
+  const replay = replayDeliveryTrace(second)
+  const invalid = { ...second, sourceProcessInstanceId: 'invalid-source' }
+  const next = mintDeliveryTrace(1, undefined, first.sourceProcessInstanceId)
+  const other = mintDeliveryTrace(2, next.streamEpoch)
+  const traces = [first, second, replay, invalid, next, other, first]
+  const events: SupervisorEvent[] = []
+  const supervisor = new SidecarSupervisor({
+    sidecarCommand: process.execPath,
+    sidecarArgs: ['-e', readyScript({ afterOpen: `
+      const traces = ${JSON.stringify(traces)}
+      for (let index = 0; index < traces.length; index++) {
+        writeFrame(socket, {
+          kind: 'sidecar.delivery-envelope', deliveryTrace: traces[index],
+          frame: { kind: 'pong', nonce: String(index), protocolVersion: ${PROTOCOL_VERSION}, sessionId: process.env.CATCODE_SIDECAR_SESSION_ID }
+        })
+      }
+      writeFrame(socket, { kind: 'pong', nonce: 'end', protocolVersion: ${PROTOCOL_VERSION}, sessionId: process.env.CATCODE_SIDECAR_SESSION_ID })
+    ` })],
+    socketDir: makeTempDir('catcode-envelope-'), killGraceMs: 100,
+  })
+  supervisors.push(supervisor)
+  supervisor.subscribe(event => events.push(event))
+  supervisor.spawnSession('envelope')
+  await waitFor(() => events.some(event => event.type === 'frame' && event.frame.kind === 'pong' && event.frame.nonce === 'end'), 'socket did not finish delivery')
+  const delivered = events.flatMap(event => event.type === 'frame' && event.frame.kind === 'pong' ? [event.frame.deliveryTrace] : [])
+  expect(delivered).toEqual([first, second, replay, next, other, first, undefined])
 })
 
 afterEach(async () => {
