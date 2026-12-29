@@ -346,26 +346,30 @@ test('$ uses contextual operands without losing the literal data or the recorded
   const value = "marker 'with; $(printf wrong)"
   await withFixture([
     'const value = ' + JSON.stringify(value) + ';',
-    'const mode = await $`if [[ -f ${value} ]]; then export MODE=${value}; printenv MODE; fi`.text();',
+    'const mode = await $`if [[ -f ${value} && -r ${value} ]]; then export MODE=${value}; printenv MODE; fi`.text();',
+    'const heredoc = await $`cat <<"EOF"\nbody\nEOF\nprintf "<%s><%s>" stem${[]}.txt ${value}`.text();',
     'const here = await $`cat <<< ${value}`.text();',
     'const nested = await $`echo "$(printf %s ${value})"`.text();',
     'const paths = await $`printf %s ${value} > ${value}.log; cat < ${value}.log > ${["copy log"]}; cat < "copy log"`.text();',
     'const refused = [];',
-    'for (const attempt of [() => $`export RANDOM=${value}`, () => $`cat > ${["a", "b"]}`, () => $`[[ 0 -eq ${value} ]]`]) {',
+    'for (const attempt of [() => $`export RANDOM=${value}`, () => $`cat > ${["a", "b"]}`,',
+    '  () => $`[[ -f ${value} && 0 -eq ${value} ]]`, () => $`repeat ${"1+1"} do printf .; done`,',
+    '  () => $`cat <<EOF\n${value}\nEOF`]) {',
     '  try { await attempt(); } catch (e) { refused.push(e.message); }',
     '}',
-    'output({mode, here, nested, paths, refused});',
+    'output({mode, heredoc, here, nested, paths, refused});',
   ].join('\n'), async workspace => {
     await writeFile(join(workspace, value), 'fixture')
   }, async (cell, _, workspace) => {
     expect(cell.status, cell.output).toBe('completed')
     expect(JSON.parse(selected(cell))).toEqual({
-      mode: value + '\n', here: value + '\n', nested: value + '\n', paths: value,
-      refused: ['shell controls', 'one path', 'arithmetic'].map(message => expect.stringContaining(message)),
+      mode: value + '\n', heredoc: `body\n<stem.txt><${value}>`, here: value + '\n', nested: value + '\n', paths: value,
+      refused: ['shell controls', 'one path', 'arithmetic', 'arithmetic', 'heredoc'].map(message => expect.stringContaining(message)),
     })
     const quoted = "'" + value.replaceAll("'", "'\\''") + "'"
     expect(cell.calls.map(call => (call.input as { command: string }).command)).toEqual([
-      `if [[ -f ${quoted} ]]; then export MODE=${quoted}; printenv MODE; fi`,
+      `if [[ -f ${quoted} && -r ${quoted} ]]; then export MODE=${quoted}; printenv MODE; fi`,
+      `cat <<"EOF"\nbody\nEOF\nprintf "<%s><%s>" stem.txt ${quoted}`,
       `cat <<< ${quoted}`,
       `echo "$(printf %s ${quoted})"`,
       `printf %s ${quoted} > ${quoted}.log; cat < ${quoted}.log > 'copy log'; cat < "copy log"`,

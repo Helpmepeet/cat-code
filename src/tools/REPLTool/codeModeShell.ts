@@ -108,8 +108,9 @@ function literalName(word: string): string {
 }
 const unaryFileTest = /^-[abcdefghknprsuwxzGLNOS]$/
 const binaryStringTest = /^(?:=|==|!=)$/
+const plainArgumentText = /^[A-Za-z0-9_./%:@+,=-]+$/
 
-type Conditional = { words: string[]; interpolated: boolean }
+type Conditional = { words: string[]; interpolated: boolean; safe: boolean }
 type ShellContext = {
   commandName: string
   optionsEnded: boolean
@@ -120,6 +121,7 @@ type ShellContext = {
   exportUnverified: boolean
   exportInterpolation: boolean
   modifier: string
+  repeatCount: boolean
   loopName?: string
   loopValues: boolean
 }
@@ -130,7 +132,7 @@ function commandContext(): ShellContext {
   return {
     commandName: '', optionsEnded: false, redirect: '', redirectInterpolated: false,
     redirectNonempty: false, exportUnverified: false, exportInterpolation: false,
-    modifier: '', loopValues: false,
+    modifier: '', repeatCount: false, loopValues: false,
   }
 }
 
@@ -148,6 +150,21 @@ const declarationCommands = new Set(['declare', 'typeset', 'integer', 'float', '
 function rawLiteral(text: string): string {
   return text.replace(/(\\+)(`|\$\{)/g, (match, slashes: string, suffix: string) =>
     slashes.length % 2 ? slashes.slice(0, -1) + suffix : match)
+}
+
+// Only skip a complete, simple literal heredoc in this template part. In an
+// unquoted body a continued line can hide an apparent delimiter from the shell.
+function literalHeredocEnd(part: string, start: number): number | undefined {
+  const header = /^<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))[ \t]*\n/.exec(part.slice(start))
+  if (!header) return undefined
+  const delimiter = header[2] ?? header[3] ?? header[4]
+  let offset = start + header[0].length
+  for (let end = part.indexOf('\n', offset); end !== -1; end = part.indexOf('\n', offset)) {
+    const line = part.slice(offset, end)
+    if ((header[1] ? line.replace(/^\t+/, '') : line) === delimiter) return end
+    if (header[4] && line.endsWith('\\')) return undefined
+    offset = end + 1
+  }
 }
 
 /** Recognize a bounded subset of shared Bash/zsh word syntax, not the command's
@@ -205,17 +222,13 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     context = commandContext()
   }
 
-  function finishConditional() {
-    const test = context.conditional!
-    if (test.interpolated) {
-      const words = test.words[0] === '!' ? test.words.slice(1) : test.words
-      if (!((words.length === 1 && words[0] === "''") ||
-            (words.length === 2 && unaryFileTest.test(words[0]!)) ||
-            (words.length === 3 && binaryStringTest.test(words[1]!)))) {
-        unsupported('a complex or arithmetic [[ test ]]')
-      }
-    }
-    context.conditional = undefined
+  function finishPredicate(test: Conditional) {
+    finishWord()
+    const words = test.words[0] === '!' ? test.words.slice(1) : test.words
+    test.safe &&= (words.length === 1 && words[0] === "''") ||
+      (words.length === 2 && unaryFileTest.test(words[0]!)) ||
+      (words.length === 3 && binaryStringTest.test(words[1]!))
+    test.words = []
   }
   function finishWord() {
     if (!word) return
@@ -232,9 +245,15 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       context.redirect = ''
       context.redirectInterpolated = context.redirectNonempty = false
     } else if (subshellClosed) unsupported('a word after a subshell')
+    else if (context.repeatCount) context.repeatCount = false
     else if (!context.commandName && !assignment.test(word)) {
       if (!dollar && shCommandSyntax.has(word)) unsupported(`shell control flow or command modifiers (${word})`)
       if (dollar) {
+        if (word === 'repeat') {
+          context.repeatCount = true
+          word = ''
+          return
+        }
         const literal = literalName(word)
         if (commandPrefixes.has(word) || literal === 'builtin' || literal === 'command') {
           context.modifier = literal
@@ -343,12 +362,17 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
         comment = true
       } else if (dollar && !word && char === '[' && next === '[' && !context.commandName && !context.redirect && !context.conditional &&
                  /^[ \t\n]/.test(part[offset + 2] ?? '')) {
-        context.conditional = { words: [], interpolated: false }
+        context.conditional = { words: [], interpolated: false, safe: true }
         context.commandName = '[['
         offset++
       } else if (context.conditional && !word && char === ']' && next === ']' &&
                  (!part[offset + 2] || wordBoundary.test(part[offset + 2]!) || part[offset + 2] === ')')) {
-        finishConditional()
+        finishPredicate(context.conditional)
+        if (context.conditional.interpolated && !context.conditional.safe) unsupported('a complex or arithmetic [[ test ]]')
+        context.conditional = undefined
+        offset++
+      } else if (context.conditional && (char === '&' || char === '|') && char === next) {
+        finishPredicate(context.conditional)
         offset++
       } else if (context.conditional && char === '\n') {
         finishWord()
@@ -364,12 +388,18 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
             offset += 2
             continue
           }
-          // Do not lex heredoc text as shell words. Leave it to the shell
-          // only once there are no more interpolations to validate.
-          if (dollar && index === values.length && !groups.length) {
-            finishWord()
-            if (context.redirect) missingRedirectTarget()
-            return result + part
+          if (dollar && !groups.length) {
+            if (index === values.length) {
+              finishWord()
+              if (context.redirect) missingRedirectTarget()
+              return result + part
+            }
+            const end = cases ? undefined : literalHeredocEnd(part, offset)
+            if (end !== undefined) {
+              endCommand()
+              offset = end
+              continue
+            }
           }
           unsupported('a heredoc or here-string')
         }
@@ -459,6 +489,12 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     const value = values[index]
     const args = Array.isArray(value) ? value : [value]
     if (!dollar && !args.length) throw new RuntimeRequestError(`The sh argument array is empty. Handle the empty case before running the command. ${valueHelp}`)
+    if (context.repeatCount) unsupported('shell arithmetic')
+    // A nested command substitution is still an operand of its enclosing grammar.
+    for (const { context: outer } of groups) {
+      if (outer.repeatCount) unsupported('shell arithmetic')
+      if (outer.conditional) outer.conditional.interpolated = true
+    }
     if (context.conditional) {
       context.conditional.interpolated = true
     } else if (!context.redirect && dollar && context.commandName === 'let') {
@@ -489,6 +525,16 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       context.redirectNonempty ||= args[0] !== ''
     }
     if (context.conditional && args.length !== 1) unsupported('more than one argument in a [[ test ]]')
+    if (!args.length) {
+      // Omit only at a word boundary or within plain argument text. Do not
+      // let an empty splice combine shell operators or form a redirect fd.
+      const ordinary = context.commandName && !shCommandSyntax.has(context.commandName)
+      const joinsOperator = /[;|&<>]$/.test(part) || (word && /^[<>]/.test(nextPart))
+      const plain = (!word || plainArgumentText.test(word)) &&
+        (endsArgument || !nextPart || plainArgumentText.test(nextPart[0]!))
+      if (joinsOperator || ((word || !endsArgument) && !(ordinary && plain))) unsupported('an empty array joining shell syntax')
+      continue
+    }
     const joined = dollar && !context.conditional && (context.redirect
       ? literalRedirectWord.test(word) && (endsArgument || !nextPart || literalRedirectWord.test(nextPart[0]!))
       : !Array.isArray(value) &&
@@ -498,7 +544,6 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       if (context.redirect) throw new RuntimeRequestError('Use one literal word for the $ redirection target. Build the full path in JavaScript if needed.')
       throw new RuntimeRequestError(`Use a separate argument for this ${tag} value. Check that it is not joined to other text or another value. Build the full argument in JavaScript or use a glob-aware tool for dynamic patterns.`)
     }
-    if (!args.length) continue
     const group = groups.at(-1)
     if (group && group.kind !== 'subshell' && !context.commandName && !context.redirect) unsupported(`a ${group.kind} substitution command name`)
     if (!dollar && !context.commandName && !subshellClosed) throw new RuntimeRequestError(`The ${tag} value must follow a literal command name. It cannot supply the command name.`)

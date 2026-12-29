@@ -93,6 +93,9 @@ test('sh still refuses an interpolation inside a subshell group', () => {
 
 test.each([
   { literals: ['cat <<EOF\n', '\nEOF'], message: 'heredoc' },
+  { literals: ['cat <<EOF\nEOF', '\nprintf after'], message: 'heredoc' },
+  { literals: ['cat <<EOF\nprevious\\\nEOF\nprintf %s ', '\nEOF'], message: 'heredoc' },
+  { literals: ['cat <<A <<B\nA\n', '\nB'], message: 'heredoc' },
   { literals: ['echo "$(cat <<EOF\n', '\nEOF\n)"'], message: 'heredoc' },
   { literals: ['[[ ', ' -eq 0 ]]'], message: 'arithmetic' },
   { literals: ['[[ 0 -gt ', ' ]]'], message: 'arithmetic' },
@@ -109,6 +112,15 @@ test.each([
   { literals: ['echo $(printf %s "', '")'], message: 'outside quotes' },
   { literals: ['echo $((1 + ', '))'], message: 'arithmetic' },
   { literals: ['let ', ''], message: 'arithmetic' },
+  { literals: ['repeat ', ' do printf .; done'], message: 'arithmetic' },
+  { literals: ['repeat 1+', ' printf .'], message: 'arithmetic' },
+  { literals: ['repeat $(printf %s ', ') do printf .; done'], message: 'arithmetic' },
+  { literals: ['[[ -f /bin/cat && 0 -eq ', ' ]]'], message: 'arithmetic' },
+  { literals: ['[[ -f /bin/cat || $(printf %s ', ') -eq 0 ]]'], message: 'arithmetic' },
+  { literals: ['[[ -f ', ' && || -r /bin/cat ]]'], message: 'complex' },
+  { literals: ['[[ -f ', ' &&& -r /bin/cat ]]'], message: 'complex' },
+  { literals: ['[[ -f ', ' && ]]'], message: 'complex' },
+  { literals: ['[[ -f /bin/cat ', ' -r /bin/cat ]]'], message: 'complex' },
   { literals: ['echo $(printf %s ', ''], message: 'closing parenthesis' },
   { literals: ['RANDOM=', ' printenv RANDOM'], message: 'shell controls' },
   { literals: ['typeset -i count=', ''], message: 'declaration assignment' },
@@ -123,6 +135,15 @@ test('dollar rejects NUL and missing operand data before building the command', 
   for (const [value, message] of [['a\0b', 'NUL'], [null, 'not arguments']] as const) {
     expect(() => buildCodeModeShellCommand({ dollar: true, literals: ['printf %s ', ''], values: [value] })).toThrow(message)
   }
+})
+
+test.each([
+  ['rep', 'eat 2 do :; done'],
+  ['printf %s 2', '> path'],
+  ['printf %s before &', '& printf after'],
+  ['printf %s $NAME', 'suffix'],
+])('dollar does not join shell syntax across an empty array: %s | %s', (before, after) => {
+  expect(() => buildCodeModeShellCommand({ dollar: true, literals: [before, after], values: [[]] })).toThrow('empty array')
 })
 
 test('$ validates each chained assignment without confusing a flag for an assignment', () => {
@@ -174,6 +195,17 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
     expect(run(['cat <<< ', ''], value)).toBe(value + '\n')
     expect(run(['cat <<<', ''], '')).toBe('\n')
     expect(run(['printf %s ', ' tail'], [])).toBe('tail')
+    expect(run(['printf %s stem', '.txt'], [])).toBe('stem.txt')
+    expect(run(['for f in ', '; do printf unexpected; done; printf ok'], [])).toBe('ok')
+    expect(run(['if [[ -f ', ' && -r ', ' ]]; then printf yes; fi'], '/bin/cat', '/bin/cat')).toBe('yes')
+    expect(run(['if [[ -f ', ' || -f ', ' && ! -d ', ' ]]; then printf yes; fi'],
+      './nonexistent-file-for-code-mode', '/bin/cat', '/bin/cat')).toBe('yes')
+    expect(run(["cat <<-'EOF'\n\tbody \\\n\tEOF\nprintf %s ", ''], value)).toBe('body \\\n' + value)
+    expect(run(['cat <<EOF\nbody\nEOF\nprintf %s ', ''], value)).toBe('body\n' + value)
+    if (shell.endsWith('zsh')) {
+      expect(run(['repeat 2 do printf %s ', '; done'], value)).toBe(value + value)
+      expect(run(['repeat 2 printf %s ', ''], value)).toBe(value + value)
+    }
     expect(run(['echo "$(printf %s ', ')"'], value)).toBe(value + '\n')
     expect(run(['printf %s "$(printf %s "$(printf %s ', ')")"'], value)).toBe(value)
     expect(run(["printf %s ", "; cat <<'EOF'\nliteral\nEOF"], value)).toBe(value + 'literal\n')
