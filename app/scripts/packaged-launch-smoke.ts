@@ -31,7 +31,6 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -101,27 +100,6 @@ const workDir = scratch('catcode-packaged-cwd-')
 
 console.log('A. compiled sidecar, no bun on PATH, outside the checkout')
 
-// Validate the exact shipped companion, including its relocated native libraries.
-// The compiled loader and model compression pipeline have a separate artifact
-// regression in scripts/buildImageRuntime.test.ts.
-try {
-  const sharp = createRequire(sidecar)(
-    join(dirname(sidecar), 'image-runtime', 'sharp.cjs'),
-  ) as typeof import('sharp')
-  const input = await sharp({
-    create: { width: 3120, height: 1540, channels: 3, background: '#ff9933' },
-  }).png().toBuffer()
-  const output = await sharp(input).resize(2000, 987).png().toBuffer()
-  const metadata = await sharp(output).metadata()
-  assert(
-    metadata.width === 2000 && metadata.height === 987 && !output.equals(input),
-    'bundled image runtime resizes an oversized PNG',
-    JSON.stringify(metadata),
-  )
-} catch (error) {
-  assert(false, 'bundled image runtime resizes an oversized PNG', String(error))
-}
-
 // A0 — the engine's search dependency is a real in-bundle ripgrep, not argv0
 // dispatch back into the sidecar.
 const rgVersion = spawnSync(ripgrep, ['--version'], {
@@ -178,8 +156,8 @@ assert(
   nonSystemDependencies.join(', '),
 )
 
-// A1 — the engine graph really is inside the binary. Without socket env the
-// sidecar hits its own startup guard, and the stack frame names the embedded
+// A1 — exercise the startup guard and inspect the Mach-O program section.
+// AOT stacks name source files even when running from the embedded
 // filesystem rather than a .ts file in the repository.
 const profileDir = scratch('catcode-profile-')
 writeFileSync(join(profileDir, '.zshrc'), 'printf x >> "$HOME/loaded-profile"\n')
@@ -196,10 +174,14 @@ assert(
   'session mode reaches its own startup guard',
   guardText.slice(0, 400),
 )
+const sidecarSections = spawnSync('otool', ['-l', sidecar], {
+  encoding: 'utf8',
+  env: { PATH: NO_BUN_PATH, HOME: configHome },
+})
 assert(
-  guardText.includes('/$bunfs/root/'),
-  'sidecar runs from the embedded filesystem, not repository TypeScript',
-  guardText.slice(0, 400),
+  sidecarSections.status === 0 && /\bsectname\s+__bun_aot\b/.test(sidecarSections.stdout),
+  'sidecar contains the compiled Bun program',
+  `${sidecarSections.stderr ?? ''}`.slice(0, 400),
 )
 
 // A2 — the mode dispatcher fails closed on an unknown mode.
@@ -287,7 +269,7 @@ assert(
   inventoryText.slice(0, 400),
 )
 
-// Run a complete engine turn to exercise the embedded Script Worker and its result delivery.
+// Ask the actual compiled Script worker to read an oversized PNG, then verify the model receives the resized image.
 const scriptSmoke = spawnSync(process.execPath, [
   'run', join(appRoot, '..', 'scripts', 'packaged-code-mode-smoke.ts'), 'sidecar', sidecar,
 ], {
@@ -298,7 +280,7 @@ const scriptSmoke = spawnSync(process.execPath, [
 })
 assert(
   scriptSmoke.status === 0,
-  'compiled sidecar Script runs the bundled interpreter and delivers its result',
+  'compiled Script delivers its result and a resized PNG through the packaged image runtime',
   `${scriptSmoke.error ?? ''}${scriptSmoke.stderr ?? ''}${scriptSmoke.stdout ?? ''}`.trim().slice(0, 900),
 )
 
