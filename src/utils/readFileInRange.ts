@@ -266,7 +266,8 @@ type StreamState = {
   resolve: (value: ReadFileRangeResult) => void
   reject: (reason: unknown) => void
   totalBytesRead: number
-  partial: string
+  partial: string[]
+  partialBytes: number
   isFirstChunk: boolean
   resolveMtime: (ms: number) => void
   mtimeReady: Promise<number>
@@ -276,6 +277,13 @@ function streamOnOpen(this: StreamState, fd: number): void {
   fstat(fd, (err, stats) => {
     this.resolveMtime(err ? 0 : stats.mtimeMs)
   })
+}
+
+function takePartial(state: StreamState): string {
+  const data = state.partial.join('')
+  state.partial.length = 0
+  state.partialBytes = 0
+  return data
 }
 
 function streamOnData(this: StreamState, chunk: string | Buffer): void {
@@ -307,28 +315,36 @@ function streamOnData(this: StreamState, chunk: string | Buffer): void {
     return
   }
 
-  const data = this.partial.length > 0 ? this.partial + chunk : chunk
-  this.partial = ''
-
   const selection = this.selection
-  const start = selectLines(selection, data, false)
+  let start = 0
+  // Keep line fragments separate to avoid quadratic rescans of long lines.
+  if (this.partial.length === 0 || chunk.includes('\n')) {
+    if (this.partial.length > 0) {
+      this.partial.push(chunk)
+      chunk = takePartial(this)
+    }
+    start = selectLines(selection, chunk, false)
+  }
   if (
-    start >= data.length ||
+    start >= chunk.length ||
     selection.totalLines < selection.offset ||
     selection.totalLines >= selection.endLine
   ) return
 
   // Bound an unfinished selected line even if it spans many chunks.
-  const fragment = data.slice(start)
+  const fragment = chunk.slice(start)
   if (selection.byteLimit !== undefined) {
+    this.partialBytes += Buffer.byteLength(fragment)
     const sep = selection.lineCount ? 1 : 0
-    if (selection.selectedBytes + sep + Buffer.byteLength(fragment) > selection.byteLimit) {
+    if (selection.selectedBytes + sep + this.partialBytes > selection.byteLimit) {
       selection.truncatedByBytes = true
       selection.endLine = selection.totalLines
+      this.partial.length = 0
+      this.partialBytes = 0
       return
     }
   }
-  this.partial = fragment
+  this.partial.push(fragment)
 }
 
 function streamOnEnd(this: StreamState): void {
@@ -341,7 +357,7 @@ function streamOnEnd(this: StreamState): void {
     }
   }
   const selection = this.selection
-  selectLines(selection, this.partial, true)
+  selectLines(selection, takePartial(this), true)
   this.mtimeReady.then(mtimeMs => {
     this.resolve(selectedRange(selection, this.totalBytesRead, mtimeMs))
   })
@@ -375,7 +391,8 @@ function readFileInRangeStreaming(
       resolve,
       reject,
       totalBytesRead: 0,
-      partial: '',
+      partial: [],
+      partialBytes: 0,
       isFirstChunk: true,
       resolveMtime: () => {},
       mtimeReady: null as unknown as Promise<number>,

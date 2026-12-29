@@ -81,3 +81,32 @@ test('streamed range normalizes CRLF across a chunk boundary', async () => {
     expect(result.totalLines).toBe(4)
   }
 })
+
+test('long streamed lines keep their bytes, boundaries and final unterminated line', async () => {
+  const path = await fixture()
+  const head = 'a'.repeat(6 * 1024 * 1024 - 1)
+  const tail = 'é'.repeat(3 * 1024 * 1024)
+  const text = head + '\r\nok\n' + tail
+  await writeFile(path, text)
+  const options = { requireUtf8Text: true, truncateOnByteLimit: true }
+  const first = await readFileInRange(path, 0, 2, undefined, undefined, options)
+  expect(first.content === head + '\nok').toBe(true)
+  expect(first.totalLines).toBe(3)
+  expect(first.readBytes).toBe(head.length + 3)
+  expect(first.totalBytes).toBe(Buffer.byteLength(text))
+
+  const bytes = Buffer.byteLength('ok\n' + tail)
+  const last = await readFileInRange(path, 1, 2, bytes, undefined, options)
+  expect(last.content === 'ok\n' + tail).toBe(true)
+  expect(last.readBytes).toBe(bytes)
+  expect(last.lineCount).toBe(2)
+  expect(last.truncatedByBytes).toBeUndefined()
+
+  const short = await readFileInRange(path, 1, 2, bytes - 1, undefined, options)
+  expect(short).toMatchObject({
+    content: 'ok',
+    totalLines: 3,
+    lineCount: 1,
+    truncatedByBytes: true,
+  })
+})

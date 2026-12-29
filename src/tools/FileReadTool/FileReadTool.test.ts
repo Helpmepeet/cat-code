@@ -1408,6 +1408,28 @@ describe('token overflow prefixes', () => {
     expect(data.file.numLines).toBe(1)
   })
 
+  test('preserves a complete prefix before an oversized line and rejects a lone oversized line', async () => {
+    const filePath = join(tmpDir, 'token-oversized-prefix.txt')
+    const singleLinePath = join(tmpDir, 'token-oversized-single-line.txt')
+    const prefix = '短い行 😀'
+    const giantLine = 'x'.repeat(11 * 1024 * 1024)
+    writeFileSync(filePath, `${prefix}\n${giantLine}`, 'utf-8')
+    writeFileSync(singleLinePath, giantLine, 'utf-8')
+
+    const context = createContext(1_000)
+    const data = await readWith(context, filePath, { offset: 1, limit: 2 })
+    expect(data.file.content).toBe(prefix)
+    expect(data.file.numLines).toBe(1)
+    expect(context.readFileState.get(filePath)?.isTruncatedView).toBe(true)
+    expect(context.readFileState.get(filePath)?.content).toBe(prefix)
+
+    const singleLineContext = createContext(1_000)
+    await expect(
+      readWith(singleLineContext, singleLinePath, { offset: 1, limit: 2 }),
+    ).rejects.toBeInstanceOf(MaxFileReadTokenExceededError)
+    expect(singleLineContext.readFileState.get(singleLinePath)).toBeUndefined()
+  })
+
   test('budgets line-number gutters as part of the returned prefix', async () => {
     const filePath = join(tmpDir, 'token-line-gutters.txt')
     writeFileSync(filePath, `${'x'}\n`.repeat(500), 'utf-8')
