@@ -124,7 +124,7 @@ test('a retained notebook value can decline raw shell text without resetting the
   } finally { runtime.dispose() }
 }, 15_000)
 
-test('overlapping full readers stage only one extended transfer', async () => {
+test('a busy eager reader can retry after the only extended transfer slot becomes free', async () => {
   const runtime = createRuntime()
   const data = 'x'.repeat(9 * MiB)
   const selected: JsonValue[] = []
@@ -138,7 +138,8 @@ test('overlapping full readers stage only one extended transfer', async () => {
         'const first = a.text(), second = b.text();' +
         'output([(await first).length, await second, a.whole, b.whole]);',
       dispatch: async request => {
-        const reply = { whole: false, truncated: true, exitCode: 0, stdout: 'preview', stderr: '' }
+        const reply = { whole: false, truncated: true, exitCode: 0, stdout: 'preview', stderr: '',
+          spillToken: 'verified', savedBytes: data.length, spillComplete: true }
         // Let the first reader claim its transfer slot before the second
         // dispatch returns, and hold it until the second arrives.
         if ((request.payload as { command?: string }).command === 'second') setTimeout(resolve, 0)
@@ -151,5 +152,19 @@ test('overlapping full readers stage only one extended transfer', async () => {
     expect(selected).toEqual([[data.length, 'preview', true, false]])
     expect(reads).toBe(1)
     expect(omissions).toEqual([SHELL_TEXT_PREVIEW])
+    const again = await runtime.run({
+      cellId: 'retry', signal: new AbortController().signal, hasBash: true,
+      source: 'const texts=await Promise.all([b.text(),b.text()]); output([texts[0].length,texts[0]===texts[1],b.whole,(await b).whole]);',
+      dispatch: async request => {
+        expect(request.payload).toEqual({ op: 'readRange', token: 'verified', full: true, maxBytes: data.length })
+        const reply = { nextOffset: data.length }
+        shellTextReaders.set(reply, { key: 'text', bytes: data.length, read: async () => { reads++; return data } })
+        return reply
+      },
+      onOutput: event => selected.push(event.value),
+    })
+    expect(again).toMatchObject({ status: 'ok' })
+    expect(selected[1]).toEqual([data.length, true, true, false])
+    expect(reads).toBe(2)
   } finally { runtime.dispose() }
 }, 15_000)

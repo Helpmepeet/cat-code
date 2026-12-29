@@ -180,10 +180,10 @@ export const shellHelpers = String.raw`
             delete out.spillToken;
             if (typeof token === 'string') define(out, 'readRange', { value: (offset = 0, maxBytes) =>
               call('shell', { __proto__: null, op: 'readRange', token, offset, ...(maxBytes === undefined ? {} : { maxBytes }) }) });
-            // Another operation can flush this command before its first reader
-            // attaches. Fetch approved text without rerunning the command.
+            // Keep the verified reader after a busy transfer slot or low guest
+            // headroom. A later explicit read can retry without rerunning Bash.
             const size = receipt.savedBytes;
-            if (typeof token === 'string' && !request.readFull && !whole && receipt.spillComplete &&
+            if (typeof token === 'string' && !whole && receipt.spillComplete &&
                 size >= 4 && size <= helperTextBytes) {
               savedReader = () => call('shell', { __proto__: null, op: 'readRange', token, full: true, maxBytes: size });
             }
@@ -230,7 +230,9 @@ export const shellHelpers = String.raw`
           await pending;
           if (failed) throw failed.error;
           if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
-          if (savedReader && !whole) {
+          // An eager read already attempted this transfer. Do not retry until
+          // the caller asks again after the command has settled.
+          if (savedReader && !whole && !(pending && request.readFull)) {
             const attempt = reading ??= savedReader();
             const full = await attempt;
             if (full) { exact = full.text; whole = true; reading = savedReader = undefined; }
