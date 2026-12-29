@@ -1,4 +1,5 @@
 import type { NestedTranscriptRow } from './transcriptProjector.js'
+import { createNestedRowFilter } from './filterNestedRows.js'
 
 /**
  * The session's todo plan, derived at read time from the newest `TodoWrite`
@@ -156,42 +157,6 @@ export function selectTodoReadout(plan: TodoPlan | null): string | null {
  * Copying unconditionally would re-render every row on every keystroke in the
  * composer.
  */
-const strippedByRows = new WeakMap<
-  readonly NestedTranscriptRow[],
-  NestedTranscriptRow[]
->()
-
-function isTodoRow(row: NestedTranscriptRow): boolean {
-  return row.kind === 'tool-use' && row.toolName === TODO_WRITE_TOOL_NAME
-}
-
-export function withoutTodoRows(
-  rows: NestedTranscriptRow[],
-): NestedTranscriptRow[] {
-  const cached = strippedByRows.get(rows)
-  if (cached !== undefined) return cached
-
-  let changed = false
-  const kept: NestedTranscriptRow[] = []
-  for (const row of rows) {
-    if (isTodoRow(row)) {
-      changed = true
-      continue
-    }
-    // A subagent keeps its own list, and its card is just as empty as the
-    // parent's would be, so the same rule applies inside an Agent card.
-    if (row.children.length > 0) {
-      const children = withoutTodoRows(row.children)
-      if (children !== row.children) {
-        changed = true
-        kept.push({ ...row, children })
-        continue
-      }
-    }
-    kept.push(row)
-  }
-
-  const result = changed ? kept : rows
-  strippedByRows.set(rows, result)
-  return result
-}
+export const withoutTodoRows = createNestedRowFilter(row =>
+  row.kind === 'tool-use' && row.toolName === TODO_WRITE_TOOL_NAME,
+)
