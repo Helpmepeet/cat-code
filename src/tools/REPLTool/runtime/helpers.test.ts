@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test'
 import { createRuntime } from './index'
-import type { JsonValue, RuntimeCell, RuntimeRequest } from './protocol'
+import type { JsonValue, RuntimeCell, RuntimeLimits, RuntimeRequest } from './protocol'
 
-function harness(respond: (request: RuntimeRequest, signal: AbortSignal) => JsonValue | Promise<JsonValue>) {
-  const runtime = createRuntime()
+function harness(
+  respond: (request: RuntimeRequest, signal: AbortSignal) => JsonValue | Promise<JsonValue>,
+  limits?: Partial<RuntimeLimits>,
+) {
+  const runtime = createRuntime({ limits })
   const requests: RuntimeRequest[] = []
   const output: JsonValue[] = []
   return {
@@ -25,6 +28,80 @@ function harness(respond: (request: RuntimeRequest, signal: AbortSignal) => Json
       }),
   }
 }
+
+test('temporary shell text results do not accumulate across cells', async () => {
+  const text = 'a'.repeat(320 * 1024) + '\n'
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: text,
+  }), { memoryBytes: 4 * 1024 * 1024 })
+  try {
+    for (let i = 0; i < 16; i++) {
+      expect(await h.run(`probe-${i}`, "output((await $('probe').text()).length)", { hasBash: true }))
+        .toMatchObject({ status: 'ok' })
+    }
+    expect(h.output).toEqual(Array(16).fill(text.length))
+    expect(h.requests).toHaveLength(16)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('saved shell text results still count toward the memory limit', async () => {
+  const text = 'a'.repeat(320 * 1024) + '\n'
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: text,
+  }), { memoryBytes: 4 * 1024 * 1024 })
+  try {
+    const source = "const saved = []; for (let i = 0; i < 20; i++) saved.push(await $('probe').text());"
+    expect(await h.run('saved', source, { hasBash: true }))
+      .toMatchObject({ status: 'limit' })
+  } finally {
+    h.dispose()
+  }
+})
+
+test('saved shell methods retain their result across cells', async () => {
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: 'original',
+  }))
+  try {
+    expect(await h.run('save', [
+      'const pending = $("cmd");',
+      'const read = pending.text;',
+      'const quiet = pending.quiet;',
+      'output(quiet() === pending);',
+      'output(await read());',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(await h.run('reuse', `
+      output([
+        quiet() === pending, pending.quiet() === pending, await read(),
+        await pending.text(), (await pending).stdout, pending.whole,
+      ])
+    `, { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.requests).toHaveLength(1)
+    expect(h.output).toEqual([true, 'original', [true, true, 'original', 'original', 'preview', true]])
+  } finally {
+    h.dispose()
+  }
+})
+
+test('readers attached after a failed shell job reject with the same error', async () => {
+  const h = harness(() => ({
+    exitCode: 2, stdout: 'out', stderr: 'err', whole: false,
+  }))
+  try {
+    expect(await h.run('failure', [
+      'const job = $("fail");',
+      'let failure;',
+      'try { await job; } catch (error) { failure = error; }',
+      'try { await job.text(); } catch (error) { output([error === failure, error.exitCode]); }',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([[true, 2]])
+    expect(h.requests).toHaveLength(1)
+  } finally {
+    h.dispose()
+  }
+})
 
 test('sh.text reuses the eager Bash call and accepts empty command output', async () => {
   const h = harness(() => ({ isError: false, dataComplete: true, data: { stdout: '' } }))
