@@ -21,19 +21,44 @@ export const DEFAULT_LIMITS: RuntimeLimits = {
 export const CHILD_INPUT_BYTES = 2 * 1024 * 1024
 export const MAX_SHELL_RANGE_BYTES = 320 * 1024
 export const HELPER_TEXT_BYTES = 8 * 1024 * 1024
+export const MAX_SHELL_FULL_TEXT_BYTES = 64 * 1024 * 1024
+// Retaining both a shell promise and its string can charge nearly twice the
+// string storage at QuickJS's notebook boundary. Leave room for other values.
+export const MAX_SHELL_FULL_TEXT_STORAGE_BYTES = 60 * 1024 * 1024
+export const SHELL_TEXT_PREVIEW = 'Shell reader returned a preview. Use readRange() to inspect the saved output.'
 export const SHELL_RANGE_BUDGET_BYTES = 256 * 1024 * 1024
 
 /** Rereading approved output does not dispatch a tool. Bound bytes and tiny reads. */
 export function shellRangeCharge(kind: string, payload: JsonValue): number {
   if (kind !== 'shell' || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.op !== 'readRange') return 0
   const bytes = payload.maxBytes
-  const maximum = payload.full === true ? HELPER_TEXT_BYTES : MAX_SHELL_RANGE_BYTES
+  const maximum = payload.full === true ? MAX_SHELL_FULL_TEXT_BYTES : MAX_SHELL_RANGE_BYTES
   return typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0
     ? Math.max(64 * 1024, Math.min(maximum, bytes)) : maximum
 }
 
 export function helperTransferLimit(limits: RuntimeLimits): number {
   return Math.min(HELPER_TEXT_BYTES + limits.messageBytes, Math.floor(limits.memoryBytes / 8))
+}
+
+// Attach the verified reader to the engine-owned object identity, not to JSON.
+// The ordinary metadata is the fallback when full text cannot fit.
+export type ShellTextReader = Readonly<{
+  key: 'fullText' | 'text'
+  bytes: number
+  read: (signal: AbortSignal) => Promise<string>
+}>
+export const shellTextReaders = new WeakMap<object, ShellTextReader>()
+
+/** Upper bound for the guest string itself. One non-Latin-1 code unit makes
+ * the entire QuickJS string wide, even when most input is ASCII. */
+export function shellTextStorageBytes(text: string): number {
+  return /[^\u0000-\u00ff]/.test(text) ? text.length * 2 : text.length
+}
+
+export function shellTextFitsHeap(storageBytes: number, memoryBytes: number, usedBytes = 0): boolean {
+  const reserve = Math.min(4 * 1024 * 1024, Math.floor(memoryBytes / 8))
+  return storageBytes <= MAX_SHELL_FULL_TEXT_STORAGE_BYTES && 2 * storageBytes + usedBytes + reserve <= memoryBytes
 }
 
 /** Keep a surrogate pair together even at a frame boundary. */

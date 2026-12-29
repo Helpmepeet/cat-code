@@ -181,7 +181,7 @@ export const shellHelpers = String.raw`
             if (typeof token === 'string') define(out, 'readRange', { value: (offset = 0, maxBytes) =>
               call('shell', { __proto__: null, op: 'readRange', token, offset, ...(maxBytes === undefined ? {} : { maxBytes }) }) });
             // Another operation can flush this command before its first reader
-            // attaches. Fetch approved text once, without rerunning the command.
+            // attaches. Fetch approved text without rerunning the command.
             const size = receipt.savedBytes;
             if (typeof token === 'string' && !request.readFull && !whole && receipt.spillComplete &&
                 size >= 4 && size <= helperTextBytes) {
@@ -231,8 +231,10 @@ export const shellHelpers = String.raw`
           if (failed) throw failed.error;
           if (delivered.running || unavailable) throw new ShellError(delivered, unavailable);
           if (savedReader && !whole) {
-            const full = await (reading ??= savedReader());
+            const attempt = reading ??= savedReader();
+            const full = await attempt;
             if (full) { exact = full.text; whole = true; reading = savedReader = undefined; }
+            else if (reading === attempt) reading = undefined;
           }
           return readShell(exact, type);
         })();

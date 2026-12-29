@@ -1,6 +1,7 @@
 import { activeDeadline } from './activeDeadline'
 import {
-  CHILD_INPUT_BYTES, DEFAULT_LIMITS, SHELL_RANGE_BUDGET_BYTES, shellRangeCharge,
+  CHILD_INPUT_BYTES, DEFAULT_LIMITS, HELPER_TEXT_BYTES, MAX_SHELL_FULL_TEXT_BYTES, SHELL_RANGE_BUDGET_BYTES,
+  SHELL_TEXT_PREVIEW, shellRangeCharge, shellTextFitsHeap, shellTextReaders, shellTextStorageBytes,
   helperTransferLimit, textFrames, RuntimeRequestError, boundRuntimeError, encode, isValidRuntimeCellId,
   type PersistentRuntime, type RuntimeCell, type RuntimeLimits, type RuntimeNamedTool,
   type RuntimeNamedToolUpdate, type RuntimeOptions, type RuntimeOutcome,
@@ -73,6 +74,10 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
     deadline: ReturnType<typeof activeDeadline>
   }
   const owners = new Map<string, Owner>()
+  // QuickJS assembles a complete string in its Worker. Do not leave multiple
+  // large captures allocated or queued while a parked Script waits to resume.
+  type ShellTransfer = { owner: Owner; id: number; posted: boolean }
+  let fullShellTransfer: ShellTransfer | undefined
   const live = (owner: Owner) => owners.get(owner.cell.cellId) === owner && !dead
   let reservation: {
     cellId: string
@@ -131,6 +136,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
       // Already posted frames may have been queued when the host cancelled
       // this cell. No further requests or selections can leave this owner.
       if (data.type === 'done') {
+        if (fullShellTransfer?.owner === owner && fullShellTransfer.posted) fullShellTransfer = undefined
         owners.delete(data.cellId)
         owner.finish({ cellId: data.cellId, status: 'cancelled', retained: true,
           error: data.status === 'cancelled' ? boundRuntimeError(data.error) : 'Script cancelled.' })
@@ -141,7 +147,12 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
       const partial = owner.partial
       if (partial && (data.type !== partial.type || data.kind !== partial.kind ||
           data.id !== partial.id || data.implicit !== partial.implicit)) throw new Error('Interrupted bridge payload')
-      if (data.type === 'human-wait') {
+      if (data.type === 'shell-text-consumed') {
+        if (fullShellTransfer?.owner !== owner || fullShellTransfer.id !== data.id || !fullShellTransfer.posted) {
+          throw new Error('Unexpected complete shell text acknowledgment')
+        }
+        fullShellTransfer = undefined
+      } else if (data.type === 'human-wait') {
         if (owner.requestedWait && data.revision === owner.waitRevision && !owner.waiting) {
           if (!owner.deadline.pause()) return
           owner.waiting = true
@@ -200,7 +211,9 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             owner.rangeBytes += charge
           } else if (++owner.calls > limits.totalRequests) throw new Error('Request limit')
           if (++owner.pending > limits.pendingRequests) throw new Error('Pending request limit')
-          let response: { fileText?: true; textField?: 'fullText' | 'text'; text?: string; error?: string; names?: string }
+          let response: { fileText?: true; textField?: 'fullText' | 'text'; text?: string;
+            shellTextBytes?: number; largeShellText?: true; error?: string; names?: string } | undefined
+          let transfer: ShellTransfer | undefined
           try {
             let update: RuntimeNamedToolUpdate | undefined
             const value = await owner.cell.dispatch(
@@ -211,13 +224,64 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             if (!live(owner) || owner.controller.signal.aborted) return
             const helper = data.kind === 'file' || data.kind === 'shell'
             const cap = helper ? helperTransferLimit(limits) : limits.messageBytes
-            // Charge the original JSON size even for text sent as a primitive.
-            // QuickJS's string bridge needs well-formed, NUL-free UTF-8.
-            const encoded = encode(value, cap)
+            const record = value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+            const reader = data.kind === 'shell' && record ? shellTextReaders.get(record) : undefined
             const fileText = data.kind === 'file' && transferableText(value)
-            const field = helper && !fileText ? splitTextField(value, limits.messageBytes) : undefined
-            const text = fileText ? value : field?.text ?? encoded
-            response = field ? { text: field.envelope, textField: field.key }
+            let text: string
+            let field: ReturnType<typeof splitTextField>
+            let shellTextBytes: number | undefined
+            if (reader && record) {
+              const eager = reader.key === 'fullText'
+              const fallback = eager ? encode(record, cap) : 'null'
+              const large = reader.bytes > HELPER_TEXT_BYTES
+              // Fill an own slot; never invoke setters on a guest prototype.
+              const rawRecord = { ...record, [reader.key]: null }
+              const metadata = encode(rawRecord, cap)
+              const metadataBytes = Buffer.byteLength(metadata)
+              const rawLimit = Math.min(MAX_SHELL_FULL_TEXT_BYTES, Math.floor(limits.memoryBytes / 2))
+              const logicalLimit = options.limits?.messageBytes ?? Infinity
+              text = fallback
+              let complete = false
+              if (metadataBytes <= limits.messageBytes && reader.bytes <= rawLimit &&
+                  metadataBytes + reader.bytes <= logicalLimit && (!large || !fullShellTransfer)) {
+                if (large) fullShellTransfer = transfer = { owner, id: data.id, posted: false }
+                const full = await reader.read(owner.controller.signal)
+                if (!live(owner) || owner.controller.signal.aborted) return
+                const storageBytes = shellTextStorageBytes(full)
+                const raw = transferableText(full)
+                if (Buffer.byteLength(full) !== reader.bytes) throw new RuntimeRequestError('The complete saved shell text is unavailable.')
+                if (raw && shellTextFitsHeap(storageBytes, limits.memoryBytes)) {
+                  if (full) {
+                    field = { key: reader.key, text: full, envelope: metadata }
+                    text = full
+                    shellTextBytes = storageBytes
+                  } else {
+                    text = encode({ ...rawRecord, ...(eager ? { whole: true } : {}), [reader.key]: '' }, cap)
+                  }
+                  complete = true
+                } else if (!large && !raw) {
+                  // QuickJS's C string path cannot hold NUL. Preserve the old
+                  // small JSON path without constructing an oversized JSON copy.
+                  let bytes = 2
+                  for (const part of textFrames(full, limits.messageBytes)) {
+                    bytes += Buffer.byteLength(JSON.stringify(part)) - 2
+                    if (bytes > HELPER_TEXT_BYTES || bytes + metadataBytes - 4 > Math.min(cap, logicalLimit)) break
+                  }
+                  if (bytes <= HELPER_TEXT_BYTES && bytes + metadataBytes - 4 <= Math.min(cap, logicalLimit)) {
+                    text = encode({ ...rawRecord, ...(eager ? { whole: true } : {}), [reader.key]: full }, cap)
+                    complete = true
+                  }
+                }
+              }
+              if (!complete) owner.cell.onOmission?.(SHELL_TEXT_PREVIEW)
+            } else {
+              // Preserve the existing JSON charge and exact file text path.
+              const encoded = encode(value, cap)
+              field = helper && !fileText ? splitTextField(value, limits.messageBytes) : undefined
+              text = fileText ? value : field?.text ?? encoded
+            }
+            response = field ? { text: field.envelope, textField: field.key,
+              ...(shellTextBytes === undefined ? {} : { shellTextBytes }), ...(transfer ? { largeShellText: true } : {}) }
               : fileText ? { text, fileText: true } : { text }
             if (field || (helper && Buffer.byteLength(text) > limits.messageBytes)) {
               let sent = 0
@@ -270,9 +334,15 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             }
           } catch (error) {
             response = { error: error instanceof RuntimeRequestError ? boundRuntimeError(error.message) : 'Host request failed' }
+          } finally {
+            if (transfer && (!response?.largeShellText || !live(owner) || owner.controller.signal.aborted) &&
+                fullShellTransfer === transfer) fullShellTransfer = undefined
           }
           owner.pending--
-          if (live(owner) && !owner.controller.signal.aborted) worker.postMessage({ type: 'response', cellId: data.cellId, id: data.id, ...response })
+          if (response && live(owner) && !owner.controller.signal.aborted) {
+            worker.postMessage({ type: 'response', cellId: data.cellId, id: data.id, ...response })
+            if (transfer && response.largeShellText) transfer.posted = true
+          }
         }
       } else throw new Error('Unknown runtime message')
     } catch (e) { stop('limit', String(e).slice(0, 2048)) }

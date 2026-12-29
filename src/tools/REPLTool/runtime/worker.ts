@@ -1,8 +1,8 @@
 import { newQuickJSWASMModule, type QuickJSDeferredPromise, type QuickJSHandle } from 'quickjs-emscripten'
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync'
 import {
-  boundRuntimeError, CHILD_INPUT_BYTES, encode, HELPER_TEXT_BYTES, SHELL_RANGE_BUDGET_BYTES,
-  shellRangeCharge, textFrames, type RuntimeLimits,
+  boundRuntimeError, CHILD_INPUT_BYTES, encode, MAX_SHELL_FULL_TEXT_BYTES, SHELL_RANGE_BUDGET_BYTES, SHELL_TEXT_PREVIEW,
+  shellRangeCharge, shellTextFitsHeap, textFrames, type RuntimeLimits,
 } from './protocol'
 import { waitOwners } from './waitOwners'
 import { reservationReferences, transform } from './transform'
@@ -85,14 +85,15 @@ function unresolvedContinuations(): boolean {
   }
   return cell.watched.size > 0
 }
-function heapOverLimit(): boolean {
-  if (heapExceeded) return true
+function guestHeapBytes(): number {
   const usage = runtime.computeMemoryUsage()
   try {
     const size = ctx.getProp(usage, 'memory_used_size')
-    try { heapExceeded = ctx.getNumber(size) > limits.memoryBytes } finally { size.dispose() }
+    try { return ctx.getNumber(size) } finally { size.dispose() }
   } finally { usage.dispose() }
-  return heapExceeded
+}
+function heapOverLimit(): boolean {
+  return heapExceeded ||= guestHeapBytes() > limits.memoryBytes
 }
 function send(v: unknown) { scope.postMessage(v) }
 
@@ -736,7 +737,7 @@ async function initialize(l: RuntimeLimits) {
       const response = bridge(kind, text, stack ?? new ErrorType().stack);
       return display ? response : externalWait(response);
     };
-    const helperTextBytes = ${HELPER_TEXT_BYTES};
+    const helperTextBytes = ${MAX_SHELL_FULL_TEXT_BYTES};
     ${shellHelpers}
     ${fileHelpers}
     let canRead = false, canEdit = false, canWrite = false, canBash = false;
@@ -891,7 +892,8 @@ function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
   update.dispose()
 }
 type Frame = {
-  type: 'response'; cellId: string; id: number; text: string; fileText?: true; textField?: 'fullText' | 'text'; error?: string; names?: string
+  type: 'response'; cellId: string; id: number; text: string; fileText?: true; textField?: 'fullText' | 'text';
+  shellTextBytes?: number; largeShellText?: true; error?: string; names?: string
 } | {
   type: 'response-part'; cellId: string; id: number; text: string
 } | {
@@ -1011,7 +1013,9 @@ function receive(data: Frame) {
     }
     pump()
   } else if (data.type === 'response-part') {
-    if (!cell.pending.has(data.id)) throw new Error('Unexpected response fragment')
+    if (!cell.pending.has(data.id) || typeof data.text !== 'string' || Buffer.byteLength(data.text) > limits.messageBytes) {
+      throw new Error('Invalid response fragment')
+    }
     const parts = cell.responseParts.get(data.id) ?? []
     parts.push(data.text)
     cell.responseParts.set(data.id, parts)
@@ -1042,11 +1046,26 @@ function receive(data: Frame) {
         }
         if (data.textField) {
           if (!parts) throw new Error('Missing helper text response fragments')
-          const full = ctx.newString(parts.join(''))
-          try {
-            ctx.setProp(value, data.textField, full)
-          } finally {
-            full.dispose()
+          const shellBytes = data.shellTextBytes
+          let attached = false
+          // The raw string allocation can bypass part of the WASM allocator
+          // limit. Check live usage before joining and leave room for jobs.
+          if (shellBytes === undefined || (!heapExceeded &&
+              shellTextFitsHeap(shellBytes, limits.memoryBytes, guestHeapBytes()))) {
+            const full = ctx.newString(parts.join(''))
+            try {
+              if (shellBytes === undefined || ctx.typeof(full) === 'string') {
+                ctx.setProp(value, data.textField, full)
+                if (shellBytes !== undefined && data.textField === 'fullText') ctx.setProp(value, 'whole', ctx.true)
+                attached = true
+              }
+            } finally {
+              full.dispose()
+            }
+          }
+          if (!attached) {
+            if (data.textField === 'text') { value.dispose(); value = ctx.null }
+            send({ type: 'omission', cellId: data.cellId, reason: SHELL_TEXT_PREVIEW })
           }
         }
       }
@@ -1054,7 +1073,9 @@ function receive(data: Frame) {
     ctx.unwrapResult(ctx.callFunction(delivering, ctx.undefined, promise.handle)).dispose()
     if (rejected) promise.reject(value)
     else promise.resolve(value)
-    value.dispose(); promise.dispose(); pump()
+    value.dispose(); promise.dispose()
+    if (data.largeShellText) send({ type: 'shell-text-consumed', cellId: data.cellId, id: data.id })
+    pump()
   }
 }
 

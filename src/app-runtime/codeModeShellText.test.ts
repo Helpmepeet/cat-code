@@ -591,7 +591,7 @@ test('shell options and outcomes ignore inherited fields and serialization hooks
   })
 }, TEST_TIMEOUT_MS)
 
-test('8 MiB encoded file and shell reads are exact and larger encoded text remains recoverable by range', async () => {
+test('file reads keep the 8 MiB encoded limit while shell readers recover larger text and ranges', async () => {
   const bytes = 8 * 1024 * 1024
   const text = 'x'.repeat(bytes - 6) + '🐈'
   await withFixture(`
@@ -599,12 +599,12 @@ test('8 MiB encoded file and shell reads are exact and larger encoded text remai
     const fileText = await file("exact.txt").text();
     const [exact, repeat] = await Promise.all([cmd.text(), cmd.text()]);
     const larger = $("cat larger.txt");
-    const preview = await larger.text();
+    const largerText = await larger.text();
     const saved = await larger;
     let error;
     try { await file("larger.txt").text(); } catch (e) { error = e.message; }
     output({length:exact.length, same:exact === fileText && repeat === exact, whole:cmd.whole, tail:exact.slice(-2),
-      error, preview:preview.length < exact.length, partial:!larger.whole,
+      error, complete:larger.whole, exactLarger:largerText === exact + "!",
       last:await saved.readRange(saved.savedBytes - 5)});
   `, async (workspace, config) => {
     await writeFile(join(config, 'fixture-grant-read'), '')
@@ -614,7 +614,7 @@ test('8 MiB encoded file and shell reads are exact and larger encoded text remai
     expect(cell.status, cell.output).toBe('completed')
     expect(JSON.parse(selected(cell).split('\n')[0]!), cell.output).toEqual({
       length: text.length, same: true, whole: true, tail: '🐈',
-      error: expect.stringContaining('8 MiB'), preview: true, partial: true,
+      error: expect.stringContaining('8 MiB'), complete: true, exactLarger: true,
       last: { text: '🐈!', nextOffset: bytes - 1 },
     })
     expect(cell.calls.map(call => call.name)).toEqual(['Bash', 'Read', 'Bash', 'Read'])

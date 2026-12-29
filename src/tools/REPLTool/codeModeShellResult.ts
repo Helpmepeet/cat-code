@@ -4,11 +4,12 @@ import { getScriptShellOutcome, type ScriptShellOutcome } from '../BashTool/shel
 import { inspectShellSpill, readShellSpillRange, verifyShellSpill, type ShellSpill } from '../BashTool/shellSpill.js'
 import type { CodeModeCall } from './codeModeDispatch.js'
 import type { ShellHelper } from './codeModeShell.js'
-import { boundRuntimeError, HELPER_TEXT_BYTES, MAX_SHELL_RANGE_BYTES, RuntimeRequestError, type JsonValue } from './runtime/protocol.js'
+import { boundRuntimeError, MAX_SHELL_FULL_TEXT_BYTES, MAX_SHELL_RANGE_BYTES, RuntimeRequestError,
+  SHELL_TEXT_PREVIEW, shellTextReaders, type JsonValue } from './runtime/protocol.js'
 
 // Bound both the readable captures and the permission snapshots kept for them.
 // The tool-result store owns the saved files independently of these readers.
-const MAX_RETAINED_SHELL_BYTES = 16 * 64 * 1024 * 1024
+const MAX_RETAINED_SHELL_BYTES = 16 * MAX_SHELL_FULL_TEXT_BYTES
 const MAX_RETAINED_SHELL_SPILLS = 256
 
 export class ShellSpillStore {
@@ -62,7 +63,7 @@ export class ShellSpillStore {
     // A promise reader attached after dispatch can request the same eager
     // text as .text() attached at launch. Public readRange stays chunked.
     const full = payload.full === true
-    const maximum = full ? HELPER_TEXT_BYTES : MAX_SHELL_RANGE_BYTES
+    const maximum = full ? MAX_SHELL_FULL_TEXT_BYTES : MAX_SHELL_RANGE_BYTES
     if (typeof token !== 'string' || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
         typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 4 || maxBytes > maximum) {
       throw new RuntimeRequestError(`Use a nonnegative byte offset and a range size between 4 and ${MAX_SHELL_RANGE_BYTES} bytes.`)
@@ -84,12 +85,30 @@ export class ShellSpillStore {
       throw new RuntimeRequestError('The complete saved shell text is unavailable.')
     }
     if (offset > capture.savedBytes) throw new RuntimeRequestError('The byte offset exceeds the saved shell output.')
+    if (full) {
+      const reply = { nextOffset: capture.savedBytes }
+      shellTextReaders.set(reply, {
+        key: 'text', bytes: capture.savedBytes,
+        read: transferSignal => readFullSpill(capture.spill, capture.savedBytes, transferSignal, authorized),
+      })
+      return reply
+    }
     const result = await readShellSpillRange(capture.spill, capture.savedBytes, offset, maxBytes, signal)
     if (!authorized()) throw new RuntimeRequestError('This saved shell output is no longer available to Script.')
     if (!result) throw new RuntimeRequestError('The saved shell output changed, or the byte offset splits a UTF-8 character.')
-    if (full && Buffer.byteLength(JSON.stringify(result.text)) > HELPER_TEXT_BYTES) return null
     return result
   }
+}
+
+async function readFullSpill(
+  spill: ShellSpill, bytes: number, signal: AbortSignal, authorized: () => boolean,
+): Promise<string> {
+  const unavailable = 'This saved shell output is no longer available to Script.'
+  if (!authorized()) throw new RuntimeRequestError(unavailable)
+  const full = await readShellSpillRange(spill, bytes, 0, bytes, signal)
+  if (!authorized()) throw new RuntimeRequestError(unavailable)
+  if (!full || full.nextOffset !== bytes) throw new RuntimeRequestError('The saved shell output changed while reading complete text.')
+  return full.text
 }
 
 /** A native result can have a short display receipt, a longer authorized
@@ -123,7 +142,7 @@ export async function projectShellResult(
     }
     return unavailable(call.error ?? output?.outputIncompleteReason ?? 'Bash could not deliver complete shell text.')
   }
-  let fullText: string | undefined
+  let fullBytes: number | undefined
   let saved: CodeModeCall['savedOutput']
   const spill = outcome.spill
   if (!helper.dollar && output?.persistedOutputComplete) {
@@ -142,11 +161,7 @@ export async function projectShellResult(
     if (!await verifyShellSpill(spill)) return unavailable('Bash could not verify that the saved shell output is still available.')
     if (savedBytes !== undefined) {
       const bytes = Number(spill.stat.size)
-      if (spill.complete && helper.readFull && savedBytes <= HELPER_TEXT_BYTES) {
-        const full = await readShellSpillRange(spill, savedBytes, 0, savedBytes, signal)
-        if (!full) return unavailable('Bash could not verify that the saved shell output is still available.')
-        if (Buffer.byteLength(JSON.stringify(full.text)) <= HELPER_TEXT_BYTES) fullText = full.text
-      }
+      if (spill.complete && helper.readFull && savedBytes <= MAX_SHELL_FULL_TEXT_BYTES) fullBytes = savedBytes
       if (signal.aborted || !stillAuthorized()) return unavailable('Bash permission changed before shell text could be delivered.')
       if (spill.complete) saved = { path: spill.path, bytes }
       rangeEvidence = {
@@ -158,22 +173,26 @@ export async function projectShellResult(
   if (saved) call.savedOutput = saved
   const evidence = {
     exitCode, ...(note ? { note } : {}), ...(running ? { running } : {}),
-    truncated, whole: !running && (!truncated || fullText !== undefined),
+    truncated, whole: !running && !truncated,
   }
   if (helper.dollar) {
-    const notice = !truncated || running || fullText !== undefined ? undefined
+    const notice = !truncated || running || fullBytes !== undefined ? undefined
       : !rangeEvidence && spill ? 'The saved shell output could not be delivered as verified text.'
       : !rangeEvidence ? outcome.truncationReason ?? 'Only part of the shell output was captured.'
-      : helper.readFull && rangeEvidence ? 'Shell reader returned a preview. Use readRange() to inspect the saved output.'
+      : helper.readFull && rangeEvidence ? SHELL_TEXT_PREVIEW
       : spill?.complete === false ? outcome.truncationReason : undefined
-    return {
-      receipt, notice,
-      guest: {
-        ...evidence, stdout, stderr,
-        ...(rangeEvidence ?? (saved ? { file: saved.path, bytes: saved.bytes } : {})),
-        ...(fullText !== undefined ? { fullText } : {}),
-      },
+    const guest = {
+      ...evidence, stdout, stderr,
+      ...(rangeEvidence ?? (saved ? { file: saved.path, bytes: saved.bytes } : {})),
     }
+    if (fullBytes !== undefined && spill && stillAuthorized) {
+      const bytes = fullBytes
+      shellTextReaders.set(guest, {
+        key: 'fullText', bytes,
+        read: transferSignal => readFullSpill(spill, bytes, transferSignal, () => !signal.aborted && stillAuthorized()),
+      })
+    }
+    return { receipt, notice, guest }
   }
 
   // sh is the original receipt API. Preserve its non-throwing await, exact

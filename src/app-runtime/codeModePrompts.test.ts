@@ -129,6 +129,7 @@ for (const provider of ['gpt', 'claude']) {
         expect(description.includes('stdout and stderr merged')).toBe(canRun)
         expect(description.includes('original stdout minus one trailing newline')).toBe(canRun)
         expect(description.includes('running or partial results are refused')).toBe(canRun)
+        expect(description.includes('up to 64 MiB UTF-8 if it fits in the Script heap')).toBe(canRun)
         for (const option of ['.cwd(', '.env(', '.nothrow()', '.timeout(', '.readRange(', '.spillComplete']) {
           expect(description.includes(option)).toBe(canRun)
         }
