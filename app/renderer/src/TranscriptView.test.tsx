@@ -4499,6 +4499,22 @@ test('recovered response copying respects turn boundaries and omits continuation
   }
   const thinking: NestedTranscriptRow = { ...blockSource, id: 'thinking', kind: 'thinking', content: 'Thinking' }
   expect(recoveredResponseCopyByRowId([before, notice, thinking, after]).get('after')).toBe('Preserved part\n\nContinued part')
+  expect(Array.from(recoveredResponseCopyByRowId([
+    before,
+    { ...before, id: 'second-prose', content: 'Second part' },
+    notice,
+    thinking,
+    after,
+    { ...notice, id: 'notice2' },
+    { ...after, id: 'last', content: 'Last part' },
+    barriers[0]!,
+    { ...before, id: 'nextBefore', content: 'Next preserved part' },
+    { ...notice, id: 'nextNotice' },
+    { ...after, id: 'nextAfter', content: 'Next continued part' },
+  ]))).toEqual([
+    ['last', 'Preserved part\n\nSecond part\n\nContinued part\n\nLast part'],
+    ['nextAfter', 'Next preserved part\n\nNext continued part'],
+  ])
   expect(recoveredResponseCopyByRowId([before, thinking, notice, after]).size).toBe(0)
   expect(recoveredResponseCopyByRowId([before, notice, { ...after, isStreaming: true }]).size).toBe(0)
   expect(recoveredResponseCopyByRowId([
