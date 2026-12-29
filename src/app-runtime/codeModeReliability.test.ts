@@ -121,6 +121,23 @@ test.each([['Anthropic', false], ['Codex', true]] as const)('large Script failur
   })
 }, TIMEOUT)
 
+test.each([['Anthropic', false], ['Codex', true]] as const)('optional array entries keep their positions in Script results on %s', async (_provider, codex) => {
+  await withScenario(workspace => ({ codex, cells: [
+    script(`const values = [1, undefined, ['ok', {}.missing]];
+      output(values);
+      await ${write(join(workspace, 'after-output.txt'))};`),
+    script('return values'),
+  ] }), async (evidence, workspace) => {
+    expect(scriptResults(evidence).map(r => r.status)).toEqual(['completed', 'completed'])
+    expect(await readFile(join(workspace, 'after-output.txt'), 'utf8')).toBe('fixture-effect')
+    const bodies = requests(evidence)
+    for (const index of [0, 1]) {
+      const result = resultInRequest(bodies[index + 1]!, 'cell_' + index)
+      expect(selectedJson<unknown[]>(result.text)).toEqual([1, null, ['ok', null]])
+    }
+  })
+}, TIMEOUT)
+
 test.each([['Anthropic', false], ['Codex', true]] as const)('unsafe JSON output distinguishes interruption from omission on %s', async (_provider, codex) => {
   await withScenario(workspace => ({ codex, cells: [
     script(`const saved = JSON.parse('{"constructor":"retained"}');

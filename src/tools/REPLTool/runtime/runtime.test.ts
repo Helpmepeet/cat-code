@@ -634,15 +634,36 @@ test('safe serialization rejects getters, cycles, special keys, and non-JSON', (
   const cyclic: unknown[] = []; cyclic.push(cyclic)
   for (const value of [cyclic, undefined, NaN, () => {}, JSON.parse('{"__proto__":1}'), { get x() { throw new Error('getter invoked') } }]) expect(() => encode(value, 100)).toThrow()
 })
-test('display omits undefined object fields but requests and other unsupported data stay strict', async () => {
+test('display retains optional array positions while omitting undefined object fields', async () => {
   const h = harness()
   try {
-    expect((await h.run('output({ absent: undefined, nested: { absent: undefined, empty: "" } }); console.log({ absent: undefined });')).status).toBe('ok')
-    expect(h.outputs.map(event => event.value)).toEqual([{ nested: { empty: '' } }])
+    expect(await h.run("const optional = [1, undefined, 'ok', { absent: undefined, nested: [, undefined, null, ''] }]; output(optional)"))
+      .toMatchObject({ status: 'ok' })
+    expect(await h.run(`
+      if (optional[1] !== undefined || 0 in optional[3].nested || !Object.hasOwn(optional[3], 'absent')) {
+        throw Error('display changed the notebook value');
+      }
+      return optional;
+    `)).toMatchObject({ status: 'ok' })
+    expect(await h.run('return [Promise.resolve(undefined), 7]')).toMatchObject({ status: 'ok' })
+    const expected = [1, null, 'ok', { nested: [null, null, null, ''] }]
+    expect(h.outputs.map(event => event.value)).toEqual([expected, expected, [null, 7]])
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
+test('only display converts BigInt values and leaves unsupported inputs strict', async () => {
+  const h = harness()
+  try {
+    expect(await h.run("output({ big: [9007199254740993n] }); output(-2n); console.log({ absent: undefined });"))
+      .toMatchObject({ status: 'ok' })
+    expect(await h.run('return { big: [9007199254740993n] }')).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(event => event.value)).toEqual([{ big: ['9007199254740993n'] }, '-2n', { big: ['9007199254740993n'] }])
     for (const [index, source] of [
       'await tools.call({ nested: { absent: undefined } });',
+      'await tools.call({ nested: [undefined] });',
+      'await tools.call({ nested: [9007199254740993n] });',
       'output(undefined);',
-      'output([undefined]);',
       'output({ invalid: NaN });',
       'output({ invalid: () => {} });',
       'output({ get invalid() { return undefined; } });',
@@ -651,9 +672,33 @@ test('display omits undefined object fields but requests and other unsupported d
       expect((await h.run(source, `invalid-${index}`)).status).toBe('error')
     }
     expect(h.requests).toEqual([])
-    expect(h.outputs).toHaveLength(1)
+    expect(h.outputs).toHaveLength(3)
   } finally { h.runtime.dispose() }
 })
+
+test('explicit display snapshots data without running getters or proxy traps', async () => {
+  const h = harness()
+  try {
+    expect(await h.run(`
+      const sparse = [, undefined, 'ok'];
+      Object.setPrototypeOf(sparse, { get 0() { throw Error('inherited index ran'); } });
+      Object.prototype.toJSON = () => { throw Error('object toJSON ran'); };
+      Array.prototype.toJSON = () => { throw Error('array toJSON ran'); };
+      output({ sparse, list: [undefined] });
+      if (Object.hasOwn(globalThis, '__bridge')) throw Error('raw bridge exposed');
+    `)).toMatchObject({ status: 'ok' })
+    expect(await h.run(`output([{ get value() { throw Error('own getter ran'); } }]);`, 'getter'))
+      .toMatchObject({ status: 'error', error: 'Non-data property at value' })
+    expect(await h.run(`output([new Proxy({}, { ownKeys() { throw Error('ownKeys ran'); },
+      getPrototypeOf() { throw Error('getPrototypeOf ran'); } })]);`, 'proxy'))
+      .toMatchObject({ status: 'error', error: expect.stringMatching(/proxy/i) })
+    expect(await h.run('const cycle = []; cycle[0] = cycle; output(cycle);', 'cycle'))
+      .toMatchObject({ status: 'error', error: expect.stringContaining('Non-JSON data') })
+    expect(h.outputs.map(event => event.value)).toEqual([{ sparse: [null, null, 'ok'], list: [null] }])
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
 test('unsafe output keys leave saved data available without weakening tool inputs', async () => {
   const h = harness()
   try {
@@ -683,6 +728,14 @@ test('output and bridge payload caps', async () => {
   try {
     expect((await h.run('output("x".repeat(1000))')).status).toBe('error')
     expect((await h.run('await tools.call({bad: undefined})', 'b')).status).toBe('error')
+    expect(await h.run('output(Array(0xffffffff))', 'sparse-limit')).toMatchObject({
+      status: 'error', error: expect.stringContaining('selected output limit'),
+    })
+    expect(await h.run('output(Array(30).fill(undefined))', 'serialized-limit')).toMatchObject({
+      status: 'error', error: expect.stringContaining('Selected output exceeds the 128-byte output limit'),
+    })
+    expect(await h.run('output([undefined, "recovered"])', 'after-limits')).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(event => event.value)).toEqual([[null, 'recovered']])
   } finally { h.runtime.dispose() }
 })
 test('old manually-resumed continuations never borrow newer admission', async () => {

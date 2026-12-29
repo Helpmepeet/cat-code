@@ -668,24 +668,35 @@ async function initialize(l: RuntimeLimits) {
       failWrites = writes.fail;
       return writes;
     };
-    const validate = (value, display = true, ancestors = [], depth = 0, field = 'value', copy = false) => {
+    const selectionBudget = ${selectionBytes};
+    const validate = (value, display, ancestors = [], depth = 0, field = 'value', copy = display) => {
       if (depth > 64) throw new ErrorType('JSON nesting limit');
       if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
       if (typeof value === 'number' && finite(value)) return value;
-      if (typeof value !== 'object' || ancestors.includes(value)) throw new ErrorType('Non-JSON data at ' + field);
+      if (display && typeof value === 'bigint') return asString(value) + 'n';
+      if (typeof value !== 'object') throw new ErrorType('Non-JSON data at ' + field);
+      for (let i = 0; i < depth; i++) {
+        if (ancestors[i] === value) throw new ErrorType('Non-JSON data at ' + field);
+      }
+      if (display && isCompletionProxy(value)) throw new ErrorType('Proxy values cannot be displayed at ' + field);
       const array = isArray(value), proto = getPrototype(value);
       if (!array && proto !== plainPrototype && proto !== null) {
         if (proto === NativePromise.prototype) throw new ErrorType('Promise at ' + field + '. Await it before selecting the result.');
         throw new ErrorType('Non-plain data at ' + field);
       }
-      const next = [...ancestors, value];
+      // Display serializes a snapshot so inherited toJSON hooks and sparse
+      // array indices cannot run guest code. Shell inputs also use strict copies.
       const out = copy ? (array ? completionArray() : create(null)) : undefined;
       if (copy && array) {
         const length = descriptor(value, 'length').value;
-        if (length > ${l.messageBytes}) throw new ErrorType('Array exceeds the request limit');
+        if (display && 2 * length + 1 > selectionBudget) throw new ErrorType('Array exceeds the selected output limit. Select a smaller result.');
+        if (!display && length > ${l.messageBytes}) throw new ErrorType('Array exceeds the request limit');
         out.length = length;
       }
-      for (const key of keys(value)) {
+      define(ancestors, depth, completionDescriptor(value));
+      const own = keys(value);
+      for (let i = 0; i < own.length; i++) {
+        const key = own[i];
         if (array && key === 'length') continue;
         if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') {
           const hint = display ? '. Check which operations completed before retrying' + unsafeOutputHint : '';
@@ -694,9 +705,13 @@ async function initialize(l: RuntimeLimits) {
         const d = descriptor(value, key);
         if (shellMethod(value, key, d)) continue;
         if (!completionHasOwn(d, 'value') || !d.enumerable) throw new ErrorType('Non-data property at ' + key);
-        if (display && !array && d.value === undefined) continue;
-        const item = validate(d.value, display, next, depth + 1, key, copy);
-        if (copy) define(out, key, completionDescriptor(item));
+        let item = d.value;
+        if (display && item === undefined) {
+          if (!array) continue;
+          item = null; // Match implicit display without dropping the array position.
+        }
+        const snapshot = validate(item, display, ancestors, depth + 1, key, copy);
+        if (out) define(out, key, completionDescriptor(snapshot));
       }
       return out;
     };
@@ -710,7 +725,10 @@ async function initialize(l: RuntimeLimits) {
         if (!fromShellQueue) flushShell();
       }
       let text;
-      try { validate(value, display); text = stringify(value); } catch (error) {
+      try {
+        const snapshot = validate(value, display);
+        text = stringify(display ? snapshot : value);
+      } catch (error) {
         if (!display) invalidInput();
         throw error;
       }
@@ -726,7 +744,6 @@ async function initialize(l: RuntimeLimits) {
       configurable: true, get,
       set(value) { define(notebook, name, { value, writable: true, configurable: true, enumerable: true }); },
     });
-    const selectionBudget = ${selectionBytes};
     ${guestOutput}
     ${guestTimers}
     ${namedToolHelpers}
