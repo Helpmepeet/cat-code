@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
+import { selectPaneFollowIntent } from './paneAnchorModel.js'
 import {
   observePaneScroll, observePaneBottomLock, reportPaneLayoutChange,
   reportPaneHeightCorrection, flushPaneScrollCorrections, compensatePanePrefix,
@@ -67,6 +68,31 @@ function fixture(ownerFirst = false) {
     setFollowing: (value: boolean) => { following = value },
   }
 }
+
+test('browser clamp during bottom follow updates intent without character geometry work', () => {
+  const f = fixture()
+  f.resetReads()
+  f.grow(0, -418)
+  f.pane.scrollTop -= 418
+  reportPaneLayoutChange(f.pane)
+  flushPaneScrollCorrections(f.pane)
+  expect(f.callbacks).toEqual([23_502])
+
+  f.grow(0, 234)
+  const input = {
+    following: true,
+    previousScrollTop: f.callbacks[0]!,
+    scrollTop: f.pane.scrollTop,
+    gap: f.pane.scrollHeight - f.pane.scrollTop - f.pane.clientHeight,
+  }
+  expect(selectPaneFollowIntent(input)).toBe(true)
+  expect(selectPaneFollowIntent({ ...input, scrollTop: input.scrollTop - 1, gap: input.gap + 1 })).toBe(false)
+
+  reportPaneLayoutChange(f.pane)
+  flushPaneScrollCorrections(f.pane)
+  expect(f.pane.scrollTop).toBe(23_736)
+  expect(f.reads()).toBe(0)
+})
 
 test('bottom-follow streaming and early flushes do no character geometry work', () => {
   const f = fixture()
