@@ -22,6 +22,9 @@ test('$ runs quoted file redirects through Bash and honors PreToolUse denial', a
     '// fixture-next-cell',
     'const denied = await $`printf refused > ${"hook-denied.txt"}`.nothrow();',
     'output({ denied: denied.error });',
+    '// fixture-next-cell',
+    'const loop = await $`for f in ${["hook-denied.txt"]}; do printf refused > "$f"; done`.nothrow();',
+    'output({ denied: loop.error });',
   ].join('\n')
 
   try {
@@ -66,9 +69,9 @@ test('$ runs quoted file redirects through Bash and honors PreToolUse denial', a
     const cells = transcript.flatMap(message =>
       message.toolUseResult?.kind === 'code-mode' ? [message.toolUseResult] : [],
     )
-    expect(cells).toHaveLength(2)
-    const [completed, denied] = cells
-    expect(completed?.status).toBe('completed')
+    expect(cells).toHaveLength(3)
+    const [completed, ...denials] = cells
+    expect(completed?.status, completed?.output).toBe('completed')
     expect(JSON.parse(completed!.output.split('\n\n[Code Mode]')[0]!)).toEqual({
       input: 'file contents',
       result: 'file contents+more',
@@ -85,11 +88,17 @@ test('$ runs quoted file redirects through Bash and honors PreToolUse denial', a
       "cat < 'output '\\''quotes; space.txt'",
       "(printf %s 'file contents+more'; (printf %s ':group'))",
     ])
-    expect(denied?.calls.map(call => call.status), denied?.output).toEqual(['failed'])
-    expect(denied?.output).toContain('Blocked by permissions. PreToolUse:Bash hook error: fixture hook denial')
-    expect(JSON.parse(denied!.output.split('\n\n[Code Mode]')[0]!)).toMatchObject({
-      denied: expect.stringContaining('withheld by a tool hook'),
-    })
+    expect(hookCommands.slice(5)).toEqual([
+      "printf refused > 'hook-denied.txt'",
+      `for f in 'hook-denied.txt'; do printf refused > "$f"; done`,
+    ])
+    for (const denied of denials) {
+      expect(denied.calls.map(call => call.status), denied.output).toEqual(['failed'])
+      expect(denied.output).toContain('Blocked by permissions. PreToolUse:Bash hook error: fixture hook denial')
+      expect(JSON.parse(denied.output.split('\n\n[Code Mode]')[0]!)).toMatchObject({
+        denied: expect.stringContaining('withheld by a tool hook'),
+      })
+    }
     expect(await Bun.file(join(workspace, 'hook-denied.txt')).exists()).toBeFalse()
   } finally {
     await rm(root, { recursive: true, force: true })

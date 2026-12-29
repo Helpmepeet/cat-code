@@ -321,21 +321,24 @@ test('$ distinguishes real command failure, malformed shell input, and recovery'
   })
 }, TEST_TIMEOUT_MS)
 
-test('an unsupported literal in an interpolated command identifies the character and how to quote it', async () => {
-  await withFixture(`
-    const path = "one file";
-    let reason;
-    try { await $\`git diff --check HEAD^ HEAD -- \${path}\`; }
-    catch (error) { reason = error.message; }
-    const check = await $\`printf '%s ' 'HEAD^' \${path}\`;
-    output({reason, text: check.stdout});
-  `, async () => {}, async cell => {
-    expect(cell.status).toBe('completed')
-    expect(cell.calls).toHaveLength(1)
-    const { reason, text } = JSON.parse(selected(cell))
-    expect(reason).toContain('unquoted "^"')
-    expect(reason).toContain('Quote the literal word')
-    expect(text).toBe('HEAD^ one file ')
+test('$ runs compound shell arguments and shows the quoted commands to the engine', async () => {
+  await withFixture([
+    'const paths = ["a file", "b; $(printf wrong)"];',
+    'const loop = await $`for f in ${paths}; do printf "<%s>" "$f"; done`.text();',
+    'const rev = await $`printf "%s " HEAD^ ${"base"}^ head_sha=${paths[0]}`.text();',
+    'const cli = "printenv";',
+    'const env = await $`EXAMPLE=${paths[1]} ${cli} EXAMPLE`.text();',
+    'output({loop, rev, env});',
+  ].join('\n'), async () => {}, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({
+      loop: '<a file><b; $(printf wrong)>', rev: 'HEAD^ base^ head_sha=a file ', env: 'b; $(printf wrong)\n',
+    })
+    expect(cell.calls.map(call => (call.input as { command: string }).command)).toEqual([
+      `for f in 'a file' 'b; $(printf wrong)'; do printf "<%s>" "$f"; done`,
+      `printf "%s " HEAD^ 'base'^ head_sha='a file'`,
+      `EXAMPLE='b; $(printf wrong)' 'printenv' EXAMPLE`,
+    ])
   })
 }, TEST_TIMEOUT_MS)
 

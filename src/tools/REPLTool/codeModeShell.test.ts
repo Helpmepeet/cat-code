@@ -25,15 +25,14 @@ test('literal sh templates do not need argument-position preflight', () => {
   expect(buildCodeModeShellCommand({ literals: [literal], values: [] })).toBe(literal)
 })
 
-test('a diagnostic identifies the active tag and offers its actual recovery syntax', () => {
+test('diagnostics name the active tag and distinguish legacy sh restrictions', () => {
   for (const dollar of [false, true]) {
-    const tag = dollar ? '$' : 'sh'
-    for (const prefix of ['cat # ', 'cat "', 'cat \\', '']) {
-      expect(() => buildCodeModeShellCommand({ dollar, literals: [prefix, ''], values: ['file'] })).toThrow(tag)
+    for (const prefix of ['cat # ', 'cat "', 'cat \\']) {
+      expect(() => buildCodeModeShellCommand({ dollar, literals: [prefix, ''], values: ['file'] })).toThrow(dollar ? '$' : 'sh')
     }
-    expect(() => buildCodeModeShellCommand({ dollar, literals: ['NAME=', ' printenv NAME'], values: ['item'] }))
-      .toThrow(dollar ? '.env(' : 'assignment')
   }
+  expect(() => buildCodeModeShellCommand({ literals: ['', ''], values: ['file'] })).toThrow('literal command name')
+  expect(() => buildCodeModeShellCommand({ literals: ['NAME=', ' printenv NAME'], values: ['item'] })).toThrow('assignment')
 })
 
 test('a later interpolation still requires a check even after a complete command', () => {
@@ -58,7 +57,6 @@ test.each([
   { literals: ['printf x > ', '\\\n.txt'], value: 'a', message: 'separate word' },
   { literals: ['printf x > ', ' > ;'], value: 'a', message: 'redirection a target' },
   { literals: ['printf x > ', ' "'], value: 'a', message: 'unterminated quote' },
-  { literals: ['cat <', ' <(printf data)'], value: 'a', message: 'process substitution' },
   { literals: ['cat < \\', ''], value: 'a', message: 'backslash touches' },
 ])('$ rejects unverified redirection syntax: $literals', ({ literals, value, message }) => {
   const target = typeof value === 'object' ? [...value] : value
@@ -82,7 +80,6 @@ test.each([
   { literals: ['(printf %s ', ') > ;'], values: ['fixture'], message: 'redirection a target' },
   { literals: ['(printf %s ', ')suffix; true'], values: ['fixture'], message: 'after a subshell' },
   { literals: ['(printf %s ', ') (true)'], values: ['fixture'], message: 'parenthesis syntax' },
-  { literals: ['(if true; then printf %s ', '; fi)'], values: ['fixture'], message: 'shell control flow' },
 ])('$ rejects ambiguous or malformed parenthesis syntax: $literals', ({ literals, values, message }) => {
   expect(() => buildCodeModeShellCommand({ dollar: true, literals: [...literals], values: [...values] })).toThrow(message)
 })
@@ -90,6 +87,29 @@ test.each([
 test('sh still refuses an interpolation inside a subshell group', () => {
   expect(() => buildCodeModeShellCommand({ literals: ['(printf %s ', ')'], values: ['a'] }))
     .toThrow('parenthesis syntax')
+})
+
+test.each([
+  { literals: ['cat <<EOF\n', '\nEOF'], message: 'heredoc' },
+  { literals: ['echo $(printf %s "', '")'], message: 'outside quotes' },
+  { literals: ['echo $((1 + ', '))'], message: 'arithmetic' },
+  { literals: ['echo $(printf %s ', ''], message: 'closing parenthesis' },
+  { literals: ['RANDOM=', ' printenv RANDOM'], message: 'shell controls' },
+  { literals: ['typeset -i count=', ''], message: 'declaration assignment' },
+  { literals: ['if true; then COLUMNS=', ' printenv COLUMNS; fi'], message: 'shell controls' },
+  { literals: ['for f in "', '"; do :; done'], message: 'outside quotes' },
+  { literals: ['echo ', ' \0'], message: 'NUL' },
+])('$ keeps unsafe insertions out of compound commands: $literals', ({ literals, message }) => {
+  expect(() => buildCodeModeShellCommand({ dollar: true, literals: [...literals], values: ['data'] })).toThrow(message)
+})
+
+test('$ validates each chained assignment without confusing a flag for an assignment', () => {
+  expect(() => buildCodeModeShellCommand({
+    dollar: true, literals: ['NAME=', ' RANDOM=', ' printenv NAME'], values: ['first', 'second'],
+  })).toThrow('shell controls')
+  expect(buildCodeModeShellCommand({
+    dollar: true, literals: ['printf %s path=', ''], values: ['literal'],
+  })).toBe("printf %s path='literal'")
 })
 
 test('the dollar helper defaults to the shell handoff deadline without changing ordinary sh', () => {
@@ -109,6 +129,28 @@ test.each(['1+2', '0008', 'non-numeric'])('.env does not hand arithmetic to the 
 })
 
 for (const shell of ['/bin/bash', '/bin/zsh']) {
+  test(`$ keeps loop values, assignments and substitutions literal in ${shell}`, () => {
+    const args = shell.endsWith('zsh') ? ['-f'] : ['--noprofile', '--norc']
+    const value = "one 'file; $(printf sneaky) *"
+    const other = 'two words'
+    const run = (literals: string[], ...values: (string | string[])[]) => {
+      const command = buildCodeModeShellCommand({ dollar: true, literals, values })
+      const result = Bun.spawnSync([shell, ...args, '-c', command])
+      expect(result.stderr.toString(), command).toBe('')
+      expect(result.exitCode, command).toBe(0)
+      return result.stdout.toString()
+    }
+    expect(run(['for f in ', '; do case "$f" in *) printf "<%s>" "$f" ;; esac; done; printf %s ', ''], [value, other], 'end')).toBe(`<${value}><${other}>end`)
+    expect(run(['(if true; then printf %s ', '; fi)'], value)).toBe(value)
+    expect(run(['command -v cat >/dev/null; NAME=', ' ', ' NAME'], value, 'printenv')).toBe(value + '\n')
+    expect(run(['env -i NAME=', ' /usr/bin/printenv NAME'], value)).toBe(value + '\n')
+    expect(run(['printf "%s " HEAD^ ', '^ head_sha=', ''], 'base', value)).toBe(`HEAD^ base^ head_sha=${value} `)
+    expect(run(["awk -v a=", " 'BEGIN {printf \"%s\", a}'"], other)).toBe(other)
+    expect(run(['x=$(printf %s ', '); printf %s "$x"; cat <(printf %s ', ')'], value, other)).toBe(value + other)
+    expect(run(['cat <', ' <(printf %s ok)'], '/dev/null')).toBe('ok')
+    expect(run(["printf %s ", "; cat <<'EOF'\nliteral\nEOF"], value)).toBe(value + 'literal\n')
+    expect(run(["sh -s -- ", " <<'EOF'\nprintf %s \"$1\"\nEOF"], value)).toBe(value)
+  })
   test(`$ permits bare arguments in simple subshells with ${shell}`, () => {
     const cwd = mkdtempSync(join(tmpdir(), 'code-mode-group-'))
     try {

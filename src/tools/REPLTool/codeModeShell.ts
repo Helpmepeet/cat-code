@@ -102,11 +102,14 @@ const horizontalBlank = /^[ \t]/
 const fileRedirection = /^(?:<|<>|>>?|>\||&>>?)$/
 // These words can change where the shell expects a command or other syntax.
 // Ordinary executables and builtins may interpret their arguments independently.
-const commandSyntax = new Set([
+const shCommandSyntax = new Set([
   '!', 'always', 'builtin', 'case', 'command', 'coproc', 'do', 'done', 'elif', 'else',
   'end', 'esac', 'exec', 'fi', 'for', 'foreach', 'function', 'if', 'in', 'nocorrect',
   'noglob', 'repeat', 'select', 'then', 'time', 'until', 'while',
 ])
+
+const commandPrefixes = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'command', 'exec', 'time', 'builtin'])
+const declarationCommands = new Set(['declare', 'typeset', 'integer', 'local', 'export', 'readonly'])
 
 function rawLiteral(text: string): string {
   return text.replace(/(\\+)(`|\$\{)/g, (match, slashes: string, suffix: string) =>
@@ -145,37 +148,51 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
   if (!values.length) return parts[0]!
 
   const namedParameter = dollar
-    ? /\$(?:[A-Za-z_]\w*|[\d?@*#$!-]|\{(?:[A-Za-z_]\w*|\d+|[?@*#$!-])\})/y
+    ? /\$(?:[A-Za-z_]\w*|[\d?@*#$!-]|\{(?:[A-Za-z_]\w*(?::-[A-Za-z0-9_./-]*)?|\d+|[?@*#$!-])\})/y
     : /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/y
-  const braceList = /\{[A-Za-z0-9_./-]+(?:,[A-Za-z0-9_./-]+)+\}/y
+  const braceList = dollar
+    ? /\{(?:[A-Za-z0-9_./-]*,)+[A-Za-z0-9_./-]*\}/y
+    : /\{[A-Za-z0-9_./-]+(?:,[A-Za-z0-9_./-]+)+\}/y
+  const globClass = /\[[A-Za-z0-9_!-]+\]/y
   const numericGlob = /<[0-9]*-[0-9]*>/y
   let quote = ''
   let word = ''
-  let commandSeen = false
+  let commandName = ''
   let optionsEnded = false
   let redirect = ''
   let comment = false
   let result = ''
-  let subshellDepth = 0
+  let cases = 0
+  // A group starts a new command; a substitution resumes the containing word.
+  const groups: (null | { word: string; commandName: string; redirect: string; kind: string })[] = []
   let subshellClosed = false
   function finishWord() {
     if (!word) return
     if (redirect) redirect = ''
     else if (subshellClosed) unsupported('a word after a subshell')
-    else if (!commandSeen && !assignment.test(word)) {
-      if (commandSyntax.has(word)) unsupported(`shell control flow or command modifiers (${word})`)
-      if (!(dollar && word === '[') && !/^[A-Za-z_./][A-Za-z0-9_./-]*$/.test(word)) {
+    else if (!commandName && !assignment.test(word)) {
+      if (!dollar && shCommandSyntax.has(word)) unsupported(`shell control flow or command modifiers (${word})`)
+      if (dollar && commandPrefixes.has(word)) {
+        word = ''
+        return
+      }
+      if (dollar && word === 'case') {
+        if (groups.length) unsupported('a nested case pattern')
+        cases++
+      }
+      if (dollar && word === 'esac' && cases) cases--
+      if (!dollar && !/^[A-Za-z_./][A-Za-z0-9_./-]*$/.test(word)) {
         throw new RuntimeRequestError(`Write the ${tag} command name as a plain, unquoted name or path before using interpolated arguments.`)
       }
-      commandSeen = true
-    } else if (commandSeen && word === '--') optionsEnded = true
+      commandName = word
+    } else if (commandName && word === '--') optionsEnded = true
     word = ''
   }
 
   function endCommand() {
     finishWord()
     if (redirect) missingRedirectTarget()
-    commandSeen = false
+    commandName = ''
     optionsEnded = false
     subshellClosed = false
   }
@@ -207,6 +224,13 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
             throw new RuntimeRequestError(`This ${tag} line continuation may join shell tokens. Put the joined text on one line.`)
           }
         } else word += char + escaped
+      } else if (dollar && !quote && next === '(' && (char === '$' || char === '<' || char === '>')) {
+        if (part[offset + 2] === '(') unsupported('shell arithmetic')
+        if (subshellClosed) unsupported('a word after a subshell')
+        groups.push({ word, commandName, redirect, kind: char === '$' ? 'command' : 'process' })
+        word = redirect = ''
+        commandName = ''
+        offset++
       } else if (char === '$' && quote !== "'") {
         namedParameter.lastIndex = offset
         const parameter = namedParameter.exec(part)?.[0]
@@ -231,7 +255,15 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       } else if (char === '#' && !word) {
         comment = true
       } else if (char === '<' || char === '>' || (char === '&' && next === '>')) {
-        if (char === '<' && next === '<') unsupported('a heredoc or here-string')
+        if (char === '<' && next === '<') {
+          // A here-document changes the meaning of quotes in the following lines.
+          // Only leave it to the shell once all insertions have been checked.
+          if (dollar && index === values.length && !redirect && !groups.length) return result + part
+          if (!dollar || part[offset + 2] !== '<' || !part.slice(offset + 3).trimStart()) unsupported('a heredoc or here-string')
+          finishWord()
+          offset += 2
+          continue
+        }
         numericGlob.lastIndex = offset
         if (char === '<' && numericGlob.test(part)) unsupported('a zsh numeric glob')
         if (redirect && !word) missingRedirectTarget()
@@ -246,10 +278,15 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       } else if (char === '\n' || char === ';' || char === '|' || char === '&') {
         // Nothing following this unquoted operator can change how the last
         // value was quoted. Leave independent literal syntax to the shell.
-        if (index === values.length && !subshellDepth) {
+        if (index === values.length && !groups.length) {
           if (subshellClosed) finishWord()
           if (dollar && redirect && !word) missingRedirectTarget()
           return result + part
+        }
+        if (dollar && cases && char === ';' && next === ';') {
+          offset++
+          endCommand()
+          continue
         }
         if ((char === ';' && (next === ';' || next === '&')) || (char === '|' && next === '&') ||
             (char === '&' && (next === '!' || next === '|'))) unsupported('this shell control operator')
@@ -258,21 +295,38 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       } else if (dollar && char === '(') {
         // A subshell starts a command. Never enter a parenthesized word.
         if (next === '(') unsupported('shell arithmetic')
-        if (next === ')' || next === '|' || word || commandSeen || redirect || subshellClosed) {
+        if (next === ')' || next === '|' || word || commandName || redirect || subshellClosed) {
           unsupported('parenthesis syntax such as arrays or process substitution')
         }
-        subshellDepth++
+        groups.push(null)
       } else if (dollar && char === ')') {
-        if (!subshellDepth) unsupported('an unmatched closing parenthesis')
+        if (cases && !groups.length) {
+          endCommand()
+          continue
+        }
+        const outer = groups.pop()
+        if (outer === undefined) unsupported('an unmatched closing parenthesis')
         endCommand()
-        subshellDepth--
-        subshellClosed = true
+        if (outer) {
+          word = outer.word + '$()'
+          commandName = outer.commandName
+          redirect = outer.redirect
+        } else subshellClosed = true
+      } else if (dollar && char === '{' && next === '}') {
+        word += '{}'
+        offset++
       } else if (char === '{') {
         braceList.lastIndex = offset
         const expansion = braceList.exec(part)?.[0]
         if (!expansion) unsupported('brace syntax other than a compact comma list such as {a,b}')
         word += expansion
         offset += expansion.length - 1
+      } else if (dollar && char === '[' && word && !/^[A-Za-z_]\w*$/.test(word)) {
+        globClass.lastIndex = offset
+        const glob = globClass.exec(part)?.[0]
+        if (!glob) unsupported('a complex bracket expression')
+        word += glob
+        offset += glob.length - 1
       } else if (dollar && (char === '[' || char === ']') && !word && (!next || wordBoundary.test(next))) {
         word = char
       } else if (char === '!' && !word && (!next || wordBoundary.test(next))) {
@@ -280,7 +334,7 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       } else {
         if (char === '(' || char === ')') unsupported('parenthesis syntax such as grouping, arrays, or process substitution')
         if (char === '[' || char === ']') unsupported('bracket syntax such as tests, globs, or subscripts')
-        if (!/[A-Za-z0-9_./%:@+,=*?~\-]/.test(char)) {
+        if (!(dollar && char === '^') && !/[A-Za-z0-9_./%:@+,=*?~\-]/.test(char)) {
           throw new RuntimeRequestError(`${tag} cannot verify argument positions with unquoted ${JSON.stringify(char)}. Quote the literal word if you mean it as text. Keep interpolated arguments outside quotes.`)
         }
         word += char
@@ -293,11 +347,17 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
     if (quote) throw new RuntimeRequestError(`Put the ${tag} value outside quotes. ${tag} quotes each interpolated argument for you.`)
     if (redirect && !dollar) throw new RuntimeRequestError('The sh value cannot be a redirection target. Write the target in the shell text or pass the value to a command that takes a path argument.')
     if (subshellClosed && !redirect) unsupported('an argument after a subshell')
-    if (!redirect && assignment.test(word)) throw new RuntimeRequestError(dollar
-      ? 'Use .env({NAME: value}) to set an environment variable on this $ command.'
-      : 'The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
+    if (!redirect && assignment.test(word)) {
+      if (!dollar) throw new RuntimeRequestError('The sh value cannot be joined to an assignment. Pass it as a separate argument to a literal command instead.')
+      const name = word.split(/[+=]/, 1)[0]!
+      // Declarations can assign arithmetic or reference attributes even to new names.
+      if (declarationCommands.has(commandName)) unsupported('a shell declaration assignment')
+      if (!commandName && (nonLiteralShellParameters.has(name) || decimalParameters.has(name))) {
+        throw new RuntimeRequestError(`The shell controls how ${name} is assigned. Use .env() with an ordinary variable name.`)
+      }
+    }
     const endsArgument = nextPart
-      ? wordBoundary.test(nextPart) || /^\\\n[ \t]/.test(nextPart) || (subshellDepth > 0 && nextPart.startsWith(')'))
+      ? wordBoundary.test(nextPart) || /^\\\n[ \t]/.test(nextPart) || (groups.length > 0 && nextPart.startsWith(')'))
       : index + 1 === values.length
     const value = values[index]
     if (redirect) {
@@ -311,12 +371,14 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       if (value === '') throw new RuntimeRequestError('Pass a nonempty path as the $ redirection target.')
     }
     const joined = dollar && !redirect && !Array.isArray(value) &&
-      /^(?:[A-Za-z0-9_./%:@+,=\-]|'')*$/.test(word) &&
-      (endsArgument || !nextPart || /^[A-Za-z0-9_./%:@+,=\-*?]/.test(nextPart))
+      /^(?:[A-Za-z0-9_./%:@+,=~^\-]|'')*$/.test(word) &&
+      (endsArgument || !nextPart || /^[A-Za-z0-9_./%:@+,=\-*?^]/.test(nextPart))
     if (!joined && (word || !endsArgument)) {
       throw new RuntimeRequestError(`Use a separate argument for this ${tag} value. Check that it is not joined to other text or another value. Build the full argument in JavaScript or use a glob-aware tool for dynamic patterns.`)
     }
-    if (!commandSeen && !subshellClosed) throw new RuntimeRequestError(`The ${tag} value must follow a literal command name. It cannot supply the command name.`)
+    const group = groups.at(-1)
+    if (group && !commandName && !redirect) unsupported(`a ${group.kind} substitution command name`)
+    if (!dollar && !commandName && !subshellClosed) throw new RuntimeRequestError(`The ${tag} value must follow a literal command name. It cannot supply the command name.`)
     const args = Array.isArray(value) ? value : [value]
     if (!args.length) throw new RuntimeRequestError(`The sh argument array is empty. Handle the empty case before running the command. ${valueHelp}`)
     result += args.map(item => {
@@ -330,10 +392,11 @@ export function buildCodeModeShellCommand(request: Record<string, JsonValue>): s
       }
       return quoteArgument(argument)
     }).join(' ')
-    word = "''" // The last inserted argument occupies this word until the next delimiter.
+    // A prefix assignment doesn't consume the command position, even in a chain.
+    word = !commandName && assignment.test(word) ? word + "''" : "''"
   }
   if (quote) throw new RuntimeRequestError(`Close the unterminated quote in the ${tag} command.`)
-  if (subshellDepth) throw new RuntimeRequestError('Close the subshell group with a closing parenthesis.')
+  if (groups.length) throw new RuntimeRequestError('Close the subshell group with a closing parenthesis.')
   finishWord()
   if (redirect) missingRedirectTarget()
   return result
