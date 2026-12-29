@@ -1919,6 +1919,27 @@ describe('session storage', () => {
     expect(logs[0]?.firstPrompt).toBe(recorded ? 'What hosting is free?' : 'Help deploy the shop app')
   })
 
+  test('catalog metadata preserves separate head and tail fields from a large transcript', async () => {
+    const cwd = '/tmp/โครงการ'
+    const firstPrompt = 'Check the deployment'
+    const customTitle = 'Notes "one" \ud800'
+    const transcript = [
+      { type: 'user', sessionId, cwd, sessionBinding: { kind: 'project' },
+        message: { role: 'user', content: firstPrompt } },
+      { type: 'assistant', sessionId, message: { role: 'assistant', content: 'x'.repeat(160 * 1024) } },
+      { type: 'custom-title', sessionId, customTitle },
+      { type: 'tag', sessionId, tag: 'release', gitBranch: 'feature/test' },
+    ].map(entry => JSON.stringify(entry)).join('\n')
+    await writeFile(getTranscriptPathForSession(sessionId), transcript + '\n')
+
+    const { logs } = await enrichLogs(await getSessionFilesLite(tempDir), 0, 1)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatchObject({
+      firstPrompt, customTitle, projectPath: cwd, sessionBinding: { kind: 'project' },
+      tag: 'release', gitBranch: 'feature/test',
+    })
+  })
+
   test('enrichment retains the transcript entrypoint for catalog eligibility', async () => {
     const transcript = {
       type: 'user',

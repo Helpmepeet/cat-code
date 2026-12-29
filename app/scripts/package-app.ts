@@ -13,10 +13,8 @@ import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses'
  * packaging step compiles the sidecar and its whole engine graph into a single
  * standalone Bun executable that ships inside the bundle
  * (`app/sidecar/packagedEntry.ts` selects the mode). The engine's pinned
- * ripgrep companion ships beside it; no package-manager dependency is involved.
- * `bun build --compile` is the same mechanism `scripts/build.ts` already uses
- * for `cli-dev`, and the assembly below is `cp` plus PlistBuddy plus `codesign`,
- * exactly as `prepare-dev-electron.ts` does for the dev binary.
+ * ripgrep companion and Sharp's native libraries ship beside it. The compiler
+ * is a build-time dependency. App assembly uses `cp`, PlistBuddy and `codesign`.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -35,10 +33,10 @@ import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
-import { SIDECAR_RUNTIME_ARGS, PACKAGED_SIDECAR_BINARY } from '../main/mainDecisions.js'
+import { PACKAGED_SIDECAR_BINARY } from '../main/mainDecisions.js'
 import { scanPackagedBundle, formatBundleScanFindings } from './packagedBundleScan.js'
 import { buildPngIcnsFromIconset } from './pngIcns.js'
-import { buildImageRuntime } from '../../scripts/buildImageRuntime.js'
+import { copyImageLibraries } from '../../scripts/buildImageRuntime.js'
 import { BUNDLED_RIPGREP_SHA256 } from '../../src/utils/bundledRipgrep.js'
 import { MINIMUM_MACOS_VERSION, verifyMacOSCompatibility } from './macosCompatibility.js'
 
@@ -126,60 +124,14 @@ function buildMainAndPreload(stamp: { commitId: string; buildId: string }): void
   })
 }
 
-async function buildSidecar(): Promise<void> {
+function buildSidecar(): void {
   console.log('[package] sidecar (compiled, standalone)')
   mkdirSync(join(RESOURCES, 'sidecar'), { recursive: true })
   const outfile = join(RESOURCES, 'sidecar', PACKAGED_SIDECAR_BINARY)
-  // Features are baked in from the SAME list the development spawn passes as
-  // Bun runtime flags for the SESSION sidecar, so the packaged engine is the
-  // engine that was tested. One binary serves all five modes, so the three
-  // disposable workers get those features here even though development starts
-  // them without: see the divergence note on `SIDECAR_MODE_ENTRIES`.
-  const features = SIDECAR_RUNTIME_ARGS.filter(arg => arg.startsWith('--feature='))
-  const cmd = [
-    'bun',
-    'build',
-    join(appRoot, 'sidecar', 'packagedEntry.ts'),
-    ...(features.includes('--feature=CODE_MODE')
-      ? [join(appRoot, '..', 'src', 'tools', 'REPLTool', 'runtime', 'worker.ts'), '--entry-naming=[name].[ext]']
-      : []),
-    '--compile',
-    '--target',
-    'bun',
-    '--format',
-    'esm',
-    '--outfile',
-    outfile,
-    '--packages',
-    'bundle',
-    '--conditions',
-    'bun',
-    ...features,
-    // Optional native addons the engine loads defensively; they are absent from
-    // this source snapshot and `scripts/build.ts` externalizes them the same way.
-    '--external', '@ant/*',
-    '--external', 'audio-capture-napi',
-    '--external', 'image-processor-napi',
-    '--external', 'modifiers-napi',
-    '--external', 'url-handler-napi',
-    // Mirrors `scripts/build.ts`. `USER_TYPE` folds away the internal-only
-    // `require()`s that do not exist in this snapshot, and MACRO is the engine's
-    // build-metadata global — `initializeRuntime.ts` shims it only when a build
-    // did not define it, which is exactly this case.
-    '--define', 'process.env.USER_TYPE="external"',
-    '--define', 'process.env.CLAUDE_CODE_FORCE_FULL_LOGO="true"',
-    '--define', 'process.env.CLAUDE_CODE_VERIFY_PLAN="false"',
-    '--define', 'process.env.CCR_FORCE_BUNDLE="true"',
-    '--define', `MACRO.VERSION=${JSON.stringify(engineVersion())}`,
-    '--define', `MACRO.BUILD_TIME=${JSON.stringify(new Date().toISOString())}`,
-    '--define', 'MACRO.PACKAGE_URL="@cat-code/desktop"',
-    '--define', 'MACRO.NATIVE_PACKAGE_URL=undefined',
-    '--define', 'MACRO.FEEDBACK_CHANNEL="github"',
-    '--define', 'MACRO.ISSUES_EXPLAINER="This build is local-use only."',
-    '--define', 'MACRO.VERSION_CHANGELOG="Local desktop build."',
-  ]
-  run(cmd[0]!, cmd.slice(1), { cwd: repoRoot })
-  await buildImageRuntime(outfile)
+  // Only this macOS packaging step needs the ahead-of-time compiler.
+  const compiler = join(appRoot, 'node_modules', '@oven', 'bun-darwin-aarch64', 'bin', 'bun')
+  run(compiler, ['--no-install', join(here, 'compileSidecar.ts'), outfile, engineVersion()], { cwd: repoRoot })
+  copyImageLibraries(outfile)
 }
 
 function copyRipgrep(): void {
@@ -417,7 +369,7 @@ async function main(): Promise<void> {
   buildMainAndPreload(info)
   assembleBundle()
   copyPayload()
-  await buildSidecar()
+  buildSidecar()
   copyRipgrep()
   cpSync(join(appRoot, 'licenses'), join(RESOURCES, 'licenses', 'file-previews'), { recursive: true })
   console.log(`[package] verified macOS ${MINIMUM_MACOS_VERSION}+ deployment targets for ${verifyMacOSCompatibility(CONTENTS)} native images`)

@@ -102,6 +102,25 @@ export const SyntheticOutputTool = buildTool({
 
 type CreateResult = { tool: Tool<InputSchema> } | { error: string }
 
+/**
+ * Title and name requests send a fixed declaration and parse the model reply
+ * themselves. Only execution needs a compiled validator. For supplied schemas
+ * use createSyntheticOutputTool to report schema errors before making a request.
+ */
+export function declareStructuredOutputTool(
+  schema: ToolInputJSONSchema,
+): Tool<InputSchema> {
+  return {
+    ...SyntheticOutputTool,
+    inputJSONSchema: schema,
+    async call(...args) {
+      const result = createSyntheticOutputTool(schema)
+      if ('error' in result) throw new Error(result.error)
+      return result.tool.call(...args)
+    },
+  }
+}
+
 // Workflow scripts call agent({schema: BUGS_SCHEMA}) 30-80 times per run with
 // the same schema object reference. Without caching, each call does
 // new Ajv() + validateSchema() + compile() (~1.4ms of JIT codegen). Identity

@@ -1,3 +1,4 @@
+import { feature } from 'bun:bundle'
 import type { Buffer } from 'buffer'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -66,9 +67,9 @@ export async function getImageCreator(): Promise<SharpCreator> {
 type MaybeDefault<T> = T | { default: T }
 
 async function loadSharp<T>(): Promise<MaybeDefault<T>> {
-  if (isInBundledMode()) {
-    // Sharp's dynamic addon lookup cannot be embedded by Bun's compiler.
-    // Resolve only the build-owned companion, never cwd or a global package.
+  if (isInBundledMode() && !feature('PACKAGED_NATIVE_SHARP')) {
+    // The CLI ships Sharp's JavaScript as a companion. Desktop embeds it
+    // and binds only its native addon at the fixed package path.
     const path = join(dirname(process.execPath), 'image-runtime', 'sharp.cjs')
     return createRequire(process.execPath)(path) as MaybeDefault<T>
   }

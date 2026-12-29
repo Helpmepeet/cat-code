@@ -2,8 +2,8 @@ import { cpSync, mkdirSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
-/** Ship only Sharp's bundled JS and the platform's native runtime, not node_modules. */
-export async function buildImageRuntime(executable: string): Promise<string> {
+/** Copy Sharp's native runtime while preserving its library layout. */
+export function copyImageLibraries(executable: string): string {
   const require = createRequire(import.meta.url)
   const platform = `${process.platform}-${process.arch}`
   if (process.platform !== 'darwin') {
@@ -21,6 +21,13 @@ export async function buildImageRuntime(executable: string): Promise<string> {
   for (const name of readdirSync(vips)) {
     if (name.endsWith('.dylib')) cpSync(join(vips, name), join(vipsOutput, name))
   }
+  return root
+}
+
+/** Ship only Sharp's bundled JS and the platform's native runtime, not node_modules. */
+export async function buildImageRuntime(executable: string): Promise<string> {
+  const root = copyImageLibraries(executable)
+  const require = createRequire(import.meta.url)
   const result = await Bun.build({
     entrypoints: [require.resolve('sharp')],
     outdir: root,

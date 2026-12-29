@@ -21,6 +21,10 @@ export const getClaudeConfigHomeDir = memoize(
   () => `${process.env.CLAUDE_CONFIG_DIR ?? ''}`,
 )
 
+export function getProjectsDir(): string {
+  return join(getClaudeConfigHomeDir(), 'projects')
+}
+
 export function getTeamsDir(): string {
   return join(getClaudeConfigHomeDir(), 'teams')
 }

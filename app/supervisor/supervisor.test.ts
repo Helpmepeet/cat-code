@@ -231,6 +231,41 @@ test('starts the sidecar process in the configured session cwd', async () => {
   )
 })
 
+test('the macOS session allocator default stays out of tool environments', async () => {
+  for (const override of [undefined, '0', '37']) {
+    const socketDir = makeTempDir('catcode-allocator-')
+    const path = join(socketDir, 'observed.json')
+    const entry = join(import.meta.dir, '../sidecar/restoreAllocatorEnv.ts')
+    const toolEnv = join(import.meta.dir, '../../src/utils/subprocessEnv.ts')
+    const script = `
+      import { writeFileSync } from 'node:fs'
+      const before = process.env.MIMALLOC_PURGE_DELAY
+      await import(${JSON.stringify(entry)})
+      const { subprocessEnv } = await import(${JSON.stringify(toolEnv)})
+      const env = subprocessEnv()
+      writeFileSync(process.argv[1], JSON.stringify([
+        before, process.env.MIMALLOC_PURGE_DELAY, process.env.CATCODE_SIDECAR_PURGE_DEFAULT,
+        env.MIMALLOC_PURGE_DELAY, env.CATCODE_SIDECAR_PURGE_DEFAULT,
+      ]))
+    `
+    const supervisor = new SidecarSupervisor({
+      sidecarCommand: process.execPath,
+      sidecarArgs: ['-e', script, path],
+      sidecarEnv: {
+        CATCODE_SIDECAR_PURGE_DEFAULT: '1',
+        ...(override !== undefined ? { MIMALLOC_PURGE_DELAY: override } : {}),
+      },
+      socketDir,
+    })
+    supervisors.push(supervisor)
+    supervisor.spawnSession('allocator')
+    await waitFor(() => existsSync(path) && readFileSync(path, 'utf8').endsWith(']'), 'missing allocator report')
+    const userValue = override ?? process.env.MIMALLOC_PURGE_DELAY ?? null
+    const initial = userValue ?? (process.platform === 'darwin' ? '0' : null)
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual([initial, userValue, null, userValue, null])
+  }
+})
+
 test('clears an inherited resume id when the session does not request a resume', async () => {
   const socketDir = makeTempDir('catcode-supervisor-resume-')
   const sessionCwd = makeTempDir('catcode-supervisor-cwd-')

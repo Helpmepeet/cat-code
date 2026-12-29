@@ -22,7 +22,9 @@ import { FilePatchTool } from '../FilePatchTool/FilePatchTool.js'
 import { getFileIdentity } from '../../utils/file.js'
 import {
   createFileStateCacheWithSizeLimit,
+  getCodeModeTextReadSource,
   isCompleteUnboundedRead,
+  withCodeModeFileRead,
   withCodeModeRead,
 } from '../../utils/fileStateCache.js'
 import { createAssistantMessage, normalizeMessagesForAPI } from '../../utils/messages.js'
@@ -34,6 +36,7 @@ import {
   FileReadTool,
   callFileReadToolWithPreparedCapability,
   formatFileReadTextForModel,
+  isTruncatedFileRead,
   MaxFileReadTokenExceededError,
   type Output,
   suggestedRetryLimit,
@@ -898,6 +901,19 @@ async function readFile(
   return (await readWith(createContext(), filePath, input)).file
 }
 
+test('Code Mode preserves the exact truncated UTF-16 preview and full source', async () => {
+  const path = join(tmpDir, 'code-mode-preview.txt')
+  const source = 'a'.repeat(2047) + '😀' + 'b'.repeat(4096)
+  writeFileSync(path, source, 'utf-8')
+  const context = Object.assign(createContext(), { toolUseId: 'preview-read' })
+  await withCodeModeFileRead('preview-read', { op: 'text' }, async () => {
+    const data = await readWith(context, path)
+    expect(data.file.content).toBe(source.slice(0, 2048))
+    expect(isTruncatedFileRead(data)).toBe(true)
+    expect(getCodeModeTextReadSource(data)?.text).toBe(source)
+  })
+})
+
 describe('default line limit', () => {
   test('PreToolUse allow cannot redirect a prepared Write through a changed symlink', async () => {
     const allowed = join(tmpDir, 'hook-allowed.txt')
@@ -1406,6 +1422,28 @@ describe('token overflow prefixes', () => {
 
     expect(data.file.content).toBe('ok')
     expect(data.file.numLines).toBe(1)
+  })
+
+  test('preserves a complete prefix before an oversized line and rejects a lone oversized line', async () => {
+    const filePath = join(tmpDir, 'token-oversized-prefix.txt')
+    const singleLinePath = join(tmpDir, 'token-oversized-single-line.txt')
+    const prefix = '短い行 😀'
+    const giantLine = 'x'.repeat(11 * 1024 * 1024)
+    writeFileSync(filePath, `${prefix}\n${giantLine}`, 'utf-8')
+    writeFileSync(singleLinePath, giantLine, 'utf-8')
+
+    const context = createContext(1_000)
+    const data = await readWith(context, filePath, { offset: 1, limit: 2 })
+    expect(data.file.content).toBe(prefix)
+    expect(data.file.numLines).toBe(1)
+    expect(context.readFileState.get(filePath)?.isTruncatedView).toBe(true)
+    expect(context.readFileState.get(filePath)?.content).toBe(prefix)
+
+    const singleLineContext = createContext(1_000)
+    await expect(
+      readWith(singleLineContext, singleLinePath, { offset: 1, limit: 2 }),
+    ).rejects.toBeInstanceOf(MaxFileReadTokenExceededError)
+    expect(singleLineContext.readFileState.get(singleLinePath)).toBeUndefined()
   })
 
   test('budgets line-number gutters as part of the returned prefix', async () => {

@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test'
 import { createRuntime } from './index'
-import type { JsonValue, RuntimeCell, RuntimeRequest } from './protocol'
+import type { JsonValue, RuntimeCell, RuntimeLimits, RuntimeRequest } from './protocol'
 
-function harness(respond: (request: RuntimeRequest, signal: AbortSignal) => JsonValue | Promise<JsonValue>) {
-  const runtime = createRuntime()
+function harness(
+  respond: (request: RuntimeRequest, signal: AbortSignal) => JsonValue | Promise<JsonValue>,
+  limits?: Partial<RuntimeLimits>,
+) {
+  const runtime = createRuntime({ limits })
   const requests: RuntimeRequest[] = []
   const output: JsonValue[] = []
   return {
@@ -25,6 +28,80 @@ function harness(respond: (request: RuntimeRequest, signal: AbortSignal) => Json
       }),
   }
 }
+
+test('temporary shell text results do not accumulate across cells', async () => {
+  const text = 'a'.repeat(320 * 1024) + '\n'
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: text,
+  }), { memoryBytes: 4 * 1024 * 1024 })
+  try {
+    for (let i = 0; i < 16; i++) {
+      expect(await h.run(`probe-${i}`, "output((await $('probe').text()).length)", { hasBash: true }))
+        .toMatchObject({ status: 'ok' })
+    }
+    expect(h.output).toEqual(Array(16).fill(text.length))
+    expect(h.requests).toHaveLength(16)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('saved shell text results still count toward the memory limit', async () => {
+  const text = 'a'.repeat(320 * 1024) + '\n'
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: text,
+  }), { memoryBytes: 4 * 1024 * 1024 })
+  try {
+    const source = "const saved = []; for (let i = 0; i < 20; i++) saved.push(await $('probe').text());"
+    expect(await h.run('saved', source, { hasBash: true }))
+      .toMatchObject({ status: 'limit' })
+  } finally {
+    h.dispose()
+  }
+})
+
+test('saved shell methods retain their result across cells', async () => {
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: 'original',
+  }))
+  try {
+    expect(await h.run('save', [
+      'const pending = $("cmd");',
+      'const read = pending.text;',
+      'const quiet = pending.quiet;',
+      'output(quiet() === pending);',
+      'output(await read());',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(await h.run('reuse', `
+      output([
+        quiet() === pending, pending.quiet() === pending, await read(),
+        await pending.text(), (await pending).stdout, pending.whole,
+      ])
+    `, { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.requests).toHaveLength(1)
+    expect(h.output).toEqual([true, 'original', [true, true, 'original', 'original', 'preview', true]])
+  } finally {
+    h.dispose()
+  }
+})
+
+test('readers attached after a failed shell job reject with the same error', async () => {
+  const h = harness(() => ({
+    exitCode: 2, stdout: 'out', stderr: 'err', whole: false,
+  }))
+  try {
+    expect(await h.run('failure', [
+      'const job = $("fail");',
+      'let failure;',
+      'try { await job; } catch (error) { failure = error; }',
+      'try { await job.text(); } catch (error) { output([error === failure, error.exitCode]); }',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([[true, 2]])
+    expect(h.requests).toHaveLength(1)
+  } finally {
+    h.dispose()
+  }
+})
 
 test('sh.text reuses the eager Bash call and accepts empty command output', async () => {
   const h = harness(() => ({ isError: false, dataComplete: true, data: { stdout: '' } }))
@@ -235,4 +312,158 @@ test('notebook assignments to shortcut names still persist', async () => {
   } finally {
     h.dispose()
   }
+})
+
+test('file text preserves literal characters across large response frames', async () => {
+  const head = '\uFEFF\r\n"\'\\/; output("not executed"); {"value":false}\n'
+  const boundary = 87381
+  const tail = '\n}</script>\r\n\\\\"'
+  const literal = head + 'a'.repeat(boundary - 1 - head.length) + '😀' + 'b'.repeat(300000) + tail
+  const h = harness(request => {
+    expect(request.kind).toBe('file')
+    return literal
+  })
+  try {
+    const result = await h.run('large-literal-file', `
+      const text = await file("x").text()
+      output([text.length, text.slice(0, ${head.length}), text.slice(-${tail.length}), text.slice(${boundary - 3}, ${boundary + 3})])
+    `, { hasRead: true })
+    expect(result.status).toBe('ok')
+    expect(h.output).toEqual([[
+      literal.length, head, tail, literal.slice(boundary - 3, boundary + 3),
+    ]])
+  } finally {
+    h.dispose()
+  }
+})
+
+test('distinct file text values survive sequential requests', async () => {
+  const values = ['', 'false', 'a\0b', '\ud800']
+  let next = 0
+  const h = harness(request => {
+    expect(request.kind).toBe('file')
+    return values[next++]!
+  })
+  try {
+    const result = await h.run('distinct-literal-files', `
+      output(await file("empty").text())
+      output(await file("false").text())
+      output(await file("nul").text())
+      output((await file("surrogate").text()).charCodeAt(0))
+    `, { hasRead: true })
+    expect(result.status).toBe('ok')
+    expect(h.output).toEqual(['', 'false', 'a\0b', 0xd800])
+    expect(next).toBe(values.length)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('a file response is charged for escaped JSON bytes before delivery', async () => {
+  // The literal fits in the default helper budget. The JSON representation does not.
+  const h = harness(() => '"'.repeat(5 * 1024 * 1024))
+  try {
+    const result = await h.run('file-escaped-limit', `
+      try { output((await file("quoted").text()).length) }
+      catch (error) { output(error.message) }
+    `, { hasRead: true })
+    expect(result.status).toBe('ok')
+    expect(h.output).toEqual(['Host request failed'])
+  } finally {
+    h.dispose()
+  }
+})
+
+test('eager shell text preserves large text independently of its preview receipt', async () => {
+  const prefix = '\ufeff"quoted"\r\nconst fixture = 42;\n'
+  const literal = prefix + 'a'.repeat(87380 - prefix.length) + '😀' + 'b'.repeat(300000) + '😺\n'
+  const h = harness(request => {
+    expect(request.kind).toBe('shell')
+    return { exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: literal }
+  })
+  try {
+    expect(await h.run('large-shell', [
+      'JSON.parse = () => { throw Error("guest parse"); };',
+      'Object.defineProperty(Object.prototype, "fullText", { set() { throw Error("guest setter"); } });',
+      'const job = $("probe");',
+      'const textPromise = job.text();',
+      'const receipt = await job;',
+      'const text = await textPromise;',
+      `output([text.length, text.slice(0, ${prefix.length}), text.slice(87379, 87383), text.slice(-3),`,
+      '  receipt.stdout, receipt.whole, Object.prototype.hasOwnProperty.call(receipt, "fullText")]);',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([[literal.length, prefix, literal.slice(87379, 87383), '😺\n', 'preview', false, false]])
+    expect(h.requests).toHaveLength(1)
+  } finally { h.dispose() }
+})
+
+test('large shell text with NUL or a lone surrogate retains its exact code units', async () => {
+  const literals = ['a'.repeat(300000) + '\0z', 'b'.repeat(300000) + '\ud800z']
+  let calls = 0
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: literals[calls++]!,
+  }))
+  try {
+    expect(await h.run('large-fallback', [
+      'for (let i = 0; i < 2; i++) {',
+      '  const text = await $("probe").text();',
+      '  output([text.length, text.charCodeAt(0), text.charCodeAt(300000), text.charCodeAt(300001)]);',
+      '}',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([[300002, 97, 0, 122], [300002, 98, 0xd800, 122]])
+    expect(h.requests.map(request => request.kind)).toEqual(['shell', 'shell'])
+  } finally { h.dispose() }
+})
+
+test('large shell text still obeys the original JSON byte budget', async () => {
+  const h = harness(() => ({
+    exitCode: 0, whole: true, truncated: true, stdout: 'preview', stderr: '', fullText: '"'.repeat(5 * 1024 * 1024),
+  }))
+  try {
+    expect(await h.run('shell-budget', [
+      'try { await $("probe").text(); } catch (error) { output(error.message); }',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual(['Host request failed'])
+    expect(h.requests).toHaveLength(1)
+  } finally { h.dispose() }
+})
+
+test('late shell text reads saved output through the range request', async () => {
+  let reads = 0
+  const h = harness((): JsonValue => reads++ === 0 ? {
+    exitCode: 0, whole: false, truncated: true, stdout: 'preview', stderr: '',
+    spillToken: 'saved', spillComplete: true, savedBytes: 350000,
+  } : { text: 'b'.repeat(350000), eof: true, nextOffset: 350000 })
+  try {
+    expect(await h.run('late-shell', [
+      'const job = $("probe");',
+      'await job;',
+      'const text = await job.text();',
+      'output([text.length, text.slice(-1)]);',
+    ].join('\n'), { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([[350000, 'b']])
+    expect(h.requests).toHaveLength(2)
+    expect(h.requests[0]).toMatchObject({ kind: 'shell', payload: { dollar: true, command: 'probe' } })
+    expect(h.requests[1]).toMatchObject({ kind: 'shell', payload: { op: 'readRange' } })
+  } finally { h.dispose() }
+})
+
+test('large shell readers keep overlapping replies and their metadata separate', async () => {
+  const first = Promise.withResolvers<JsonValue>()
+  const h = harness(request => {
+    const { command } = request.payload as { command: string }
+    if (command === 'first') return first.promise
+    first.resolve({ exitCode: 0, whole: true, stdout: 'one', fullText: '1'.repeat(300000) })
+    // An oversized envelope must still arrive through the regular JSON path.
+    return { exitCode: 0, whole: true, stdout: 'two'.repeat(100000), fullText: '2'.repeat(330000) }
+  })
+  try {
+    expect(await h.run('interleaved', `
+      const a = $("first"), b = $("second")
+      const [one, two] = await Promise.all([a.text(), b.text()])
+      output([one.length, one.slice(-1), (await a).stdout, two.length, two.slice(-1), (await b).stdout.length])
+    `, { hasBash: true })).toMatchObject({ status: 'ok' })
+    expect(h.output).toEqual([[300000, '1', 'one', 330000, '2', 300000]])
+    expect(h.requests).toHaveLength(2)
+  } finally { h.dispose() }
 })

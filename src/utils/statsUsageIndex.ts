@@ -5,18 +5,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { getClaudeConfigHomeDir } from './envUtils.js';
 import { readStatsRecords, type StatsReadQuality, type StatsCheckpoint } from './statsReader.js';
 import { collectRetainedUsage, usageTimingCall, type StoredModelTiming, type StoredToolTiming, type UsageCollectionMetrics, type UsageIdentityStore, type UsageTimingTable } from './statsUsage.js';
 import { UsageFailure, classifyEscapedError, classifyStorageError, sqliteCodeOf, usageDeadlineFailure, type UsageFailurePhase } from './statsFailure.js';
 import { localDateKey, shiftLocalCalendarDays } from './usageWindow.js';
 import { projectAutoModeCapability, projectAutoModeDiagnosticPayload } from './autoModeUsage.js';
-import { MAX_USAGE_RECORD_BYTES, USAGE_EFFORT_LEVELS, type UsageDashboardSnapshot } from '../../app/shared/usageDashboard.js';
-import { parseUsageCollectionResult } from '../../app/shared/usageStatsWorker.js';
+import { USAGE_EFFORT_LEVELS, type UsageDashboardSnapshot } from '../../app/shared/usageDashboard.js';
 import { logForDebugging } from './debug.js';
+import { usageIndexPath, readSavedUsage, SAVED_USAGE_FITTING_VERSION, SAVED_USAGE_PATCH_ACTIVITY_VERSION } from './savedUsage.js';
 
-// Rebuildable derived state, separate from the engine's legacy statistics cache.
-export const usageIndexPath = () => join(getClaudeConfigHomeDir(), 'usage-dashboard', 'index-v14.sqlite');
+export { usageIndexPath, readSavedUsage };
+
 // 256 GiB at SQLite's default 4 KiB pages, without preallocating disk space.
 // Applied on every connection, so changing this does not require a rebuild.
 const DISK_MAX_PAGE_COUNT = 67108864;
@@ -25,9 +24,6 @@ const DISK_MAX_PAGE_COUNT = 67108864;
 const SCRATCH_IDENTITIES = 'CREATE TABLE identities(kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,key)) WITHOUT ROWID;';
 const SCRATCH_TIMINGS = 'CREATE TABLE timings(seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, started REAL NOT NULL, call TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(kind,key));';
 const writerLockOptions = { realpath: false, stale: 180000, update: 30000, retries: 0 };
-// Fitting and contributor metadata changes must replay even unchanged indexed events.
-const SAVED_USAGE_FITTING_VERSION = 7;
-const SAVED_USAGE_PATCH_ACTIVITY_VERSION = 2;
 const fingerprint = (s: Awaited<ReturnType<typeof stat>>) => JSON.stringify([s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, s.birthtimeMs]);
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Accounting fields only; Skill identifiers are allowlisted, never arguments or bodies. */
@@ -106,23 +102,6 @@ function projectRecord(v: unknown): unknown {
         }
     }
     return row;
-}
-
-export function readSavedUsage(path = usageIndexPath()): UsageDashboardSnapshot | null {
-    let db: Database | undefined;
-    try {
-        db = new Database(path, { readonly: true });
-        // The private cache header is separate from the validated wire envelope.
-        const row = db.query<{ value: string }, [number]>('SELECT value FROM snapshot WHERE id=1 AND length(CAST(value AS BLOB)) <= ?').get(MAX_USAGE_RECORD_BYTES + 256);
-        const saved: unknown = row ? JSON.parse(row.value) : null;
-        if (!object(saved) || saved.fittingVersion !== SAVED_USAGE_FITTING_VERSION || saved.patchActivityVersion !== SAVED_USAGE_PATCH_ACTIVITY_VERSION) return null;
-        const parsed = parseUsageCollectionResult({ type: 'usage', version: 1, snapshot: saved.snapshot });
-        if (parsed?.type !== 'usage') return null;
-        // Wire compatibility does not make pre-span aggregates current. Reuse the indexed events.
-        return Object.values(parsed.snapshot.ranges).every(range => range.rankedSessions.items.every(item => item.firstActiveAt !== undefined))
-            ? parsed.snapshot : null;
-    } catch { return null; }
-    finally { db?.close(); }
 }
 
 /** Optional per-run counters for benchmarking and failure diagnostics. */

@@ -72,7 +72,7 @@ const ATTACH_BURST_KINDS = [
  * `marker` stands in for "which generation of this snapshot is this".
  */
 function attachSnapshotFrame(
-  kind: (typeof ATTACH_BURST_KINDS)[number],
+  kind: (typeof ATTACH_BURST_KINDS)[number] | 'diagnostics.facts',
   marker = 'v1',
   sessionId: SessionId = SID,
 ): ServerFrame {
@@ -406,11 +406,19 @@ test('a sticky snapshot is not charged against the ring byte budget either', () 
   expect(snapshot.map(f => f.kind)).toEqual(['accounts.snapshot', 'pong'])
 })
 
+test('diagnostics facts and completed results replace each other in the same replay slot', () => {
+  const buffer = new FrameReplayBuffer()
+  for (const kind of ['diagnostics.facts', 'diagnostics.snapshot', 'diagnostics.facts'] as const) {
+    buffer.record(SID, attachSnapshotFrame(kind))
+    expect(buffer.snapshot().map(frame => frame.kind)).toEqual([kind])
+  }
+})
+
 test('the sticky table and the attach burst describe the same set of kinds', () => {
   // Drift alarm: a new once-per-attach frame kind must be classified sticky AND
   // placed at its real position in the burst above, or the ordering assertions
   // are testing a stale list.
-  expect(new Set(STICKY_FRAME_KINDS)).toEqual(new Set(ATTACH_BURST_KINDS))
+  expect(new Set(STICKY_FRAME_KINDS)).toEqual(new Set([...ATTACH_BURST_KINDS, 'diagnostics.facts']))
 })
 
 test('context-breakdown.snapshot is non-retained and never replays', () => {

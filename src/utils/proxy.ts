@@ -399,7 +399,7 @@ export async function getAWSClientProxyConfig(): Promise<object> {
   }
 
   const [{ NodeHttpHandler }, { defaultProvider }] = await Promise.all([
-    import('@smithy/node-http-handler'),
+    import('./smithyRuntime.js'),
     import('@aws-sdk/credential-provider-node'),
   ])
 

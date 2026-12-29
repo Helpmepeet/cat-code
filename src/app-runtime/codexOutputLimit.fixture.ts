@@ -369,7 +369,7 @@ if (!saveGlobalConfig(config => ({ ...config,
   codexOAuth: { accountId, accessToken, refreshToken: 'synthetic-refresh-token', credentialGeneration: 1,
     expiresAt: Date.now() + 86_400_000 },
 }))) throw new Error('Could not seed isolated Codex fixture credentials')
-switchSession(getSessionId())
+switchSession(getSessionId(), null, { fresh: backgroundFixture })
 if (transport === 'http') _markStickyHttpFallbackForTest(_getConversationIdForRequestForTest(accountId, model), 'fixture', accountId)
 
 const initial = getDefaultAppState()

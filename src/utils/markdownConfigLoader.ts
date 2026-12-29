@@ -569,6 +569,14 @@ async function loadMarkdownFiles(dir: string): Promise<
   //
   // Why both? Ripgrep has poor startup performance in native builds.
   const useNative = isEnvTruthy(process.env.CLAUDE_CODE_USE_NATIVE_FILE_SEARCH)
+  if (!useNative) {
+    try {
+      await stat(dir)
+    } catch (error) {
+      const code = getErrnoCode(error)
+      if (code === 'ENOENT' || code === 'ENOTDIR') return []
+    }
+  }
   const signal = AbortSignal.timeout(3000)
   let files: string[]
   try {
@@ -580,9 +588,8 @@ async function loadMarkdownFiles(dir: string): Promise<
           signal,
         )
   } catch (e: unknown) {
-    // Handle missing/inaccessible dir directly instead of pre-checking
-    // existence (TOCTOU). findMarkdownFilesNative already catches internally;
-    // ripGrep rejects on inaccessible target paths.
+    // A successful stat does not authorize a read, and the search can still
+    // race deletion. Keep handling inaccessible directories here.
     if (isFsInaccessible(e)) return []
     // rg reports a missing search directory as exit code 2, not an ENOENT
     // exception. Confirm the optional scope is absent before ignoring that

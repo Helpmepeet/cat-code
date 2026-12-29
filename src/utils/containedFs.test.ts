@@ -32,6 +32,32 @@ afterEach(async () => {
 })
 
 describe('openContainedFs', () => {
+  posixOnly('keeps independent views bound to their own roots', async () => {
+    const firstRoot = await makeTempDir('contained-fs-first-')
+    const secondRoot = await makeTempDir('contained-fs-second-')
+    await writeFile(join(firstRoot, 'data.txt'), 'first-data')
+    await writeFile(join(secondRoot, 'data.txt'), 'second-data')
+    const first = await openContainedFs(firstRoot)
+    try {
+      const second = await openContainedFs(secondRoot)
+      try {
+        const [firstResult, secondResult] = await Promise.all([
+          first.readFile('data.txt'),
+          second.readFile('data.txt'),
+        ])
+        expect(firstResult.content.toString()).toBe('first-data')
+        expect(secondResult.content.toString()).toBe('second-data')
+        await first.close()
+        await expect(first.readFile('data.txt')).rejects.toThrow()
+        expect((await second.readFile('data.txt')).content.toString()).toBe('second-data')
+      } finally {
+        await second.close()
+      }
+    } finally {
+      await first.close()
+    }
+  })
+
   test('bounds directory enumeration without changing default listing', async () => {
     const root = await makeTempDir('contained-fs-bounded-')
     await mkdir(join(root, 'nested'))

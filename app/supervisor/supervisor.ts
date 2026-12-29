@@ -29,6 +29,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { encodeFrame, FrameDecoder } from '../shared/framing.js'
+import { sidecarEnvironment } from '../shared/sidecarEnvironment.js'
 import {
   MAX_FRAME_BYTES,
   MAX_QUESTION_REPLY_FRAME_BYTES,
@@ -425,6 +426,7 @@ export class SidecarSupervisor {
     }
 
     const generation = globalThis.crypto.randomUUID()
+    const env = sidecarEnvironment(this.options.sidecarEnv)
     const child = spawn(this.options.sidecarCommand, this.options.sidecarArgs ?? [], {
       // FD 3 is a separate NDJSON diagnostics stream. stdout/stderr deliberately
       // stay inherited for development and are never persisted wholesale.
@@ -434,8 +436,7 @@ export class SidecarSupervisor {
       // child must actually start here — the env alone is not enough.
       cwd: spawnCwd,
       env: {
-        ...process.env,
-        ...this.options.sidecarEnv,
+        ...env,
         CATCODE_SIDECAR_SOCKET: socketPath,
         CATCODE_SIDECAR_SESSION_ID: sessionId,
         CATCODE_SIDECAR_GENERATION: generation,

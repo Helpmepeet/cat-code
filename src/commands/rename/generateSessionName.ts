@@ -3,7 +3,7 @@ import { queryModelWithoutStreaming } from '../../services/api/claude.js'
 import { buildProviderInstructionAssembly } from '../../services/api/instructionAssembly.js'
 import {
   SYNTHETIC_OUTPUT_TOOL_NAME,
-  createSyntheticOutputTool,
+  declareStructuredOutputTool,
 } from '../../tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import type { Message } from '../../types/message.js'
 import { logForDebugging } from '../../utils/debug.js'
@@ -35,10 +35,6 @@ export async function generateSessionName(
       required: ['name'],
       additionalProperties: false,
     } as const
-    const syntheticOutputResult = createSyntheticOutputTool(structuredOutputSchema)
-    if ('error' in syntheticOutputResult) {
-      throw new Error(syntheticOutputResult.error)
-    }
 
     const userMessage = createUserMessage({ content: conversationText })
     const model = getSmallFastModelForProvider()
@@ -58,7 +54,7 @@ export async function generateSessionName(
       systemPrompt: instructionAssembly.systemPrompt,
       openAIInstructionAssembly: instructionAssembly.openAIInstructionAssembly,
       thinkingConfig: { type: 'disabled' },
-      tools: [syntheticOutputResult.tool],
+      tools: [declareStructuredOutputTool(structuredOutputSchema)],
       signal,
       options: {
         getToolPermissionContext: async () => getEmptyToolPermissionContext(),

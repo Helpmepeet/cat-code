@@ -170,6 +170,7 @@ const FRAME_RETENTION: Record<ServerFrame['kind'], FrameRetention> = {
   'accounts.snapshot': 'sticky',
   'workspace-trust.snapshot': 'sticky',
   'diagnostics.snapshot': 'sticky',
+  'diagnostics.facts': 'sticky',
   'remoteSettings.snapshot': 'sticky',
   'slash-catalog.snapshot': 'sticky',
   // Sticky, not ring: this is the list of messages waiting for the running
@@ -381,7 +382,10 @@ export class FrameReplayBuffer {
       return
     }
     if (retention === 'sticky') {
-      entry.sticky.set(frame.kind, frame)
+      // An inspector result includes the earlier facts. Replay only the
+      // latest state, including when a replacement process starts fresh.
+      const key = frame.kind === 'diagnostics.facts' ? 'diagnostics.snapshot' : frame.kind
+      entry.sticky.set(key, frame)
       return
     }
     if (retention === 'preview') {

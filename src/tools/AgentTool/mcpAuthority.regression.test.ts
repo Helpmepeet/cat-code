@@ -87,7 +87,7 @@ test('public AgentTool does not start a project server excluded by the desktop e
  expect(agent?.mcpServers).toEqual(['pending'])
  expect(agent?.requiredMcpServers).toBeUndefined()
  const options={commands:[],debug:false,verbose:false,mainLoopModel:'claude-haiku-4-5-20251001',tools:[],thinkingConfig:{type:'disabled'},mcpClients:[],mcpResources:{},getMcpRuntimeSnapshot:lifecycle.getSnapshot,isNonInteractiveSession:true,agentDefinitions}
- const context:any={options,abortController:new AbortController(),readFileState:new Map(),getAppState:store.getState,setAppState:store.setState,setInProgressToolUseIDs:()=>{},setResponseLength:()=>{},toolUseId:'fixture'}
+ const context:any={options,messages:[],abortController:new AbortController(),readFileState:new Map(),getAppState:store.getState,setAppState:store.setState,setInProgressToolUseIDs:()=>{},setResponseLength:()=>{},toolUseId:'fixture'}
  await AgentTool.call({subagent_type:'review-fixture',prompt:'Report the fixture result.',description:'Review fixture'}, context, async()=>({behavior:'allow',updatedInput:{}}) as any, undefined as any)
  expect(existsSync(marker)).toBe(false)
  expect(childTools).not.toContain('mcp__pending__ping')
@@ -106,7 +106,7 @@ test('public AgentTool binds a named MCP server to the inherited approved client
  const permissionContext={...getEmptyToolPermissionContext(),additionalWorkingDirectories:new Map([[childProject,{path:childProject,source:'session'}]])}
  const store=createStore({...getDefaultAppState(),toolPermissionContext:permissionContext} as any)
  const options={commands:[],debug:false,verbose:false,mainLoopModel:'claude-haiku-4-5-20251001',tools:[],thinkingConfig:{type:'disabled'},mcpClients:[approvedClient],mcpResources:{},getMcpRuntimeSnapshot:()=>snapshot,isNonInteractiveSession:true,agentDefinitions:{activeAgents:[agent],allAgents:[agent]}}
- const context:any={options,abortController:new AbortController(),readFileState:new Map(),getAppState:store.getState,setAppState:store.setState,setInProgressToolUseIDs:()=>{},setResponseLength:()=>{},toolUseId:'authorized-fixture'}
+ const context:any={options,messages:[],abortController:new AbortController(),readFileState:new Map(),getAppState:store.getState,setAppState:store.setState,setInProgressToolUseIDs:()=>{},setResponseLength:()=>{},toolUseId:'authorized-fixture'}
  await AgentTool.call({subagent_type:'authorized-fixture',prompt:'Report the fixture result.',description:'Authorized fixture',cwd:childProject},context,async()=>({behavior:'allow',updatedInput:{}}) as any,undefined as any)
  expect(existsSync(marker)).toBe(false)
  expect(childTools).toContain('mcp__shared__ping')

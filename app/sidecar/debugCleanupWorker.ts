@@ -1,22 +1,15 @@
 /** One desktop-supervised debug-retention run; never started by each sidecar. */
 
-import { open, stat, unlink, writeFile } from 'node:fs/promises'
+import { open, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { cleanupOldDebugLogs } from '../../src/utils/cleanup.js'
-
-const DAY_MS = 24 * 60 * 60 * 1000
+import { DEBUG_CLEANUP_MARKER, isDebugCleanupDue } from '../shared/debugCleanup.js'
 
 async function main(): Promise<void> {
   const directory = process.env.CATCODE_DEBUG_CLEANUP_MARKER_DIR
   if (!directory) return
-  const marker = join(directory, 'debug-cleanup.last-run')
+  const marker = join(directory, DEBUG_CLEANUP_MARKER)
   const lock = join(directory, 'debug-cleanup.lock')
-  try {
-    const previous = await stat(marker)
-    if (Date.now() - previous.mtimeMs < DAY_MS) return
-  } catch {
-    // First desktop run has no marker.
-  }
+  if (!(await isDebugCleanupDue(directory))) return
   let handle: Awaited<ReturnType<typeof open>>
   try {
     handle = await open(lock, 'wx', 0o600)
@@ -25,6 +18,7 @@ async function main(): Promise<void> {
     return
   }
   try {
+    const { cleanupOldDebugLogs } = await import('../../src/utils/fileRetention.js')
     await cleanupOldDebugLogs()
     await writeFile(marker, '', { mode: 0o600 })
   } finally {
