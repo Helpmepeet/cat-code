@@ -3,13 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-// A source-only import passes even when a split executable has lost a named
-// CommonJS export. Exercise the real constructors without making a request.
-test.skipIf(process.platform !== 'darwin')('split sidecars retain the AWS proxy and Bedrock constructors', () => {
+// Exercise the real constructors in an ahead-of-time compiled executable
+// without making a request.
+test.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('AOT sidecars retain the AWS proxy and Bedrock constructors', () => {
   const root = resolve(import.meta.dir, '../..')
-  const dir = mkdtempSync(join(tmpdir(), 'cat-split-providers-'))
+  const compiler = join(root, 'app', 'node_modules', '@oven', 'bun-darwin-aarch64', 'bin', 'bun')
+  const dir = mkdtempSync(join(tmpdir(), 'cat-aot-providers-'))
   try {
-    const entry = join(dir, 'providers.ts')
+    const entry = join(dir, 'providers.js')
     const executable = join(dir, 'providers')
     writeFileSync(entry, `
       globalThis.MACRO = { VERSION: 'test' }
@@ -26,11 +27,11 @@ test.skipIf(process.platform !== 'darwin')('split sidecars retain the AWS proxy 
       process.exit(0)
     `)
     const build = Bun.spawnSync([
-      process.execPath, 'build', entry, '--compile', '--splitting', '--target=bun',
+      compiler, 'build', entry, '--compile', '--aot', '--aot-harden=proof-checks,bounds-checks', '--target=bun',
       '--format=esm', '--outfile', executable, '--define', 'process.env.USER_TYPE="external"',
       '--external', '@ant/*', '--external', 'audio-capture-napi', '--external', 'image-processor-napi',
       '--external', 'modifiers-napi', '--external', 'url-handler-napi',
-    ], { cwd: root, timeout: 30_000 })
+    ], { cwd: root, timeout: 120_000 })
     expect(build.exitCode, build.stderr.toString()).toBe(0)
     const run = Bun.spawnSync([executable], {
       cwd: dir,
@@ -45,4 +46,4 @@ test.skipIf(process.platform !== 'darwin')('split sidecars retain the AWS proxy 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-}, 50_000)
+}, 150_000)
