@@ -3099,14 +3099,14 @@ type SessionPaneProps = {
    */
   onLoadEarlierHistory?: () => void
   setPermissionMode: (mode: PermissionSetModeMode) => void
-  setPrompt: (value: string, reason?: DraftWriteReason, restoredPastes?: PasteEntry[]) => void
+  setPrompt: (value: string, reason?: DraftWriteReason, restoredPastes?: readonly PasteEntry[]) => void
   submit: (event: FormEvent<HTMLFormElement>) => void
   retryTurn?: (text: string, resultId: string) => void | TurnRetryResult | Promise<TurnRetryResult>
   onRetryBlockChange?: (sessionId: SessionId, blocker: NotificationRetryBlocker, blocked: boolean) => void
   /** Real @-mention sources for this session (agents; files need a read-seam). */
   mentionItems: MentionItem[]
   /** Collapsed pastes held aside for this session, oldest first. */
-  pastes: PasteEntry[]
+  pastes: readonly PasteEntry[]
   /** Images attached from the clipboard or picker for this session. */
   images?: ImageAttachment[]
   onAttachImage?: (attachment: Omit<ImageAttachment, 'id'>) => void

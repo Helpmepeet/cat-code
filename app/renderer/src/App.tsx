@@ -3768,7 +3768,7 @@ export function App() {
       sessionId: SessionId,
       value: string,
       reason: DraftWriteReason = 'edit',
-      restoredPastes?: PasteEntry[],
+      restoredPastes?: readonly PasteEntry[],
     ) => {
       if (branchSwitchSourcesRef.current.has(sessionId)) return
       if (reason === 'edit') clearOlderDraftNotice(sessionId)
