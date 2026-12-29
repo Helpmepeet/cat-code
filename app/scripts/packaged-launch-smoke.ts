@@ -181,12 +181,15 @@ assert(
 // A1 — the engine graph really is inside the binary. Without socket env the
 // sidecar hits its own startup guard, and the stack frame names the embedded
 // filesystem rather than a .ts file in the repository.
+const profileDir = scratch('catcode-profile-')
+writeFileSync(join(profileDir, '.zshrc'), 'printf x >> "$HOME/loaded-profile"\n')
 const guard = spawnSync(sidecar, launchPlan.argsFor('session'), {
   encoding: 'utf8',
   cwd: workDir,
-  env: { PATH: NO_BUN_PATH, HOME: configHome },
+  env: { PATH: NO_BUN_PATH, HOME: configHome, SHELL: '/bin/zsh', ZDOTDIR: profileDir },
   timeout: 60_000,
 })
+assert(existsSync(join(configHome, 'loaded-profile')), 'session mode loads the shell profile')
 const guardText = `${guard.stdout ?? ''}${guard.stderr ?? ''}`
 assert(
   guardText.includes('sidecar requires CATCODE_SIDECAR_SOCKET'),
@@ -217,17 +220,21 @@ assert(
 // engine's cleanup path and writes its marker, so a pass here means the bundled
 // engine graph EXECUTES, not merely that an argument guard fired.
 const markerDir = scratch('catcode-packaged-marker-')
+const cleanupHome = scratch('catcode-packaged-cleanup-')
 const cleanup = spawnSync(sidecar, launchPlan.argsFor('debug-cleanup'), {
   encoding: 'utf8',
   cwd: workDir,
   env: {
     PATH: NO_BUN_PATH,
-    HOME: configHome,
-    CLAUDE_CONFIG_DIR: configHome,
+    HOME: cleanupHome,
+    CLAUDE_CONFIG_DIR: cleanupHome,
+    SHELL: '/bin/zsh',
+    ZDOTDIR: profileDir,
     CATCODE_DEBUG_CLEANUP_MARKER_DIR: markerDir,
   },
   timeout: 120_000,
 })
+assert(!existsSync(join(cleanupHome, 'loaded-profile')), 'debug-cleanup skips the shell profile')
 assert(cleanup.status === 0, 'debug-cleanup mode exits clean', `${cleanup.stderr ?? ''}`.slice(0, 400))
 assert(
   existsSync(join(markerDir, 'debug-cleanup.last-run')),
@@ -243,9 +250,10 @@ const catalogHome = scratch('catcode-packaged-catalog-')
 const catalog = spawnSync(sidecar, launchPlan.argsFor('catalog', ['--bare']), {
   encoding: 'utf8',
   cwd: workDir,
-  env: { PATH: NO_BUN_PATH, HOME: catalogHome, CLAUDE_CONFIG_DIR: catalogHome },
+  env: { PATH: NO_BUN_PATH, HOME: catalogHome, CLAUDE_CONFIG_DIR: catalogHome, SHELL: '/bin/zsh', ZDOTDIR: profileDir },
   timeout: 180_000,
 })
+assert(!existsSync(join(catalogHome, 'loaded-profile')), 'catalog skips the shell profile')
 assert(
   catalog.status === 0 && `${catalog.stdout ?? ''}`.includes('"type":"catalog"'),
   'catalog mode enumerates and emits its record',
