@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { withoutTodoRows } from './todoPlan.js'
 import { readWorkspaceMoveDisplay, withoutWorkspaceTools } from './workspaceMoveView.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 
@@ -38,6 +39,20 @@ test('workspace tool filtering preserves an unchanged array with nested rows', (
   const nested = { ...tool('Read'), children: [row] }
   const rows = [nested, { ...row, id: 'sibling' }]
   expect(withoutWorkspaceTools(rows)).toBe(rows)
+})
+
+test('filter caches stay independent when both views read the same tool rows', () => {
+  const todo = tool('TodoWrite')
+  const jump = tool('JumpToProject')
+  const rows = [todo, row, jump]
+  const plan = withoutTodoRows(rows)
+  const workspace = withoutWorkspaceTools(rows)
+  expect(plan).toEqual([row, jump])
+  expect(workspace).toEqual([todo, row])
+  expect(withoutWorkspaceTools(plan)).toEqual([row])
+  expect(withoutTodoRows(workspace)).toEqual([row])
+  expect(withoutTodoRows(rows)).toBe(plan)
+  expect(withoutWorkspaceTools(rows)).toBe(workspace)
 })
 
 test('workspace tool filtering copies only arrays and parents with hidden tools', () => {
