@@ -8,6 +8,7 @@ import { normalizeModelStringForAPI, parseUserSpecifiedModel } from '../model/mo
 import { buildSideQueryRequest, sideQuery, type SideQueryOptions } from '../sideQuery.js'
 import { logForDebugging } from '../debug.js'
 import { sleep } from '../sleep.js'
+import { selectScriptHistory } from './contextualScriptHistory.js'
 import { MAX_PROPOSAL_CHARS } from './priorAssistantContext.js'
 import {
   CONTEXTUAL_REVIEW_MAX_BYTES,
@@ -99,14 +100,6 @@ function serializeScriptHistorySections(scriptHistory: ScriptHistory | undefined
   if (!scriptHistory) return []
   const { earlierSources = [], earlierSourcesOmitted, earlierCells = [], earlierCellsOmitted } = scriptHistory
   const sections: string[] = []
-  if (earlierSourcesOmitted || earlierCellsOmitted) {
-    sections.push(JSON.stringify({
-      scriptHistoryOmitted: {
-        ...(earlierSourcesOmitted && { earlierSourcesOmitted }),
-        ...(earlierCellsOmitted && { earlierCellsOmitted }),
-      },
-    }))
-  }
   const sourceByCell = new Map(earlierSources.map(entry => [entry.cell, entry.source]))
   const receiptByCell = new Map(earlierCells.map(entry => [entry.cell, entry.children]))
   const cells = [...new Set([...sourceByCell.keys(), ...receiptByCell.keys()])].sort((a, b) => a - b)
@@ -118,6 +111,16 @@ function serializeScriptHistorySections(scriptHistory: ScriptHistory | undefined
         cell,
         ...(source !== undefined && { source }),
         ...(children !== undefined && { children }),
+      },
+    }))
+  }
+  // The number omitted can change when a later cell references an older
+  // helper. Keep that counter out of the otherwise reusable prefix.
+  if (earlierSourcesOmitted || earlierCellsOmitted) {
+    sections.push(JSON.stringify({
+      scriptHistoryOmitted: {
+        ...(earlierSourcesOmitted && { earlierSourcesOmitted }),
+        ...(earlierCellsOmitted && { earlierCellsOmitted }),
       },
     }))
   }
@@ -137,9 +140,11 @@ function fitEarlierScriptHistory(scriptHistory: ScriptHistory, budget: number): 
     const receiptsDropped = count - sourcesDropped
     return {
       ...(sourcesDropped < earlierSources.length && { earlierSources: earlierSources.slice(sourcesDropped) }),
-      ...(sourcesDropped > 0 && { earlierSourcesOmitted: sourcesDropped }),
+      ...((sourcesDropped || scriptHistory.earlierSourcesOmitted) && {
+        earlierSourcesOmitted: (scriptHistory.earlierSourcesOmitted ?? 0) + sourcesDropped,
+      }),
       ...(receiptsDropped < earlierCells.length && { earlierCells: earlierCells.slice(receiptsDropped) }),
-      ...(receiptsDropped > 0 && { earlierCellsOmitted: true as const }),
+      ...((receiptsDropped || scriptHistory.earlierCellsOmitted) && { earlierCellsOmitted: true as const }),
     }
   }
 
@@ -207,7 +212,8 @@ function fitReviewEvidence(
   }
 
   const fullHistorySection = serializeHistory(parent, conversation, 0)
-  const fullScriptSections = serializeScriptHistorySections(evidence.scriptHistory)
+  const selected = evidence.scriptHistory && selectScriptHistory(evidence.scriptHistory, evidence.action.script)
+  const fullScriptSections = serializeScriptHistorySections(selected)
   const overflow = sectionsByteLength([workspaceSection, fullHistorySection, ...fullScriptSections, actionSection]) - budget
   if (overflow <= 0) {
     return {
@@ -218,8 +224,8 @@ function fitReviewEvidence(
     }
   }
 
-  let scriptHistory = evidence.scriptHistory
-    ? fitEarlierScriptHistory(evidence.scriptHistory, scriptSectionOverhead(fullScriptSections) - overflow)
+  let scriptHistory = selected
+    ? fitEarlierScriptHistory(selected, scriptSectionOverhead(fullScriptSections) - overflow)
     : undefined
   let scriptHistorySections = serializeScriptHistorySections(scriptHistory)
   let omitted = entries.length
@@ -256,9 +262,9 @@ function fitReviewEvidence(
   }
 
   // Whole conversation entries may free more space than the overflow required.
-  if (evidence.scriptHistory && scriptHistory !== evidence.scriptHistory && remaining > 0) {
+  if (selected && scriptHistory !== selected && remaining > 0) {
     const finalScriptBudget = scriptSectionOverhead(scriptHistorySections) + remaining
-    scriptHistory = fitEarlierScriptHistory(evidence.scriptHistory, finalScriptBudget)
+    scriptHistory = fitEarlierScriptHistory(selected, finalScriptBudget)
     scriptHistorySections = serializeScriptHistorySections(scriptHistory)
   }
 

@@ -334,6 +334,25 @@ test('a later Script review sees the surviving helper and the earlier child outc
   }])
 }, 30_000)
 
+test('long notebook reviews keep live helper state and outcomes without unrelated old source', async () => {
+  const seed = 'let target = "effects.txt";'
+  const helper = 'const runFixture = async () => { await tools.call({ name: "Bash", input: { command: "printf kept >> " + target } }); };'
+  const noise = (id: number) => 'output(' + id + '); //' + 'x'.repeat(11_000)
+  const proof = await run('native-script-children', cells(
+    seed, helper, write, noise(1), noise(2), noise(3), noise(4), noise(5), 'await runFixture();',
+  ))
+  expect(proof.effect).toBe('effectkept')
+  expect(proof.requests).toHaveLength(2)
+  const { action, scriptHistory } = proof.requests[1].content
+  expect(action.script.source).toBe('await runFixture();')
+  expect(scriptHistory.earlierSources.slice(0, 2)).toEqual([{ cell: 1, source: seed }, { cell: 2, source: helper }])
+  expect(scriptHistory.earlierSources.some((entry: { cell: number }) => entry.cell === 3)).toBe(false)
+  expect(scriptHistory.earlierSourcesOmitted).toBeGreaterThan(0)
+  expect(scriptHistory.earlierCells).toEqual([{
+    cell: 3, children: [{ tool: 'Bash', line: 1, outcome: 'completed' }],
+  }])
+}, 30_000)
+
 test('more than 32,000 characters of earlier Script source stay reviewable in the same generation', async () => {
   const setup = 'var retainedFixture = true;\n//' + 'x'.repeat(38_000)
   const proof = await run('native-script-children', cells(

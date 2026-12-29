@@ -268,6 +268,67 @@ test('consecutive reviews share immutable prefix messages across turns and withi
   expect(nextTurn.messages[0]).toEqual(first.messages[0])
 })
 
+const fillerCells = Array.from({ length: 12 }, (_, index) => ({
+  cell: index + 20, source: 'output(' + index + '); //' + '字'.repeat(1800),
+}))
+const active = { cellId: 'active', generation: 'fixture', cell: 33, source: 'await execute();' }
+
+test('batched history follows helpers, overwritten names, concurrent reads and mutations without losing authority', () => {
+  const earlierSources = [
+    'let destination = "original";',
+    'const execute = () => send(destination);',
+    'const send = async path => write(path, "changed");',
+    'destination = "new";',
+    'const concurrentTarget = "parallel";',
+    'String.prototype.doWork = execute;',
+    'await $("old unrelated command");',
+    'await $("held");',
+    'await $("unknown");',
+    'const config = {};',
+    'config.path = destination;',
+  ].map((source, index) => ({ cell: index + 1, source })).concat(fillerCells)
+  const earlierCells = (['completed', 'refused', 'unknown'] as const).map((outcome, i) => ({
+    cell: i + 7, children: [{ tool: 'Bash', line: 1, outcome }],
+  }))
+  const script = { ...active, concurrentSources: [{ cell: 32, source: 'await write(concurrentTarget, "a");' }] }
+  const conversation = [operator('grant', 'Yes, just once.', 'Change original?'), latest]
+  const parent = [operator('parent', 'Do not upload anything.')]
+  const assignment = { actor: 'worker', origin: 'worker-launch' as const, parent, parentAnchor: 'parent' }
+  const evidence = packet(conversation, assignment, script, { earlierSources, earlierCells })!
+  expect(evidence.action.script).toEqual(script)
+  expect(evidence.conversation).toEqual(conversation)
+  expect(evidence.assignment).toEqual(assignment)
+  const history = evidence.scriptHistory!
+  expect(history.earlierCells).toEqual(earlierCells)
+  expect(history.earlierSources!.filter(row => row.cell < 20)).toEqual(earlierSources.slice(0, 11).filter(row => row.cell !== 7))
+  expect(history.earlierSources!.at(-1)).toEqual(fillerCells.at(-1))
+  expect(history.earlierSourcesOmitted).toBe(earlierSources.length - history.earlierSources!.length)
+  expect(earlierSources).toHaveLength(23)
+})
+
+test('opaque notebook state keeps history rather than guessing which bindings matter', () => {
+  for (const source of ['await globalThis[key]();', 'const redacted = […];', 'eval(code);']) {
+    const earlierSources = [{ cell: 1, source: 'let saved = 1;' }, ...fillerCells]
+    expect(packet([latest], undefined, { ...active, source }, { earlierSources })?.scriptHistory).toEqual({ earlierSources })
+  }
+})
+
+test('batching preserves the cached prefix as history grows, including across a changed omission count', () => {
+  const earlierSources = [{ cell: 1, source: 'const root = "file";' }, ...fillerCells]
+  const build = (source: string, extra: typeof earlierSources = []) => buildContextualReview({
+    conversation: [latest], action: { ...action, script: { ...active, source } },
+    scriptHistory: { earlierSources: [...earlierSources, ...extra] },
+  }, profile, [], true)!.options.messages
+  const first = build('output(1);')
+  const next = build('output(2);', [{ cell: 32, source: 'output(1);' }])
+  expect(first.length).toBeLessThan(earlierSources.length + 3)
+  expect(first.slice(0, -2)).toEqual(next.slice(0, first.length - 2))
+  expect(String(first.at(-2)!.content)).toContain('scriptHistoryOmitted')
+  const withRoot = build('await write(root, "a");')
+  expect(String(withRoot[2]!.content)).toContain('const root')
+  expect(withRoot.slice(3, -2)).toEqual(first.slice(2, -2))
+})
+
 test('an over-budget Script drops the oldest source and keeps its receipt', () => {
   const earlierSources = [1, 2, 3].map(cell => ({ cell, source: `// cell ${cell}\n` + 'é'.repeat(400_000) }))
   const earlierCells = [{ cell: 1, children: [{ tool: 'Bash', line: 1, outcome: 'completed' as const }] }]
