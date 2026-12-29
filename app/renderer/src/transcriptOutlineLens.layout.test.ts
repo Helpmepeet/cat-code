@@ -2,14 +2,14 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { layoutBrowser, runLayoutBrowser } from './layoutBrowser.testSupport.js'
 
 test.skipIf(!layoutBrowser)('the outline lens preserves the uniform tick layout before focus and after release', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'outline-lens-layout-'))
   try {
     const entry = join(scratch, 'entry.ts')
-    const lensPath = JSON.stringify(new URL('./transcriptOutlineLens.ts', import.meta.url).pathname)
+    const lensPath = JSON.stringify(fileURLToPath(new URL('./transcriptOutlineLens.ts', import.meta.url)))
     writeFileSync(entry, `
       import { mountTranscriptOutlineLens } from ${lensPath};
       const rail = document.querySelector('#lens .transcript-outline-rail');
@@ -22,17 +22,22 @@ test.skipIf(!layoutBrowser)('the outline lens preserves the uniform tick layout 
         container.append(tick);
       };
       const results = [];
-      for (const count of [735, 736]) {
+      for (const [count, height] of [[513, 700], [735, 749], [736, 749], [822, 548], [1025, 606]]) {
+        for (const el of [rail, reference]) el.style.height = height + 'px';
         for (let i = rail.children.length; i < count; i++) {
           appendTick(rail, i);
           appendTick(reference, i);
         }
-        const pitch = 749 / count;
+        const pitch = height / count;
         const referenceTicks = [...reference.children];
+        let start = 0;
         referenceTicks.forEach((tick, index) => {
-          tick.style.top = index * pitch + 'px';
-          tick.style.height = pitch + 'px';
-          tick.style.setProperty('--outline-mark-y', pitch / 2 + 'px');
+          const mark = (index + .5) * pitch;
+          const end = index === count - 1 ? pitch * count : (mark + (index + 1.5) * pitch) / 2;
+          tick.style.top = start + 'px';
+          tick.style.height = end - start + 'px';
+          tick.style.setProperty('--outline-mark-y', mark - start + 'px');
+          start = end;
         });
         const ticks = [...rail.children];
         const lens = mountTranscriptOutlineLens(rail, () => {});
@@ -73,10 +78,9 @@ test.skipIf(!layoutBrowser)('the outline lens preserves the uniform tick layout 
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 500)
     const output = run.stdout.match(/<pre id="result">(.+?)<\/pre>/)?.[1]
     expect(output, run.diagnostics).toBeDefined()
-    expect(JSON.parse(output!)).toEqual([
-      { before: 0, after: 0, expanded: true, retained: true },
-      { before: 0, after: 0, expanded: true, retained: true },
-    ])
+    expect(JSON.parse(output!)).toEqual(Array(5).fill({
+      before: 0, after: 0, expanded: true, retained: true,
+    }))
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

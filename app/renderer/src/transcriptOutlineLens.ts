@@ -8,7 +8,10 @@ const GRID_MIN_TICKS = 512
 // height separately. A second track accounts for the occasional one-unit
 // seam between buttons without accumulating error down the rail.
 function placeEvenTicks(rail: HTMLElement, ticks: HTMLButtonElement[], pitch: number, scale: number) {
-  const units = (px: number) => Math.floor(Math.fround(px * scale) * 64)
+  // Blink's simple px parser truncates after seven decimal places before
+  // float conversion. At 2x zoom, e.g. top 292.00779727px, that can move
+  // an edge by one layout unit.
+  const units = (px: number) => Math.floor(Math.fround(Math.trunc(px * 1e7) / 1e7 * scale) * 64)
   const height = units(pitch)
   const slot = `${height / (64 * scale)}px`
   const snug = `${slot} 0px`
@@ -16,7 +19,8 @@ function placeEvenTicks(rail: HTMLElement, ticks: HTMLButtonElement[], pitch: nu
   const tracks: string[] = []
   let top = 0
   for (let i = 0; i < ticks.length; i++) {
-    const next = units((i + 1) * pitch)
+    // Mirror the midpoint calculation in the magnified layout.
+    const next = units(((i + .5) * pitch + (i + 1.5) * pitch) / 2)
     tracks.push(next - top === height ? snug : spaced)
     top = next
     const style = ticks[i]!.style
@@ -28,6 +32,7 @@ function placeEvenTicks(rail: HTMLElement, ticks: HTMLButtonElement[], pitch: nu
     style.removeProperty('--outline-mark-y')
   }
   rail.style.display = 'grid'
+  rail.style.contain = 'strict'
   rail.style.gridTemplateRows = tracks.join(' ')
 }
 
@@ -76,6 +81,7 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
       return
     }
     rail.style.display = ''
+    rail.style.contain = ''
     rail.style.gridTemplateRows = ''
     let start = 0
     let mark = first
