@@ -671,9 +671,9 @@ async function initialize(l: RuntimeLimits) {
     const selectionBudget = ${selectionBytes};
     const validate = (value, display, ancestors = [], depth = 0, field = 'value', copy = display) => {
       if (depth > 64) throw new ErrorType('JSON nesting limit');
+      if (display) value = displayPrimitive(value);
       if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
       if (typeof value === 'number' && finite(value)) return value;
-      if (display && typeof value === 'bigint') return asString(value) + 'n';
       if (typeof value !== 'object') throw new ErrorType('Non-JSON data at ' + field);
       for (let i = 0; i < depth; i++) {
         if (ancestors[i] === value) throw new ErrorType('Non-JSON data at ' + field);
@@ -698,6 +698,7 @@ async function initialize(l: RuntimeLimits) {
       for (let i = 0; i < own.length; i++) {
         const key = own[i];
         if (array && key === 'length') continue;
+        if (display && typeof key === 'symbol') continue;
         if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') {
           const hint = display ? '. Check which operations completed before retrying' + unsafeOutputHint : '';
           throw new ErrorType('Unsafe JSON key at ' + field + ': ' + asString(key) + hint);

@@ -47,6 +47,13 @@ export const completionHelpers = String.raw`
       return d;
     };
     const completionArray = () => completionSetPrototype([], null);
+    // Only the display snapshot changes; the notebook and request inputs keep their own types.
+    const displayPrimitive = value => {
+      const type = typeof value;
+      if (type === 'bigint') return asString(value) + 'n';
+      if (type === 'symbol' || (type === 'number' && !finite(value))) return asString(value);
+      return value;
+    };
     const completionIsError = proto => {
       for (let depth = 0; proto && proto !== plainPrototype && depth <= 64; depth++) {
         if (proto === completionErrorPrototype) return true;
@@ -84,9 +91,8 @@ export const completionHelpers = String.raw`
         // Explicit output suppresses encoding, but a selected rejection must
         // still be reported. Walk containers without allocating a second copy.
         if (!emit && (value === null || typeof value !== 'object')) return undefined;
-        if (value === null || typeof value === 'boolean') return value;
-        if (typeof value === 'number') return finite(value) ? value : null;
-        if (typeof value === 'bigint') value = asString(value) + 'n';
+        value = displayPrimitive(value);
+        if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
         if (typeof value === 'string') { spend(value.length, false); return value; }
         if (typeof value !== 'object') return undefined;
         if (apply(completionHas, ancestors, [value])) return unsupported('Cyclic result cannot be displayed');
@@ -168,7 +174,7 @@ export const completionHelpers = String.raw`
       const snapshot = visit(result, 0);
       if (!emit) return undefined;
       if (omitted) omitCompletion(omitted);
-      if (typeof result === 'function' || typeof result === 'symbol') {
+      if (typeof result === 'function') {
         omitCompletion('Value serialized to undefined.');
       }
       return stringify(snapshot);

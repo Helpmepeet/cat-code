@@ -664,7 +664,6 @@ test('only display converts BigInt values and leaves unsupported inputs strict',
       'await tools.call({ nested: [undefined] });',
       'await tools.call({ nested: [9007199254740993n] });',
       'output(undefined);',
-      'output({ invalid: NaN });',
       'output({ invalid: () => {} });',
       'output({ get invalid() { return undefined; } });',
       'output({ constructor: undefined });',
@@ -673,6 +672,54 @@ test('only display converts BigInt values and leaves unsupported inputs strict',
     }
     expect(h.requests).toEqual([])
     expect(h.outputs).toHaveLength(3)
+  } finally { h.runtime.dispose() }
+})
+
+test('explicit and implicit display render symbol values and nonfinite numbers without changing the notebook', async () => {
+  const h = harness()
+  try {
+    expect(await h.run(`
+      const label = Symbol('label'), hidden = Symbol('hidden');
+      const saved = { values: [label, NaN, Infinity, -Infinity, 4, null],
+        get [hidden]() { throw Error('symbol getter ran'); } };
+      output(saved);
+    `)).toMatchObject({ status: 'ok' })
+    expect(await h.run(`
+      const [key, nan, pos, neg] = saved.values;
+      if (key !== label || !Number.isNaN(nan) || pos !== Infinity || neg !== -Infinity || !Object.hasOwn(saved, hidden)) {
+        throw Error('display changed the notebook value');
+      }
+      return saved;
+    `)).toMatchObject({ status: 'ok' })
+    const expected = { values: ['Symbol(label)', 'NaN', 'Infinity', '-Infinity', 4, null] }
+    expect(h.outputs.map(event => event.value)).toEqual([expected, expected])
+    for (const [source, value] of [
+      ["Symbol('a)b')", 'Symbol(a)b)'], ['Symbol()', 'Symbol()'],
+      ['NaN', 'NaN'], ['Infinity', 'Infinity'], ['-Infinity', '-Infinity'],
+    ] as const) {
+      expect(await h.run(`output(${source})`)).toMatchObject({ status: 'ok' })
+      expect(await h.run(source)).toMatchObject({ status: 'ok' })
+      expect(h.outputs.slice(-2).map(event => event.value)).toEqual([value, value])
+    }
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
+test('requests reject symbol values, symbol keys, and nonfinite numbers rather than converting them', async () => {
+  const h = harness()
+  try {
+    for (const value of ["Symbol('raw')", 'NaN', 'Infinity', '-Infinity']) {
+      expect(await h.run(`await tools.call({ nested: [${value}] })`)).toMatchObject({
+        status: 'error', error: 'Non-JSON data at 0',
+      })
+    }
+    expect(await h.run("await tools.call({ [Symbol('raw')]: 'hidden' })")).toMatchObject({
+      status: 'error', error: expect.stringContaining('Unsafe JSON key'),
+    })
+    expect(h.outputs).toEqual([])
+    expect(h.requests).toEqual([])
+    expect(await h.run('await tools.call({ nested: [0, "NaN", null] });')).toMatchObject({ status: 'ok' })
+    expect(h.requests.map(request => request.payload)).toEqual([{ nested: [0, 'NaN', null] }])
   } finally { h.runtime.dispose() }
 })
 
@@ -727,6 +774,12 @@ test('output and bridge payload caps', async () => {
   const h = harness({ messageBytes: 128, outputBytes: 128 })
   try {
     expect((await h.run('output("x".repeat(1000))')).status).toBe('error')
+    expect(await h.run('output(Symbol("x".repeat(1000)))')).toMatchObject({
+      status: 'error', error: expect.stringContaining('Selected output exceeds the 128-byte output limit'),
+    })
+    expect(await h.run('return Symbol("x".repeat(1000))')).toMatchObject({
+      status: 'error', error: expect.stringContaining('128-byte implicit output limit'),
+    })
     expect((await h.run('await tools.call({bad: undefined})', 'b')).status).toBe('error')
     expect(await h.run('output(Array(0xffffffff))', 'sparse-limit')).toMatchObject({
       status: 'error', error: expect.stringContaining('selected output limit'),

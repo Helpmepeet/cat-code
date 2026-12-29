@@ -102,7 +102,7 @@ test('completion snapshots common values and never invokes guest coercion hooks'
     `)).status).toBe('ok')
     expect(h.selected).toEqual([{
       big: '152n', date: '2026-12-12T00:00:00.000Z', map: [['x', { safe: true }]],
-      set: [1, 2], list: [null, null, null, null],
+      set: [1, 2], list: [null, null, 'Infinity', 'Symbol(optional)'],
     }])
     expect(h.requests).toEqual([])
   } finally { h.runtime.dispose() }

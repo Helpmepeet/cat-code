@@ -138,6 +138,37 @@ test.each([['Anthropic', false], ['Codex', true]] as const)('optional array entr
   })
 }, TIMEOUT)
 
+test.each([['Anthropic', false], ['Codex', true]] as const)('richer Script display stays separate from tool inputs on %s', async (_provider, codex) => {
+  await withScenario(workspace => ({ codex, cells: [
+    script(`const marker = Symbol('ready');
+      const display = { list: [marker, NaN, Infinity, -Infinity, 9007199254740993n, , undefined],
+        alive: true, absent: undefined, [Symbol('private')]: 'not selected' };
+      output(display);`),
+    script('return display'),
+    script(`for (const [i, value] of display.list.slice(0, 5).entries()) {
+      try { await tools.Write({file_path: ${JSON.stringify(workspace)} + '/bad-' + i + '.txt', content: value}); } catch {}
+    }
+    try { await tools.Write({file_path: ${JSON.stringify(join(workspace, 'symbol-key.txt'))},
+      content: 'blocked', [marker]: 'hidden'}); } catch {}
+    await ${write(join(workspace, 'valid.txt'), 'NaN')};`),
+  ] }), async (evidence, workspace) => {
+    const receipts = scriptResults(evidence)
+    expect(receipts.map(r => r.status)).toEqual(['completed', 'completed', 'completed'])
+    const bodies = requests(evidence)
+    const display = { list: ['Symbol(ready)', 'NaN', 'Infinity', '-Infinity', '9007199254740993n', null, null], alive: true }
+    for (const i of [0, 1]) {
+      expect(selectedJson<unknown>(resultInRequest(bodies[i + 1]!, 'cell_' + i).text)).toEqual(display)
+    }
+    const result = resultInRequest(bodies[3]!, 'cell_2').text
+    expect(result).toContain('6 requests refused before dispatch')
+    expect(result).toContain('Request input could not be serialized')
+    expect(receipts[2]!.calls.map(call => call.status)).toEqual(['completed'])
+    expect(await readFile(join(workspace, 'valid.txt'), 'utf8')).toBe('NaN')
+    for (const i of [0, 1, 2, 3, 4]) expect(await exists(join(workspace, `bad-${i}.txt`))).toBe(false)
+    expect(await exists(join(workspace, 'symbol-key.txt'))).toBe(false)
+  })
+}, TIMEOUT)
+
 test.each([['Anthropic', false], ['Codex', true]] as const)('unsafe JSON output distinguishes interruption from omission on %s', async (_provider, codex) => {
   await withScenario(workspace => ({ codex, cells: [
     script(`const saved = JSON.parse('{"constructor":"retained"}');
