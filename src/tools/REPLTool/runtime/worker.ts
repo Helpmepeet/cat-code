@@ -939,7 +939,7 @@ function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
 }
 type Frame = {
   type: 'response'; cellId: string; id: number; text: string; fileText?: true; textField?: 'fullText' | 'text';
-  shellTextBytes?: number; largeShellText?: true; error?: string; names?: string
+  shellTextBytes?: number; shellTextJson?: true; largeShellText?: true; error?: string; names?: string
 } | {
   type: 'response-part'; cellId: string; id: number; text: string
 } | {
@@ -1098,8 +1098,17 @@ function receive(data: Frame) {
           // limit. Check live usage before joining and leave room for jobs.
           if (shellBytes === undefined || (!heapExceeded &&
               shellTextFitsHeap(shellBytes, limits.memoryBytes, guestHeapBytes()))) {
-            const full = ctx.newString(parts.join(''))
+            let full = ctx.newString(parts.join(''))
             try {
+              if (data.shellTextJson && ctx.typeof(full) === 'string') {
+                const decoded = ctx.callFunction(parseResponse, ctx.undefined, full)
+                full.dispose()
+                if ('value' in decoded) full = decoded.value
+                else {
+                  decoded.error.dispose()
+                  full = ctx.null
+                }
+              }
               if (shellBytes === undefined || ctx.typeof(full) === 'string') {
                 ctx.setProp(value, data.textField, full)
                 if (shellBytes !== undefined && data.textField === 'fullText') ctx.setProp(value, 'whole', ctx.true)

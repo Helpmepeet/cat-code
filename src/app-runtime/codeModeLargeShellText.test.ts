@@ -106,3 +106,30 @@ test.each([
   expect(selected(cell!)).toEqual([true, false, complete, { text: 'TAIL', nextOffset: limit }, 'ready'])
   expect(cell!.calls.map(call => call.name)).toEqual(['Bash', 'Bash'])
 }, timeout + 5_000)
+
+test('NUL-containing captures respect live headroom and recover through the verified reader', async () => {
+  const bytes = 6 * 1024 * 1024
+  const [busy, recovered] = await runFixture([
+    'let held = "x".repeat(121 * 1024 * 1024);',
+    'const cmd = $("cat large.txt");',
+    'const preview = await cmd.text();',
+    'output([cmd.whole, preview.length < (await cmd).savedBytes]);',
+    '// fixture-next-cell',
+    'const retained = held.length; held = "";',
+    'const exact = await cmd.text();',
+    'output([retained, cmd.whole, exact.length, exact.slice(-5)]);',
+  ].join('\n'), '\0TAIL', bytes, 'x')
+  expect(selected(busy!)).toEqual([false, true])
+  expect(selected(recovered!)).toEqual([121 * 1024 * 1024, true, bytes, '\0TAIL'])
+  expect(recovered!.calls).toHaveLength(0)
+}, timeout + 5_000)
+
+test('a NUL past the old encoded ceiling reaches the guest intact', async () => {
+  const bytes = 9 * 1024 * 1024
+  const [cell] = await runFixture([
+    'const cmd = $("cat large.txt");',
+    'const text = await cmd.text();',
+    'output([cmd.whole, text.length, text.slice(-5)]);',
+  ].join('\n'), '\0TAIL', bytes, 'x')
+  expect(selected(cell!)).toEqual([true, bytes, '\0TAIL'])
+}, timeout + 5_000)

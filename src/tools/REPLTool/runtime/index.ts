@@ -12,6 +12,21 @@ function transferableText(value: unknown): value is string {
   return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
 }
 
+// QuickJS newString stops at NUL. Bound escaping one frame at a time rather
+// than stringify the complete capture before deciding whether it can fit.
+function encodeShellString(text: string, frameBytes: number, limit: number): string | undefined {
+  const chunks = ['"']
+  let bytes = 2
+  for (const part of textFrames(text, frameBytes)) {
+    const escaped = JSON.stringify(part).slice(1, -1)
+    bytes += Buffer.byteLength(escaped)
+    if (bytes > limit) return undefined
+    chunks.push(escaped)
+  }
+  chunks.push('"')
+  return chunks.join('')
+}
+
 // Only called after encode has checked the entire record and its JSON byte
 // limit. Keep an own slot so no inherited setter can handle the guest copy.
 function splitTextField(value: unknown, maxBytes: number) {
@@ -212,7 +227,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
           } else if (++owner.calls > limits.totalRequests) throw new Error('Request limit')
           if (++owner.pending > limits.pendingRequests) throw new Error('Pending request limit')
           let response: { fileText?: true; textField?: 'fullText' | 'text'; text?: string;
-            shellTextBytes?: number; largeShellText?: true; error?: string; names?: string } | undefined
+            shellTextBytes?: number; shellTextJson?: true; largeShellText?: true; error?: string; names?: string } | undefined
           let transfer: ShellTransfer | undefined
           try {
             let update: RuntimeNamedToolUpdate | undefined
@@ -230,6 +245,7 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
             let text: string
             let field: ReturnType<typeof splitTextField>
             let shellTextBytes: number | undefined
+            let shellTextJson = false
             if (reader && record) {
               const eager = reader.key === 'fullText'
               const fallback = eager ? encode(record, cap) : 'null'
@@ -248,27 +264,20 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
                 const full = await reader.read(owner.controller.signal)
                 if (!live(owner) || owner.controller.signal.aborted) return
                 const storageBytes = shellTextStorageBytes(full)
-                const raw = transferableText(full)
                 if (Buffer.byteLength(full) !== reader.bytes) throw new RuntimeRequestError('The complete saved shell text is unavailable.')
-                if (raw && shellTextFitsHeap(storageBytes, limits.memoryBytes)) {
-                  if (full) {
-                    field = { key: reader.key, text: full, envelope: metadata }
-                    text = full
-                    shellTextBytes = storageBytes
-                  } else {
+                if (shellTextFitsHeap(storageBytes, limits.memoryBytes)) {
+                  const encoded = !transferableText(full)
+                  const payload = encoded
+                    ? encodeShellString(full, limits.messageBytes, Math.min(rawLimit, logicalLimit - metadataBytes + 4))
+                    : full
+                  if (payload) {
+                    field = { key: reader.key, text: payload, envelope: metadata }
+                    text = payload
+                    shellTextBytes = encoded ? Math.max(storageBytes, shellTextStorageBytes(payload)) : storageBytes
+                    shellTextJson = encoded
+                    complete = true
+                  } else if (payload === '') {
                     text = encode({ ...rawRecord, ...(eager ? { whole: true } : {}), [reader.key]: '' }, cap)
-                  }
-                  complete = true
-                } else if (!large && !raw) {
-                  // QuickJS's C string path cannot hold NUL. Preserve the old
-                  // small JSON path without constructing an oversized JSON copy.
-                  let bytes = 2
-                  for (const part of textFrames(full, limits.messageBytes)) {
-                    bytes += Buffer.byteLength(JSON.stringify(part)) - 2
-                    if (bytes > HELPER_TEXT_BYTES || bytes + metadataBytes - 4 > Math.min(cap, logicalLimit)) break
-                  }
-                  if (bytes <= HELPER_TEXT_BYTES && bytes + metadataBytes - 4 <= Math.min(cap, logicalLimit)) {
-                    text = encode({ ...rawRecord, ...(eager ? { whole: true } : {}), [reader.key]: full }, cap)
                     complete = true
                   }
                 }
@@ -281,7 +290,8 @@ export function createRuntime(options: RuntimeOptions = {}): PersistentRuntime {
               text = fileText ? value : field?.text ?? encoded
             }
             response = field ? { text: field.envelope, textField: field.key,
-              ...(shellTextBytes === undefined ? {} : { shellTextBytes }), ...(transfer ? { largeShellText: true } : {}) }
+              ...(shellTextBytes === undefined ? {} : { shellTextBytes }), ...(shellTextJson ? { shellTextJson: true } : {}),
+              ...(transfer ? { largeShellText: true } : {}) }
               : fileText ? { text, fileText: true } : { text }
             if (field || (helper && Buffer.byteLength(text) > limits.messageBytes)) {
               let sent = 0
