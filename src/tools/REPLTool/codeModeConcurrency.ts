@@ -1,5 +1,7 @@
 import { extname } from 'node:path'
 import { parse, type AnyNode } from 'acorn'
+import { analyze } from 'eslint-scope'
+import type { Program } from 'estree'
 import { findToolByName, type Tool, type ToolUseContext } from '../../Tool.js'
 import { splitCommandWithOperators } from '../../utils/bash/commands.js'
 import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
@@ -20,14 +22,38 @@ const notebookSyntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true,
 // Fence source-visible conflicts, not entire Scripts with assignments.
 export function deferredNotebookWriteNames(source: string): ReadonlySet<string> {
   const writes = new Set<string>()
+  // The transform persists top-level declarations; other resolved lexical
+  // bindings (including a block that shadows a notebook name) stay local.
+  let tree: ReturnType<typeof parse>
+  let notebook: ReadonlySet<object>
+  try {
+    tree = parse(source, { ...notebookSyntax, ranges: true })
+    const ast = tree as Program
+    const topLevel = new Set<object>(ast.body)
+    const scopes = analyze(ast, { ecmaVersion: 2024, optimistic: true })
+    const global = scopes.globalScope!
+    const persistent = new Set(global.variables.filter(variable => variable.defs.some(def =>
+      topLevel.has(def.node) || (def.parent && topLevel.has(def.parent)))))
+    notebook = new Set([
+      ...global.through.map(ref => ref.identifier),
+      ...scopes.scopes.flatMap(scope => scope.references.filter(ref => ref.resolved && persistent.has(ref.resolved))
+        .map(ref => ref.identifier)),
+    ])
+  } catch { return writes } // The worker still owns parsing and entered writes.
   const add = (target: AnyNode): void => {
     switch (target.type) {
-      case 'Identifier': writes.add(target.name); break
+      case 'Identifier':
+        if (notebook.has(target)) writes.add(target.name)
+        break
       case 'MemberExpression':
-        if (target.object.type === 'Identifier' && target.object.name === 'globalThis') {
+        if (target.object.type === 'Identifier' && target.object.name === 'globalThis' && notebook.has(target.object)) {
           const key = target.property
           if (!target.computed && key.type === 'Identifier') writes.add(key.name)
           else if (key.type === 'Literal' && typeof key.value === 'string') writes.add(key.value)
+          else if (key.type === 'TemplateLiteral' && !key.expressions.length) {
+            const name = key.quasis[0]?.value.cooked
+            if (name != null) writes.add(name)
+          }
         } else if (target.object.type === 'Identifier' || target.object.type === 'MemberExpression') add(target.object)
         break
       case 'ArrayPattern':
@@ -40,9 +66,6 @@ export function deferredNotebookWriteNames(source: string): ReadonlySet<string> 
       case 'RestElement': add(target.argument); break
     }
   }
-  // Invalid source cannot be an executing predecessor; let the runtime report it.
-  let tree: ReturnType<typeof parse>
-  try { tree = parse(source, notebookSyntax) } catch { return writes }
   let canHaveSuspended = false
   for (const statement of tree.body) {
     const direct = statement.type === 'ExpressionStatement' ? statement.expression : undefined

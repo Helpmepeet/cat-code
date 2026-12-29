@@ -8,13 +8,14 @@ import { codeModeCapabilities } from './codeModeCapabilities.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { CodeModeShellWait, ToolUseContext } from '../../Tool.js'
 import type { Message, AssistantMessage, UserMessage, AttachmentMessage, SystemMessage } from '../../types/message.js'
-import { createRuntime, type JsonValue, type PersistentRuntime } from './runtime/index.js'
+import { createRuntime, type JsonValue, type PersistentRuntime, type RuntimeCell } from './runtime/index.js'
 import { boundRuntimeError, RuntimeRequestError } from './runtime/protocol.js'
 import { ScriptReviewHistory } from './scriptReviewHistory.js'
 import { CodeModeDispatch, type CodeModeCall } from './codeModeDispatch.js'
 import { deferredNotebookWriteNames } from './codeModeConcurrency.js'
 import { reservationReferences } from './runtime/transform.js'
 import { deliverCodeModeOutput, formatCodeModeReceipt, type CodeModeOutputDelivery } from './codeModeReceipt.js'
+import { REPL_TOOL_NAME } from './constants.js'
 import { reviewCodeModeOutput } from './codeModeOutputHooks.js'
 import { codeModeShellInput } from './codeModeShell.js'
 import { ShellSpillStore } from './codeModeShellResult.js'
@@ -40,7 +41,7 @@ import { updateTaskState } from '../../utils/task/framework.js'
 import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import { hasCompactedToolReceiptSource } from '../../utils/sessionStorage.js'
 import { assertCodeModeBackgroundAdmission, sameCodeModeOwner, type CodeModeToolWait } from '../../tasks/CodeModeTask.js'
-import { allowCodeModePollOutput, hasScriptReadHooks } from '../../utils/hooks.js'
+import { allowCodeModePollOutput, hasScriptOutputHooks, hasScriptReadHooks } from '../../utils/hooks.js'
 import { bindToolActivity, recordToolActivity } from '../../app-runtime/toolActivity.js'
 import { subscribeToCommandQueue } from '../../utils/messageQueueManager.js'
 
@@ -924,7 +925,7 @@ export class CodeModeHost {
       onToolExecutionStart: () => {
         context.onToolExecutionStart?.()
         // Dispatch marks the child started after this callback returns.
-        if (eligibleToShare()) queueMicrotask(reconsiderSharing)
+        if (overlapElapsed && eligibleToShare()) queueMicrotask(reconsiderSharing)
       },
       onHumanPermissionWait: (waiting: boolean) => {
         // A sibling may be running while one child asks for approval.
@@ -932,7 +933,7 @@ export class CodeModeHost {
         if (dispatch.hasHumanWait) adaptive?.handoff.pause()
         else adaptive?.handoff.resume()
         this.runtime?.setHumanWait(cellId, waiting)
-        if (overlapElapsed) reconsiderSharing()
+        if (overlapElapsed || mode === true) reconsiderSharing()
       },
     }
     const dispatch = new CodeModeDispatch(cellContext, canUseTool, { cellId, generation: this.generation },
@@ -1003,7 +1004,16 @@ export class CodeModeHost {
       managedShell?.reconsider()
       this.admissionReady.emit()
     }
-    const eligibleToShare = () => evaluating && overlapElapsed && isBackground() && mayShare() && !dispatch.hasHumanWait
+    const eligibleToShare = () => evaluating && isBackground() && mayShare() && !dispatch.hasHumanWait
+    let bridgeRequests = 0
+    const trackBridge: (handler: RuntimeCell['dispatch']) => RuntimeCell['dispatch'] = handler => async (...args) => {
+      bridgeRequests++
+      try { return await handler(...args) }
+      finally {
+        bridgeRequests--
+        if (!bridgeRequests && overlapElapsed && eligibleToShare() && scriptGrant.granted) reconsiderSharing()
+      }
+    }
     // This is an admission clock, not the runnable budget or a child timeout.
     // Only the worker can confirm that the current continuation is safe to park.
     const overlapTimer = mode !== false && mayShare() ? setTimeout(() => {
@@ -1015,16 +1025,23 @@ export class CodeModeHost {
       done, stop, principals, owner, toolLane: context.interruptedToolRun,
       available: conflicts => {
         if (!eligibleToShare() || dispatch.blockedReason) return false
-        if (!scriptGrant.history.hasReview(cellId)) return !conflicts(deferredWrites ??= deferredNotebookWriteNames(input.code))
-        if (!scriptGrant.granted) return false
+        const notebookIsClear = () => !conflicts(deferredWrites ??= deferredNotebookWriteNames(input.code))
+        if (!scriptGrant.history.hasReview(cellId)) return (mode === true || overlapElapsed) && notebookIsClear()
+        if (!overlapElapsed || !scriptGrant.granted) return false
         // A past grant is not proof that a later child is authorized. Any
         // submitted but unreleased child can be in preparation or review.
         const pending = dispatch.calls.filter(call => call.status === 'running')
-        if (!pending.length || pending.some(call => !call.started)) return false
+        if (!pending.length) {
+          // With no outstanding bridge requests, only the worker can attest
+          // an idle guest wait. Admission advances the review revision; a
+          // later covered action must re-review against the current notebook.
+          return !bridgeRequests && dispatch.calls.every(call => completedReviewChildren.has(call.toolUseId)) &&
+            !hasScriptOutputHooks(cellContext, REPL_TOOL_NAME, REPL_TOOL_NAME) && notebookIsClear()
+        }
+        if (pending.some(call => !call.started)) return false
         const readWait = () => codeModeReadSlotsCover(context, cellId, pending.map(call => call.toolUseId)) &&
           pending.every(call => !hasScriptReadHooks(cellContext, call.name))
-        return (managedShell?.allowsSharing() || readWait()) &&
-          !conflicts(deferredWrites ??= deferredNotebookWriteNames(input.code))
+        return (managedShell?.allowsSharing() || readWait()) && notebookIsClear()
       },
       watchShell: (allowReads, isRunning) => {
         if (mode === false) return
@@ -1032,7 +1049,7 @@ export class CodeModeHost {
         // and keep its true result with the original Script. Only children
         // that pass normal read eligibility may share, without effectful hooks.
         let shellOpen = false
-        const safe = () => eligibleToShare() && !dispatch.blockedReason && !hasScriptReadHooks(cellContext, BASH_TOOL_NAME)
+        const safe = () => overlapElapsed && eligibleToShare() && !dispatch.blockedReason && !hasScriptReadHooks(cellContext, BASH_TOOL_NAME)
         const stillRunning = () => isRunning() && safe()
         const watch = { allowsSharing: () => shellOpen && stillRunning(), reconsider: () => {
           if (shellOpen || !stillRunning()) return
@@ -1119,7 +1136,7 @@ export class CodeModeHost {
         },
         onRefusal: (count, reason) => dispatch.recordRefusal(count, reason),
         onOmission: reason => omissions.push(reason),
-        dispatch: async (request, signal, publishNamedTools) => {
+        dispatch: trackBridge(async (request, signal, publishNamedTools) => {
           if (request.cellId !== cellId) throw new RuntimeRequestError('Cell identity has ended')
           const refuse = (reason: string) => {
             dispatch.recordRefusal(1, reason)
@@ -1175,7 +1192,7 @@ export class CodeModeHost {
             return await dispatch.namedSearch(payload.query, typeof payload.max === 'number' ? payload.max : undefined, publishNamedTools)
           }
           throw refuse('Unknown discovery operation')
-        },
+        }),
       })
       evaluating = false
       // VM termination is not settlement of host effects. Keep consuming original

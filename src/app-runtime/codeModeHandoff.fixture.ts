@@ -25,6 +25,7 @@ const adaptiveOverlap = scenario === 'queued-reviewed-overlap-adaptive'
 const scopedOverlap = scenario === 'queued-reviewed-overlap-shell'
 const bindingOverlap = scenario === 'queued-reviewed-overlap-binding'
 const pendingBinding = scenario === 'queued-reviewed-overlap-pending'
+const privateSleep = scenario === 'queued-reviewed-overlap-private-sleep'
 const conflictingOverlap = scenario === 'queued-reviewed-overlap-write' || scenario === 'queued-reviewed-overlap-deny'
 const reboundOverlap = scenario === 'queued-reviewed-overlap-rebind'
 const deniedOverlap = scenario === 'queued-reviewed-overlap-deny'
@@ -54,13 +55,19 @@ const releasePath = scopedOverlap ? 'inspection/release' : 'release'
 // in the original awaited result. Only the dependency case retains a pending binding.
 const heldShell = 'printf x >> effects.txt; for i in {1..500}; do test -f release && break; /bin/sleep 0.02; done; printf y >> effects.txt; printf build-finished; ' + (indirectCwd ? 'source ./setup.sh' : 'exit 7')
 const shellCall = '$`' + heldShell + '`' + (scopedOverlap ? '.cwd("inspection")' : '') + '.nothrow()'
-const source = reviewedShellOverlap
+const source = privateSleep ? [
+  'let notebookMark = "a";',
+  'await $`printf x >> effects.txt`;',
+  'await sleep(1550);',
+  'await $`printf %s ${notebookMark} >> resumed.txt`;',
+].join('\n') : reviewedShellOverlap
   ? [
     'let notebookMark = "a";',
     ...(scopedOverlap ? ['inspectionLabel = "B saw ";'] : []),
     pendingBinding ? 'const pendingResult = await ' + shellCall + ';'
       : 'output(await ' + shellCall + '.then(r => "A exit " + r.exitCode + " " + r.text()));',
-    ...(bindingOverlap || scopedOverlap ? ['notebookMark = "a finished";'] : []),
+    ...(bindingOverlap ? ['globalThis[`notebookMark`] = "a finished";'] : []),
+    ...(scopedOverlap ? ['{ let inspectionLabel = "local"; inspectionLabel = "not shared"; }'] : []),
     ...(conflictingOverlap || reboundOverlap || stoppedOverlap || changedOverlapPolicy
       ? ['await $`printf %s ${notebookMark} >> resumed.txt`;']
       : []),
@@ -102,7 +109,7 @@ mock.module('../services/api/client.js', () => ({
       if ('tool_choice' in body || contextualReviews.length >= (reviewedShellOverlap ? 3 : 1)) throw new Error('Unexpected classifier request')
       const review = parseContextualReviewFixtureMessages(body.messages as Parameters<typeof parseContextualReviewFixtureMessages>[0])
       contextualReviews.push(review)
-      const deny = deniedOverlap && JSON.stringify(review.action.input).includes('resumed.txt')
+      const deny = (deniedOverlap || privateSleep) && JSON.stringify(review.action.input).includes('resumed.txt')
       return Promise.resolve({ id: 'isolated-verdict', type: 'message', role: 'assistant', model: 'claude-sonnet-4-5',
         content: [{ type: 'text', text: JSON.stringify({ decision: deny ? 'deny' : queuedHuman ? 'ask' : 'allow', risk: 'medium', rationale: 'Isolated review decision.' }) }],
         stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 20, output_tokens: 10 },
@@ -124,7 +131,7 @@ mock.module('../services/api/client.js', () => ({
         ? 'output(notebookMark); notebookMark = "b"'
         : conflictingOverlap
         ? 'notebookMark = "b"; output("B saw " + await file("effects.txt").text()); await $`printf b >> effects.txt`; output("B wrote")'
-        : reboundOverlap || stoppedOverlap || changedOverlapPolicy
+        : reboundOverlap || stoppedOverlap || changedOverlapPolicy || privateSleep
         ? 'notebookMark = "b"; output("B saw " + await file("effects.txt").text())'
         : queuedReviewed
         ? 'output("B saw " + await file("effects.txt").text())'
@@ -262,7 +269,7 @@ const host = new CodeModeHost({
   handoffMs: earlyLog || nestedBuild ? 7000 : adaptiveOverlap ? 500 : queuedReviewed || !slow ? 1000 : 200,
   ...(queuedReviewed && { queuedHandoffMs: 120 }),
   ...((queuedHuman || reviewedShellOverlap || !queuedReviewed) && {
-    evaluationOverlapMs: queuedHuman ? 30 : scopedOverlap || bindingOverlap || pendingBinding ? 700 : 200,
+    evaluationOverlapMs: queuedHuman ? 30 : scopedOverlap || bindingOverlap || pendingBinding || privateSleep ? 700 : 200,
   }),
 })
 const config: Parameters<typeof createQueryEngineAppSession>[0] = {

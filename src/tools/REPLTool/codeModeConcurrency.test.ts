@@ -4,8 +4,17 @@ import { BashTool } from '../BashTool/BashTool.js'
 import { FileReadTool } from '../FileReadTool/FileReadTool.js'
 import { GlobTool } from '../GlobTool/GlobTool.js'
 import { GrepTool } from '../GrepTool/GrepTool.js'
-import { canOverlapCodeModeRead } from './codeModeConcurrency.js'
+import { canOverlapCodeModeRead, deferredNotebookWriteNames } from './codeModeConcurrency.js'
 import { codeModeShellInput } from './codeModeShell.js'
+
+test('deferred notebook writes distinguish persistent names from local shadows', () => {
+  for (const target of ['mark', 'globalThis.mark', 'globalThis["mark"]', 'globalThis[`mark`]']) {
+    expect([...deferredNotebookWriteNames('await sleep(10); ' + target + ' = 1')]).toEqual(['mark'])
+  }
+  expect([...deferredNotebookWriteNames('let mark = 0; await sleep(10); mark++')]).toEqual(['mark'])
+  expect([...deferredNotebookWriteNames('await sleep(10); { let mark = 0; mark++ }')]).toEqual([])
+  expect([...deferredNotebookWriteNames('await sleep(10); function change(mark) { mark = 1 }')]).toEqual([])
+})
 
 test('a Script read lane excludes commands that can mutate or outlive the call by request', () => {
   const context = {

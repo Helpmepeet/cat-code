@@ -9,7 +9,7 @@ const queuedReviewScenarios = [
 ] as const
 const reviewedOverlapScenarios = [
   'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-adaptive', 'queued-reviewed-overlap-cwd', 'queued-reviewed-overlap-write',
-  'queued-reviewed-overlap-deny', 'queued-reviewed-overlap-rebind', 'queued-reviewed-overlap-binding', 'queued-reviewed-overlap-pending',
+  'queued-reviewed-overlap-deny', 'queued-reviewed-overlap-rebind', 'queued-reviewed-overlap-binding', 'queued-reviewed-overlap-pending', 'queued-reviewed-overlap-private-sleep',
   'queued-reviewed-overlap-stop', 'queued-reviewed-overlap-policy',
 ] as const
 type Scenario = typeof queuedReviewScenarios[number] | typeof reviewedOverlapScenarios[number] | 'queued-script' | 'live-shell' | 'live-shell-reviewed' | 'overlap-log' | 'nested-build' | 'overlap-resume' | 'overlap-spill' | 'overlap-save-failure' | 'overlap-cancel' | 'overlap-handoff' | 'overlap-auto' | 'overlap-explicit' | 'overlap-waiting-read' | 'bypass' | 'auto' | 'auto-permission' | 'stream-open' | 'stop' | 'quick' | 'explicit-foreground' | 'accept-edits' | 'default' | 'no-poll' | 'denied-poll' | 'direct-tools'
@@ -191,7 +191,31 @@ test.each([
   }
 }, 20_000)
 
-test('a later writer waits for an earlier assignment that has not yet entered the runtime pending set', async () => {
+test('a reviewed Script yields during a private sleep after the threshold and re-reviews its next action', async () => {
+  const result = await runScenario('queued-reviewed-overlap-private-sleep')
+  expect(result.admissionDelayMs).toBeGreaterThanOrEqual(690)
+  expect(result.effectsBeforeRelease).toBe('x')
+  const before = scriptResults(result.eventsBeforeRelease, true)
+  expect(before.map(cell => [cell.cellId, cell.status])).toEqual([
+    ['handoff-script', 'running'], ['independent-script', 'completed'],
+  ])
+  expect(before[1].output).toContain('B saw x')
+  // The detached child's result may still be buffered for transcript delivery.
+  expect(childRows(result.eventsBeforeRelease, true).filter(child => child.phase === 'start')).toHaveLength(1)
+  expect(result.contextualReviews.map((review: any) => review.action.input.command)).toEqual([
+    expect.stringContaining('printf x >> effects.txt'),
+    expect.stringContaining("printf %s 'b' >> resumed.txt"),
+  ])
+  expect(result.resumedValue).toBe('')
+  expect(scriptResults(result.events, true).at(-1)).toMatchObject({
+    cellId: 'handoff-script', status: 'blocked', calls: [
+      expect.objectContaining({ name: 'Bash', status: 'completed', started: true }),
+      expect.objectContaining({ name: 'Bash', started: false }),
+    ],
+  })
+}, 20_000)
+
+test('a later writer waits for a static template-key assignment that has not yet entered the runtime pending set', async () => {
   const result = await runScenario('queued-reviewed-overlap-binding')
   expect(result.activitiesBeforeRelease.filter((event: { toolUseId: string }) => event.toolUseId === 'independent-script'))
     .toEqual([expect.objectContaining({ phase: 'reviewing' }), expect.objectContaining({ phase: 'queued' })])
