@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { executionTargets, instrumentExecutions, performanceMetricDeltas, performanceMetricNames, transcriptMode } from './streaming-benchmark-instrumentation.js'
+import { electronMemorySnapshot, executionTargets, instrumentExecutions, performanceMetricDeltas, performanceMetricNames, transcriptMode } from './streaming-benchmark-instrumentation.js'
 import { additionalWorkloads, createFixture, manifest } from './streaming-benchmark-fixture.js'
 import { benchmarkCountExecution, benchmarkObserverSnapshot, resetBenchmarkObserver } from './streaming-benchmark-observer.js'
 import { createTranscriptState, projectServerFrames, selectNestedTranscriptRows } from '../renderer/src/transcriptProjector.js'
@@ -70,4 +70,28 @@ test('completed-turn fixture projects 120 completed work groups and a live tail 
     expect(groups.at(-1)!.live).toBe(true)
     expect(groups.at(-1)!.completed).toBe(false)
   }
+})
+
+test('Electron memory snapshots capture each process in KiB', () => {
+  expect(electronMemorySnapshot([
+    { pid: 1, type: 'Browser', memory: { workingSetSize: 120, peakWorkingSetSize: 180 } },
+    { pid: 2, type: 'Tab', memory: { workingSetSize: 240, peakWorkingSetSize: 300 } },
+    { pid: 3, type: 'GPU', memory: { workingSetSize: 50, peakWorkingSetSize: 60 } },
+  ])).toEqual([
+    { pid: 1, type: 'Browser', workingSetKiB: 120, peakWorkingSetKiB: 180 },
+    { pid: 2, type: 'Tab', workingSetKiB: 240, peakWorkingSetKiB: 300 },
+    { pid: 3, type: 'GPU', workingSetKiB: 50, peakWorkingSetKiB: 60 },
+  ])
+})
+
+test('Electron memory snapshots preserve zero and report missing values as null', () => {
+  expect(electronMemorySnapshot([
+    { pid: 1, type: 'Browser', memory: { workingSetSize: 0 } },
+    { pid: 2, type: 'Tab', memory: { peakWorkingSetSize: 0 } },
+    { pid: 3, type: 'GPU' },
+  ])).toEqual([
+    { pid: 1, type: 'Browser', workingSetKiB: 0, peakWorkingSetKiB: null },
+    { pid: 2, type: 'Tab', workingSetKiB: null, peakWorkingSetKiB: 0 },
+    { pid: 3, type: 'GPU', workingSetKiB: null, peakWorkingSetKiB: null },
+  ])
 })

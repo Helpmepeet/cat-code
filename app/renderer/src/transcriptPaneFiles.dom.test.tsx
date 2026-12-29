@@ -4,7 +4,7 @@ import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { TranscriptRowsView } from './TranscriptView.js'
 import { FilePaneContext } from './filePaneContext.js'
 import { disposeWorkspaceFileAvailability, peekWorkspaceFileAvailability, requestWorkspaceFileAvailability } from './workspaceFileAvailabilityQueue.js'
-import { LatestPaneFileCardContext, latestPaneFileCards } from './transcriptPaneFiles.js'
+import { createLatestPaneFileCardsSelector, LatestPaneFileCardContext, latestPaneFileCards } from './transcriptPaneFiles.js'
 import { ToolCardStyleContext, type ToolCardStyle } from './toolCardStyle.js'
 import { TranscriptModeContext } from './transcriptMode.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
@@ -473,4 +473,42 @@ test('newest edit Open lands on the first changed line after hunk context', asyn
   </FilePaneContext.Provider>)
   await act(async () => { openButtons(tree.container)[0]!.click() })
   expect(requests).toEqual(['/repo/source.ts:12'])
+})
+
+test('latest file cards follow arrival order and reuse the map across prose updates', () => {
+  const select = createLatestPaneFileCardsSelector()
+  const a = fileCard('a', 'edit', 'notes.md')
+  const b = fileCard('b', 'write', 'notes.md')
+  const scopes = new Map<string, string>()
+  const initial = select([a, b, prose('a')], '/repo', [a, b, { id: 'reply' }], scopes)
+  expect(initial.get('/repo/notes.md')).toBe('b')
+
+  const updated = select([a, b, prose('updated')], '/repo', [a, b, { id: 'reply' }], scopes)
+  expect(updated).toBe(initial)
+
+  const reversed = select([a, b, prose('updated')], '/repo', [b, a, { id: 'reply' }], scopes)
+  expect(reversed.get('/repo/notes.md')).toBe('a')
+})
+
+test('latest file cards update when cwd, scope, or card path changes', () => {
+  const select = createLatestPaneFileCardsSelector()
+  const a = fileCard('a', 'edit', 'notes.md')
+  const b = fileCard('b', 'write', 'notes.md')
+  const rows = [a, b]
+  const arrival = [a, b]
+  const initialScopes = new Map<string, string>()
+  expect(select(rows, '/repo', arrival, initialScopes)).toEqual(new Map([['/repo/notes.md', 'b']]))
+  const cwd = '/other'
+  expect(select(rows, cwd, arrival, initialScopes)).toEqual(new Map([['/other/notes.md', 'b']]))
+
+  const scopes = new Map([['a', '/worker']])
+  const scoped = select(rows, cwd, arrival, scopes)
+  expect(scoped.get('/worker/notes.md')).toBe('a')
+  expect(scoped.get('/other/notes.md')).toBe('b')
+
+  const updatedRows = [a, fileCard('b', 'write', 'draft.md')]
+  const updated = select(updatedRows, cwd, arrival, scopes)
+  expect(updated.get('/worker/notes.md')).toBe('a')
+  expect(updated.get('/other/draft.md')).toBe('b')
+  expect(updated).toEqual(latestPaneFileCards(updatedRows, cwd, arrival.map(r => r.id), scopes))
 })

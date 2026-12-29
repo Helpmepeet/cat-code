@@ -145,6 +145,20 @@ export function reduceCompositeChildState(
   }
 }
 
+/** The target starts after all preceding boxes and their trailing gaps. */
+export function compositeChildOffset(
+  entries: readonly CompositeChildEntry[],
+  key: string,
+  gap: number,
+): number | null {
+  let offset = 0
+  for (const entry of entries) {
+    if (entry.key === key) return offset
+    offset = offset + entry.height + gap
+  }
+  return null
+}
+
 /**
  * The entries a window is selected over: one per child, in order, carrying the
  * measured height when there is one and the container's estimate otherwise.
@@ -156,9 +170,60 @@ export function selectCompositeChildEntries(
   keys: readonly string[],
   estimatedHeight: number,
   state: CompositeChildState,
+  previous: CompositeChildEntry[] = [],
 ): CompositeChildEntry[] {
   const estimate = Math.max(1, Math.round(estimatedHeight))
-  return keys.map(key => ({ key, height: state.heights.get(key) ?? estimate }))
+  // A token often produces new keys with the same values. Compare against the
+  // last committed list before allocating an entry for every row in history.
+  let next = previous.length === keys.length ? undefined : previous.slice(0, keys.length)
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!
+    const height = state.heights.get(key) ?? estimate
+    const entry = previous[index]
+    if (entry && entry.key === key && entry.height === height) continue
+    next ??= previous.slice()
+    next[index] = { key, height }
+  }
+  return next ?? previous
+}
+
+// Window against live DOM heights while the ResizeObserver update is pending.
+export function withLiveChildHeights(
+  entries: CompositeChildEntry[],
+  measurements: readonly CompositeChildMeasurement[],
+  mountedStart?: number,
+): CompositeChildEntry[] {
+  if (!measurements.length) return entries
+
+  let next: CompositeChildEntry[] | undefined
+  // Measured rows usually match the mounted window in order.
+  // A pinned row, omitted height, or stale hint may need full key lookup.
+  if (mountedStart !== undefined && measurements.every((measurement, index) =>
+    measurement.key === entries[mountedStart + index]?.key)) {
+    for (let index = 0; index < measurements.length; index++) {
+      const { key, height } = measurements[index]!
+      const entryIndex = mountedStart + index
+      if (entries[entryIndex]!.height === height) continue
+      next ??= entries.slice()
+      next[entryIndex] = { key, height }
+    }
+    return next ?? entries
+  }
+
+  const heights = new Map<string, number>()
+  for (const measurement of measurements) {
+    heights.set(measurement.key, measurement.height)
+  }
+
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!
+    const height = heights.get(entry.key)
+    if (height !== undefined && height !== entry.height) {
+      next ??= entries.slice()
+      next[index] = { key: entry.key, height }
+    }
+  }
+  return next ?? entries
 }
 
 /**

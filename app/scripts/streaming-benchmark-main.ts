@@ -1,14 +1,20 @@
 /** Focused Electron delivery-pipeline benchmark. It never starts an engine or provider. */
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { parseVmmapSummary } from './rendererMemoryTrajectory.js'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { AttachmentGate } from '../main/attachmentGate.js'
 import { createLiveFrameDeliveryCoordinator, type LiveFrameDeliveryCoordinator } from '../main/liveFrameBatcher.js'
 import { createDeliveryTraceSink, deliveryMessageKindOfFrame } from '../main/deliveryTraceSink.js'
 import { availableWorkloads, createFixture, digest, manifest } from './streaming-benchmark-fixture.js'
-import { performanceMetricDeltas, transcriptMode } from './streaming-benchmark-instrumentation.js'
+import { electronMemorySnapshot, performanceMetricDeltas, transcriptMode } from './streaming-benchmark-instrumentation.js'
 import type { SessionDescriptor } from '../shared/hostApi.js'
+import { DEFAULT_NOTIFICATION_PREFERENCES } from '../shared/notificationPreferences.js'
+import type { RoutingStorageHealth } from '../shared/projectRouting.js'
+import type { LidModeView } from '../shared/lidClosed.js'
 import { PROTOCOL_VERSION, type ServerFrame } from '../shared/protocol.js'
 import { mintDeliveryTrace, type DeliveryAcknowledgement } from '../shared/deliveryTrace.js'
 import { createRawMessageLogState, reduceServerFrame } from '../renderer/src/rawMessageLog.js'
@@ -55,6 +61,21 @@ mkdirSync(sessionDataDir, { recursive: true })
 app.setPath('userData', userDataDir)
 app.setPath('sessionData', sessionDataDir)
 
+// Sample only our Electron children and main, after timing and trace collection.
+// RSS can miss hundreds of MiB of graphics allocations on macOS.
+async function physicalMemory(pid: number) {
+  try {
+    const { stdout } = await promisify(execFile)('/usr/bin/vmmap', ['-summary', String(pid)], {
+      timeout: 5_000, maxBuffer: 4 * 1024 * 1024,
+    })
+    const { footprintBytes, footprintPeakBytes, rows } = parseVmmapSummary(stdout)
+    const iosurfaceResidentBytes = rows.find(row => row.type === 'IOSurface')?.residentBytes ?? null
+    return { pid, footprintBytes, footprintPeakBytes, iosurfaceResidentBytes }
+  } catch {
+    return { pid, footprintBytes: null, footprintPeakBytes: null, iosurfaceResidentBytes: null }
+  }
+}
+
 async function run(): Promise<void> {
   await app.whenReady()
   stage('app-ready')
@@ -80,11 +101,12 @@ const descriptors: SessionDescriptor[] = Array.from({ length: workload.sessions 
 }))
 
 const window = new BrowserWindow({
-  show: true,
+  show: false,
   width: 1100,
   height: 720,
   webPreferences: { preload: preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false },
 })
+window.showInactive()
 const rendererDiagnostics: string[] = []
 const rememberRendererDiagnostic = (message: string) => {
   rendererDiagnostics.push(message.replace(/\s+/g, ' ').slice(0, 512))
@@ -121,6 +143,19 @@ coordinator = createCoordinator()
 
 ipcMain.handle(channels.CH_HOST_LIST, () => descriptors)
 ipcMain.handle(channels.CH_HOST_SESSIONS_CATALOG, () => ({ entries: [], truncated: false, capturedAtMs: 0 }))
+// Startup reads keep the fixture in the ordinary healthy workspace state.
+ipcMain.handle(channels.CH_BROWSER_PANE_SNAPSHOT, () => [])
+ipcMain.handle(channels.CH_GET_NOTIFICATION_PREFERENCES, () => DEFAULT_NOTIFICATION_PREFERENCES)
+ipcMain.handle(channels.CH_HOST_PROJECT_ROUTES, () => [])
+ipcMain.handle(channels.CH_HOST_LIST_BRANCHES, (): import('../shared/hostApi.js').HostResult<never> => ({
+  ok: false, error: { code: 'branch_unavailable', message: 'The synthetic workspace is outside a Git repository.' },
+}))
+ipcMain.handle(channels.CH_HOST_ROUTING_STORAGE_HEALTH, (): RoutingStorageHealth => ({ status: 'healthy', code: null }))
+ipcMain.handle(channels.CH_LID_READ, (): LidModeView => ({
+  phase: 'off', mode: null, allowance: 0, remainingSeconds: 0, workAvailable: false, activeSessions: 0,
+  activeSubagents: 0, waitingForApproval: false, installed: false, sleepRequested: false,
+}))
+ipcMain.handle(channels.CH_PROJECTS_LIST, () => [])
 ipcMain.on(channels.CH_RENDERER_READY, (_event, payload: { documentId?: unknown }) => {
   if (typeof payload?.documentId !== 'string') throw new Error('invalid renderer document id')
   const documentChanged = payload.documentId !== rendererSubscription.documentId
@@ -221,7 +256,8 @@ if (profileEnabled) {
   await window.webContents.debugger.sendCommand('Profiler.start')
   metricsBefore = (await window.webContents.debugger.sendCommand('Performance.getMetrics')).metrics
 }
-const processMetricsBefore = cpuSnapshot()
+const appMetricsBefore = app.getAppMetrics()
+const processMetricsBefore = cpuSnapshot(appMetricsBefore)
 const cpuStart = process.cpuUsage()
 const wallStart = performance.now()
 await deliverFixture(fixture, true, wallStart)
@@ -264,6 +300,12 @@ const result = {
   noRawStateChangeFrames: observer.noRawStateChangeCount, observerOverflowed: observer.overflowed, queue: coordinator.stats(),
   wallMs: wallEnd - wallStart, mainCpuMicros: cpu.user + cpu.system,
   electronCpu: cpuDeltas(processMetricsBefore, processMetricsAfter),
+  electronMemory: {
+    before: electronMemorySnapshot(appMetricsBefore),
+    after: electronMemorySnapshot(processMetrics),
+    postScorePhysical: process.platform === 'darwin' && process.env.CATCODE_STREAMING_BENCHMARK_FOOTPRINT === '1'
+      ? await Promise.all(processMetrics.map(item => physicalMemory(item.pid))) : null,
+  },
   latencyMs: latencies, calibration: { before: calibrationBefore, after: calibrationAfter },
   clockAlignmentUncertaintyMs: clockAlignmentUncertaintyMs(calibrationBefore, calibrationAfter),
   expectedTraceHash: digest(expectedTraceIds), observedTraceHash: digest(observedTraceIds), frameOrderVerified: true,
@@ -378,12 +420,14 @@ async function waitForBootstrap(target: BrowserWindow, priorReadyCount: number) 
           transcriptMarkerVisible: body.includes('${BOOTSTRAP_TRANSCRIPT_MARKER}'),
           trustGate: body.includes('Trust this workspace?'),
           signInGate: document.querySelector('[aria-label="Sign in"]') !== null,
+          recovery: document.querySelector('.routing-storage-recovery') !== null,
           observer: window.__CATCODE_STREAMING_BENCHMARK__?.counters?.() ?? null,
           bodySnippet: body.replace(/\\s+/g, ' ').slice(0, 320)
         }
       })()`)
       lastView = { readyCount: rendererReadyCount, ...view }
-      if (rendererReadyCount > priorReadyCount && view.visible && view.titleVisible && view.transcriptMarkerVisible && !view.trustGate && !view.signInGate && view.observer?.layoutCommitCount > 0) return
+      if (rendererReadyCount > priorReadyCount && view.visible && view.titleVisible && view.transcriptMarkerVisible &&
+          !view.trustGate && !view.signInGate && !view.recovery && view.observer?.layoutCommitCount > 0) return
     } catch (error) {
       lastView = { readyCount: rendererReadyCount, evaluationError: error instanceof Error ? error.message : String(error) }
     }

@@ -41,22 +41,14 @@ export type InlineCommandFence = {
 }
 const parser = unified().use(remarkParse)
 const languages = new Set(['bash', 'sh', 'shell', 'zsh'])
+// A character reference can spell part of the language, so an ampersand must still go through Markdown parsing.
+const possibleLanguage = new RegExp(['&', ...languages].join('|'), 'i')
 
 /** Parse actual Markdown blocks, not delimiter-looking lines inside other blocks. */
 export function extractInlineCommandFences(text: string): InlineCommandFence[] {
-  const fences: InlineCommandFence[] = []
-  const completed = new Set<number>()
-  let active: { start: number; delimiters: number } | undefined
-  // The tokenizer distinguishes a real closing fence from indented code that
-  // merely ends in delimiter-looking text, including nested container prefixes.
-  for (const [event, token] of postprocess(parse().document().write(preprocess()(text, undefined, true)))) {
-    if (event === 'enter' && token.type === 'codeFenced') active = { start: token.start.offset, delimiters: 0 }
-    if (event === 'enter' && token.type === 'codeFencedFence' && active) active.delimiters++
-    if (event === 'exit' && token.type === 'codeFenced' && active) {
-      if (active.delimiters === 2) completed.add(active.start)
-      active = undefined
-    }
-  }
+  if (!text.includes('```') && !text.includes('~~~')) return []
+  if (!possibleLanguage.test(text)) return []
+  const candidates: InlineCommandFence[] = []
   let ordinal = 0
   const visit = (node: Nodes): void => {
     if (node.type === 'code') {
@@ -69,8 +61,8 @@ export function extractInlineCommandFences(text: string): InlineCommandFence[] {
       if (!opening) return // Indented code does not consume a fence ordinal.
       const current = ordinal++
       const language = code.lang?.toLowerCase() ?? ''
-      if (completed.has(start) && languages.has(language) && code.value.trim()) {
-        fences.push({ ordinal: current, command: code.value, language, startOffset: start, endOffset: end })
+      if (languages.has(language) && code.value.trim()) {
+        candidates.push({ ordinal: current, command: code.value, language, startOffset: start, endOffset: end })
       }
     }
     if ('children' in node && Array.isArray(node.children)) {
@@ -78,7 +70,20 @@ export function extractInlineCommandFences(text: string): InlineCommandFence[] {
     }
   }
   visit(parser.parse(text))
-  return fences
+  if (candidates.length === 0) return candidates
+  const completed = new Set<number>()
+  let active: { start: number; delimiters: number } | undefined
+  // The tokenizer distinguishes a real closing fence from indented code that
+  // merely ends in delimiter-looking text, including nested container prefixes.
+  for (const [event, token] of postprocess(parse().document().write(preprocess()(text, undefined, true)))) {
+    if (event === 'enter' && token.type === 'codeFenced') active = { start: token.start.offset, delimiters: 0 }
+    if (event === 'enter' && token.type === 'codeFencedFence' && active) active.delimiters++
+    if (event === 'exit' && token.type === 'codeFenced' && active) {
+      if (active.delimiters === 2) completed.add(active.start)
+      active = undefined
+    }
+  }
+  return candidates.filter(candidate => completed.has(candidate.startOffset))
 }
 
 const prefix = '<cat-code-inline-command-result>\n'

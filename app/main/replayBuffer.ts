@@ -55,6 +55,7 @@ import {
 } from '../shared/protocol.js'
 import { MAX_OUTBOUND_FRAME_BYTES } from '../shared/limits.js'
 import { serializedServerFrameUtf8Bytes } from './serverFrameBytes.js'
+import { shareToolResultStrings } from '../shared/shareToolResultStrings.js'
 
 /**
  * Default cap on retained `ring` frames per session (`head`/`sticky` are
@@ -169,6 +170,7 @@ const FRAME_RETENTION: Record<ServerFrame['kind'], FrameRetention> = {
   'accounts.snapshot': 'sticky',
   'workspace-trust.snapshot': 'sticky',
   'diagnostics.snapshot': 'sticky',
+  'diagnostics.facts': 'sticky',
   'remoteSettings.snapshot': 'sticky',
   'slash-catalog.snapshot': 'sticky',
   // Sticky, not ring: this is the list of messages waiting for the running
@@ -282,7 +284,32 @@ type SessionEntry = {
   previewTruncated: boolean
 }
 
+// Rereading a file can repeat a large payload across many sessions. The
+// replay buffers own the strings. Slots borrow their containing objects weakly,
+// so eviction or a closed session can still release the last copy.
+function replayTextPool() {
+  const slots = new Array<{ owner: WeakRef<object>; key: PropertyKey } | undefined>(2048)
+  return <T extends object>(record: T, field: keyof T): T => {
+    const text: unknown = Object.getOwnPropertyDescriptor(record, field)?.value
+    if (typeof text !== 'string' || text.length < 4096) return record
+    let hash = text.length
+    for (let i = 0; i < 16; i++) {
+      hash = Math.imul(hash ^ text.charCodeAt(Math.floor(i * (text.length - 1) / 15)), 16777619)
+    }
+    const index = (hash ^ (hash >>> 16)) & (slots.length - 1)
+    const slot = slots[index]
+    const owner = slot?.owner.deref()
+    const previous: unknown = slot && owner && Object.getOwnPropertyDescriptor(owner, slot.key)?.value
+    // A sample only selects a candidate. Keep this frame's IDs and metadata
+    // even on an exact textual match, and leave the live frame untouched.
+    const entry = previous === text ? { ...record, [field]: previous } : record
+    slots[index] = { owner: new WeakRef(entry), key: field }
+    return entry
+  }
+}
+
 export class FrameReplayBuffer {
+  private readonly reuseText = replayTextPool()
   private readonly sessions = new Map<SessionId, SessionEntry>()
 
   constructor(
@@ -355,7 +382,10 @@ export class FrameReplayBuffer {
       return
     }
     if (retention === 'sticky') {
-      entry.sticky.set(frame.kind, frame)
+      // An inspector result includes the earlier facts. Replay only the
+      // latest state, including when a replacement process starts fresh.
+      const key = frame.kind === 'diagnostics.facts' ? 'diagnostics.snapshot' : frame.kind
+      entry.sticky.set(key, frame)
       return
     }
     if (retention === 'preview') {
@@ -470,7 +500,7 @@ export class FrameReplayBuffer {
       return frameBytes
     }
 
-    entry.recent.push(frame)
+    entry.recent.push(shareToolResultStrings(frame, this.reuseText))
     entry.charges.push(partial ? { bytes: frameBytes, streamKey: partial.streamKey } : frameBytes)
     entry.recentBytes += frameBytes
     if (partial) entry.partialCount++

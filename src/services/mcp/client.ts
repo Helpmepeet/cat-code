@@ -20,37 +20,18 @@ import type {
   ContentBlockParam,
   MessageParam,
 } from '@anthropic-ai/sdk/resources/index.mjs'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import {
-  SSEClientTransport,
-  type SSEClientTransportOptions,
-} from '@modelcontextprotocol/sdk/client/sse.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import {
-  StreamableHTTPClientTransport,
-  type StreamableHTTPClientTransportOptions,
-} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {
-  createFetchWithInit,
-  type FetchLike,
-  type Transport,
-} from '@modelcontextprotocol/sdk/shared/transport.js'
-import {
-  CallToolResultSchema,
-  ElicitRequestSchema,
-  type ElicitRequestURLParams,
-  type ElicitResult,
-  ErrorCode,
-  type JSONRPCMessage,
-  type ListPromptsResult,
-  ListPromptsResultSchema,
-  ListResourcesResultSchema,
-  ListRootsRequestSchema,
-  type ListToolsResult,
-  ListToolsResultSchema,
-  McpError,
-  type PromptMessage,
-  type ResourceLink,
+import type { SSEClientTransportOptions } from '@modelcontextprotocol/sdk/client/sse.js'
+import type { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import type { StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import type {
+  ElicitRequestURLParams,
+  ElicitResult,
+  JSONRPCMessage,
+  ListPromptsResult,
+  ListToolsResult,
+  PromptMessage,
+  ResourceLink,
 } from '@modelcontextprotocol/sdk/types.js'
 import isEqual from 'lodash-es/isEqual.js'
 import mapValues from 'lodash-es/mapValues.js'
@@ -102,7 +83,6 @@ import {
   mcpContentNeedsTruncation,
   truncateMcpContentIfNeeded,
 } from '../../utils/mcpValidation.js'
-import { WebSocketTransport } from '../../utils/mcpWebSocketTransport.js'
 import { memoizeWithLRU } from '../../utils/memoize.js'
 import { getWebSocketTLSOptions } from '../../utils/mtls.js'
 import {
@@ -121,11 +101,7 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../analytics/index.js'
-import {
-  type ElicitationWaitingState,
-  runElicitationHooks,
-  runElicitationResultHooks,
-} from './elicitationHandler.js'
+import type { ElicitationWaitingState } from './elicitationHandler.js'
 import {
   buildMcpPermissionRuleName,
   buildMcpToolName,
@@ -140,17 +116,21 @@ const fetchMcpSkillsForClient = feature('MCP_SKILLS')
   ).fetchMcpSkillsForClient
   : null
 
-import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
+// The SDK builds its protocol validators when imported. Load the same ESM
+// classes synchronously so acquisition ownership is never split by an await.
+function mcpRuntime(): typeof import('./sdkRuntime.js') {
+  return require('./sdkRuntime.js') as typeof import('./sdkRuntime.js')
+}
+
+function mcpAuth(): typeof import('./auth.js') {
+  return require('./auth.js') as typeof import('./auth.js')
+}
+
 import type { AssistantMessage } from 'src/types/message.js'
 /* eslint-enable @typescript-eslint/no-require-imports */
 import { classifyMcpToolForCollapse } from '../../tools/MCPTool/classifyForCollapse.js'
 import { clearKeychainCache } from '../../utils/secureStorage/macOsKeychainHelpers.js'
 import { sleep } from '../../utils/sleep.js'
-import {
-  ClaudeAuthProvider,
-  hasMcpDiscoveryButNoToken,
-  wrapFetchWithStepUpDetection,
-} from './auth.js'
 import { markClaudeAiMcpConnected } from './claudeai.js'
 import { getAllMcpConfigs, isMcpServerDisabled } from './config.js'
 import { getMcpServerHeaders } from './headersHelper.js'
@@ -745,7 +725,6 @@ function beginMcpConnectionAcquisition(
 
       phase = 'disposing'
       abortController.abort()
-      unregisterCleanup?.()
       acquisitions.delete(acquisition)
       if (acquisitions.size === 0) {
         activeMcpConnectionAcquisitions.delete(cacheKey)
@@ -755,6 +734,8 @@ function beginMcpConnectionAcquisition(
       disposePromise = Promise.allSettled(
         ownedCleanups.map(cleanup => Promise.resolve().then(cleanup)),
       ).then(() => {
+        // Process shutdown must join in-flight transport cleanup even after cache eviction.
+        unregisterCleanup?.()
         phase = 'disposed'
       })
       return disposePromise
@@ -854,6 +835,11 @@ export const connectToServer = memoize(
       | { connect(t: Transport): Promise<void>; close(): Promise<void> }
       | undefined
     try {
+      const {
+        Client, SSEClientTransport, StdioClientTransport, StreamableHTTPClientTransport,
+        WebSocketTransport, createFetchWithInit, ElicitRequestSchema, ListRootsRequestSchema,
+        UnauthorizedError,
+      } = mcpRuntime()
       let transport
       let directBrowserAdapter = false
       let vettedGogExecutable: string | undefined
@@ -864,6 +850,7 @@ export const connectToServer = memoize(
 
       if (serverRef.type === 'sse') {
         // Create an auth provider for this server
+        const { ClaudeAuthProvider, wrapFetchWithStepUpDetection } = mcpAuth()
         const authProvider = new ClaudeAuthProvider(name, serverRef)
 
         // Get combined headers (static + dynamic)
@@ -1075,6 +1062,7 @@ export const connectToServer = memoize(
         )
 
         // Create an auth provider for this server
+        const { ClaudeAuthProvider, wrapFetchWithStepUpDetection } = mcpAuth()
         const authProvider = new ClaudeAuthProvider(name, serverRef)
 
         // Get combined headers (static + dynamic)
@@ -1717,7 +1705,7 @@ export const connectToServer = memoize(
         stderrCapture?.dispose()
 
         // For stdio transports, explicitly terminate the child process with proper signals.
-        if (serverRef.type === 'stdio') {
+        if (serverRef.type === 'stdio' || !serverRef.type) {
           try {
             await terminateStdioTransportProcess(
               name,
@@ -1941,7 +1929,7 @@ export const fetchToolsForClient = memoizeWithLRU(
       for (let page = 0; page < MAX_TOOL_LIST_PAGES; page++) {
         const result = (await client.client.request(
           { method: 'tools/list', ...(cursor && { params: { cursor } }) },
-          ListToolsResultSchema,
+          mcpRuntime().ListToolsResultSchema,
         )) as ListToolsResult
         listedTools.push(...result.tools)
         cursor = result.nextCursor
@@ -2246,7 +2234,7 @@ export const fetchResourcesForClient = memoizeWithLRU(
 
       const result = await client.client.request(
         { method: 'resources/list' },
-        ListResourcesResultSchema,
+        mcpRuntime().ListResourcesResultSchema,
       )
 
       if (!result.resources) return []
@@ -2280,7 +2268,7 @@ export const fetchCommandsForClient = memoizeWithLRU(
       // Request prompts list from client
       const result = (await client.client.request(
         { method: 'prompts/list' },
-        ListPromptsResultSchema,
+        mcpRuntime().ListPromptsResultSchema,
       )) as ListPromptsResult
 
       if (!result.prompts) return []
@@ -2551,7 +2539,7 @@ export async function getMcpToolsCommandsAndResources(
           config.type === 'sse') &&
         ((await isMcpAuthCached(name)) ||
           ((config.type === 'http' || config.type === 'sse') &&
-            hasMcpDiscoveryButNoToken(name, config)))
+            mcpAuth().hasMcpDiscoveryButNoToken(name, config)))
       ) {
         logMCPDebug(name, `Skipping connection (cached needs-auth)`)
         onConnectionAttempt({
@@ -3127,6 +3115,7 @@ export async function callMCPToolWithUrlElicitationRetry({
         onProgress,
       })
     } catch (error) {
+      const { McpError, ErrorCode } = mcpRuntime()
       // The MCP SDK's Protocol creates plain McpError (not UrlElicitationRequiredError)
       // for error responses, so we check the error code instead of instanceof.
       if (
@@ -3189,7 +3178,7 @@ export async function callMCPToolWithUrlElicitationRetry({
         const { elicitationId } = elicitation
 
         // Run elicitation hooks — they can resolve URL elicitations programmatically
-        const hookResponse = await runElicitationHooks(
+        const hookResponse = await mcpRuntime().runElicitationHooks(
           serverName,
           elicitation,
           signal,
@@ -3265,7 +3254,7 @@ export async function callMCPToolWithUrlElicitationRetry({
         }
 
         // Run ElicitationResult hooks — they can modify or block the response
-        const finalResult = await runElicitationResultHooks(
+        const finalResult = await mcpRuntime().runElicitationResultHooks(
           serverName,
           userResult,
           signal,
@@ -3361,6 +3350,7 @@ async function callMCPTool({
       )
     })
 
+    const { CallToolResultSchema } = mcpRuntime()
     const dispatch = (nativeTool: string, nativeArgs: Record<string, unknown>) => {
       requestAbort.signal.throwIfAborted()
       checkBrowserDispatch(connection, nativeTool, nativeArgs, meta)
@@ -3497,6 +3487,7 @@ async function callMCPTool({
     // The MCP SDK's StreamableHTTPError has a `code` property with the HTTP status
     if (e instanceof Error) {
       const errorCode = 'code' in e ? (e.code as number | undefined) : undefined
+      const { UnauthorizedError } = mcpRuntime()
       if (errorCode === 401 || e instanceof UnauthorizedError) {
         logMCPDebug(
           name,
@@ -3578,6 +3569,7 @@ export async function setupSdkMcpClients(
   // Connect to all servers in parallel
   const results = await Promise.allSettled(
     Object.entries(sdkMcpConfigs).map(async ([name, config]) => {
+      const { Client } = mcpRuntime()
       const transport = new SdkControlClientTransport(name, sendMcpMessage)
 
       const client = new Client(

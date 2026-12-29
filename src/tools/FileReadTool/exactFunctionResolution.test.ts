@@ -54,3 +54,20 @@ describe('exact local function syntax', () => {
     expect(findExactFunctionDefinitions('App.tsx', content, 'TasksStrip')).toHaveLength(2)
   })
 })
+
+test('loads TypeScript only when resolving function definitions', () => {
+  const code = `
+    const { exactFunctionName, findExactFunctionDefinitions } = await import('./exactFunctionResolution.ts')
+    const symbol = exactFunctionName('/src/MySymbol.ts')
+    const parserLoaded = () => Boolean(require.cache[require.resolve('typescript')])
+    const before = parserLoaded()
+    const definitions = findExactFunctionDefinitions('sibling.ts', 'function MySymbol() {}', 'MySymbol')
+    console.log(JSON.stringify([symbol, before, definitions.length, parserLoaded()]))
+  `
+  const child = Bun.spawnSync([process.execPath, '-e', code], {
+    cwd: import.meta.dir,
+    timeout: 10000,
+  })
+  expect(child.exitCode, child.stderr.toString()).toBe(0)
+  expect(JSON.parse(child.stdout.toString())).toEqual(['MySymbol', false, 1, true])
+})

@@ -10,7 +10,7 @@ import type { PasteEntry, PasteState } from '../renderer/src/composerState.js'
 import './composer-undo-fixture.css'
 
 let draft = ''
-let entries: PasteEntry[] = []
+let entries: readonly PasteEntry[] = []
 let original: Node | null = null
 const trustedKeys: Array<{ key: string; trusted: boolean }> = []
 document.addEventListener('keydown', event => trustedKeys.push({ key: event.key, trusted: event.isTrusted }), true)
@@ -45,7 +45,7 @@ function Fixture() {
   const prompt = prompts[sessionId] ?? ''
   draft = prompt
   entries = composer.selectSessionPasteList(pastes, sessionId)
-  const write = (value: string, reason: composer.DraftWriteReason = 'edit', restored?: PasteEntry[]) => {
+  const write = (value: string, reason: composer.DraftWriteReason = 'edit', restored?: readonly PasteEntry[]) => {
     setPrompts(previous => ({ ...previous, [sessionId]: value }))
     setPastes(previous => {
       return composer.reducePasteStateForDraftWrite(

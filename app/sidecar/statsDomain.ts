@@ -4,9 +4,9 @@ import type { UsageDiagnostic } from '../shared/usageDiagnostic.js'
 export async function collectUsageDashboard(options: {
   onDiagnostic?: (diagnostic: UsageDiagnostic) => void
   /** Test seam for failure mapping; production always uses the real aggregation. */
-  aggregate?: typeof import('../../src/utils/stats.js').aggregateUsageDashboard
+  aggregate?: typeof import('../../src/utils/statsUsageFiles.js').aggregateUsageDashboard
 } = {}): Promise<import('../shared/usageDashboard.js').UsageCollectionResult> {
-  const aggregateUsageDashboard = options.aggregate ?? (await import('../../src/utils/stats.js')).aggregateUsageDashboard
+  const aggregateUsageDashboard = options.aggregate ?? (await import('../../src/utils/statsUsageFiles.js')).aggregateUsageDashboard
   const { publicCodeForFailure } = await import('../../src/utils/statsFailure.js')
   const { fitUsageDashboardSnapshot } = await import('./usageSummary.js')
   const { parseUsageCollectionResult } = await import('../shared/usageStatsWorker.js')

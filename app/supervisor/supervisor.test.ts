@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Host } from '../host/host.js'
 import { SessionRegistry } from '../host/registry.js'
+import { mintDeliveryTrace, replayDeliveryTrace } from '../shared/deliveryTrace.js'
 
 import {
   MAX_FRAME_BYTES,
@@ -142,6 +143,37 @@ test('the socket boundary admits activity v1 and correlated queue snapshots and 
   expect(delivered.filter(frame => frame.kind === 'tasks.snapshot')).toHaveLength(1)
 })
 
+test('the socket boundary preserves delivery identities across replay and stream changes', async () => {
+  const first = mintDeliveryTrace(1)
+  const second = mintDeliveryTrace(2, first.streamEpoch, first.sourceProcessInstanceId)
+  const replay = replayDeliveryTrace(second)
+  const invalid = { ...second, sourceProcessInstanceId: 'invalid-source' }
+  const next = mintDeliveryTrace(1, undefined, first.sourceProcessInstanceId)
+  const other = mintDeliveryTrace(2, next.streamEpoch)
+  const traces = [first, second, replay, invalid, next, other, first]
+  const events: SupervisorEvent[] = []
+  const supervisor = new SidecarSupervisor({
+    sidecarCommand: process.execPath,
+    sidecarArgs: ['-e', readyScript({ afterOpen: `
+      const traces = ${JSON.stringify(traces)}
+      for (let index = 0; index < traces.length; index++) {
+        writeFrame(socket, {
+          kind: 'sidecar.delivery-envelope', deliveryTrace: traces[index],
+          frame: { kind: 'pong', nonce: String(index), protocolVersion: ${PROTOCOL_VERSION}, sessionId: process.env.CATCODE_SIDECAR_SESSION_ID }
+        })
+      }
+      writeFrame(socket, { kind: 'pong', nonce: 'end', protocolVersion: ${PROTOCOL_VERSION}, sessionId: process.env.CATCODE_SIDECAR_SESSION_ID })
+    ` })],
+    socketDir: makeTempDir('catcode-envelope-'), killGraceMs: 100,
+  })
+  supervisors.push(supervisor)
+  supervisor.subscribe(event => events.push(event))
+  supervisor.spawnSession('envelope')
+  await waitFor(() => events.some(event => event.type === 'frame' && event.frame.kind === 'pong' && event.frame.nonce === 'end'), 'socket did not finish delivery')
+  const delivered = events.flatMap(event => event.type === 'frame' && event.frame.kind === 'pong' ? [event.frame.deliveryTrace] : [])
+  expect(delivered).toEqual([first, second, replay, next, other, first, undefined])
+})
+
 afterEach(async () => {
   for (const supervisor of supervisors.splice(0)) expect((await supervisor.shutdown()).confirmed).toBe(true)
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -197,6 +229,41 @@ test('starts the sidecar process in the configured session cwd', async () => {
   expect(realpathSync(readFileSync(observedCwdPath, 'utf8'))).toBe(
     realpathSync(sessionCwd),
   )
+})
+
+test('the macOS session allocator default stays out of tool environments', async () => {
+  for (const override of [undefined, '0', '37']) {
+    const socketDir = makeTempDir('catcode-allocator-')
+    const path = join(socketDir, 'observed.json')
+    const entry = join(import.meta.dir, '../sidecar/restoreAllocatorEnv.ts')
+    const toolEnv = join(import.meta.dir, '../../src/utils/subprocessEnv.ts')
+    const script = `
+      import { writeFileSync } from 'node:fs'
+      const before = process.env.MIMALLOC_PURGE_DELAY
+      await import(${JSON.stringify(entry)})
+      const { subprocessEnv } = await import(${JSON.stringify(toolEnv)})
+      const env = subprocessEnv()
+      writeFileSync(process.argv[1], JSON.stringify([
+        before, process.env.MIMALLOC_PURGE_DELAY, process.env.CATCODE_SIDECAR_PURGE_DEFAULT,
+        env.MIMALLOC_PURGE_DELAY, env.CATCODE_SIDECAR_PURGE_DEFAULT,
+      ]))
+    `
+    const supervisor = new SidecarSupervisor({
+      sidecarCommand: process.execPath,
+      sidecarArgs: ['-e', script, path],
+      sidecarEnv: {
+        CATCODE_SIDECAR_PURGE_DEFAULT: '1',
+        ...(override !== undefined ? { MIMALLOC_PURGE_DELAY: override } : {}),
+      },
+      socketDir,
+    })
+    supervisors.push(supervisor)
+    supervisor.spawnSession('allocator')
+    await waitFor(() => existsSync(path) && readFileSync(path, 'utf8').endsWith(']'), 'missing allocator report')
+    const userValue = override ?? process.env.MIMALLOC_PURGE_DELAY ?? null
+    const initial = userValue ?? (process.platform === 'darwin' ? '0' : null)
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual([initial, userValue, null, userValue, null])
+  }
 })
 
 test('clears an inherited resume id when the session does not request a resume', async () => {

@@ -71,3 +71,27 @@ test('unrelated frame kinds are ignored', () => {
   })
   expect(next).toBe(state)
 })
+
+test('basic diagnostics facts arrive before installation checks and are isolated per session', () => {
+  const { installationWarnings, healthWarnings, ...basic } = SNAPSHOT
+  const facts = { ...basic, gitBranch: 'fixture-branch' }
+  const other = { ...facts, gitBranch: 'other-branch' }
+  let state = reduceDiagnosticsState(createDiagnosticsState(), {
+    type: 'frame',
+    frame: { kind: 'diagnostics.facts', protocolVersion: PROTOCOL_VERSION, sessionId: 'a', diagnostics: facts },
+  })
+  state = reduceDiagnosticsState(state, {
+    type: 'frame',
+    frame: { kind: 'diagnostics.facts', protocolVersion: PROTOCOL_VERSION, sessionId: 'b', diagnostics: other },
+  })
+  expect(selectDiagnosticsSnapshot(state, 'a')).toMatchObject({ gitBranch: 'fixture-branch', sandboxEnabled: true })
+  expect(selectDiagnosticsSnapshot(state, 'a')).not.toHaveProperty('installationWarnings')
+  expect(selectDiagnosticsSnapshot(state, 'a')).not.toHaveProperty('healthWarnings')
+  const complete = { ...facts, installationWarnings, healthWarnings }
+  state = reduceDiagnosticsState(state, { type: 'frame', frame: snapshotFrame('a', complete) })
+  expect(selectDiagnosticsSnapshot(state, 'a')).toEqual(complete)
+  expect(selectDiagnosticsSnapshot(state, 'b')).toEqual(other)
+  state = reduceDiagnosticsState(state, { type: 'frame', frame: lifecycleFrame('a') })
+  expect(selectDiagnosticsSnapshot(state, 'a')).toBeNull()
+  expect(selectDiagnosticsSnapshot(state, 'b')).toEqual(other)
+})

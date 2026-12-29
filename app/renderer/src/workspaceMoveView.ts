@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { WorkspaceMoveDisplay } from '../../shared/hostApi.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
+import { createNestedRowFilter } from './filterNestedRows.js'
 
 /** Ignore malformed or future display variants without touching transcript state. */
 export function readWorkspaceMoveDisplay(value: unknown): WorkspaceMoveDisplay | null {
@@ -25,22 +26,10 @@ export function readWorkspaceMoveDisplay(value: unknown): WorkspaceMoveDisplay |
   return value as WorkspaceMoveDisplay
 }
 
-const filteredRows = new WeakMap<NestedTranscriptRow[], NestedTranscriptRow[]>()
 /** Hide workspace plumbing before grouping, including any nested tool cards. */
-export function withoutWorkspaceTools(rows: NestedTranscriptRow[]): NestedTranscriptRow[] {
-  const cached = filteredRows.get(rows)
-  if (cached) return cached
-  const result: NestedTranscriptRow[] = []
-  for (const row of rows) {
-    if (row.kind === 'tool-use' && (row.toolName === 'ListWorkspaces' || row.toolName === 'ListProjects' || row.toolName === 'JumpWorkspace' || row.toolName === 'JumpToProject')) continue
-    const children = withoutWorkspaceTools(row.children)
-    result.push(children === row.children ? row : { ...row, children })
-  }
-  const unchanged = result.length === rows.length && result.every((row, index) => row === rows[index])
-  const value = unchanged ? rows : result
-  filteredRows.set(rows, value)
-  return value
-}
+export const withoutWorkspaceTools = createNestedRowFilter(row =>
+  row.kind === 'tool-use' && (row.toolName === 'ListWorkspaces' || row.toolName === 'ListProjects' || row.toolName === 'JumpWorkspace' || row.toolName === 'JumpToProject'),
+)
 
 /** A live seam retains its acceptance anchor through replay and settlement. */
 export function useWorkspaceMoveView(

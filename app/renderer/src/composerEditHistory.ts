@@ -4,7 +4,7 @@ import type { PasteEntry } from './composerState.js'
 export type ComposerEditSnapshot = {
   text: string
   selection: ComposerSelection
-  pastes: PasteEntry[]
+  pastes: readonly PasteEntry[]
 }
 
 type Edit = { before: ComposerEditSnapshot; after: ComposerEditSnapshot }

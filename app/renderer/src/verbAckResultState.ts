@@ -25,6 +25,7 @@ import type {
   TaskControlResultFrame,
 } from '../../shared/protocol.js'
 import type { ToastTone } from './toastModel.js'
+import { removeSessionKey, type SessionRemoved } from './sessionRemoval.js'
 
 /**
  * The previously-unconsumed verb-ack results. Every member shares the
@@ -217,7 +218,7 @@ export function forgetRecallRequests(
   }
 }
 
-export type VerbAckResultAction = { type: 'frame'; frame: ServerFrame }
+export type VerbAckResultAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
 
 export function createVerbAckResultState(): VerbAckResultState {
   return { lastBySession: {} }
@@ -227,6 +228,10 @@ export function reduceVerbAckResultState(
   state: VerbAckResultState,
   action: VerbAckResultAction,
 ): VerbAckResultState {
+  if (action.type === 'session-removed') {
+    const lastBySession = removeSessionKey(state.lastBySession, action.sessionId)
+    return lastBySession === state.lastBySession ? state : { ...state, lastBySession }
+  }
   const { frame } = action
 
   // Explicit union check (not a Set.has) so TS narrows `frame` to

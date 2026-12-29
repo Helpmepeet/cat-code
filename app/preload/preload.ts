@@ -102,6 +102,7 @@ import {
   CH_INLINE_COMMAND_START,
   CH_INLINE_COMMAND_STOP,
   CH_INLINE_COMMAND_GET,
+  CH_DIAGNOSTICS_GET,
   CH_RUN_CONTROL_VERB,
   CH_PROMPT_FORCE,
   CH_PROMPT_RECALL,
@@ -259,6 +260,10 @@ function readJsHeapUsedBytes(): number | null {
   const used = memory?.usedJSHeapSize
   return typeof used === 'number' && Number.isFinite(used) && used >= 0 ? Math.round(used) : null
 }
+
+ipcRenderer.on(CH_HOST_EVENT, (_event, event: HostEvent) => {
+  if (event.type === 'session-removed') deliveryAckQueue.forgetSession(event.appSessionId)
+})
 
 ipcRenderer.on(CH_DELIVERY_HEALTH_PROBE, () => {
   const payload = {
@@ -431,6 +436,14 @@ const bridge: CatCodeBridge & NotificationVisibilityBridge = {
       sendGuard.assertAllowed(payload)
       ipcRenderer.send(CH_INLINE_COMMAND_GET, payload)
       return true
+    } catch {
+      return false
+    }
+  },
+  async getInstallationDiagnostics(sessionId: SessionId): Promise<boolean> {
+    try {
+      sendGuard.assertAllowed(sessionId)
+      return (await ipcRenderer.invoke(CH_DIAGNOSTICS_GET, sessionId)) === true
     } catch {
       return false
     }

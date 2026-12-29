@@ -8,8 +8,8 @@ import * as claudemd from '../../src/utils/claudemd.js'
 import { AppSessionController } from '../../src/app-runtime/AppSessionController.js'
 import { SidecarServer } from './sidecarServer.js'
 import { createProbeAdapter } from './probeAdapter.js'
-import { FrameDecoder } from '../shared/framing.js'
-import type { ServerFrame } from '../shared/protocol.js'
+import { encodeFrame, FrameDecoder } from '../shared/framing.js'
+import { PROTOCOL_VERSION, type ServerFrame } from '../shared/protocol.js'
 import { MAX_OUTBOUND_FRAME_BYTES } from '../shared/limits.js'
 
 const spies: Array<{ mockRestore(): void }> = []
@@ -162,13 +162,28 @@ for (const beforeAttach of [true, false]) test(`real diagnostics completion ${be
   try {
     const first = connect()
     if (!beforeAttach) {
+      await Bun.sleep(10)
+      const facts = first.frames.find(frame => frame.kind === 'diagnostics.facts')
+      expect(facts?.diagnostics ?? null).toEqual(domain.getPendingFacts())
+      expect(facts?.diagnostics).not.toHaveProperty('installationWarnings')
+      expect(facts?.diagnostics).not.toHaveProperty('healthWarnings')
+      expect(installation).not.toHaveBeenCalled()
       expect(first.frames.some(frame => frame.kind === 'diagnostics.snapshot')).toBe(false)
+      const request = encodeFrame({
+        protocolVersion: PROTOCOL_VERSION,
+        sessionId: 'diagnostics-session',
+        message: { type: 'diagnostics.get' },
+      })
+      server.handleData(first.connection, request)
+      server.handleData(first.connection, request)
       await ready
     }
+    expect(domain.getPendingFacts()).toBeNull()
     expect(first.frames.filter(frame => frame.kind === 'diagnostics.snapshot')).toHaveLength(1)
     server.removeConnection(first.connection)
     const next = connect()
     await Bun.sleep(5)
+    expect(next.frames.some(frame => frame.kind === 'diagnostics.facts')).toBe(false)
     expect(next.frames.filter(frame => frame.kind === 'diagnostics.snapshot')).toHaveLength(1)
     expect(installation).toHaveBeenCalledTimes(1)
   } finally {

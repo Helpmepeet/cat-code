@@ -12,6 +12,7 @@ import {
   spawn,
   type ChildProcess,
 } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   appendFileSync,
   existsSync,
@@ -453,6 +454,7 @@ async function run(): Promise<void> {
     CLAUDE_CONFIG_DIR: configDir,
     CATCODE_SIDECAR_SOCKET: socketPath,
     CATCODE_SIDECAR_SESSION_ID: `ram0-${label}`,
+    CATCODE_SIDECAR_GENERATION: randomUUID(),
     CATCODE_SIDECAR_CWD: cwdDir,
     CATCODE_SIDECAR_IDLE_TTL_MS: '0',
     DISABLE_AUTOUPDATER: '1',

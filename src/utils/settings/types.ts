@@ -432,7 +432,7 @@ export const SettingsSchema = lazySchema(() =>
         .describe('List of rejected MCP servers from .mcp.json'),
       // Enterprise allowlist of MCP servers
       allowedMcpServers: z
-        .array(AllowedMcpServerEntrySchema())
+        .array(z.lazy(AllowedMcpServerEntrySchema))
         .optional()
         .describe(
           'Enterprise allowlist of MCP servers that can be used. ' +
@@ -442,7 +442,7 @@ export const SettingsSchema = lazySchema(() =>
         ),
       // Enterprise denylist of MCP servers
       deniedMcpServers: z
-        .array(DeniedMcpServerEntrySchema())
+        .array(z.lazy(DeniedMcpServerEntrySchema))
         .optional()
         .describe(
           'Enterprise denylist of MCP servers that are explicitly blocked. ' +
@@ -584,7 +584,7 @@ export const SettingsSchema = lazySchema(() =>
         ),
       // Extra marketplaces for this repository (usually for project settings)
       extraKnownMarketplaces: z
-        .record(z.string(), ExtraKnownMarketplaceSchema())
+        .record(z.string(), z.lazy(ExtraKnownMarketplaceSchema))
         .check(ctx => {
           // For settings sources, key must equal source.name. diffMarketplaces
           // looks up materialized state by dict key; addMarketplaceSource stores
@@ -618,7 +618,7 @@ export const SettingsSchema = lazySchema(() =>
       // Enterprise strict list of allowed marketplace sources (policy settings only)
       // When set, ONLY these exact sources can be added. Check happens BEFORE download.
       strictKnownMarketplaces: z
-        .array(MarketplaceSourceSchema())
+        .array(z.lazy(MarketplaceSourceSchema))
         .optional()
         .describe(
           'Enterprise strict list of allowed marketplace sources. When set in managed settings, ' +
@@ -630,7 +630,7 @@ export const SettingsSchema = lazySchema(() =>
       // Enterprise blocklist of marketplace sources (policy settings only)
       // When set, these exact sources are blocked. Check happens BEFORE download.
       blockedMarketplaces: z
-        .array(MarketplaceSourceSchema())
+        .array(z.lazy(MarketplaceSourceSchema))
         .optional()
         .describe(
           'Enterprise blocklist of marketplace sources. When set in managed settings, ' +

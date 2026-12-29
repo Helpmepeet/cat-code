@@ -3,12 +3,14 @@ import {
   COMPOSITE_CHILD_OVERSCAN,
   MAX_MOUNTED_COMPOSITE_CHILDREN,
   MAX_RETAINED_CHILD_MEASUREMENTS,
+  compositeChildOffset,
   createCompositeChildState,
   reduceCompositeChildState,
   sameCompositeChildWindow,
   selectCompositeChildEntries,
   selectCompositeChildWindow,
   selectInitialCompositeChildWindow,
+  withLiveChildHeights,
   type CompositeChildEntry,
 } from './compositeChildWindow.js'
 
@@ -23,6 +25,130 @@ function uniformEntries(count: number, height: number): CompositeChildEntry[] {
 function totalHeight(entries: readonly CompositeChildEntry[]): number {
   return entries.reduce((sum, entry) => sum + entry.height, 0)
 }
+
+describe('selectCompositeChildEntries', () => {
+  test('reuses entries when keys and effective heights match', () => {
+    const state = reduceCompositeChildState(createCompositeChildState(), {
+      kind: 'measured',
+      measurements: [{ key: 'k1', height: 44.5 }],
+    })
+    const previous = selectCompositeChildEntries(keysOf(3), 120, state)
+    expect(selectCompositeChildEntries(keysOf(3), 120, state, previous)).toBe(previous)
+
+    const updatedState = reduceCompositeChildState(state, {
+      kind: 'measured',
+      measurements: [{ key: 'k1', height: 44.75 }],
+    })
+    const measured = selectCompositeChildEntries(keysOf(3), 120, updatedState, previous)
+    expect(measured[0]).toBe(previous[0])
+    expect(measured[1]).not.toBe(previous[1])
+    expect(measured[1]?.height).toBe(44.75)
+    expect(measured[2]).toBe(previous[2])
+
+    const estimated = selectCompositeChildEntries(keysOf(3), 121.5, updatedState, measured)
+    expect(estimated[0]).not.toBe(measured[0])
+    expect(estimated[0]?.height).toBe(122)
+    expect(estimated[1]).toBe(measured[1])
+    expect(estimated[2]).not.toBe(measured[2])
+    expect(estimated[2]?.height).toBe(122)
+  })
+
+  test('reuses a stable prefix on append and truncate and respects reordered keys', () => {
+    const state = createCompositeChildState()
+    const previous = selectCompositeChildEntries(keysOf(3), 120, state)
+
+    const appended = selectCompositeChildEntries(keysOf(4), 120, state, previous)
+    expect(appended.map(entry => entry.key)).toEqual(keysOf(4))
+    for (const [index, entry] of previous.entries()) {
+      expect(appended[index]).toBe(entry)
+    }
+
+    const truncated = selectCompositeChildEntries(keysOf(2), 120, state, appended)
+    expect(truncated.map(entry => entry.key)).toEqual(keysOf(2))
+    expect(truncated[0]).toBe(appended[0])
+    expect(truncated[1]).toBe(appended[1])
+
+    const reordered = selectCompositeChildEntries(['k1', 'k0'], 120, state, truncated)
+    expect(reordered.map(entry => entry.key)).toEqual(['k1', 'k0'])
+    expect(reordered[0]).toEqual(truncated[1])
+    expect(reordered[1]).toEqual(truncated[0])
+  })
+})
+
+describe('withLiveChildHeights', () => {
+  test('preserves unchanged entries in a measured block near the end', () => {
+    const entries = uniformEntries(400, 120)
+    const originals = [...entries]
+    const measurements = entries.slice(390).map(entry => ({ key: entry.key, height: entry.height }))
+    expect(withLiveChildHeights(entries, measurements, 390)).toBe(entries)
+
+    measurements[4] = { key: 'k394', height: 88.25 }
+    const updated = withLiveChildHeights(entries, measurements, 390)
+    expect(updated).not.toBe(entries)
+    expect(updated[394]).toEqual({ key: 'k394', height: 88.25 })
+    expect(updated[394]).not.toBe(originals[394])
+    for (const [index, original] of originals.entries()) {
+      expect(entries[index]).toBe(original)
+      if (index !== 394) expect(updated[index]).toBe(original)
+    }
+    expect(entries).toEqual(uniformEntries(400, 120))
+  })
+
+  test('a stale or discontinuous measurement hint has the same result as no hint', () => {
+    const entries = uniformEntries(400, 120)
+    const cases = [
+      { start: 389, measurements: [{ key: 'k390', height: 44.5 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'k392', height: 88.25 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'k2', height: 88.25 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'k390', height: 44.75 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'missing', height: 200 }] },
+    ]
+    for (const { start, measurements } of cases) {
+      expect(withLiveChildHeights(entries, measurements, start)).toEqual(withLiveChildHeights(entries, measurements))
+    }
+    const repeated = cases[3]!
+    expect(withLiveChildHeights(entries, repeated.measurements, repeated.start)[390]?.height).toBe(44.75)
+  })
+
+  test('returns the original entries when no measured height changes', () => {
+    const entries = uniformEntries(4, 120)
+
+    expect(withLiveChildHeights(entries, [])).toBe(entries)
+    expect(withLiveChildHeights(entries, [
+      { key: 'k1', height: 120 },
+      { key: 'missing', height: 200 },
+    ])).toBe(entries)
+  })
+
+  test('replaces only changed entries and preserves the latest fractional measurements', () => {
+    const entries = uniformEntries(5, 120)
+    const originals = [...entries]
+    const updated = withLiveChildHeights(entries, [
+      { key: 'k1', height: 44.5 },
+      { key: 'k3', height: 88.25 },
+      { key: 'k1', height: 44.75 },
+    ])
+
+    expect(updated).not.toBe(entries)
+    expect(updated).toEqual([
+      { key: 'k0', height: 120 },
+      { key: 'k1', height: 44.75 },
+      { key: 'k2', height: 120 },
+      { key: 'k3', height: 88.25 },
+      { key: 'k4', height: 120 },
+    ])
+    expect(updated[0]).toBe(originals[0])
+    expect(updated[1]).not.toBe(originals[1])
+    expect(updated[2]).toBe(originals[2])
+    expect(updated[3]).not.toBe(originals[3])
+    expect(updated[4]).toBe(originals[4])
+    expect(entries).toEqual(uniformEntries(5, 120))
+    expect(originals).toEqual(uniformEntries(5, 120))
+    for (const [index, original] of originals.entries()) {
+      expect(entries[index]).toBe(original)
+    }
+  })
+})
 
 describe('selectInitialCompositeChildWindow', () => {
   test('a container under the ceiling mounts all of its children', () => {
@@ -321,5 +447,34 @@ describe('eviction never drops a mounted child', () => {
     for (const measurement of stable) {
       expect(state.heights.get(measurement.key)).toBe(30)
     }
+  })
+})
+
+describe('compositeChildOffset', () => {
+  test('returns the offset of the first matching child including preceding gaps', () => {
+    const entries = [
+      { key: 'a', height: 10.25 },
+      { key: 'b', height: 20.5 },
+      { key: 'c', height: 30.75 },
+      { key: 'b', height: 40 },
+    ]
+    const gap = 2.5
+
+    expect(compositeChildOffset([], 'a', gap)).toBeNull()
+    expect(compositeChildOffset(entries, 'missing', gap)).toBeNull()
+    expect(compositeChildOffset(entries, 'a', gap)).toBe(0)
+    expect(compositeChildOffset(entries, 'b', gap)).toBe(12.75)
+    expect(compositeChildOffset(entries, 'c', gap)).toBe(35.75)
+  })
+
+  test('uses updated heights from a new array', () => {
+    const entries = [
+      { key: 'a', height: 10.25 },
+      { key: 'b', height: 20.5 },
+    ]
+    const updated = [{ key: 'a', height: 15.75 }, entries[1]!]
+
+    expect(compositeChildOffset(entries, 'b', 2.5)).toBe(12.75)
+    expect(compositeChildOffset(updated, 'b', 2.5)).toBe(18.25)
   })
 })

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { bareFilePaths, isInlineFilePath, recoverAbsoluteFileLinkPath, workspaceFileHref } from './transcriptFileLinks.js'
+import { bareFilePaths, isInlineFilePath, linkifyFilePathTree, recoverAbsoluteFileLinkPath, workspaceFileHref } from './transcriptFileLinks.js'
 import { scopedTranscriptFilePath } from './transcriptFileScope.js'
 
 test('prose discovery retains whole home and route paths without linking abbreviations', () => {
@@ -35,4 +35,19 @@ test('absolute link recovery only removes the observed leading non-joiner after 
     '\u200c~/file.ts', '\u200chttps://example.com/file.ts', '\u200cfile:///repo/file.ts',
     '\u200b/repo/file.ts', '\u200d/repo/file.ts',
   ]) expect(recoverAbsoluteFileLinkPath(literal)).toBeNull()
+})
+
+test('dotless prose still links contextual file names and URLs', () => {
+  const value = 'Start README then src/Makefile and http://localhost:3000 end'
+  const [paragraph] = linkifyFilePathTree({ type: 'root', children: [
+    { type: 'element', tagName: 'p', properties: {}, children: [{ type: 'text', value }] },
+  ] }).children
+  expect(paragraph).toMatchObject({ children: [
+    { type: 'text', value: 'Start README then ' },
+    { tagName: 'a', properties: { href: 'src/Makefile' } },
+    { type: 'text', value: ' and ' },
+    { tagName: 'a', properties: { href: 'http://localhost:3000/' } },
+    { type: 'text', value: ' end' },
+  ] })
+  expect(bareFilePaths('several plain words and README')).toEqual([])
 })

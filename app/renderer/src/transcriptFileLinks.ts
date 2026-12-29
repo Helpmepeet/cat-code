@@ -5,6 +5,7 @@ import { localFileUrlPath } from '../../shared/localFileUrl.js'
 
 const PATH_SEGMENT = String.raw`(?:[A-Za-z0-9_@.+-]+|\([A-Za-z0-9_@.+-]+\)|\[(?:\.\.\.)?[A-Za-z0-9_@.+-]+\])`
 const KNOWN_NAME_RE = FILE_PREVIEW_KNOWN_NAMES.map(name => name.replace(/[^A-Za-z0-9_]/g, '\\$&')).join('|')
+const KNOWN_PATH_SUFFIXES = FILE_PREVIEW_KNOWN_NAMES.map(name => `/${name}`)
 const FILE_PATH_RE = new RegExp(
   String.raw`^(?:~/|/|\.{1,2}/)?(?:${PATH_SEGMENT}/)*(?:(?:\[(?:\.\.\.)?[A-Za-z0-9_@.+-]+\]|[A-Za-z0-9_@.+-]+)\.[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?|${KNOWN_NAME_RE})(?::\d+(?::\d+)?)?$`,
 )
@@ -97,14 +98,21 @@ function httpTextLinks(text: string): HttpTextLink[] {
   })
 }
 
+// Known extensionless names in prose require a slash, and URLs have slashes.
+function mayContainPath(text: string): boolean {
+  return text.includes('.') || text.includes('/')
+}
+
 type FilePathMatch = { 0: string; index: number }
 function filePathMatches(text: string): FilePathMatch[] {
   const paths: FilePathMatch[] = []
+  if (!mayContainPath(text)) return paths
   // Bound regex work to a single admissible path, rather than restarting a
   // backtracking path grammar at every character in an unbounded prose token.
   for (const token of text.matchAll(/[^\s<>"'`]+/g)) {
-    if (token[0].length > 4_096) continue
+    if (token[0].length > 4_096 || !mayContainPath(token[0])) continue
     let path = trimProseUrlToken(token[0])
+    if (!mayContainPath(path)) continue
     let index = token.index
     const prefix = /^[([{]+/.exec(path)?.[0]
     if (prefix && !FILE_PATH_RE.test(path)) {
@@ -119,7 +127,7 @@ function filePathMatches(text: string): FilePathMatch[] {
       const label = /^[A-Za-z][A-Za-z0-9_-]*:/.exec(path)?.[0]
       if (label) { path = path.slice(label.length); index += label.length }
     }
-    if (!path.includes('.') && !(FILE_PREVIEW_KNOWN_NAMES as readonly string[]).some(name => path.endsWith(`/${name}`))) continue
+    if (!path.includes('.') && !KNOWN_PATH_SUFFIXES.some(suffix => path.endsWith(suffix))) continue
     if (!FILE_PATH_RE.test(path) || path.startsWith('//') || WEB_PATH_RE.test(path)) continue
     const strong = path.includes('/') || /:\d+(?::\d+)?$/.test(path)
     const clean = stripLineSuffix(path)
@@ -149,6 +157,7 @@ export function firstLocalhostUrlInOutput(output: string): string | null {
 }
 
 function linkifyText(node: Text): ElementContent[] {
+  if (!mayContainPath(node.value)) return [node]
   const out: ElementContent[] = []
   let cursor = 0
   const links = [

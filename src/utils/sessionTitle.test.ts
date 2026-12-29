@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { Ajv } from 'ajv'
 import { randomUUID } from 'crypto'
 import type { Message } from '../types/message.js'
+import { currentCodexRelease } from './model/configs.js'
 
 // generateSessionTitle used to compute its model via getSmallFastModel(),
 // which always resolves to the Anthropic Haiku default. On a Codex-only
@@ -25,6 +27,7 @@ let capturedTools: any[] = []
 let capturedMessages: Message[] = []
 let capturedOpenAIInput: Message[] | undefined
 let codexResponseText = '{"title":"Fix login bug"}'
+let toolResponse: unknown = { title: 'Fix login bug' }
 
 function requestText(messages: Message[] = capturedMessages): string {
   return messages
@@ -46,6 +49,7 @@ beforeEach(async () => {
   capturedMessages = []
   capturedOpenAIInput = undefined
   codexResponseText = '{"title":"Fix login bug"}'
+  toolResponse = { title: 'Fix login bug' }
   await mock.module('src/utils/auth.js', () => ({
     ...actualAuth,
     isCodexSubscriber: () =>
@@ -77,7 +81,7 @@ beforeEach(async () => {
                     type: 'tool_use',
                     id: 'toolu_test',
                     name: 'StructuredOutput',
-                    input: { title: 'Fix login bug' },
+                    input: toolResponse,
                   },
                 ],
         },
@@ -168,7 +172,7 @@ describe('generateSessionTitle provider routing', () => {
     )
     expect(title).toBe('Fix login bug')
     expect(capturedProvider).toBe('openai')
-    expect(capturedModel).toBe('gpt-5.6-luna')
+    expect(capturedModel).toBe(currentCodexRelease('luna').id)
     expect(capturedTools).toEqual([])
     expect(capturedOptions.toolChoice).toBeUndefined()
     expect(capturedOptions.outputFormat).toEqual({
@@ -208,5 +212,33 @@ describe('generateSessionTitle provider routing', () => {
       name: 'StructuredOutput',
     })
     expect(capturedOptions.outputFormat).toBeUndefined()
+  })
+
+  test('declaring a title tool avoids compilation while its call still enforces the schema', async () => {
+    codexSubscriber = false
+    const { generateSessionTitle } = await import('./sessionTitle.js')
+    const compile = spyOn(Ajv.prototype, 'compile')
+    const title = await generateSessionTitle('fix login', new AbortController().signal)
+    expect(title).toBe('Fix login bug')
+    expect(compile).not.toHaveBeenCalled()
+    const [tool] = capturedTools
+    expect(tool.inputJSONSchema).toEqual({
+      type: 'object',
+      properties: { title: { type: 'string' } },
+      required: ['title'],
+      additionalProperties: false,
+    })
+    await expect(tool.call({ title: 'Fix login', extra: true })).rejects.toThrow(
+      'Output does not match required schema',
+    )
+    expect(compile).toHaveBeenCalled()
+    expect((await tool.call({ title: 'Fix login' })).structured_output).toEqual({ title: 'Fix login' })
+  })
+
+  test('rejects a malformed title in the Anthropic tool response', async () => {
+    codexSubscriber = false
+    toolResponse = { title: 42 }
+    const { generateSessionTitle } = await import('./sessionTitle.js')
+    expect(await generateSessionTitle('fix login', new AbortController().signal)).toBeNull()
   })
 })

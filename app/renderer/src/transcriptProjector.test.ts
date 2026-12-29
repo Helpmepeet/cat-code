@@ -189,6 +189,66 @@ test('nested row change spans identify tail updates, head inserts and middle reo
   })
 })
 
+test.each(['text', 'thinking'] as const)('live %s deltas preserve nested prefix identity and report tail changes', kind => {
+  const sessionId = `live-${kind}-changes`
+  const delta = (content: string, sequence: number) => messageFrame(sessionId, {
+    type: 'stream_event',
+    uuid: `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
+    event: {
+      type: 'content_block_delta', index: 0,
+      delta: kind === 'text' ? { type: 'text_delta', text: content } : { type: 'thinking_delta', thinking: content },
+    },
+  })
+  const initial = projectServerFrames(createTranscriptState(), [
+    ready(sessionId),
+    messageFrame(sessionId, {
+      type: 'user', uuid: '00000000-0000-4000-8000-000000000001',
+      session_id: `engine-${sessionId}`, parent_tool_use_id: null,
+      message: { role: 'user', content: 'original prompt' },
+    }),
+    messageFrame(sessionId, {
+      type: 'stream_event', uuid: '00000000-0000-4000-8000-000000000002',
+      event: { type: 'message_start', message: { id: `msg-${kind}` } },
+    }),
+    delta('one', 3),
+  ])
+  const before = selectNestedTranscriptRows(initial, sessionId)
+  const updated = projectServerFrame(initial, delta(' two', 4))
+  const after = selectNestedTranscriptRows(updated, sessionId)
+  expect(after).toHaveLength(2)
+  expect(after[0]).toBe(before[0])
+  expect(before[1]).toMatchObject({ content: 'one' })
+  expect(after[1]).toMatchObject({ content: 'one two' })
+  expect(nestedRowsChange(after)?.previous).toBe(before)
+  expect(nestedRowsChange(after)).toMatchObject({ start: 1, previousEnd: 2, nextEnd: 2 })
+
+  const next = projectServerFrame(updated, delta(' three', 5))
+  const session = next.sessions[sessionId]!
+  const edited = {
+    ...next, sessions: { ...next.sessions, [sessionId]: {
+      ...session, rows: [{ ...session.rows[0]!, content: 'edited prompt' }, ...session.rows.slice(1)],
+    } },
+  } as typeof next
+  const both = selectNestedTranscriptRows(edited, sessionId)
+  expect(both).toMatchObject([{ content: 'edited prompt' }, { content: 'one two three' }])
+  expect(nestedRowsChange(both)?.previous).toBe(after)
+  expect(nestedRowsChange(both)).toMatchObject({ start: 0, previousEnd: 2, nextEnd: 2 })
+
+  const later = projectServerFrame(edited, delta(' four', 6))
+  const laterSession = later.sessions[sessionId]!
+  const frameId = laterSession.rows[1]!.frameId!
+  const hidden = {
+    ...later, sessions: { ...later.sessions, [sessionId]: {
+      ...laterSession, hiddenFrameIds: { ...laterSession.hiddenFrameIds, [frameId]: true as const },
+    } },
+  }
+  expect(selectNestedTranscriptRows(hidden, sessionId)).toEqual([both[0]!])
+  expect(selectNestedTranscriptRows(hidden, sessionId, true)).toMatchObject([
+    { content: 'edited prompt' },
+    { content: 'one two three four', isHidden: true },
+  ])
+})
+
 test('completed producer tool rows and an unaffected agent branch keep identity through streamed prose', () => {
   const sessionId = 'completed-tools-stream'
   let state = projectServerFrame(createTranscriptState(), ready(sessionId))

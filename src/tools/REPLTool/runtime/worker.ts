@@ -371,7 +371,7 @@ async function initialize(l: RuntimeLimits) {
       const text = ctx.getString(dataHandle)
       const implicit = kind === 'selected' && cell.selectedFlushed
       const cap = display ? selectionBytes : kind === 'discover' ? limits.messageBytes : requestBytes
-      const bytes = new TextEncoder().encode(text).length
+      const bytes = Buffer.byteLength(text)
       if (bytes > cap) {
         const reason = `${display ? 'Selected output' : 'Request'} exceeds the ${cap}-byte ${display ? 'output' : 'bridge message'} limit`
         const advice = display ? 'Select a smaller result.'
@@ -873,7 +873,7 @@ function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
   update.dispose()
 }
 type Frame = {
-  type: 'response'; cellId: string; id: number; text: string; error?: string; names?: string
+  type: 'response'; cellId: string; id: number; text: string; fileText?: true; textField?: 'fullText' | 'text'; error?: string; names?: string
 } | {
   type: 'response-part'; cellId: string; id: number; text: string
 } | {
@@ -1008,9 +1008,31 @@ function receive(data: Frame) {
     const parts = cell.responseParts.get(data.id)
     cell.responseParts.delete(data.id)
     if (!rejected && typeof data.names === 'string') applyNamedToolUpdate(data.names, false)
-    const text = rejected ? undefined : ctx.newString(parts ? parts.join('') + data.text : data.text)
-    const value = text ? ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, text)) : ctx.newError(data.error)
-    text?.dispose()
+    let value: QuickJSHandle
+    if (rejected) {
+      value = ctx.newError(data.error)
+    } else {
+      if (parts && !data.textField) parts.push(data.text)
+      const text = ctx.newString(parts && !data.textField ? parts.join('') : data.text)
+      if (data.fileText) {
+        value = text
+      } else {
+        try {
+          value = ctx.unwrapResult(ctx.callFunction(parseResponse, ctx.undefined, text))
+        } finally {
+          text.dispose()
+        }
+        if (data.textField) {
+          if (!parts) throw new Error('Missing helper text response fragments')
+          const full = ctx.newString(parts.join(''))
+          try {
+            ctx.setProp(value, data.textField, full)
+          } finally {
+            full.dispose()
+          }
+        }
+      }
+    }
     ctx.unwrapResult(ctx.callFunction(delivering, ctx.undefined, promise.handle)).dispose()
     if (rejected) promise.reject(value)
     else promise.resolve(value)

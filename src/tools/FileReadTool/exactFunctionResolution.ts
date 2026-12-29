@@ -1,5 +1,5 @@
 import * as path from 'path'
-import ts from 'typescript'
+import type * as TS from 'typescript'
 
 const SOURCE_EXTENSIONS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs',
@@ -24,14 +24,14 @@ export type ExactFunctionDefinition = {
   endLine: number
 }
 
-function isFunctionValue(node: ts.Expression): boolean {
+function isFunctionValue(node: TS.Expression, ts: typeof TS): boolean {
   if (
     ts.isParenthesizedExpression(node) ||
     ts.isAsExpression(node) ||
     ts.isSatisfiesExpression(node) ||
     ts.isNonNullExpression(node)
   ) {
-    return isFunctionValue(node.expression)
+    return isFunctionValue(node.expression, ts)
   }
   if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return true
   if (!ts.isCallExpression(node) || node.arguments.length !== 1) return false
@@ -45,7 +45,7 @@ function isFunctionValue(node: ts.Expression): boolean {
       : undefined
   return (
     (name === 'memo' || name === 'forwardRef') &&
-    isFunctionValue(node.arguments[0]!)
+    isFunctionValue(node.arguments[0]!, ts)
   )
 }
 
@@ -54,6 +54,9 @@ export function findExactFunctionDefinitions(
   content: string,
   symbol: string,
 ): ExactFunctionDefinition[] {
+  // Load TypeScript only after a candidate sibling contains the identifier.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const ts = require('typescript') as typeof TS
   const source = ts.createSourceFile(
     filePath,
     content,
@@ -62,12 +65,12 @@ export function findExactFunctionDefinitions(
   )
   // Recovery must not treat the parser's synthesized/incomplete nodes as code.
   if (
-    (source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] })
+    (source as TS.SourceFile & { parseDiagnostics: readonly TS.Diagnostic[] })
       .parseDiagnostics.length > 0
   ) return []
 
   const matches: ExactFunctionDefinition[] = []
-  function visit(node: ts.Node): void {
+  function visit(node: TS.Node): void {
     const declaration =
       ts.isFunctionDeclaration(node) && node.name?.text === symbol && node.body
         ? node
@@ -78,7 +81,7 @@ export function findExactFunctionDefinitions(
                 ts.isIdentifier(binding.name) &&
                 binding.name.text === symbol &&
                 binding.initializer !== undefined &&
-                isFunctionValue(binding.initializer),
+                isFunctionValue(binding.initializer, ts),
             )
           ? node
           : undefined

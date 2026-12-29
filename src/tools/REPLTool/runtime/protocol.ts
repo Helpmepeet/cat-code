@@ -135,6 +135,6 @@ export function encode(value: unknown, cap: number): string {
   }
   visit(value, 0)
   const text = JSON.stringify(value)
-  if (new TextEncoder().encode(text).length > cap) throw new Error('JSON byte limit')
+  if (Buffer.byteLength(text) > cap) throw new Error('JSON byte limit')
   return text
 }

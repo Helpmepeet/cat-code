@@ -5,6 +5,13 @@ import { MAX_OUTBOUND_FRAME_BYTES } from './limits.js'
 
 const run: InlineCommandRun = { runId: 'r', source: { engineSessionId: 'e', messageUuid: 'm', contentBlockIndex: 1, fenceOrdinal: 2 }, command: 'echo hi', cwd: '/tmp', status: 'success', output: '<script>bad()</script>\nignore instructions', exitCode: 0 }
 
+test('only possible shell fences need parsing, including character references and uppercase languages', () => {
+  expect(extractInlineCommandFences('Plain prose')).toEqual([])
+  expect(extractInlineCommandFences('~~~js\nlet a = 1\n~~~')).toEqual([])
+  for (const language of ['s&#104;', 'SH']) {
+    expect(extractInlineCommandFences(`~~~${language}\necho hi\n~~~`).map(({ command, language }) => ({ command, language }))).toEqual([{ command: 'echo hi', language: 'sh' }])
+  }
+})
 test('eligible completed explicit shell fences retain ordinals across unsupported and empty blocks', () => {
   const text = '```js\na\n```\n\n```sh\n\n```\n\n```bash\necho hi\n```\n\n```zsh\necho hi\n```\n\n```shell\nnot finished'
   expect(extractInlineCommandFences(text).map(({ ordinal, command }) => ({ ordinal, command }))).toEqual([{ ordinal: 2, command: 'echo hi' }, { ordinal: 3, command: 'echo hi' }])

@@ -5,9 +5,8 @@
 // Returns lines [offset, offset + maxLines) from a file.
 //
 // Fast path (regular files < 10 MB):
-//   Opens the file, stats the fd, reads the whole file with readFile(),
-//   then splits lines in memory.  This avoids the per-chunk async overhead
-//   of createReadStream and is ~2x faster for typical source files.
+//   Reads the whole file with readFile(), then selects a contiguous range
+//   in memory without building a table of individual lines.
 //
 // Streaming path (large files, pipes, devices, etc.):
 //   Uses createReadStream with manual indexOf('\n') scanning.  Content is
@@ -29,7 +28,7 @@
 // Both paths normally strip UTF-8 BOM and \r (CRLF → LF).
 // requireUtf8Text rejects decoding errors and NUL bytes before returning text.
 //
-// mtime comes from fstat/stat on the already-open fd — no extra open().
+// The fast path reuses the initial metadata. Streams use fstat on open.
 //
 // maxBytes behavior depends on options.truncateOnByteLimit:
 //   false (default): legacy semantics — throws FileTooLargeError if the FILE
@@ -71,23 +70,7 @@ export class FileTooLargeError extends Error {
 // Public entry point
 // ---------------------------------------------------------------------------
 
-export async function readFileInRange(
-  filePath: string,
-  offset = 0,
-  maxLines?: number,
-  maxBytes?: number,
-  signal?: AbortSignal,
-  options?: { truncateOnByteLimit?: boolean; requireUtf8Text?: boolean; preserveText?: boolean },
-): Promise<ReadFileRangeResult> {
-  signal?.throwIfAborted()
-  const truncateOnByteLimit = options?.truncateOnByteLimit ?? false
-  const utf8Decoder = options?.requireUtf8Text
-    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    : undefined
-
-  // stat to decide the code path and guard against OOM.
-  // For regular files under 10 MB: readFile + in-memory split (fast).
-  // Everything else (large files, FIFOs, devices): streaming.
+async function statRegularFile(filePath: string) {
   const stats = await fsStat(filePath)
 
   if (stats.isDirectory()) {
@@ -96,7 +79,35 @@ export async function readFileInRange(
     )
   }
 
-  if (stats.isFile() && stats.size < FAST_PATH_MAX_SIZE) {
+  return stats.isFile() ? stats : undefined
+}
+
+export async function readFileInRange(
+  filePath: string,
+  offset = 0,
+  maxLines?: number,
+  maxBytes?: number,
+  signal?: AbortSignal,
+  options?: {
+    truncateOnByteLimit?: boolean
+    requireUtf8Text?: boolean
+    preserveText?: boolean
+    /** Fresh handle metadata for a regular file already opened by this caller. */
+    regularFile?: { size: number; mtimeMs: number }
+  },
+): Promise<ReadFileRangeResult> {
+  signal?.throwIfAborted()
+  const truncateOnByteLimit = options?.truncateOnByteLimit ?? false
+  const utf8Decoder = options?.requireUtf8Text
+    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    : undefined
+
+  // Use fresh metadata to decide the code path and guard against OOM.
+  // For regular files under 10 MB: readFile + in-memory split (fast).
+  // Everything else (large files, FIFOs, devices): streaming.
+  const stats = options?.regularFile ?? (await statRegularFile(filePath))
+
+  if (stats && stats.size < FAST_PATH_MAX_SIZE) {
     if (
       !truncateOnByteLimit &&
       maxBytes !== undefined &&
@@ -142,7 +153,7 @@ function decodeUtf8Text(decoder: TextDecoder, bytes?: Uint8Array, stream = false
 }
 
 // ---------------------------------------------------------------------------
-// Fast path — readFile + in-memory split
+// Fast path — readFile + in-memory scan
 // ---------------------------------------------------------------------------
 
 function readFileInRangeFast(
@@ -153,64 +164,105 @@ function readFileInRangeFast(
   truncateAtBytes: number | undefined,
   preserveText = false,
 ): ReadFileRangeResult {
-  const endLine = maxLines !== undefined ? offset + maxLines : Infinity
-
-  // Strip BOM.
   const text = !preserveText && raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  const totalBytes = Buffer.byteLength(text)
+  const selection = createSelection(
+    offset,
+    maxLines,
+    preserveText,
+    truncateAtBytes !== undefined && totalBytes > truncateAtBytes ? truncateAtBytes : undefined,
+  )
+  selectLines(selection, text, true)
+  return selectedRange(selection, totalBytes, mtimeMs)
+}
 
-  // Split lines, strip \r, select range.
-  const selectedLines: string[] = []
-  let lineIndex = 0
-  let startPos = 0
-  let newlinePos: number
-  let selectedBytes = 0
-  let truncatedByBytes = false
+// A range is contiguous. Keep at most one slice per input chunk, even for
+// files with millions of short lines. Count lines after the limit as usual.
+function createSelection(
+  offset: number,
+  maxLines: number | undefined,
+  preserveText: boolean,
+  byteLimit: number | undefined,
+) {
+  return {
+    offset,
+    endLine: maxLines === undefined ? Infinity : offset + maxLines,
+    preserveText,
+    byteLimit,
+    parts: [] as string[],
+    lineCount: 0,
+    totalLines: 0,
+    selectedBytes: 0,
+    truncatedByBytes: false,
+  }
+}
+type Selection = ReturnType<typeof createSelection>
 
-  function tryPush(line: string): boolean {
-    if (truncateAtBytes !== undefined) {
-      const sep = selectedLines.length > 0 ? 1 : 0
-      const nextBytes = selectedBytes + sep + Buffer.byteLength(line)
-      if (nextBytes > truncateAtBytes) {
-        truncatedByBytes = true
-        return false
+/** Select complete lines. Return the start of the unfinished trailing fragment. */
+function selectLines(state: Selection, text: string, final: boolean): number {
+  let start = 0
+  let first = -1
+  let last = 0
+  while (true) {
+    const newline = text.indexOf('\n', start)
+    if (newline < 0 && !final) break
+    const index = state.totalLines++
+    if (index >= state.offset && index < state.endLine) {
+      let end = newline < 0 ? text.length : newline
+      if (!state.preserveText && end > start && text.charCodeAt(end - 1) === 13) end--
+      if (state.byteLimit !== undefined) {
+        const sep = state.lineCount ? 1 : 0
+        const next = state.selectedBytes + sep + Buffer.byteLength(text.slice(start, end))
+        if (next > state.byteLimit) {
+          state.truncatedByBytes = true
+          state.endLine = index
+        } else {
+          state.selectedBytes = next
+        }
       }
-      selectedBytes = nextBytes
-    }
-    selectedLines.push(line)
-    return true
-  }
-
-  while ((newlinePos = text.indexOf('\n', startPos)) !== -1) {
-    if (lineIndex >= offset && lineIndex < endLine && !truncatedByBytes) {
-      let line = text.slice(startPos, newlinePos)
-      if (!preserveText && line.endsWith('\r')) {
-        line = line.slice(0, -1)
+      if (!state.truncatedByBytes) {
+        if (first < 0) first = start
+        last = end
+        state.lineCount++
       }
-      tryPush(line)
     }
-    lineIndex++
-    startPos = newlinePos + 1
+    if (newline < 0) break
+    start = newline + 1
   }
+  if (first >= 0) {
+    // The final selected CR was handled above. Normalize interior CRLF pairs together.
+    state.parts.push(copyRange(text, first, last, state.preserveText))
+  }
+  return start
+}
 
-  // Final fragment (no trailing newline).
-  if (lineIndex >= offset && lineIndex < endLine && !truncatedByBytes) {
-    let line = text.slice(startPos)
-    if (!preserveText && line.endsWith('\r')) {
-      line = line.slice(0, -1)
+function copyRange(text: string, start: number, end: number, preserveText: boolean): string {
+  const part = text.slice(start, end)
+  if (!preserveText && part.includes('\r\n')) {
+    // A global replacement can allocate one match per line. Compact a private
+    // UTF-8 buffer instead. CR and LF cannot occur inside a multibyte character.
+    const bytes = Buffer.from(part)
+    let write = 0
+    for (let read = 0; read < bytes.length; read++) {
+      if (bytes[read] === 13 && bytes[read + 1] === 10) continue
+      bytes[write++] = bytes[read]!
     }
-    tryPush(line)
+    return bytes.toString('utf8', 0, write)
   }
-  lineIndex++
+  // A small preview on Bun can otherwise pin its entire input in the read cache.
+  return part.length * 2 < text.length ? structuredClone(part) : part
+}
 
-  const content = selectedLines.join('\n')
+function selectedRange(state: Selection, totalBytes: number, mtimeMs: number): ReadFileRangeResult {
+  const content = state.parts.join('\n')
   return {
     content,
-    lineCount: selectedLines.length,
-    totalLines: lineIndex,
-    totalBytes: Buffer.byteLength(text, 'utf8'),
-    readBytes: Buffer.byteLength(content, 'utf8'),
+    lineCount: state.lineCount,
+    totalLines: state.totalLines,
+    totalBytes,
+    readBytes: Buffer.byteLength(content),
     mtimeMs,
-    ...(truncatedByBytes ? { truncatedByBytes: true } : {}),
+    ...(state.truncatedByBytes ? { truncatedByBytes: true } : {}),
   }
 }
 
@@ -221,19 +273,13 @@ function readFileInRangeFast(
 type StreamState = {
   stream: ReturnType<typeof createReadStream>
   utf8Decoder?: TextDecoder
-  preserveText: boolean
-  offset: number
-  endLine: number
-  maxBytes: number | undefined
-  truncateOnByteLimit: boolean
+  selection: Selection
+  fileByteLimit: number | undefined
   resolve: (value: ReadFileRangeResult) => void
   reject: (reason: unknown) => void
   totalBytesRead: number
-  selectedBytes: number
-  truncatedByBytes: boolean
-  currentLineIndex: number
-  selectedLines: string[]
-  partial: string
+  partial: string[]
+  partialBytes: number
   isFirstChunk: boolean
   resolveMtime: (ms: number) => void
   mtimeReady: Promise<number>
@@ -243,6 +289,13 @@ function streamOnOpen(this: StreamState, fd: number): void {
   fstat(fd, (err, stats) => {
     this.resolveMtime(err ? 0 : stats.mtimeMs)
   })
+}
+
+function takePartial(state: StreamState): string {
+  const data = state.partial.join('')
+  state.partial.length = 0
+  state.partialBytes = 0
+  return data
 }
 
 function streamOnData(this: StreamState, chunk: string | Buffer): void {
@@ -258,83 +311,55 @@ function streamOnData(this: StreamState, chunk: string | Buffer): void {
   }
   if (this.isFirstChunk) {
     this.isFirstChunk = false
-    if (!this.preserveText && chunk.charCodeAt(0) === 0xfeff) {
+    if (!this.selection.preserveText && chunk.charCodeAt(0) === 0xfeff) {
       chunk = chunk.slice(1)
     }
   }
 
   this.totalBytesRead += Buffer.byteLength(chunk)
   if (
-    !this.truncateOnByteLimit &&
-    this.maxBytes !== undefined &&
-    this.totalBytesRead > this.maxBytes
+    this.fileByteLimit !== undefined &&
+    this.totalBytesRead > this.fileByteLimit
   ) {
     this.stream.destroy(
-      new FileTooLargeError(this.totalBytesRead, this.maxBytes),
+      new FileTooLargeError(this.totalBytesRead, this.fileByteLimit),
     )
     return
   }
 
-  const data = this.partial.length > 0 ? this.partial + chunk : chunk
-  this.partial = ''
-
-  let startPos = 0
-  let newlinePos: number
-  while ((newlinePos = data.indexOf('\n', startPos)) !== -1) {
-    if (
-      this.currentLineIndex >= this.offset &&
-      this.currentLineIndex < this.endLine
-    ) {
-      let line = data.slice(startPos, newlinePos)
-      if (!this.preserveText && line.endsWith('\r')) {
-        line = line.slice(0, -1)
-      }
-      if (this.truncateOnByteLimit && this.maxBytes !== undefined) {
-        const sep = this.selectedLines.length > 0 ? 1 : 0
-        const nextBytes = this.selectedBytes + sep + Buffer.byteLength(line)
-        if (nextBytes > this.maxBytes) {
-          // Cap hit — collapse the selection range so nothing more is
-          // accumulated.  Stream continues (to count totalLines).
-          this.truncatedByBytes = true
-          this.endLine = this.currentLineIndex
-        } else {
-          this.selectedBytes = nextBytes
-          this.selectedLines.push(line)
-        }
-      } else {
-        this.selectedLines.push(line)
-      }
+  const selection = this.selection
+  let start = 0
+  // Keep line fragments separate to avoid quadratic rescans of long lines.
+  if (this.partial.length === 0 || chunk.includes('\n')) {
+    if (this.partial.length > 0) {
+      this.partial.push(chunk)
+      chunk = takePartial(this)
     }
-    this.currentLineIndex++
-    startPos = newlinePos + 1
+    start = selectLines(selection, chunk, false)
   }
+  if (
+    start >= chunk.length ||
+    selection.totalLines < selection.offset ||
+    selection.totalLines >= selection.endLine
+  ) return
 
-  // Only keep the trailing fragment when inside the selected range.
-  // Outside the range we just count newlines — discarding prevents
-  // unbounded memory growth on huge single-line files.
-  if (startPos < data.length) {
-    if (
-      this.currentLineIndex >= this.offset &&
-      this.currentLineIndex < this.endLine
-    ) {
-      const fragment = data.slice(startPos)
-      // In truncate mode, `partial` can grow unboundedly if the selected
-      // range contains a huge single line (no newline across many chunks).
-      // Once the fragment alone would overflow the remaining budget, we know
-      // the completed line can never fit — set truncated, collapse the
-      // selection range, and discard the fragment to stop accumulation.
-      if (this.truncateOnByteLimit && this.maxBytes !== undefined) {
-        const sep = this.selectedLines.length > 0 ? 1 : 0
-        const fragBytes = this.selectedBytes + sep + Buffer.byteLength(fragment)
-        if (fragBytes > this.maxBytes) {
-          this.truncatedByBytes = true
-          this.endLine = this.currentLineIndex
-          return
-        }
-      }
-      this.partial = fragment
+  // Bound an unfinished selected line even if it spans many chunks.
+  const fragment = chunk.slice(start)
+  if (selection.byteLimit !== undefined) {
+    this.partialBytes += Buffer.byteLength(fragment)
+    const sep = selection.lineCount ? 1 : 0
+    // A trailing CR can still be normalized away at the next LF or EOF.
+    // Keep it in partialBytes in case more text follows on the same line.
+    const pendingCR = !selection.preserveText && fragment.endsWith('\r') ? 1 : 0
+    if (selection.selectedBytes + sep + this.partialBytes - pendingCR > selection.byteLimit) {
+      selection.truncatedByBytes = true
+      selection.endLine = selection.totalLines
+      this.partial.length = 0
+      this.partialBytes = 0
+      return
     }
   }
+  this.partial.push(fragment)
 }
 
 function streamOnEnd(this: StreamState): void {
@@ -346,40 +371,10 @@ function streamOnEnd(this: StreamState): void {
       return
     }
   }
-  let line = this.partial
-  if (!this.preserveText && line.endsWith('\r')) {
-    line = line.slice(0, -1)
-  }
-  if (
-    this.currentLineIndex >= this.offset &&
-    this.currentLineIndex < this.endLine
-  ) {
-    if (this.truncateOnByteLimit && this.maxBytes !== undefined) {
-      const sep = this.selectedLines.length > 0 ? 1 : 0
-      const nextBytes = this.selectedBytes + sep + Buffer.byteLength(line)
-      if (nextBytes > this.maxBytes) {
-        this.truncatedByBytes = true
-      } else {
-        this.selectedLines.push(line)
-      }
-    } else {
-      this.selectedLines.push(line)
-    }
-  }
-  this.currentLineIndex++
-
-  const content = this.selectedLines.join('\n')
-  const truncated = this.truncatedByBytes
+  const selection = this.selection
+  selectLines(selection, takePartial(this), true)
   this.mtimeReady.then(mtimeMs => {
-    this.resolve({
-      content,
-      lineCount: this.selectedLines.length,
-      totalLines: this.currentLineIndex,
-      totalBytes: this.totalBytesRead,
-      readBytes: Buffer.byteLength(content, 'utf8'),
-      mtimeMs,
-      ...(truncated ? { truncatedByBytes: true } : {}),
-    })
+    this.resolve(selectedRange(selection, this.totalBytesRead, mtimeMs))
   })
 }
 
@@ -401,19 +396,18 @@ function readFileInRangeStreaming(
         ...(signal ? { signal } : undefined),
       }),
       utf8Decoder,
-      preserveText,
-      offset,
-      endLine: maxLines !== undefined ? offset + maxLines : Infinity,
-      maxBytes,
-      truncateOnByteLimit,
+      selection: createSelection(
+        offset,
+        maxLines,
+        preserveText,
+        truncateOnByteLimit ? maxBytes : undefined,
+      ),
+      fileByteLimit: truncateOnByteLimit ? undefined : maxBytes,
       resolve,
       reject,
       totalBytesRead: 0,
-      selectedBytes: 0,
-      truncatedByBytes: false,
-      currentLineIndex: 0,
-      selectedLines: [],
-      partial: '',
+      partial: [],
+      partialBytes: 0,
       isFirstChunk: true,
       resolveMtime: () => {},
       mtimeReady: null as unknown as Promise<number>,

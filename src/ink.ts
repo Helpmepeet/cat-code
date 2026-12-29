@@ -1,13 +1,14 @@
 import { createElement, type ReactNode } from 'react'
 import { ThemeProvider } from './components/design-system/ThemeProvider.js'
-import inkRender, {
-  type Instance,
-  createRoot as inkCreateRoot,
-  type RenderOptions,
-  type Root,
-} from './ink/root.js'
+import type { Instance, RenderOptions, Root } from './ink/root.js'
 
 export type { RenderOptions, Instance, Root }
+
+// Keep terminal initialization on the render path and preserve first-render microtask timing.
+function inkRoot(): typeof import('./ink/root.js') {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('./ink/root.js') as typeof import('./ink/root.js')
+}
 
 // Wrap all CC render calls with ThemeProvider so ThemedBox/ThemedText work
 // without every call site having to mount it. Ink itself is theme-agnostic.
@@ -19,11 +20,11 @@ export async function render(
   node: ReactNode,
   options?: NodeJS.WriteStream | RenderOptions,
 ): Promise<Instance> {
-  return inkRender(withTheme(node), options)
+  return inkRoot().default(withTheme(node), options)
 }
 
 export async function createRoot(options?: RenderOptions): Promise<Root> {
-  const root = await inkCreateRoot(options)
+  const root = await inkRoot().createRoot(options)
   return {
     ...root,
     render: node => root.render(withTheme(node)),

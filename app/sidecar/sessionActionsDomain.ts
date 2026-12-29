@@ -43,7 +43,6 @@ import type { ConversationForkResult } from '../../src/commands/branch/branch.js
 import type { Tools } from '../../src/Tool.js'
 import type { Message, UserMessage } from '../../src/types/message.js'
 import { deserializeMessages } from '../../src/utils/conversationRecovery.js'
-import { renderMessagesToPlainText } from '../../src/utils/exportRenderer.js'
 import { recursivelySanitizeUnicode } from '../../src/utils/sanitization.js'
 import {
   flushCurrentTranscriptDurably,
@@ -152,6 +151,7 @@ export function createRealSessionActionsExecutor(deps: {
       const log = await getLastSessionLog(getSessionId() as UUID)
       if (!log) return null
       const full = isLiteLog(log) ? await loadFullLog(log) : log
+      const { renderMessagesToPlainText } = await import('../../src/utils/exportRenderer.js')
       return renderMessagesToPlainText(
         deserializeMessages(full.messages),
         deps.tools,

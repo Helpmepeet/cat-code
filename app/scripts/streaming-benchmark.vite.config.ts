@@ -39,7 +39,7 @@ export function streamingBenchmarkTransform(): Plugin {
       if (path === rawLogSource) return { code: instrumentRawLog(source), map: null }
       if (path !== appSource) return executionTargets[basename(path)] ? { code: instrumentExecutions(source, basename(path)), map: null } : null
       const rawReducer = `  const [state, dispatch] = useReducer(\n    reduceRawMessageLog,\n    undefined,\n    createRawMessageLogState,\n  )`
-      const subscription = `    const unsubscribe = bridge.subscribe(frames => {`
+      const subscription = `    const unsubscribe = subscribeToServerFrames(bridge, frames => {`
       const anchors = [
         `import {\n  useCallback,\n  useEffect,`,
         `export function App() {`,
@@ -50,9 +50,9 @@ export function streamingBenchmarkTransform(): Plugin {
       let transformed = observerImport + source
       transformed = transformed.replace(
         rawReducer,
-        `${rawReducer.replace('reduceRawMessageLog', 'benchmarkRawReducer')}\n  benchmarkUseLayoutEffect(() => { benchmarkObserveCommit(performance.now(), state) }, [state])`,
+        `${rawReducer.replace('reduceRawMessageLog', 'benchmarkRawReducer')}\n  useBenchmarkRawCommit(state)`,
       )
-      transformed = transformed.replace(`export function App() {`, `const benchmarkRawReducer = benchmarkWrapRawReducer(reduceRawMessageLog)\n\nexport function App() {`)
+      transformed = transformed.replace(`export function App() {`, `const benchmarkRawReducer = benchmarkWrapRawReducer(reduceRawMessageLog)\nfunction useBenchmarkRawCommit(state: unknown) { benchmarkUseLayoutEffect(() => { benchmarkObserveCommit(performance.now(), state) }, [state]) }\n\nexport function App() {`)
       transformed = transformed.replace(
         subscription,
         `${subscription}\n      benchmarkObserveBatch(frames)`,

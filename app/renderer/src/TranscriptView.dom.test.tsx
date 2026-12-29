@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
 
 import { createDomTestHarness } from './domTestHarness.js'
@@ -8,7 +8,8 @@ import type { SDKMessage } from '@cat-code/engine/session-events'
 import { ToolCardExpansionContext, createToolCardExpansionStore } from './toolCardExpansion.js'
 import { TranscriptModeContext } from './transcriptMode.js'
 import type { WorkspaceMoveDisplay } from '../../shared/hostApi.js'
-import { createTranscriptState, projectServerFrame, type NestedTranscriptRow } from './transcriptProjector.js'
+import { createTranscriptState, projectServerFrame, selectNestedTranscriptRows, type NestedTranscriptRow } from './transcriptProjector.js'
+import * as motion from './transcriptMotion.js'
 import type { DomTestHarness } from './domTestHarness.js'
 
 let harness: DomTestHarness
@@ -46,6 +47,42 @@ const row: NestedTranscriptRow = {
   isReplay: false,
   children: [],
 }
+
+test('hiding the history boundary preserves the projected rows when no boundary exists', async () => {
+  const sessionId = row.sessionId
+  const ready: ServerFrame = {
+    kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId, engineSessionId: sessionId,
+    payload: { type: 'app.ready', protocolVersion: 1, inputEnabled: true, activeTurn: false,
+      abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [] },
+  }
+  const user: ServerFrame = {
+    kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId,
+    event: { type: 'message', message: {
+      type: 'user', uuid: '00000000-0000-0000-0000-000000000001', session_id: sessionId,
+      parent_tool_use_id: null, message: { role: 'user', content },
+    } },
+  }
+  let state = [ready, user].reduce(projectServerFrame, createTranscriptState())
+  const projectedRows = selectNestedTranscriptRows(state, sessionId)
+  const render = () => <TranscriptView state={state} activeSessionId={sessionId} hideHistoryBoundary />
+  const motionSpy = spyOn(motion, 'useTranscriptMotion')
+  try {
+    const tree = await harness.mount(render())
+    expect(motionSpy.mock.calls.at(-1)?.[0]).toBe(projectedRows)
+
+    state = projectServerFrame(state, {
+      kind: 'error', protocolVersion: PROTOCOL_VERSION, sessionId,
+      requestId: 'catcode.history-truncated', code: 'internal_error', message: 'incomplete', retryable: false,
+    })
+    const rowsWithBoundary = selectNestedTranscriptRows(state, sessionId)
+    expect(rowsWithBoundary[0]?.kind).toBe('history-boundary')
+    await tree.render(render())
+    expect(motionSpy.mock.calls.at(-1)?.[0]).toEqual(rowsWithBoundary.slice(1))
+    expect(rowsWithBoundary[0]?.kind).toBe('history-boundary')
+  } finally {
+    motionSpy.mockRestore()
+  }
+})
 
 for (const mode of ['focused', 'full'] as const) {
   test('Poll is live-only in the ' + mode + ' transcript', async () => {

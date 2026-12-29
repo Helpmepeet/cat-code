@@ -64,14 +64,12 @@ async function createBedrockClient() {
     }),
     ...(await getAWSClientProxyConfig()),
     ...(skipAuth && {
-      requestHandler: new (
-        await import('@smithy/node-http-handler')
-      ).NodeHttpHandler(),
+      requestHandler: new (await import('../smithyRuntime.js')).NodeHttpHandler(),
       httpAuthSchemes: [
         {
           schemeId: 'smithy.api#noAuth',
           identityProvider: () => async () => ({}),
-          signer: new (await import('@smithy/core')).NoAuthSigner(),
+          signer: new (await import('../smithyRuntime.js')).NoAuthSigner(),
         },
       ],
       httpAuthSchemeProvider: () => [{ schemeId: 'smithy.api#noAuth' }],
@@ -109,14 +107,12 @@ export async function createBedrockRuntimeClient() {
     ...(skipAuth && {
       // BedrockRuntimeClient defaults to HTTP/2 without fallback
       // proxy servers may not support this, so we explicitly force HTTP/1.1
-      requestHandler: new (
-        await import('@smithy/node-http-handler')
-      ).NodeHttpHandler(),
+      requestHandler: new (await import('../smithyRuntime.js')).NodeHttpHandler(),
       httpAuthSchemes: [
         {
           schemeId: 'smithy.api#noAuth',
           identityProvider: () => async () => ({}),
-          signer: new (await import('@smithy/core')).NoAuthSigner(),
+          signer: new (await import('../smithyRuntime.js')).NoAuthSigner(),
         },
       ],
       httpAuthSchemeProvider: () => [{ schemeId: 'smithy.api#noAuth' }],

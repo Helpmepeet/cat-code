@@ -183,7 +183,7 @@ import {
   AgentFaceRegistryStoreContext,
 } from './agentFace.js'
 import { SubagentWorkspace } from './SubagentWorkspace.js'
-import { LatestPaneFileCardContext, latestPaneFileCards, sameFileCards } from './transcriptPaneFiles.js'
+import { createLatestPaneFileCardsSelector, LatestPaneFileCardContext } from './transcriptPaneFiles.js'
 import { TranscriptFileScopeContext, createTranscriptFileScopesSelector } from './transcriptFileScope.js'
 import { useSubagentDock } from './subagentDockController.js'
 import { useSubagentDockCollapsedPreference } from './subagentDockPersistence.js'
@@ -934,19 +934,16 @@ export function SessionPane({
   const nestedRows = useMemo(() => projectQuestionLifecycles(questionSourceRows, pendingQuestions), [questionSourceRows, pendingQuestions])
   const paneFileRows = selectNestedTranscriptRows(transcript, activeSessionId, true)
   const paneFileSession = activeSessionId ? transcript.sessions[activeSessionId] : undefined
-  // Projection can hide rows or join tool results, while the stored list keeps
-  // the same relative arrival order for all edit and write cards.
-  const paneFileOrder = useMemo(() => paneFileSession?.rows.map(row => row.id), [paneFileSession?.rows])
   const selectFileScopes = useMemo(createTranscriptFileScopesSelector, [])
   const fileScopes = useMemo(
     () => selectFileScopes(paneFileRows, activeDescriptor?.contextTransitions),
     [selectFileScopes, paneFileRows, activeDescriptor?.contextTransitions],
   )
-  const nextFileCards = useMemo(() => latestPaneFileCards(paneFileRows, activeDescriptor?.cwd ?? null, paneFileOrder, fileScopes), [paneFileRows, activeDescriptor?.cwd, paneFileOrder, fileScopes])
-  // Every tool card reads this through context, past its memo. A streamed delta must not change its identity.
-  const latestFileCardsRef = useRef(nextFileCards)
-  if (!sameFileCards(latestFileCardsRef.current, nextFileCards)) latestFileCardsRef.current = nextFileCards
-  const latestFileCards = latestFileCardsRef.current
+  const selectFileCards = useMemo(createLatestPaneFileCardsSelector, [])
+  const latestFileCards = useMemo(
+    () => selectFileCards(paneFileRows, activeDescriptor?.cwd ?? null, paneFileSession?.rows, fileScopes),
+    [selectFileCards, paneFileRows, activeDescriptor?.cwd, paneFileSession?.rows, fileScopes],
+  )
   const workspaceBranch = useWorkspaceBranch(
     activeSessionId !== null && activeDescriptor !== undefined && !isManagedChat && nestedRows.length > 0 && !activeDescriptor.moving,
     readBranch,
@@ -3099,14 +3096,14 @@ type SessionPaneProps = {
    */
   onLoadEarlierHistory?: () => void
   setPermissionMode: (mode: PermissionSetModeMode) => void
-  setPrompt: (value: string, reason?: DraftWriteReason, restoredPastes?: PasteEntry[]) => void
+  setPrompt: (value: string, reason?: DraftWriteReason, restoredPastes?: readonly PasteEntry[]) => void
   submit: (event: FormEvent<HTMLFormElement>) => void
   retryTurn?: (text: string, resultId: string) => void | TurnRetryResult | Promise<TurnRetryResult>
   onRetryBlockChange?: (sessionId: SessionId, blocker: NotificationRetryBlocker, blocked: boolean) => void
   /** Real @-mention sources for this session (agents; files need a read-seam). */
   mentionItems: MentionItem[]
   /** Collapsed pastes held aside for this session, oldest first. */
-  pastes: PasteEntry[]
+  pastes: readonly PasteEntry[]
   /** Images attached from the clipboard or picker for this session. */
   images?: ImageAttachment[]
   onAttachImage?: (attachment: Omit<ImageAttachment, 'id'>) => void

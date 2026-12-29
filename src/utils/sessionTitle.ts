@@ -22,7 +22,7 @@ import { buildProviderInstructionAssembly } from '../services/api/instructionAss
 import { getEmptyToolPermissionContext } from '../Tool.js'
 import {
   SYNTHETIC_OUTPUT_TOOL_NAME,
-  createSyntheticOutputTool,
+  declareStructuredOutputTool,
 } from '../tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import type { Message } from '../types/message.js'
 import { logForDebugging } from './debug.js'
@@ -127,13 +127,6 @@ export async function generateSessionTitle(
     })
     const model = getSmallFastModelForProvider()
     const provider = resolveRequestProvider(model)
-    const syntheticOutputResult =
-      provider === 'openai'
-        ? null
-        : createSyntheticOutputTool(structuredOutputSchema)
-    if (syntheticOutputResult && 'error' in syntheticOutputResult) {
-      throw new Error(syntheticOutputResult.error)
-    }
     codexConversationIdOverride =
       provider === 'openai' ? `side/title/${randomUUID()}` : undefined
     const instructionAssembly = buildProviderInstructionAssembly({
@@ -149,10 +142,9 @@ export async function generateSessionTitle(
       systemPrompt: instructionAssembly.systemPrompt,
       openAIInstructionAssembly: instructionAssembly.openAIInstructionAssembly,
       thinkingConfig: { type: 'disabled' },
-      tools:
-        syntheticOutputResult && 'tool' in syntheticOutputResult
-          ? [syntheticOutputResult.tool]
-          : [],
+      tools: provider === 'openai'
+        ? []
+        : [declareStructuredOutputTool(structuredOutputSchema)],
       signal,
       options: {
         getToolPermissionContext: async () => getEmptyToolPermissionContext(),

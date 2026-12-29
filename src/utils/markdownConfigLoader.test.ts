@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -64,15 +64,21 @@ test('missing optional scopes do not discard a project agent discovered by ripgr
   const agentPath = join(agentsDir, 'reviewer.md')
   writeFileSync(agentPath, '---\nname: reviewer\ndescription: Review code\n---\nReview it.\n')
 
-  const files = await loadMarkdownFilesForSubdir('agents', cwd)
+  const searchSpy = spyOn(ripgrep, 'ripGrep')
+  try {
+    const files = await loadMarkdownFilesForSubdir('agents', cwd)
 
-  expect(files).toHaveLength(1)
-  expect(files[0]).toMatchObject({
-    filePath: agentPath,
-    source: 'projectSettings',
-    frontmatter: { name: 'reviewer', description: 'Review code' },
-    content: 'Review it.\n',
-  })
+    expect(files).toHaveLength(1)
+    expect(files[0]).toMatchObject({
+      filePath: agentPath,
+      source: 'projectSettings',
+      frontmatter: { name: 'reviewer', description: 'Review code' },
+      content: 'Review it.\n',
+    })
+    expect(searchSpy.mock.calls.map(([, directory]) => directory)).toEqual([agentsDir])
+  } finally {
+    searchSpy.mockRestore()
+  }
 })
 
 test('managed sessions keep user agents and exclude agents under their working directory', async () => {
@@ -106,7 +112,43 @@ test('managed sessions keep user agents and exclude agents under their working d
 test('an installation with no optional markdown directories loads an empty catalog', async () => {
   const { cwd } = createFixture()
 
-  await expect(loadMarkdownFilesForSubdir('agents', cwd)).resolves.toEqual([])
+  const searchSpy = spyOn(ripgrep, 'ripGrep')
+  try {
+    await expect(loadMarkdownFilesForSubdir('agents', cwd)).resolves.toEqual([])
+    expect(searchSpy).not.toHaveBeenCalled()
+  } finally {
+    searchSpy.mockRestore()
+  }
+})
+
+test('a scope removed during discovery leaves an empty catalog', async () => {
+  const { cwd } = createFixture()
+  const agentsDir = join(cwd, '.cat-code', 'agents')
+  mkdirSync(agentsDir, { recursive: true })
+  const searchSpy = spyOn(ripgrep, 'ripGrep').mockImplementation(async () => {
+    rmSync(agentsDir, { recursive: true, force: true })
+    throw Object.assign(new Error('synthetic missing search directory'), { code: 2 })
+  })
+  try {
+    await expect(loadMarkdownFilesForSubdir('agents', cwd)).resolves.toEqual([])
+    expect(searchSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    searchSpy.mockRestore()
+  }
+})
+
+test('ripgrep finds hidden nested markdown in a symlinked agents directory', async () => {
+  const { cwd, directory } = createFixture()
+  const agentsDir = join(cwd, '.cat-code', 'agents')
+  const target = join(directory, 'linked-agents')
+  mkdirSync(join(cwd, '.cat-code'))
+  mkdirSync(join(target, '.hidden', 'nested'), { recursive: true })
+  writeFileSync(join(target, '.hidden', 'nested', 'agent.md'), '---\nname: linked-agent\ndescription: Linked agent\n---\nLinked instructions.\n')
+  symlinkSync(target, agentsDir, 'dir')
+
+  const files = await loadMarkdownFilesForSubdir('agents', cwd)
+  expect(files).toHaveLength(1)
+  expect(files[0]?.content).toBe('Linked instructions.\n')
 })
 
 test('a ripgrep usage error from an existing source still propagates', async () => {

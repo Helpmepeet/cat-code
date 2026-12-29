@@ -10,11 +10,13 @@ const PROMPT = 'Run the packaged Script smoke check.'
 const TIMEOUT_MS = 45_000
 const NO_BUN_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 
-function modelResponse(tool: boolean, requestNumber: number): Response {
+function modelResponse(tool: boolean, requestNumber: number, readImage = false): Response {
+  const code = (readImage ? 'await tools.Read({file_path:"wide.png"}); ' : '') +
+    'const result = await Promise.resolve(6 * 7); output(result);'
   const events = [
     { type: 'message_start', message: { id: `msg_packaged_${requestNumber}`, type: 'message', role: 'assistant', model: MODEL, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 8, output_tokens: 0 } } },
     { type: 'content_block_start', index: 0, content_block: tool ? { type: 'tool_use', id: TOOL_USE_ID, name: 'REPL', input: {} } : { type: 'text', text: '' } },
-    { type: 'content_block_delta', index: 0, delta: tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code: 'const result = await Promise.resolve(6 * 7); output(result);', description: 'Check the packaged Script worker' }) } : { type: 'text_delta', text: 'Packaged Script smoke complete.' } },
+    { type: 'content_block_delta', index: 0, delta: tool ? { type: 'input_json_delta', partial_json: JSON.stringify({ code, description: 'Check the packaged Script worker' }) } : { type: 'text_delta', text: 'Packaged Script smoke complete.' } },
     { type: 'content_block_stop', index: 0 },
     { type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 4 } },
     { type: 'message_stop' },
@@ -24,11 +26,18 @@ function modelResponse(tool: boolean, requestNumber: number): Response {
   })
 }
 
-type ModelBlock = { type: string; tool_use_id?: string; is_error?: boolean; content?: unknown; text?: string }
+type ModelBlock = { type: string; tool_use_id?: string; is_error?: boolean; content?: unknown; text?: string; source?: { type?: string; data?: string } }
 type RequestBody = {
   stream?: boolean
   tools?: Array<{ name: string }>
   messages?: Array<{ content: string | ModelBlock[] }>
+}
+
+async function resizedImage(block: ModelBlock | undefined): Promise<boolean> {
+  if (block?.source?.type !== 'base64' || typeof block.source.data !== 'string') return false
+  const { default: sharp } = await import('sharp')
+  const metadata = await sharp(Buffer.from(block.source.data, 'base64')).metadata()
+  return metadata.format === 'png' && metadata.width === 2000 && metadata.height === 987
 }
 
 async function runCli(binary: string, cwd: string, env: Record<string, string>): Promise<void> {
@@ -97,7 +106,12 @@ try {
   mkdirSync(cwd)
   mkdirSync(config)
   writeFileSync(join(config, '.config.json'), JSON.stringify({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }))
-  writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: ['REPL'] } }))
+  if (mode === 'sidecar') {
+    const { default: sharp } = await import('sharp')
+    await sharp({ create: { width: 3120, height: 1540, channels: 3, background: '#ff9933' } })
+      .png().toFile(join(cwd, 'wide.png'))
+  }
+  writeFileSync(join(config, 'settings.json'), JSON.stringify({ permissions: { allow: mode === 'sidecar' ? ['REPL', 'Read'] : ['REPL'] } }))
   let offeredScript = false
   let receivedOutput = false
   let mismatch: string | undefined
@@ -116,14 +130,18 @@ try {
       if (!body.tools?.some(tool => tool.name === 'REPL')) return modelResponse(false, requestId)
       if (!offeredScript) {
         offeredScript = true
-        return modelResponse(true, requestId)
+        return modelResponse(true, requestId, mode === 'sidecar')
       }
-      const result = body.messages?.flatMap(message => Array.isArray(message.content) ? message.content : [])
-        .find(block => block.type === 'tool_result' && block.tool_use_id === TOOL_USE_ID)
+      const blocks = body.messages?.flatMap(message => Array.isArray(message.content) ? message.content : []) ?? []
+      const result = blocks.find(block => block.type === 'tool_result' && block.tool_use_id === TOOL_USE_ID)
       const content = result?.content
       const output = typeof content === 'string' ? content : Array.isArray(content) ? content.map((block: ModelBlock) => block.text ?? '').join('') : ''
       receivedOutput = !result?.is_error && output.startsWith('42\n\n[Code Mode] completed;')
       if (!receivedOutput) mismatch = `Compiled Script result did not contain 42 and a completed receipt: ${output.slice(0, 350)}`
+      if (receivedOutput && mode === 'sidecar') {
+        receivedOutput = await resizedImage(blocks.find(block => block.type === 'image'))
+        if (!receivedOutput) mismatch = 'Compiled Script did not deliver a 2000 by 987 PNG'
+      }
       return modelResponse(false, requestId)
     },
   })
