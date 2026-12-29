@@ -943,3 +943,33 @@ test('both losses a single mark attributes are persisted, not just the last', ()
     { reason: 'stream_evicted', sequenceStart: 1, sequenceEnd: 1, droppedCount: 1, streamEpoch: 'idle-0' },
   ])
 })
+
+test('sparse out-of-order traces evict the lowest sequence without reviving late marks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cat-code-delivery-trace-sparse-'))
+  const sink = createDeliveryTraceSink({ configDir: root, launchId: 'launch', sweepIntervalMs: 0 })
+  const limit = MAX_DELIVERY_TRACE_SEQUENCES_PER_STREAM
+  const mark = (sequence: number) => {
+    const trace = mintDeliveryTrace(sequence, 'stream', 'source')
+    sink.mark({ sessionId: 'session', trace, stage: 'renderer.state.applied' })
+    return trace
+  }
+  try {
+    const third = mark(3)
+    mark(1)
+    for (let sequence = 4; sequence <= limit + 2; sequence++) mark(sequence)
+    expect(sink.traceFor('session', 'stream', 1)).toBeNull()
+    expect(sink.traceFor('session', 'stream', 3)?.traceId).toBe(third.traceId)
+
+    const highest = mark(limit + 3)
+    expect(sink.traceFor('session', 'stream', 3)).toBeNull()
+    expect(sink.traceFor('session', 'stream', 4)).not.toBeNull()
+    expect(sink.traceFor('session', 'stream', limit + 3)?.traceId).toBe(highest.traceId)
+
+    mark(1)
+    expect(sink.traceFor('session', 'stream', 1)).toBeNull()
+    expect(sink.traceFor('session', 'stream', 4)).not.toBeNull()
+  } finally {
+    sink.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
