@@ -797,6 +797,90 @@ test('a refused recalled prompt survives pagehide and renderer remount', async (
   expect(restored.container.querySelector<HTMLElement>('[role="textbox"]')?.textContent).toBe('previously sent prompt')
 })
 
+test('permanent session removal clears attachments and submitted history while preserving unsent text', async () => {
+  const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')])
+  let submissions = 0
+  window.catcode.submit = () => { submissions += 1 }
+  const composer = () => app.tree.container.querySelector<HTMLElement>('[role="textbox"]')!
+  const type = async (text: string) => {
+    await act(async () => {
+      composer().textContent = text
+      composer().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await type('previously submitted prompt')
+  await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  expect(submissions).toBe(1)
+  await type('unsent draft')
+  window.catcode.pickAttachmentFile = async () => ({ kind: 'file', name: 'notes.txt', token: 'opaque-original-token' })
+  await app.click('Add attachment')
+  window.catcode.pickAttachmentFile = async () => ({
+    kind: 'image', name: 'sketch.png', mediaType: 'image/png', bytes: new Uint8Array([104, 105]),
+  })
+  await app.click('Add attachment')
+  const image = () => app.tree.container.querySelector('img[src="data:image/png;base64,aGk="]')
+  const expectDraftWithAttachments = () => {
+    expect(composer().textContent).toBe('unsent draft')
+    expect(app.tree.container.textContent).toContain('notes.txt')
+    expect(image()).not.toBeNull()
+  }
+  for (const deadline = performance.now() + 5000; !image() && performance.now() < deadline;) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  }
+  expectDraftWithAttachments()
+  await app.click('Session b, live')
+  await app.click('Session a, live')
+  expectDraftWithAttachments()
+
+  for (const descriptor of [
+    sessionDescriptor('a', { status: 'disconnected', restorable: true, parked: true }),
+    sessionDescriptor('a', { status: 'disconnected', restorable: true }),
+    sessionDescriptor('a'),
+  ]) {
+    await app.host({ type: 'session-status', session: descriptor })
+  }
+  await app.frames(ready('a'))
+  await app.click('Session a, live')
+  expectDraftWithAttachments()
+
+  await app.host({ type: 'session-removed', appSessionId: 'a' })
+  await app.host({ type: 'session-added', session: sessionDescriptor('a') })
+  await app.frames(ready('a'))
+  await app.click('Session a, live')
+  expect(composer().textContent).toBe('unsent draft')
+  expect(app.tree.container.textContent).not.toContain('notes.txt')
+  expect(image()).toBeNull()
+  await act(async () => {
+    const field = composer()
+    field.focus()
+    const range = document.createRange()
+    range.setStart(field, 0)
+    range.collapse(true)
+    document.getSelection()!.removeAllRanges()
+    document.getSelection()!.addRange(range)
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+  })
+  expect(composer().textContent).toBe('unsent draft')
+})
+
+test('an attachment picker resolving after permanent session removal cannot restore its attachment', async () => {
+  const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')])
+  const picker = deferred<Awaited<ReturnType<CatCodeBridge['pickAttachmentFile']>>>()
+  let picks = 0
+  window.catcode.pickAttachmentFile = () => { picks += 1; return picker.promise }
+  await app.click('Add attachment')
+  expect(picks).toBe(1)
+  await app.host({ type: 'session-removed', appSessionId: 'a' })
+  await app.host({ type: 'session-added', session: sessionDescriptor('a') })
+  await app.frames(ready('a'))
+  await app.click('Session a, live')
+  await act(async () => { picker.resolve({ kind: 'file', name: 'late.txt', token: 'opaque-late-token' }) })
+  expect(app.tree.container.textContent).not.toContain('late.txt')
+  window.catcode.pickAttachmentFile = async () => ({ kind: 'file', name: 'new.txt', token: 'opaque-new-token' })
+  await app.click('Add attachment')
+  expect(app.tree.container.textContent).toContain('new.txt')
+})
+
 async function branchDraft() {
   const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')])
   await app.key('1')

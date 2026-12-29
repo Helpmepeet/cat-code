@@ -61,7 +61,7 @@ export async function attemptRosterBootstrap({
 export function mergeRosterSnapshot(
   state: ShellState,
   sessions: readonly SessionDescriptor[],
-  removed: ReadonlySet<SessionId>,
+  removed: Pick<ReadonlySet<SessionId>, 'has'>,
 ): ShellState {
   let next = state
   for (const session of sessions) {
