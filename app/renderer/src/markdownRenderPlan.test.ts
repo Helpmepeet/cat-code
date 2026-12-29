@@ -379,9 +379,38 @@ describe('semantic leaves keep their document context', () => {
     expect(mount(before, 0, before.length)).toContain('The settled ending')
   })
 
+  test('plain appends preserve trailing spaces until newline syntax requires parsing', () => {
+    let transforms = 0
+    const countTransform = () => () => { transforms += 1 }
+    const plugins: PluggableList = [countTransform]
+    const cache = createMarkdownPlanCache()
+    const options = { cache, rehypePlugins: plugins, allowPlainTextAppend: true }
+    let source = ''
+
+    for (const piece of ['Sample ', 'word  ', 'more text ', 'and', ' more ', 'words  ']) {
+      source += piece
+      expect(planMarkdownLeaves('space-row', source, options)).toEqual(planMarkdownLeaves('space-row', source))
+    }
+    expect(transforms).toBe(1)
+
+    source += '\nnew line'
+    expect(planMarkdownLeaves('space-row', source, options)).toEqual(planMarkdownLeaves('space-row', source))
+    expect(transforms).toBe(2)
+  })
+
+  test('a www prefix that spans a new chunk uses the full link parser', () => {
+    for (const initial of ['Visit ', 'Visit w', 'Visit ww']) {
+      const cache = createMarkdownPlanCache()
+      planMarkdownLeaves('link', initial, { cache })
+      for (const source of ['Visit www. ', 'Visit www. next']) {
+        expect(planMarkdownLeaves('link', source, { cache })).toEqual(planMarkdownLeaves('link', source))
+      }
+    }
+  })
+
   test('entity-shaped prose appends fall back to parsing', () => {
     const cache = createMarkdownPlanCache()
-    for (const source of ['Text &amp', 'Visit www.example', 'Visit www.', 'trailing space ']) {
+    for (const source of ['Text &amp', 'Visit www.example', 'Visit www.']) {
       planMarkdownLeaves('sensitive-row', source, { cache })
       expect(cache.current).toBeNull()
     }
