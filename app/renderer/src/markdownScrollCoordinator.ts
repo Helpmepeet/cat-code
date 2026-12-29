@@ -296,10 +296,11 @@ function applyPendingCorrections(scroller: HTMLElement, pane: PaneRecord): void 
   const metrics = readPaneMetrics(scroller)
   const clamped = isDocumentClamp(metrics, pane)
   const layoutDirty = pane.geometryDirty
+  const previous = pane.lastGeometry
   const geometryChanged =
     pane.geometryDirty &&
-    (metrics.viewportHeight !== pane.lastGeometry.viewportHeight ||
-      metrics.contentHeight !== pane.lastGeometry.contentHeight)
+    (metrics.viewportHeight !== previous.viewportHeight ||
+      metrics.contentHeight !== previous.contentHeight)
   pane.geometryDirty = false
   pane.lastGeometry = {
     viewportHeight: metrics.viewportHeight,
@@ -342,9 +343,16 @@ function applyPendingCorrections(scroller: HTMLElement, pane: PaneRecord): void 
       : Math.min(maxScrollTop, Math.max(0, metrics.scrollTop + visibleAdjustment)) - metrics.scrollTop
   // Avoid subpixel writes, but retain the reading goal so skipped movement and
   // browser rounding can accumulate into a later correction rather than drift.
-  if (Math.abs(adjustment) >= 1) {
-    const next = scroller.scrollTop + adjustment
-    scroller.scrollTop = next
+  const move = Math.abs(adjustment) >= 1
+  if (move) scroller.scrollTop += adjustment
+  // A shorter document can clamp the browser to the new end before this
+  // flush. Record that position even without a write. If the pane grows
+  // again before its scroll event, the old, higher position would make
+  // this look like a reader scrolling up.
+  const clampedToEnd = bottomLocked && metrics.viewportHeight > 0 &&
+    maxScrollTop < previous.contentHeight - previous.viewportHeight &&
+    metrics.scrollTop >= maxScrollTop
+  if (move || clampedToEnd) {
     pane.selfScrollTop = scroller.scrollTop
     for (const onProgrammaticScroll of pane.programmaticScrolls) {
       onProgrammaticScroll(scroller.scrollTop)
