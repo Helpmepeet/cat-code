@@ -1526,6 +1526,20 @@ function textReadBudgetForContext(context: ToolUseContext) {
   )
 }
 
+let discardedReadCleanupPending = false
+
+// Count requests can leave several copies of a rejected selection. Give
+// the tool response time to leave the stack, and coalesce parallel reads.
+// An immediate heap shrink slows subsequent reads on the JIT runtime.
+function releaseDiscardedText(bytes: number): void {
+  if (bytes < 8 * 1024 * 1024 || discardedReadCleanupPending || typeof Bun === 'undefined') return
+  discardedReadCleanupPending = true
+  setTimeout(() => {
+    discardedReadCleanupPending = false
+    Bun.gc(true)
+  }, 180).unref()
+}
+
 async function fitTokenPrefix(
   content: string,
   startLine: number,
@@ -1989,6 +2003,7 @@ async function callInner(
       freshnessPrefix,
     )
     if (!prefix) {
+      releaseDiscardedText(selectedBytes)
       const suggestedLimit = suggestedRetryLimit(
         lineCount,
         hardTokenLimit,
@@ -2008,6 +2023,8 @@ async function callInner(
     truncated = true
   }
 
+  // A short substring in the read cache can retain the whole selection.
+  if (content.length * 2 < selected.length) content = structuredClone(content)
   const identityAfterRead = await preparedFileIdentity(boundRead)
   if (!fileIdentitiesEqual(identityBeforeRead, identityAfterRead)) {
     throw new Error('File changed while it was being read. Read it again.')
@@ -2073,6 +2090,7 @@ async function callInner(
     is_session_transcript: sessionFileType === 'session_transcript',
   })
 
+  releaseDiscardedText(selectedBytes - readBytes)
   return { data }
 }
 
