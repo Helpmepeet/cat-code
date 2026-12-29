@@ -127,6 +127,8 @@ for (const provider of ['gpt', 'claude']) {
         expect(description.includes('await sh`command`.text()')).toBe(canRun)
         expect(description.includes('$.ShellError')).toBe(canRun)
         expect(description.includes('stdout and stderr merged')).toBe(canRun)
+        expect(description.includes('original stdout minus one trailing newline')).toBe(canRun)
+        expect(description.includes('running or partial results are refused')).toBe(canRun)
         for (const option of ['.cwd(', '.env(', '.nothrow()', '.timeout(', '.readRange(', '.spillComplete']) {
           expect(description.includes(option)).toBe(canRun)
         }

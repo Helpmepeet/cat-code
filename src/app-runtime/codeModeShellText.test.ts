@@ -342,6 +342,94 @@ test('$ runs compound shell arguments and shows the quoted commands to the engin
   })
 }, TEST_TIMEOUT_MS)
 
+test('$ uses contextual operands without losing the literal data or the recorded Bash command', async () => {
+  const value = "marker 'with; $(printf wrong)"
+  await withFixture([
+    'const value = ' + JSON.stringify(value) + ';',
+    'const mode = await $`if [[ -f ${value} ]]; then export MODE=${value}; printenv MODE; fi`.text();',
+    'const here = await $`cat <<< ${value}`.text();',
+    'const nested = await $`echo "$(printf %s ${value})"`.text();',
+    'const paths = await $`printf %s ${value} > ${value}.log; cat < ${value}.log > ${["copy log"]}; cat < "copy log"`.text();',
+    'const refused = [];',
+    'for (const attempt of [() => $`export RANDOM=${value}`, () => $`cat > ${["a", "b"]}`, () => $`[[ 0 -eq ${value} ]]`]) {',
+    '  try { await attempt(); } catch (e) { refused.push(e.message); }',
+    '}',
+    'output({mode, here, nested, paths, refused});',
+  ].join('\n'), async workspace => {
+    await writeFile(join(workspace, value), 'fixture')
+  }, async (cell, _, workspace) => {
+    expect(cell.status, cell.output).toBe('completed')
+    expect(JSON.parse(selected(cell))).toEqual({
+      mode: value + '\n', here: value + '\n', nested: value + '\n', paths: value,
+      refused: ['shell controls', 'one path', 'arithmetic'].map(message => expect.stringContaining(message)),
+    })
+    const quoted = "'" + value.replaceAll("'", "'\\''") + "'"
+    expect(cell.calls.map(call => (call.input as { command: string }).command)).toEqual([
+      `if [[ -f ${quoted} ]]; then export MODE=${quoted}; printenv MODE; fi`,
+      `cat <<< ${quoted}`,
+      `echo "$(printf %s ${quoted})"`,
+      `printf %s ${quoted} > ${quoted}.log; cat < ${quoted}.log > 'copy log'; cat < "copy log"`,
+    ])
+    expect(await readFile(join(workspace, 'copy log'), 'utf8')).toBe(value)
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ chains genuine results using immutable stdout and removes exactly one LF', async () => {
+  await withFixture([
+    'const value = ' + JSON.stringify("an argument 'with; $(printf wrong) *") + ';',
+    'const original = await $`printf "%s\\n\\n" ${value}`;',
+    'let getters = 0;',
+    'Object.defineProperty(original, "stdout", {get() { getters++; throw Error("guest stdout getter"); }});',
+    'original.whole = false;',
+    'const chained = await $`printf "<%s>" ${original}`.text();',
+    'const direct = await $`printf "<%s>" ${await $`printf "\\n"`}`.text();',
+    'const fake = {get stdout() { getters++; return value; }, get raw() { getters++; return value; }};',
+    'const proxy = new Proxy({raw: value}, {ownKeys() { getters++; return ["raw"]; }});',
+    'const accessors = [value]; Object.defineProperty(accessors, "0", {get() { getters++; return value; }});',
+    'const nonzero = await $("printf failed; exit 7").nothrow();',
+    'const failed = await $`printf "<%s>" ${nonzero}`.text();',
+    'const legacy = await sh`printf legacy`;',
+    'const job = $`printf immediate`;',
+    'const errors = [];',
+    'for (const bad of [fake, proxy, accessors, job, legacy, {raw: 42}, {stdout: value, whole: true}]) {',
+    '  try { await $`printf %s ${bad}`; } catch (e) { errors.push(e.message); }',
+    '}',
+    'output({chained, direct, failed, getters, errors});',
+  ].join('\n'), async () => {}, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    const result = JSON.parse(selected(cell))
+    expect(result).toMatchObject({
+      chained: "<an argument 'with; $(printf wrong) *\n>", direct: '<>', failed: '<failed>', getters: 0,
+    })
+    expect(result.errors).toHaveLength(7)
+    expect(cell.calls.map(call => call.status)).toEqual([
+      'completed', 'completed', 'completed', 'completed', 'failed', 'completed', 'completed', 'completed',
+    ])
+  })
+}, TEST_TIMEOUT_MS)
+
+test('$ refuses to interpolate running or incomplete results without dispatching a second command', async () => {
+  await withFixture([
+    'const background = await $("printf start; /bin/sleep 0.5; printf end", 60);',
+    'const incomplete = await $`cat invalid.bin`;',
+    'const evidence = [!!background.running, incomplete.whole, incomplete.truncated];',
+    'incomplete.whole = true; incomplete.truncated = false; incomplete.stdout = "forged";',
+    'const errors = [];',
+    'for (const bad of [background, incomplete]) {',
+    '  try { await $`printf %s ${bad}`; } catch (e) { errors.push(e.message); }',
+    '}',
+    'output({evidence, errors});',
+  ].join('\n'), async workspace => {
+    await writeFile(join(workspace, 'invalid.bin'), Buffer.from([0x66, 0xff]))
+  }, async cell => {
+    expect(cell.status, cell.output).toBe('completed')
+    const result = JSON.parse(selected(cell).split('\n')[0]!)
+    expect(result.evidence).toEqual([true, false, true])
+    expect(result.errors).toEqual(Array(2).fill(expect.stringContaining('Complete stdout is unavailable')))
+    expect(cell.calls).toHaveLength(2)
+  })
+}, TEST_TIMEOUT_MS)
+
 test('$ scopes env and cwd, keeps setup visible, and stops after failed setup', async () => {
   await withFixture(`
     const a = await $\`printf '%s:%s' "$PARITY_EXAMPLE" "$MORE"; cat path.txt\`

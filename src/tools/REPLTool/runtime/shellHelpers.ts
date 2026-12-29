@@ -3,7 +3,8 @@
 // A direct bridge invocation submits older pending tags first.
 export const shellHelpers = String.raw`
     const shellParse = JSON.parse, shellSplit = String.prototype.split;
-    const shellReplace = String.prototype.replaceAll;
+    const shellReplace = String.prototype.replaceAll, shellEndsWith = String.prototype.endsWith,
+      shellSlice = String.prototype.slice;
     const shellResults = new WeakMap();
     const shellMethod = (value, key, d) => !d.enumerable &&
       (key === 'text' || key === 'lines' || key === 'json' || key === 'toString' || key === 'readRange') &&
@@ -75,6 +76,48 @@ export const shellHelpers = String.raw`
     // Copy only authored data. Inherited toJSON, option names and shell
     // fields must not alter a future command or its success classification.
     const shellSnapshot = value => validate(value, false, [], 0, 'value', true);
+    const shellData = (object, key) => {
+      if (!object || isCompletionProxy(object)) throw new TypeErrorType('Expected shell template data.');
+      const d = descriptor(object, key);
+      if (!d || !completionHasOwn(d, 'value')) throw new TypeErrorType('Expected an own data property.');
+      return d.value;
+    };
+    const shellArraySnapshot = (array, snapshot) => {
+      if (isCompletionProxy(array) || !isArray(array)) throw new TypeErrorType('Expected a shell argument array.');
+      const length = shellData(array, 'length');
+      if (keys(array).length !== length + 1) throw new TypeErrorType('Expected a dense shell argument array.');
+      const out = completionArray();
+      for (let i = 0; i < length; i++) define(out, i, completionDescriptor(snapshot(shellData(array, i))));
+      return out;
+    };
+    const dollarOperand = (value, allowContainer = true) => {
+      if (value === null || value === undefined) throw new TypeErrorType('null and undefined are not shell arguments.');
+      if (typeof value !== 'object') return shellSnapshot(value);
+      const original = apply(lookup, shellResults, [value]);
+      if (original) {
+        if (!original.canInterpolate) {
+          throw new TypeErrorType('Complete stdout is unavailable for this $ result. Wait for a running command or read the saved output explicitly.');
+        }
+        const text = original.stdout;
+        return apply(shellEndsWith, text, ['\n']) ? apply(shellSlice, text, [0, -1]) : text;
+      }
+      if (allowContainer && !isCompletionProxy(value)) {
+        if (isArray(value)) return shellArraySnapshot(value, item => dollarOperand(item, false));
+        const proto = getPrototype(value), names = keys(value);
+        if ((proto === plainPrototype || proto === null) && names.length === 1 && names[0] === 'raw') {
+          const raw = shellData(value, 'raw');
+          if (typeof raw === 'string') return { __proto__: null, raw };
+        }
+      }
+      throw new TypeErrorType('Use a shell argument, an array of arguments, or {raw: shellText}.');
+    };
+    const dollarTemplate = (strings, values) => ({ __proto__: null, dollar: true,
+      literals: shellArraySnapshot(shellData(strings, 'raw'), part => {
+        if (typeof part !== 'string') throw new TypeErrorType('Expected shell template text.');
+        return part;
+      }),
+      values: shellArraySnapshot(values, dollarOperand),
+    });
     const shell = (dollar, strings, values) => {
       const stack = new ErrorType().stack;
       let request, problem, started = false, reader = false, throwing = dollar, allowFailureText = false;
@@ -84,13 +127,14 @@ export const shellHelpers = String.raw`
           if (values.length > 1) throw new TypeErrorType('Use $(command, timeoutMs?) for a plain command string.');
           request = { __proto__: null, dollar, command: strings };
           if (values.length && values[0] !== undefined) request.timeout = shellSnapshot(values[0]);
+        } else if (dollar) {
+          request = dollarTemplate(strings, values);
         } else {
           request = shellSnapshot({ literals: strings?.raw, values });
-          if (dollar) request.dollar = true;
         }
       } catch (error) {
         invalidInput();
-        problem = dollar ? 'Use a shell template with arguments or $(command, timeoutMs?). Do not interpolate null or undefined.'
+        problem = dollar ? shellErrorText(error)
           : 'Use sh as a tagged template with strings, finite numbers, or nonempty arrays of those values.';
       }
       const entry = enqueueShell(() => {
@@ -159,6 +203,9 @@ export const shellHelpers = String.raw`
           delivered = { __proto__: null, stdout, stderr, exitCode, truncated: out.truncated, output: out.output,
             running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
           if (throwing && failed && !out.running) throw new ShellError(delivered, unavailable);
+          // Only the complete inline stdout belongs to this resolved object.
+          // Promise readers and range reads have their own completeness checks.
+          delivered.canInterpolate = out.whole === true && !delivered.running && !unavailable && exitCode !== null;
           apply(put, shellResults, [out, dollar ? delivered : null]);
           define(out, 'toString', { value: () => delivered.output });
           for (const type of ['text', 'json', 'lines']) define(out, type, { value: () => {

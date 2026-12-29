@@ -38,23 +38,25 @@ test('diagnostics name the active tag and distinguish legacy sh restrictions', (
 test('a later interpolation still requires a check even after a complete command', () => {
   for (const dollar of [false, true]) {
     expect(() => buildCodeModeShellCommand({
-      dollar, literals: ['echo ', '; echo "$(printf %s ', ')"'], values: ['ok', 'unsafe'],
-    })).toThrow('substitution')
+      dollar, literals: ['echo ', '; echo "$(printf %s "', '")"'], values: ['ok', 'unsafe'],
+    })).toThrow(dollar ? 'outside quotes' : 'substitution')
   }
 })
 
 test.each([
   { literals: ['cat << ', ''], value: 'EOF', message: 'heredoc' },
-  { literals: ['cat <<< ', ''], value: 'data', message: 'here-string' },
+  { literals: ['cat <<< ', ''], value: ['a', 'b'], message: 'one value' },
+  { literals: ['cat <<< ', ''], value: [], message: 'one value' },
   { literals: ['cat <& ', ''], value: 0, message: 'descriptor' },
   { literals: ['printf x 2>&', ''], value: 1, message: 'descriptor' },
   { literals: ['printf x > ', ''], value: ['a', 'b'], message: 'one path' },
-  { literals: ['printf x > ', ''], value: ['a'], message: 'one path' },
+  { literals: ['printf x > ', ' untouched'], value: [], message: 'one path' },
+  { literals: ['printf x > ^', ''], value: 'a', message: 'literal word' },
   { literals: ['printf x > ', ''], value: '', message: 'nonempty path' },
-  { literals: ['printf x > prefix-', ''], value: 'a', message: 'separate word' },
-  { literals: ['printf x > ', '.txt'], value: 'a', message: 'separate word' },
-  { literals: ['printf x > ', '*'], value: 'a', message: 'separate word' },
-  { literals: ['printf x > ', '\\\n.txt'], value: 'a', message: 'separate word' },
+  { literals: ['printf x > ', '*'], value: 'a', message: 'literal word' },
+  { literals: ['printf x > ', '.txt*; :'], value: 'a', message: 'literal word' },
+  { literals: ['printf x > ', '.txt$EXT'], value: 'a', message: 'literal word' },
+  { literals: ['printf x > ', '\\\n.txt'], value: 'a', message: 'literal word' },
   { literals: ['printf x > ', ' > ;'], value: 'a', message: 'redirection a target' },
   { literals: ['printf x > ', ' "'], value: 'a', message: 'unterminated quote' },
   { literals: ['cat < \\', ''], value: 'a', message: 'backslash touches' },
@@ -91,8 +93,22 @@ test('sh still refuses an interpolation inside a subshell group', () => {
 
 test.each([
   { literals: ['cat <<EOF\n', '\nEOF'], message: 'heredoc' },
+  { literals: ['echo "$(cat <<EOF\n', '\nEOF\n)"'], message: 'heredoc' },
+  { literals: ['[[ ', ' -eq 0 ]]'], message: 'arithmetic' },
+  { literals: ['[[ 0 -gt ', ' ]]'], message: 'arithmetic' },
+  { literals: ['[[ -v ', ' ]]'], message: 'complex' },
+  { literals: ['[[ -f "', '" ]]'], message: 'outside quotes' },
+  { literals: ['export RANDOM=', ''], message: 'shell controls' },
+  { literals: ['builtin -- export path=', ''], message: 'shell controls' },
+  { literals: ['export "-i" MODE=', ''], message: 'declaration assignment' },
+  { literals: ['export "$FLAGS" MODE=', ''], message: 'declaration assignment' },
+  { literals: ['export MODE=', ' "-i"'], message: 'declaration assignment' },
+  { literals: ['typeset -i MODE=1; export MODE=', ''], message: 'typed shell declaration' },
+  { literals: ['declare -a MODE; MODE=', ''], message: 'typed shell declaration' },
+  { literals: ['for RANDOM in ', '; do :; done'], message: 'shell controls' },
   { literals: ['echo $(printf %s "', '")'], message: 'outside quotes' },
   { literals: ['echo $((1 + ', '))'], message: 'arithmetic' },
+  { literals: ['let ', ''], message: 'arithmetic' },
   { literals: ['echo $(printf %s ', ''], message: 'closing parenthesis' },
   { literals: ['RANDOM=', ' printenv RANDOM'], message: 'shell controls' },
   { literals: ['typeset -i count=', ''], message: 'declaration assignment' },
@@ -101,6 +117,12 @@ test.each([
   { literals: ['echo ', ' \0'], message: 'NUL' },
 ])('$ keeps unsafe insertions out of compound commands: $literals', ({ literals, message }) => {
   expect(() => buildCodeModeShellCommand({ dollar: true, literals: [...literals], values: ['data'] })).toThrow(message)
+})
+
+test('dollar rejects NUL and missing operand data before building the command', () => {
+  for (const [value, message] of [['a\0b', 'NUL'], [null, 'not arguments']] as const) {
+    expect(() => buildCodeModeShellCommand({ dollar: true, literals: ['printf %s ', ''], values: [value] })).toThrow(message)
+  }
 })
 
 test('$ validates each chained assignment without confusing a flag for an assignment', () => {
@@ -148,6 +170,12 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
     expect(run(["awk -v a=", " 'BEGIN {printf \"%s\", a}'"], other)).toBe(other)
     expect(run(['x=$(printf %s ', '); printf %s "$x"; cat <(printf %s ', ')'], value, other)).toBe(value + other)
     expect(run(['cat <', ' <(printf %s ok)'], '/dev/null')).toBe('ok')
+    expect(run(['if [[ -f ', ' ]]; then export MODE=', '; printenv MODE; fi'], '/bin/cat', value)).toBe(value + '\n')
+    expect(run(['cat <<< ', ''], value)).toBe(value + '\n')
+    expect(run(['cat <<<', ''], '')).toBe('\n')
+    expect(run(['printf %s ', ' tail'], [])).toBe('tail')
+    expect(run(['echo "$(printf %s ', ')"'], value)).toBe(value + '\n')
+    expect(run(['printf %s "$(printf %s "$(printf %s ', ')")"'], value)).toBe(value)
     expect(run(["printf %s ", "; cat <<'EOF'\nliteral\nEOF"], value)).toBe(value + 'literal\n')
     expect(run(["sh -s -- ", " <<'EOF'\nprintf %s \"$1\"\nEOF"], value)).toBe(value)
   })
@@ -197,6 +225,17 @@ for (const shell of ['/bin/bash', '/bin/zsh']) {
       expect(readFileSync(join(cwd, output), 'utf8')).toBe('original')
       expect(readFileSync(join(cwd, 'stderr file'), 'utf8')).toBe('')
       expect(readFileSync(join(cwd, 'combined file'), 'utf8')).toBe('combined')
+      const joined = buildCodeModeShellCommand({
+        dollar: true,
+        literals: ['printf %s log > ', '.log; cat < prefix-', '.txt > ', ''],
+        values: [output, input, ['array redirect']],
+      })
+      writeFileSync(join(cwd, 'prefix-' + input + '.txt'), 'prefix')
+      const joinedActual = Bun.spawnSync([shell, ...cleanArgs, '-c', joined], { cwd })
+      expect(joinedActual.stderr.toString()).toBe('')
+      expect(joinedActual.exitCode).toBe(0)
+      expect(readFileSync(join(cwd, output + '.log'), 'utf8')).toBe('log')
+      expect(readFileSync(join(cwd, 'array redirect'), 'utf8')).toBe('prefix')
     } finally {
       rmSync(cwd, { recursive: true, force: true })
     }
