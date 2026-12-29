@@ -196,7 +196,7 @@ export function BoundedChildList({
             (Number.parseFloat(getComputedStyle(child).marginBlockEnd) || 0)
           if (height > 0) measurements.push({ key, height })
         }
-        windowEntries = withLiveChildHeights(windowEntries, measurements)
+        windowEntries = withLiveChildHeights(windowEntries, measurements, childWindowRef.current.start)
         if (measurements.length) setState(current => reduceCompositeChildState(current, { kind: 'measured', measurements }))
       }
       setChildWindow(current => {

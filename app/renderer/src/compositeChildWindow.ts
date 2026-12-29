@@ -177,15 +177,30 @@ export function selectCompositeChildEntries(
 export function withLiveChildHeights(
   entries: CompositeChildEntry[],
   measurements: readonly CompositeChildMeasurement[],
+  mountedStart?: number,
 ): CompositeChildEntry[] {
   if (!measurements.length) return entries
+
+  let next: CompositeChildEntry[] | undefined
+  // Measured rows usually match the mounted window in order.
+  // A pinned row, omitted height, or stale hint may need full key lookup.
+  if (mountedStart !== undefined && measurements.every((measurement, index) =>
+    measurement.key === entries[mountedStart + index]?.key)) {
+    for (let index = 0; index < measurements.length; index++) {
+      const { key, height } = measurements[index]!
+      const entryIndex = mountedStart + index
+      if (entries[entryIndex]!.height === height) continue
+      next ??= entries.slice()
+      next[entryIndex] = { key, height }
+    }
+    return next ?? entries
+  }
 
   const heights = new Map<string, number>()
   for (const measurement of measurements) {
     heights.set(measurement.key, measurement.height)
   }
 
-  let next: CompositeChildEntry[] | undefined
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index]!
     const height = heights.get(entry.key)
