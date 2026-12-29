@@ -149,6 +149,20 @@ describe('createTranscriptOutlineSelector', () => {
     }
   })
 
+  test('switches a common answer tail between image-free and image-containing prefixes', () => {
+    const select = createTranscriptOutlineSelector()
+    const prefix = [prompt('p'), prompt('excluded'), answer('hidden', '', { frameId: 'excluded', isHidden: true })]
+    const tail = answer('a', 'Done')
+    const images = [row('user-image', 'image1', '', { frameId: 'pics' }),
+      row('user-image', 'image2', '', { frameId: 'pics' })]
+
+    expect(select([...prefix, tail]).map(entry => [entry.rowKey, entry.answer])).toEqual([['p', 'Done']])
+    expect(select([...prefix, ...images, tail]).map(entry => [entry.rowKey, entry.answer])).toEqual([
+      ['p', ''], ['user-images:image1', 'Done'],
+    ])
+    expect(select([...prefix, tail]).map(entry => [entry.rowKey, entry.answer])).toEqual([['p', 'Done']])
+  })
+
   test('matches frame collisions with a hidden prefix row and changing tail sessions', () => {
     const select = createTranscriptOutlineSelector()
     const p = prompt('p')
