@@ -746,21 +746,49 @@ test('explicit display snapshots data without running getters or proxy traps', a
   } finally { h.runtime.dispose() }
 })
 
-test('a large shared array display does not exhaust a busy notebook heap', async () => {
+test.each([
+  ['shared', 108, 'Array(150_000).fill([])'],
+  ['distinct', 88, 'Array.from({ length: 150_000 }, () => [])'],
+] as const)('a large %s array display does not exhaust a busy notebook heap', async (_kind, heldMiB, expression) => {
   const h = harness()
   try {
-    expect(await h.run("let held = 'x'.repeat(108 * 1024 * 1024); output(held.length);")).toMatchObject({ status: 'ok' })
-    expect(await h.run('output(Array(150_000).fill([]));')).toMatchObject({ status: 'ok' })
+    const retainedBytes = heldMiB * 1024 * 1024
+    expect(await h.run(`let held = 'x'.repeat(${retainedBytes}); output(held.length);`)).toMatchObject({ status: 'ok' })
+    expect(await h.run(`output(${expression});`)).toMatchObject({ status: 'ok' })
     expect(await h.run('output(held.length);')).toMatchObject({ status: 'ok' })
     const [before, repeated, after] = h.outputs.map(event => event.value)
-    expect(before).toBe(108 * 1024 * 1024)
+    expect(before).toBe(retainedBytes)
     expect(JSON.stringify(repeated)).toBe('[' + '[],'.repeat(149_999) + '[]]')
     expect(after).toBe(before)
     expect(h.requests).toEqual([])
   } finally { h.runtime.dispose() }
+}, 15_000)
+
+test('incremental display preserves escaping, array order, and private array properties', async () => {
+  const h = harness()
+  try {
+    expect(await h.run(String.raw`
+      const text = 'x'.repeat(4095) + '\ud83d\ude00' + '\ud800"\n\u0000\\';
+      const array = Array(7);
+      array[4] = undefined;
+      array[2] = text;
+      array['02'] = { ignored: 'not selected' };
+      array[Symbol('hidden')] = 'also not selected';
+      JSON.stringify = () => { throw Error('guest stringify ran'); };
+      Array.prototype.join = () => { throw Error('guest join ran'); };
+      output({ ['key"\n']: array });
+    `)).toMatchObject({ status: 'ok' })
+    const text = 'x'.repeat(4095) + '\ud83d\ude00' + '\ud800"\n\u0000\\'
+    expect(h.outputs.map(event => event.value)).toEqual([{ ['key"\n']: [null, null, text, null, null, null, null] }])
+    expect(await h.run("Object.defineProperty(array, 'extra', { enumerable: true, get() { throw Error('extra getter ran'); } }); output(array);")).toMatchObject({
+      status: 'error', error: 'Non-data property at extra',
+    })
+    expect(h.outputs).toHaveLength(1)
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
 })
 
-test('shared display snapshots charge each expansion and do not survive a call', async () => {
+test('shared display charges each expansion and reflects mutations between calls', async () => {
   const h = harness({ outputBytes: 1024 })
   try {
     expect(await h.run(`
