@@ -19,6 +19,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
 /** `--key value` / `--flag` → a flat string map. Every RAM script's CLI. */
@@ -151,6 +152,7 @@ export function hermeticSidecarEnv(input: {
     CLAUDE_CONFIG_DIR: input.configDir,
     CATCODE_SIDECAR_SOCKET: input.socketPath,
     CATCODE_SIDECAR_SESSION_ID: input.sessionId,
+    CATCODE_SIDECAR_GENERATION: randomUUID(),
     CATCODE_SIDECAR_CWD: input.cwdDir,
     // Disable the idle JANITOR (onIdle) so it never reaps mid-measurement; park
     // (onPark) is the only self-exit the fleet probe exercises, and only via
