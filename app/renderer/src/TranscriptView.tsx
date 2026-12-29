@@ -478,9 +478,11 @@ export const TranscriptView = memo(function TranscriptView({
   moveBackDisabled?: boolean
 }) {
   const projectedRows = selectNestedTranscriptRows(state, activeSessionId, revealHidden)
+  // The projector only ever prepends the boundary. Keep the original array
+  // (and its changed-row range) while the history is complete.
   const visibleRows = useMemo(
-    () => hideHistoryBoundary && !loadEarlierUnavailable
-      ? projectedRows.filter(row => row.kind !== 'history-boundary')
+    () => hideHistoryBoundary && !loadEarlierUnavailable && projectedRows[0]?.kind === 'history-boundary'
+      ? projectedRows.slice(1)
       : projectedRows,
     [projectedRows, hideHistoryBoundary, loadEarlierUnavailable],
   )
