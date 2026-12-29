@@ -134,3 +134,59 @@ test('shares matching image data in a single image result', () => {
   multiple.event.message.message.content[0]!.content.push(image)
   expect(shareToolResultStrings(multiple)).toBe(multiple)
 })
+
+function repeatedFrame(sessionId: string, id: string, kind: 'read' | 'shell' | 'image', text: string): ServerFrame {
+  const lines = text.split(/\r?\n/)
+  const data = Buffer.from(text).toString('base64')
+  const content = kind === 'image'
+    ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/webp' as const, data } }]
+    : kind === 'read' ? lines.map((line, index) => `${index + 1}\t${line}`).join('\n') : text
+  const output = kind === 'image'
+    ? { type: 'image', file: { base64: data, type: 'image/webp', filePath: `/synthetic/${id}.webp` } }
+    : kind === 'read'
+      ? { type: 'text', file: { filePath: `/synthetic/${id}.ts`, content: text, numLines: lines.length, startLine: 1, totalLines: lines.length } }
+      : { stdout: text + '\n', stderr: '', interrupted: false, isImage: false }
+  return {
+    kind: 'event',
+    protocolVersion: PROTOCOL_VERSION,
+    sessionId,
+    event: {
+      type: 'message',
+      message: {
+        type: 'user',
+        session_id: sessionId,
+        uuid: `00000000-0000-4000-8000-${id.padStart(12, '0')}`,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: `call-${id}`, content }],
+        },
+        tool_use_result: output,
+      },
+    },
+  }
+}
+
+for (const kind of ['read', 'shell', 'image'] as const) {
+  test(`retained ${kind} bodies can repeat without sharing metadata or changing charges`, () => {
+    const buffer = new FrameReplayBuffer()
+    const body = '\uFEFFπ 😀\r\n' + 'x'.repeat(8100)
+    const a = repeatedFrame('a', '1', kind, body)
+    const b = repeatedFrame('b', '2', kind, body)
+    const changed = repeatedFrame('a', '3', kind, body.slice(0, 250) + 'y' + body.slice(251))
+    const before = [a, b, changed].map(frame => JSON.stringify(frame))
+    for (const [i, frame] of [a, b, changed].entries()) {
+      expect(buffer.record(frame.sessionId, frame)).toBe(Buffer.byteLength(before[i]!))
+    }
+    expect([a, b, changed].map(frame => JSON.stringify(frame))).toEqual(before)
+    expect(buffer.snapshotSession('a')).toEqual([a, changed])
+    expect(buffer.snapshotSession('b')).toEqual([b])
+    const stored = buffer.snapshotSession('b')[0]!
+    expect(JSON.stringify(stored)).toBe(before[1])
+    // A hit replaces the field owner. JS compares string primitives by value.
+    const owner = (frame: ServerFrame) => {
+      if (frame.kind !== 'event' || frame.event.type !== 'message' || frame.event.message.type !== 'user') throw Error('user frame')
+      return kind === 'shell' ? frame.event.message.tool_use_result : frame.event.message.message
+    }
+    expect(owner(stored)).not.toBe(owner(b))
+  })
+}
