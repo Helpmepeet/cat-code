@@ -8,7 +8,10 @@ import { createLiveFrameDeliveryCoordinator, type LiveFrameDeliveryCoordinator }
 import { createDeliveryTraceSink, deliveryMessageKindOfFrame } from '../main/deliveryTraceSink.js'
 import { availableWorkloads, createFixture, digest, manifest } from './streaming-benchmark-fixture.js'
 import { performanceMetricDeltas, transcriptMode } from './streaming-benchmark-instrumentation.js'
-import type { SessionDescriptor } from '../shared/hostApi.js'
+import type { HostResult, SessionDescriptor, WorkspaceBranches } from '../shared/hostApi.js'
+import { DEFAULT_NOTIFICATION_PREFERENCES } from '../shared/notificationPreferences.js'
+import type { RoutingStorageHealth } from '../shared/projectRouting.js'
+import type { LidModeView } from '../shared/lidClosed.js'
 import { PROTOCOL_VERSION, type ServerFrame } from '../shared/protocol.js'
 import { mintDeliveryTrace, type DeliveryAcknowledgement } from '../shared/deliveryTrace.js'
 import { createRawMessageLogState, reduceServerFrame } from '../renderer/src/rawMessageLog.js'
@@ -121,6 +124,19 @@ coordinator = createCoordinator()
 
 ipcMain.handle(channels.CH_HOST_LIST, () => descriptors)
 ipcMain.handle(channels.CH_HOST_SESSIONS_CATALOG, () => ({ entries: [], truncated: false, capturedAtMs: 0 }))
+// Startup reads keep the fixture in the ordinary healthy workspace state.
+ipcMain.handle(channels.CH_BROWSER_PANE_SNAPSHOT, () => [])
+ipcMain.handle(channels.CH_GET_NOTIFICATION_PREFERENCES, () => DEFAULT_NOTIFICATION_PREFERENCES)
+ipcMain.handle(channels.CH_HOST_PROJECT_ROUTES, () => [])
+ipcMain.handle(channels.CH_HOST_LIST_BRANCHES, (): HostResult<WorkspaceBranches> => ({
+  ok: false, error: { code: 'branch_unavailable', message: 'The synthetic workspace is outside a Git repository.' },
+}))
+ipcMain.handle(channels.CH_HOST_ROUTING_STORAGE_HEALTH, (): RoutingStorageHealth => ({ status: 'healthy', code: null }))
+ipcMain.handle(channels.CH_LID_READ, (): LidModeView => ({
+  phase: 'off', mode: null, allowance: 0, remainingSeconds: 0, workAvailable: false, activeSessions: 0,
+  activeSubagents: 0, waitingForApproval: false, installed: false, sleepRequested: false,
+}))
+ipcMain.handle(channels.CH_PROJECTS_LIST, () => [])
 ipcMain.on(channels.CH_RENDERER_READY, (_event, payload: { documentId?: unknown }) => {
   if (typeof payload?.documentId !== 'string') throw new Error('invalid renderer document id')
   const documentChanged = payload.documentId !== rendererSubscription.documentId
@@ -378,12 +394,14 @@ async function waitForBootstrap(target: BrowserWindow, priorReadyCount: number) 
           transcriptMarkerVisible: body.includes('${BOOTSTRAP_TRANSCRIPT_MARKER}'),
           trustGate: body.includes('Trust this workspace?'),
           signInGate: document.querySelector('[aria-label="Sign in"]') !== null,
+          recovery: document.querySelector('.routing-storage-recovery') !== null,
           observer: window.__CATCODE_STREAMING_BENCHMARK__?.counters?.() ?? null,
           bodySnippet: body.replace(/\\s+/g, ' ').slice(0, 320)
         }
       })()`)
       lastView = { readyCount: rendererReadyCount, ...view }
-      if (rendererReadyCount > priorReadyCount && view.visible && view.titleVisible && view.transcriptMarkerVisible && !view.trustGate && !view.signInGate && view.observer?.layoutCommitCount > 0) return
+      if (rendererReadyCount > priorReadyCount && view.visible && view.titleVisible && view.transcriptMarkerVisible &&
+          !view.trustGate && !view.signInGate && !view.recovery && view.observer?.layoutCommitCount > 0) return
     } catch (error) {
       lastView = { readyCount: rendererReadyCount, evaluationError: error instanceof Error ? error.message : String(error) }
     }
