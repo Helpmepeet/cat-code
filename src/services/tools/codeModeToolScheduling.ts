@@ -1,17 +1,18 @@
 import type { ToolUseContext } from '../../Tool.js'
 
 type Child = { cellId: string; toolUseId: string; toolName: string }
+type ReadBarrier = { child?: Child; stillSafe?: () => boolean }
 type Lane = {
   backgrounds: number
   pending: number
   tail: Promise<void>
-  reads: Set<Promise<void>>
+  reads: Map<Promise<void>, ReadBarrier>
   preparing: Map<Promise<void>, Child | undefined>
   exclusive?: Child
 }
 export type CodeModeToolSlot = {
   release(): void
-  allowReads(): void
+  allowReads(stillSafe?: () => boolean): void
   waitForExclusive(): Promise<void> | undefined
   beginExecution(read: boolean): void
 }
@@ -44,6 +45,17 @@ async function waitForCancellation(context: ToolUseContext, receipts: ReceiptOwn
 }
 const owner = (context: ToolUseContext): object => context.interruptedToolRun ?? context.readFileState
 
+/** Only actual read slots qualify, not a tool name or a past approval. */
+export function codeModeReadSlotsCover(context: ToolUseContext, cellId: string, toolUseIds: readonly string[]): boolean {
+  const reads = lanes.get(owner(context))?.reads
+  if (!reads?.size || !toolUseIds.length) return false
+  const released = new Set<string>()
+  for (const { child, stillSafe } of reads.values()) {
+    if (!stillSafe && child?.cellId === cellId) released.add(child.toolUseId)
+  }
+  return toolUseIds.every(id => released.has(id))
+}
+
 /** Ordinary direct scheduling is unchanged unless detached code can overlap it.
  * Prepare one tool at a time. An authorized read can then continue while the
  * next read prepares. Other tools wait for those readers before preparation.
@@ -51,7 +63,7 @@ const owner = (context: ToolUseContext): object => context.interruptedToolRun ??
  */
 export function ownBackgroundToolLane(context: ToolUseContext): () => void {
   const key = owner(context)
-  const lane = lanes.get(key) ?? { backgrounds: 0, pending: 0, tail: Promise.resolve(), reads: new Set(), preparing: new Map() }
+  const lane = lanes.get(key) ?? { backgrounds: 0, pending: 0, tail: Promise.resolve(), reads: new Map(), preparing: new Map() }
   lanes.set(key, lane)
   lane.backgrounds++
   let released = false
@@ -98,14 +110,15 @@ export async function acquireCodeModeToolLane(
     preparation.resolve()
     if (!lane.backgrounds && !lane.pending) lanes.delete(key)
   }
-  // The shell retains a completion barrier in the same set as concurrent
-  // readers. Only eligible readers may pass it. Writers still drain the set.
-  const allowReads = () => {
+  const openPreparation = (stillSafe?: () => boolean) => {
     if (released) return
     lane.preparing.delete(completion.promise)
-    lane.reads.add(completion.promise)
+    lane.reads.set(completion.promise, { child, stillSafe })
     preparation.resolve()
   }
+  // A managed shell keeps the write barrier, even when it opens preparation
+  // for readers. The normal read classification governs Bash and native calls.
+  const blocksRead = ({ stillSafe }: ReadBarrier) => stillSafe?.() === false
   const cancelled = Promise.withResolvers<void>()
   const onAbort = () => cancelled.resolve()
   signal.addEventListener('abort', onAbort, { once: true })
@@ -113,9 +126,12 @@ export async function acquireCodeModeToolLane(
     const clear = ahead > 0 ? reportWait(blocker) : undefined
     try { await Promise.race([previous, cancelled.promise]) }
     finally { clear?.() }
-    if (!signal.aborted && lane.reads.size && !canPrepareRead?.()) {
-      const clear = reportWait(lane.exclusive)
-      try { await Promise.race([Promise.all(lane.reads), cancelled.promise]) }
+    while (!signal.aborted && lane.reads.size) {
+      const prepareRead = canPrepareRead?.()
+      const blockers = [...lane.reads].filter(([, active]) => !prepareRead || blocksRead(active))
+      if (!blockers.length) break
+      const clear = reportWait(blockers.length === 1 ? blockers[0]?.[1].child : lane.exclusive)
+      try { await Promise.race([Promise.all(blockers.map(([completed]) => completed)), cancelled.promise]) }
       finally { clear?.() }
     }
     if (canPrepareRead && !signal.aborted && context.interruptedToolRun?.ownPending) {
@@ -131,7 +147,7 @@ export async function acquireCodeModeToolLane(
   }
   return {
     release,
-    allowReads,
+    allowReads: (stillSafe = () => true) => openPreparation(stillSafe),
     waitForExclusive() {
       if (!lane.reads.size) return
       // Keep this call's preparation slot while its earlier readers drain.
@@ -141,7 +157,7 @@ export async function acquireCodeModeToolLane(
         signal.addEventListener('abort', onAbort, { once: true })
         const clear = reportWait(lane.exclusive)
         try {
-          await Promise.race([Promise.all(lane.reads), cancelled.promise])
+          await Promise.race([Promise.all(lane.reads.keys()), cancelled.promise])
           if (!signal.aborted) assertExclusive()
         } finally {
           clear?.()
@@ -153,7 +169,12 @@ export async function acquireCodeModeToolLane(
       if (!read) {
         assertExclusive()
         lane.exclusive = child
-      } else allowReads()
+      } else {
+        if ([...lane.reads.values()].some(blocksRead)) {
+          throw new Error('Read overlap eligibility changed before execution. Retry the tool call.')
+        }
+        openPreparation()
+      }
     },
   }
 }

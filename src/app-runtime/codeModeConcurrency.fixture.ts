@@ -172,6 +172,7 @@ enableConfigs()
 const { getDefaultAppState } = await import('../state/AppStateStore.js')
 const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
 const { createQueryEngineAppSession } = await import('./createQueryEngineAppSession.js')
+const { CodeModeHost } = await import('../tools/REPLTool/codeModeHost.js')
 const { createQueryEngineSessionController } = await import('./createQueryEngineSessionController.js')
 const { BashTool } = await import('../tools/BashTool/BashTool.js')
 const { FileReadTool } = await import('../tools/FileReadTool/FileReadTool.js')
@@ -334,6 +335,7 @@ state = {
 }
 const setAppState: Parameters<typeof addSessionHook>[0] = update => { state = update(state) }
 const session = createQueryEngineAppSession({
+  ...(separate && { codeModeHost: new CodeModeHost({ foregroundMs: 10000, backgroundMs: 10000, runtimeMs: 10000, evaluationOverlapMs: 100 }) }),
   cwd: process.cwd(), tools: [REPLTool, BashTool, FileReadTool, FileWriteTool, AgentTool, ...(separate || autoRead ? [PollTool] : [])], commands: [], mcpClients: [],
   agents: workerMode ? [{ ...EXPLORE_AGENT, model: 'inherit', tools: ['REPL', 'Read'] }] : [],
   getAppState: () => state, setAppState,

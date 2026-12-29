@@ -12,6 +12,8 @@ import { createRuntime, type JsonValue, type PersistentRuntime } from './runtime
 import { boundRuntimeError, RuntimeRequestError } from './runtime/protocol.js'
 import { ScriptReviewHistory } from './scriptReviewHistory.js'
 import { CodeModeDispatch, type CodeModeCall } from './codeModeDispatch.js'
+import { deferredNotebookWriteNames } from './codeModeConcurrency.js'
+import { reservationReferences } from './runtime/transform.js'
 import { deliverCodeModeOutput, formatCodeModeReceipt, type CodeModeOutputDelivery } from './codeModeReceipt.js'
 import { reviewCodeModeOutput } from './codeModeOutputHooks.js'
 import { codeModeShellInput } from './codeModeShell.js'
@@ -26,7 +28,7 @@ import { getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/stat
 import { createFileStateCacheWithSizeLimit, type FileStateCache } from '../../utils/fileStateCache.js'
 import { createUserMessage, isCompactBoundaryMessage } from '../../utils/messages.js'
 import { logError } from '../../utils/log.js'
-import { markCodeModeCancellation, ownBackgroundToolLane } from '../../services/tools/codeModeToolScheduling.js'
+import { codeModeReadSlotsCover, markCodeModeCancellation, ownBackgroundToolLane } from '../../services/tools/codeModeToolScheduling.js'
 import type { Attachment } from '../../utils/attachments.js'
 import { createAttachmentMessage } from '../../utils/attachments.js'
 import type { MemoryFileInfo } from '../../utils/claudemd.js'
@@ -38,7 +40,7 @@ import { updateTaskState } from '../../utils/task/framework.js'
 import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import { hasCompactedToolReceiptSource } from '../../utils/sessionStorage.js'
 import { assertCodeModeBackgroundAdmission, sameCodeModeOwner, type CodeModeToolWait } from '../../tasks/CodeModeTask.js'
-import { allowCodeModePollOutput } from '../../utils/hooks.js'
+import { allowCodeModePollOutput, hasScriptReadHooks } from '../../utils/hooks.js'
 import { bindToolActivity, recordToolActivity } from '../../app-runtime/toolActivity.js'
 import { subscribeToCommandQueue } from '../../utils/messageQueueManager.js'
 
@@ -82,7 +84,7 @@ type SlowScript = {
   detached: boolean
   extendDeadline?: () => void
   releaseTurn?: () => void
-  onDetached?: () => void
+  reconsiderSharing?: () => void
 }
 type ExistingRun = {
   context: ToolUseContext
@@ -138,13 +140,14 @@ export class CodeModeHost {
   private readonly shellSpills = new ShellSpillStore()
   private lane: Promise<void> = Promise.resolve()
   private queued = 0
-  private readonly shellReady = createSignal()
+  private readonly admissionReady = createSignal()
   private readonly executions = new Map<string, {
     done: Promise<void>
     principals: ReadonlyMap<string, string>
     toolLane: ToolUseContext['interruptedToolRun']
-    available: () => boolean
-    watchShell: (allowReads: () => void, isRunning: () => boolean) => CodeModeShellWait | undefined
+    owner: CodeModeOwner | undefined
+    available: (conflicts: (writes: ReadonlySet<string>) => boolean) => boolean
+    watchShell: (allowReads: (stillSafe: () => boolean) => void, isRunning: () => boolean) => CodeModeShellWait | undefined
     stop: () => void
     fence: (reason: string) => void
   }>()
@@ -170,7 +173,7 @@ export class CodeModeHost {
     return { sessionId: getSessionId(), agentId: context.agentId, workerRunId: context.agentRunId ?? this.incarnation }
   }
 
-  watchShellWait(cellId: string, allowReads: () => void, isRunning: () => boolean) {
+  watchShellWait(cellId: string, allowReads: (stillSafe: () => boolean) => void, isRunning: () => boolean) {
     return this.executions.get(cellId)?.watchShell(allowReads, isRunning)
   }
 
@@ -236,7 +239,7 @@ export class CodeModeHost {
   private pendingContextModifiers: ((context: ToolUseContext) => ToolUseContext)[] = []
 
   constructor(private readonly timeLimits: {
-    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number; queuedHandoffMs?: number; shellOverlapMs?: number
+    foregroundMs: number; backgroundMs: number; runtimeMs: number; handoffMs?: number; queuedHandoffMs?: number; evaluationOverlapMs?: number
   } = {
     foregroundMs: FOREGROUND_WALL_TIME_MS,
     backgroundMs: BACKGROUND_WALL_TIME_MS,
@@ -447,10 +450,20 @@ export class CodeModeHost {
     const shared = Boolean(context.codeModePoll && context.interruptedToolRun &&
       (policy.mode === 'bypassPermissions' || getEffectiveAutoMode(policy) === 'auto') &&
       codeModeCapabilities(context.options.tools, policy).hasPoll)
-    const mayShare = () => shared && !controller.signal.aborted && generation === this.generation &&
-      policyIsCurrent()
-    const canJoin = () => mayShare() && [...this.executions.values()].every(owner =>
-      owner.toolLane === context.interruptedToolRun && owner.available() && isDeepStrictEqual(owner.principals, principals))
+    const owner = this.getPollOwner(context)
+    const mayShare = () => shared && !!owner && !this.disposed && !controller.signal.aborted &&
+      generation === this.generation && getSessionId() === owner.sessionId &&
+      context.codeModeReceiptOwner?.isCurrent() !== false && policyIsCurrent()
+    let references: Record<string, true> | null | undefined
+    const conflicts = (writes: ReadonlySet<string>) => {
+      if (!writes.size) return false
+      if (references === undefined) references = JSON.parse(reservationReferences(input.code))
+      const names = references
+      return !names || [...writes].some(name => Object.hasOwn(names, name))
+    }
+    const canJoin = () => owner && mayShare() && [...this.executions.values()].every(active =>
+      active.toolLane === context.interruptedToolRun && active.owner && sameCodeModeOwner(active.owner, owner) &&
+      isDeepStrictEqual(active.principals, principals) && active.available(conflicts))
     const changed = () => beforeStart('blocked', 'Interpreter state changed before this queued script started. Author a new script; no queued code was replayed.')
     const operation = this.lane.then(async () => {
       let abandon: (() => void) | undefined
@@ -468,7 +481,7 @@ export class CodeModeHost {
             abandon = undefined
           }
           const ready = Promise.withResolvers<void>()
-          const unsubscribe = this.shellReady.subscribe(ready.resolve)
+          const unsubscribe = this.admissionReady.subscribe(ready.resolve)
           try {
             await Promise.race([cancellation, ready.promise, ...[...this.executions.values()].map(owner => owner.done)])
           } finally { unsubscribe() }
@@ -482,7 +495,7 @@ export class CodeModeHost {
         if (!context.agentId) recordToolActivity(cellId, 'executing')
         onStart?.()
         if (shared && typeof background !== 'boolean') background.releaseTurn = turn.resolve
-        const work = this.execute(input, cellId, context, canUseTool, controller, background, principals, finished.promise, mayShare)
+        const work = this.execute(input, cellId, context, canUseTool, controller, background, principals, finished.promise, mayShare, owner)
         if (shared && (typeof background === 'boolean' ? background : background.detached)) turn.resolve()
         return work
       } finally {
@@ -534,7 +547,7 @@ export class CodeModeHost {
         handoff.dispose()
         mode.extendDeadline?.()
         mode.releaseTurn?.()
-        mode.onDetached?.()
+        mode.reconsiderSharing?.()
         launch.resolve({ result, messages: [] })
       } catch (error) {
         // A receipt-capacity or conversation fence must never cause a
@@ -884,7 +897,7 @@ export class CodeModeHost {
     }
   }
 
-  private async execute(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, mode: boolean | SlowScript, principals: ReadonlyMap<string, string>, done: Promise<void>, mayShare: () => boolean): Promise<PendingCompletion> {
+  private async execute(input: ScriptSource, cellId: string, context: ToolUseContext, canUseTool: CanUseToolFn, controller: AbortController, mode: boolean | SlowScript, principals: ReadonlyMap<string, string>, done: Promise<void>, mayShare: () => boolean, owner: CodeModeOwner | undefined): Promise<PendingCompletion> {
     const adaptive = typeof mode === 'boolean' ? undefined : mode
     const isBackground = () => mode === true || !!adaptive?.detached
     if (this.disposed) throw new Error('Code Mode runtime incarnation has ended')
@@ -908,12 +921,18 @@ export class CodeModeHost {
       ...context, abortController: controller, codeModeBackgroundCell: adaptive ? isBackground : mode === true,
       launchingTurnSignal: context.launchingTurnSignal ?? context.abortController.signal,
       contextualScriptGrant: scriptGrant,
+      onToolExecutionStart: () => {
+        context.onToolExecutionStart?.()
+        // Dispatch marks the child started after this callback returns.
+        if (eligibleToShare()) queueMicrotask(reconsiderSharing)
+      },
       onHumanPermissionWait: (waiting: boolean) => {
         // A sibling may be running while one child asks for approval.
         // Pause handoff for any dialog, and wall time only when all wait.
         if (dispatch.hasHumanWait) adaptive?.handoff.pause()
         else adaptive?.handoff.resume()
         this.runtime?.setHumanWait(cellId, waiting)
+        if (overlapElapsed) reconsiderSharing()
       },
     }
     const dispatch = new CodeModeDispatch(cellContext, canUseTool, { cellId, generation: this.generation },
@@ -977,31 +996,54 @@ export class CodeModeHost {
       controller.abort()
     }
     let evaluating = true
-    let shellOpen = false
+    let overlapElapsed = false
+    let deferredWrites: ReadonlySet<string> | undefined
+    let managedShell: { reconsider: () => void; allowsSharing: () => boolean } | undefined
+    const reconsiderSharing = () => {
+      managedShell?.reconsider()
+      this.admissionReady.emit()
+    }
+    const eligibleToShare = () => evaluating && overlapElapsed && isBackground() && mayShare() && !dispatch.hasHumanWait
+    // This is an admission clock, not the runnable budget or a child timeout.
+    // Only the worker can confirm that the current continuation is safe to park.
+    const overlapTimer = mode !== false && mayShare() ? setTimeout(() => {
+      overlapElapsed = true
+      reconsiderSharing()
+    }, this.timeLimits.evaluationOverlapMs ?? SLOW_SCRIPT_MS) : undefined
+    if (adaptive) adaptive.reconsiderSharing = reconsiderSharing
     this.executions.set(cellId, {
-      done, stop, principals, toolLane: context.interruptedToolRun,
-      available: () => evaluating && isBackground() && mayShare() && !dispatch.hasHumanWait &&
-        (!scriptGrant.history.hasReview(cellId) || (shellOpen && !!scriptGrant.granted)),
+      done, stop, principals, owner, toolLane: context.interruptedToolRun,
+      available: conflicts => {
+        if (!eligibleToShare() || dispatch.blockedReason) return false
+        if (!scriptGrant.history.hasReview(cellId)) return !conflicts(deferredWrites ??= deferredNotebookWriteNames(input.code))
+        if (!scriptGrant.granted) return false
+        // A past grant is not proof that a later child is authorized. Any
+        // submitted but unreleased child can be in preparation or review.
+        const pending = dispatch.calls.filter(call => call.status === 'running')
+        if (!pending.length || pending.some(call => !call.started)) return false
+        const readWait = () => codeModeReadSlotsCover(context, cellId, pending.map(call => call.toolUseId)) &&
+          pending.every(call => !hasScriptReadHooks(cellContext, call.name))
+        return (managedShell?.allowsSharing() || readWait()) &&
+          !conflicts(deferredWrites ??= deferredNotebookWriteNames(input.code))
+      },
       watchShell: (allowReads, isRunning) => {
         if (mode === false) return
-        // The process is running. Keep its completion and output with this
-        // Script, while letting subsequent reads prepare after a bounded wait.
-        const open = () => {
-          if (!evaluating || !isRunning() || !mayShare()) return
-          if (!isBackground()) {
-            if (adaptive) adaptive.onDetached = open
-            return
-          }
+        // The shell is not a reader. Keep its completion in the write barrier
+        // and keep its true result with the original Script. Only children
+        // that pass normal read eligibility may share, without effectful hooks.
+        let shellOpen = false
+        const safe = () => eligibleToShare() && !dispatch.blockedReason && !hasScriptReadHooks(cellContext, BASH_TOOL_NAME)
+        const stillRunning = () => isRunning() && safe()
+        const watch = { allowsSharing: () => shellOpen && stillRunning(), reconsider: () => {
+          if (shellOpen || !stillRunning()) return
           shellOpen = true
-          allowReads()
-          this.shellReady.emit()
-        }
-        const timer = setTimeout(open, this.timeLimits.shellOverlapMs ?? SLOW_SCRIPT_MS)
+          allowReads(safe)
+        } }
+        managedShell = watch
+        reconsiderSharing()
         return {
           finish() {
-            clearTimeout(timer)
-            if (adaptive?.onDetached === open) adaptive.onDetached = undefined
-            shellOpen = false
+            if (managedShell === watch) managedShell = undefined
           },
           allowCwdChange() {
             // Sourcing a file or calling a shell function can change cwd
@@ -1169,6 +1211,8 @@ export class CodeModeHost {
       hostNotices.push('Script host failed. Interpreter state was reset; prior variables are unavailable.')
       resetInterpreter()
     } finally {
+      clearTimeout(overlapTimer)
+      if (adaptive) adaptive.reconsiderSharing = undefined
       adaptive?.handoff.dispose()
       const background = isBackground()
       if (waitingForWorkerPermission) context.onHumanPermissionWait?.(false)

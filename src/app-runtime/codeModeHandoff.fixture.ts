@@ -23,6 +23,8 @@ const reviewedShellOverlap = scenario.startsWith('queued-reviewed-overlap-')
 const indirectCwd = scenario === 'queued-reviewed-overlap-cwd'
 const adaptiveOverlap = scenario === 'queued-reviewed-overlap-adaptive'
 const scopedOverlap = scenario === 'queued-reviewed-overlap-shell'
+const bindingOverlap = scenario === 'queued-reviewed-overlap-binding'
+const pendingBinding = scenario === 'queued-reviewed-overlap-pending'
 const conflictingOverlap = scenario === 'queued-reviewed-overlap-write' || scenario === 'queued-reviewed-overlap-deny'
 const reboundOverlap = scenario === 'queued-reviewed-overlap-rebind'
 const deniedOverlap = scenario === 'queued-reviewed-overlap-deny'
@@ -49,12 +51,16 @@ const privateText = 'unreviewed-selected-handoff-result'
 const effectsPath = scopedOverlap ? 'inspection/effects.txt' : 'effects.txt'
 const releasePath = scopedOverlap ? 'inspection/release' : 'release'
 // This bounded build waits for release, while preserving its true exit code
-// in the original awaited result. Do not declare an unfinished notebook binding.
+// in the original awaited result. Only the dependency case retains a pending binding.
 const heldShell = 'printf x >> effects.txt; for i in {1..500}; do test -f release && break; /bin/sleep 0.02; done; printf y >> effects.txt; printf build-finished; ' + (indirectCwd ? 'source ./setup.sh' : 'exit 7')
+const shellCall = '$`' + heldShell + '`' + (scopedOverlap ? '.cwd("inspection")' : '') + '.nothrow()'
 const source = reviewedShellOverlap
   ? [
     'let notebookMark = "a";',
-    'output(await $`' + heldShell + '`' + (scopedOverlap ? '.cwd("inspection")' : '') + '.nothrow().then(r => "A exit " + r.exitCode + " " + r.text()));',
+    ...(scopedOverlap ? ['inspectionLabel = "B saw ";'] : []),
+    pendingBinding ? 'const pendingResult = await ' + shellCall + ';'
+      : 'output(await ' + shellCall + '.then(r => "A exit " + r.exitCode + " " + r.text()));',
+    ...(bindingOverlap || scopedOverlap ? ['notebookMark = "a finished";'] : []),
     ...(conflictingOverlap || reboundOverlap || stoppedOverlap || changedOverlapPolicy
       ? ['await $`printf %s ${notebookMark} >> resumed.txt`;']
       : []),
@@ -81,6 +87,7 @@ const secondChild = Promise.withResolvers<void>()
 const secondBashChild = Promise.withResolvers<void>()
 const taskRegistered = Promise.withResolvers<void>()
 const secondQueued = Promise.withResolvers<void>()
+const thirdQueued = Promise.withResolvers<void>()
 const secondReceipt = Promise.withResolvers<void>()
 const secondDelivered = Promise.withResolvers<void>()
 const humanReply = Promise.withResolvers<() => void>()
@@ -110,7 +117,11 @@ mock.module('../services/api/client.js', () => ({
     } }
     const later = { name: 'REPL', id: 'independent-script', args: {
       code: scopedOverlap
-        ? 'output("B saw " + await $`rg -n \'x|y\' effects.txt | grep -i -e x -e y | head -55; sed -n \'1p;2p\' effects.txt; cat before.txt`.cwd("inspection").text())'
+        ? 'output(inspectionLabel + await $`rg -n \'x|y\' effects.txt | grep -i -e x -e y | head -55; sed -n \'1p;2p\' effects.txt; cat before.txt`.cwd("inspection").text())'
+        : pendingBinding
+        ? 'output(pendingResult.exitCode)'
+        : bindingOverlap
+        ? 'output(notebookMark); notebookMark = "b"'
         : conflictingOverlap
         ? 'notebookMark = "b"; output("B saw " + await file("effects.txt").text()); await $`printf b >> effects.txt`; output("B wrote")'
         : reboundOverlap || stoppedOverlap || changedOverlapPolicy
@@ -129,10 +140,11 @@ mock.module('../services/api/client.js', () => ({
         ? 'const later = earlier.toUpperCase(); [later,await file("before.txt").text()]'
         : 'const later = earlier.toUpperCase(); later',
       description: 'Use a completed notebook binding',
-      ...(cancelOne || queuedForeground || reviewedShellOverlap ? { run_in_background: false } : {}),
+      ...(cancelOne || queuedForeground || (reviewedShellOverlap && !pendingBinding) ? { run_in_background: false } : {}),
     } }
     const tools = resumeSession || queuedScript ? (index === 0 ? [script] : index === 2 ? [later] : [])
       : index ? [] : [script, ...(overlap || queuedReviewed ? [later] : []),
+        ...(pendingBinding ? [{ name: 'REPL', id: 'third-script', args: { code: 'output(42)', description: 'Independent third Script', run_in_background: false } }] : []),
         ...(requestPoll && !queuedReviewed && !overlapWaitingRead ? [{ name: 'Poll', id: 'handoff-poll', args: {} }] : [])]
     const stream = Object.assign((async function* () {
       yield { type: 'message_start', message: { id: `response-${index}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }
@@ -246,10 +258,12 @@ let resumed = false
 let resumedDeliveries = 0
 const host = new CodeModeHost({
   foregroundMs: earlyLog || live ? 9000 : 2000, backgroundMs: 10000, runtimeMs: 10000,
-  // The independent Script must run before the ordinary slow-cell threshold.
-  handoffMs: earlyLog || nestedBuild ? 7000 : adaptiveOverlap ? 500 : queuedReviewed ? 1000 : 200,
+  // Scale the two independent clocks, keeping production ordering.
+  handoffMs: earlyLog || nestedBuild ? 7000 : adaptiveOverlap ? 500 : queuedReviewed || !slow ? 1000 : 200,
   ...(queuedReviewed && { queuedHandoffMs: 120 }),
-  ...(reviewedShellOverlap && { shellOverlapMs: 200 }),
+  ...((queuedHuman || reviewedShellOverlap || !queuedReviewed) && {
+    evaluationOverlapMs: queuedHuman ? 30 : scopedOverlap || bindingOverlap || pendingBinding ? 700 : 200,
+  }),
 })
 const config: Parameters<typeof createQueryEngineAppSession>[0] = {
   cwd: process.cwd(), tools: [REPLTool, FileReadTool, BashTool, ...(hasPoll ? [PollTool] : [])], commands: [], mcpClients: [], agents: [],
@@ -283,11 +297,22 @@ const events: unknown[] = []
 const activities: unknown[] = []
 const liveOutput = Promise.withResolvers<void>()
 const permissionRequests: unknown[] = []
+let phasesBeforeOverlap: unknown[] | undefined
+let originalAdmission: number | undefined
+let admissionDelayMs: number | undefined
 let taskCountBeforeApproval: number | undefined
 controller.subscribe(event => {
   if (event.type === 'tool.activity') {
     activities.push(event)
-    if (event.toolUseId === 'independent-script' && event.phase === 'queued') secondQueued.resolve()
+    if (event.phase === 'executing') {
+      if (event.toolUseId === 'handoff-script') originalAdmission ??= performance.now()
+      if (event.toolUseId === 'independent-script' && originalAdmission !== undefined) admissionDelayMs ??= performance.now() - originalAdmission
+    }
+    if (event.toolUseId === 'independent-script' && event.phase === 'queued') {
+      phasesBeforeOverlap ??= [...activities]
+      secondQueued.resolve()
+    }
+    if (event.toolUseId === 'third-script' && event.phase === 'queued') thirdQueued.resolve()
     if (event.output?.includes('progress from a running build')) liveOutput.resolve()
   }
   if (event.type === 'permission.requested') {
@@ -349,6 +374,9 @@ if (JSON.parse(fs.readFileSync(0, 'utf8')).tool_input.description === 'Use a com
     type: 'command', command: `${quote(process.execPath)} ${quote(gate)}`,
   })
 }
+if (overlapWaitingRead || cancelOne || queuedHuman) {
+  addSessionHook(setAppState, getSessionId(), 'PostToolUse', '^Bash$', { type: 'command', command: '/usr/bin/true' })
+}
 if (holdProviderTerminal) {
   const pollHook = join(root, 'poll-start.mjs')
   await writeFile(pollHook, 'import fs from "node:fs"; fs.writeFileSync("poll-started", "");')
@@ -396,7 +424,10 @@ async function withinFixture<T>(promise: Promise<T>, label: string): Promise<T> 
 }
 if (reviewedShellOverlap) {
   await waitForFile(effectsPath)
-  if (conflictingOverlap) {
+  if (bindingOverlap || pendingBinding) {
+    if (pendingBinding) await withinFixture(thirdQueued.promise, 'the third Script to queue')
+    await Bun.sleep(950)
+  } else if (conflictingOverlap) {
     // B's Bash child has been submitted, but must not begin the actual write
     // alongside the held shell. Its earlier Read must have completed.
     await withinFixture(secondBashChild.promise, 'the overlapping write submission')
@@ -503,7 +534,7 @@ await flushSessionStorage()
 const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
-  requests, events, records, activities, activitiesBeforeRelease, eventsBeforeRelease, effectsBeforeRelease, taskIds: [...taskIds], permissionRequests,
+  requests, events, records, activities, activitiesBeforeRelease, eventsBeforeRelease, effectsBeforeRelease, phasesBeforeOverlap, admissionDelayMs, taskIds: [...taskIds], permissionRequests,
   contextualReviews, secondTaskPhases, secondTaskPhasesBeforeRelease, effectsBeforeHumanReply, workspaceReset, pollBeforeRelease,
   blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
   cwdUnchanged: (await import('../utils/cwd.js')).getCwd() === process.cwd(),

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { ToolUseContext } from '../../Tool.js'
-import { acquireCodeModeToolLane, ownBackgroundToolLane } from './codeModeToolScheduling.js'
+import { acquireCodeModeToolLane, codeModeReadSlotsCover, ownBackgroundToolLane } from './codeModeToolScheduling.js'
 
 function context(shared: object, abortController = new AbortController()): ToolUseContext {
   return { readFileState: shared, abortController } as unknown as ToolUseContext
@@ -144,4 +144,66 @@ test('a shell can yield to reads and retain its completion barrier across cancel
   next.release()
   end()
   expect(await acquireCodeModeToolLane(owner)).toBeNull()
+})
+
+function child(cellId: string, toolName: string) {
+  return { cellId, toolUseId: cellId + ':' + toolName, toolName }
+}
+
+test('an eligible Bash reader may pass the managed shell but cannot overtake a queued write', async () => {
+  const owner = context({})
+  const end = ownBackgroundToolLane(owner)
+  const shell = (await acquireCodeModeToolLane(owner, undefined, child('a', 'Bash')))!
+  shell.beginExecution(false)
+  shell.allowReads(() => true)
+  const read = (await acquireCodeModeToolLane(owner, () => true, child('b', 'Bash')))!
+  read.beginExecution(true)
+  const write = acquireCodeModeToolLane(owner, undefined, child('c', 'Write'))
+  const bash = acquireCodeModeToolLane(owner, () => true, child('d', 'Bash'))
+  expect(await pending(write)).toBe(true)
+  expect(await pending(bash)).toBe(true)
+  shell.release()
+  expect(await pending(write)).toBe(true)
+  read.release()
+  const writing = (await write)!
+  writing.beginExecution(false)
+  expect(await pending(bash)).toBe(true)
+  writing.release()
+  ;(await bash)!.release()
+  end()
+})
+
+test('only a live execution read slot attests released reader admission', async () => {
+  const owner = context({})
+  const end = ownBackgroundToolLane(owner)
+  const writer = child('a', 'Bash')
+  const reader = child('b', 'Bash')
+  const shell = (await acquireCodeModeToolLane(owner, undefined, writer))!
+  shell.beginExecution(false)
+  shell.allowReads(() => true)
+  expect(codeModeReadSlotsCover(owner, 'a', [writer.toolUseId])).toBe(false)
+  const slot = (await acquireCodeModeToolLane(owner, () => true, reader))!
+  expect(codeModeReadSlotsCover(owner, 'b', [reader.toolUseId])).toBe(false)
+  slot.beginExecution(true)
+  expect(codeModeReadSlotsCover(owner, 'b', [reader.toolUseId])).toBe(true)
+  expect(codeModeReadSlotsCover(owner, 'b', [reader.toolUseId, 'unreleased'])).toBe(false)
+  slot.release()
+  expect(codeModeReadSlotsCover(owner, 'b', [reader.toolUseId])).toBe(false)
+  shell.release()
+  end()
+})
+
+test('a prepared Bash read cannot start after a live shell-sharing fence changes', async () => {
+  const owner = context({})
+  const end = ownBackgroundToolLane(owner)
+  const shell = (await acquireCodeModeToolLane(owner, undefined, child('a', 'Bash')))!
+  shell.beginExecution(false)
+  let safe = true
+  shell.allowReads(() => safe)
+  const read = (await acquireCodeModeToolLane(owner, () => true, child('b', 'Bash')))!
+  safe = false
+  expect(() => read.beginExecution(true)).toThrow('Read overlap eligibility changed')
+  read.release()
+  shell.release()
+  end()
 })
