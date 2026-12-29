@@ -58,6 +58,9 @@ const result = await Bun.build({
   // Keep these optional native dependencies and build constants in sync with scripts/build.ts.
   external: ['@ant/*', 'audio-capture-napi', 'image-processor-napi', 'modifiers-napi', 'url-handler-napi'],
   define: {
+    // Match the previous Bun CLI build. AOT defaults to production, which
+    // makes the desktop engine run checks for a separate native CLI install.
+    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'development'),
     'process.env.USER_TYPE': '"external"',
     'process.env.CLAUDE_CODE_FORCE_FULL_LOGO': '"true"',
     'process.env.CLAUDE_CODE_VERIFY_PLAN': '"false"',
