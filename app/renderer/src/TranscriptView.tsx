@@ -110,7 +110,6 @@ import {
   type SystemNoticeRow,
   type TaskNotificationRow,
   type ResultRow,
-  type TranscriptDisplayItem,
   type TranscriptState,
   type ToolCardStatus,
   type ToolDiffProjection,
@@ -139,8 +138,15 @@ import {
   type ToolCardStyle,
 } from './toolCardStyle.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
-import { FocusedNamedCallContext, TranscriptModeContext, type TranscriptMode } from './transcriptMode.js'
-import { deriveFocusedTranscript, type FocusedTranscriptItem, type FocusedTurnItem } from './focusedTranscriptLayout.js'
+import { FocusedNamedCallContext, TranscriptModeContext } from './transcriptMode.js'
+import {
+  createTranscriptLaneSelector,
+  displayItemKey,
+  groupDisplayItems,
+  type ContextTransition,
+  type PersistedContextTransition,
+  type TranscriptLaneEntry,
+} from './transcriptLane.js'
 import { preparingCalls } from './focusedLive.js'
 import { FocusedChevron, FocusedTranscript, PollWaitStatus } from './FocusedTranscript.js'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
@@ -157,13 +163,10 @@ import {
 import { markArrivedText } from './proseArrivalMark.js'
 import type { Element as HastElement, Root as HastRoot } from 'hast'
 import {
-  groupReasoningRuns,
   ReasoningLayoutContext,
   REASONING_WITHHELD_TEXT,
   reasoningStepsForRow,
   toDisplayItems,
-  type ReasoningLayoutItem,
-  type ReasoningLayoutMode,
   type ReasoningStepModel,
 } from './reasoningLayout.js'
 import {
@@ -863,9 +866,10 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   const displayTransitions = useMemo(() => workspaceMove && moveTransition
     ? [...contextTransitions.filter(transition => transition.id !== workspaceMove.transitionId), moveTransition]
     : contextTransitions, [contextTransitions, workspaceMove, moveTransition])
-  const { entries, narration } = useMemo(
-    () => layoutWithContextTransitions(displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive),
-    [displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive],
+  const selectLane = useMemo(createTranscriptLaneSelector, [])
+  const { entries, narration, entryKeys } = useMemo(
+    () => selectLane(displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive),
+    [selectLane, displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive],
   )
   const renderFocusedRows = useCallback((focusedRows: readonly NestedTranscriptRow[], isNarration: boolean, output?: ReadonlyMap<string, ReactNode>) =>
     <FocusedStepRows rows={focusedRows} narration={isNarration} output={output} reasoningMode={reasoningMode}
@@ -932,10 +936,6 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
       </div>
     )
   }
-  const entryKeys = entries.map(entry => entry.kind === 'transition'
-    ? `context-transition:${entry.transition.id}`
-    : entry.kind === 'focused' ? entry.turn.id : displayItemKey(entry.item))
-
   const revealIndex = revealAgent ? entries.findIndex(entry => entry.kind === 'focused'
     ? containsAgentTool(entry.turn.rows, revealAgent.toolUseId) : entry.kind !== 'transition' && (
     entry.item.kind === 'single' ? containsAgentTool([entry.item.row], revealAgent.toolUseId) :
@@ -1112,25 +1112,6 @@ function PreviewSkeleton() {
   )
 }
 
-/**
- * The `trail` reasoning mode's grouping pass. `blocks` returns the items
- * untouched, so selecting it restores exactly the pre-existing row-per-block
- * rendering — the two modes differ by this one derivation plus the row
- * components they dispatch, nothing else.
- */
-function groupDisplayItems(
-  items: readonly TranscriptDisplayItem[],
-  mode: ReasoningLayoutMode,
-): readonly ReasoningLayoutItem[] {
-  // `blocks` returns the input array BY REFERENCE — copying it would throw away
-  // the identity `groupAgentDelegates` caches per rows-slice.
-  return mode === 'trail' ? groupReasoningRuns(items) : items
-}
-
-function displayItemKey(item: TranscriptLayoutItem): string {
-  return item.kind === 'single' ? item.row.id : item.id
-}
-
 /** The first member survives a lone card becoming a run in the next commit. */
 function displayItemFirstRowId(item: TranscriptLayoutItem): string {
   switch (item.kind) {
@@ -1142,99 +1123,7 @@ function displayItemFirstRowId(item: TranscriptLayoutItem): string {
   }
 }
 
-type PersistedContextTransition = NonNullable<SessionDescriptor['contextTransitions']>[number]
-type ContextTransition = Omit<PersistedContextTransition, 'binding'> & { binding: { kind: 'project' | 'managed' } }
 const EMPTY_CONTEXT_TRANSITIONS: PersistedContextTransition[] = []
-type TranscriptLaneEntry =
-  | { kind: 'item'; item: TranscriptLayoutItem }
-  | { kind: 'focused'; turn: FocusedTurnItem }
-  | { kind: 'transition'; transition: ContextTransition }
-
-/** A move belongs between producer frames, before display-only row grouping. */
-function layoutWithContextTransitions(
-  rows: readonly NestedTranscriptRow[],
-  boundaryRows: readonly NestedTranscriptRow[],
-  mode: ReasoningLayoutMode,
-  transitions: readonly ContextTransition[],
-  transcriptMode: TranscriptMode,
-  turnLive: boolean,
-): { entries: TranscriptLaneEntry[]; narration: Set<string> } {
-  const layout = (parts: readonly FocusedTranscriptItem[]): { entries: TranscriptLaneEntry[]; narration: Set<string> } => {
-    const entries: TranscriptLaneEntry[] = []
-    const narration = new Set<string>()
-    for (const part of parts) {
-      if (part.kind === 'focused-turn') {
-        entries.push({ kind: 'focused', turn: part })
-        continue
-      }
-      const items = groupUserImages(groupToolRuns(groupDisplayItems(groupAgentDelegates(part.rows), mode)))
-      for (const id of narrationRowIds(items)) narration.add(id)
-      if (transcriptMode === 'focused') for (const row of part.rows) {
-        if (row.kind === 'assistant-text' && row.phase === 'final_answer') narration.delete(row.id)
-      }
-      for (const item of items) entries.push({ kind: 'item', item })
-    }
-    return { entries, narration }
-  }
-  if (transitions.length === 0) {
-    return layout(transcriptMode === 'focused' ? deriveFocusedTranscript(rows, turnLive) : [{ kind: 'rows', rows }])
-  }
-  const visibleIndexById = new Map(rows.map((row, index) => [row.id, index]))
-  const lastRowByFrame = new Map<string, number>()
-  let precedingVisibleRow = -1
-  for (const row of boundaryRows) {
-    precedingVisibleRow = visibleIndexById.get(row.id) ?? precedingVisibleRow
-    lastRowByFrame.set(row.frameId, precedingVisibleRow)
-  }
-  const atRow = new Map<number, ContextTransition[]>()
-  for (const transition of transitions) {
-    const index = transition.afterFrameId === null
-      ? -1
-      : lastRowByFrame.get(transition.afterFrameId)
-    // A bounded replay may omit the anchor. Showing its divider at the tail
-    // would falsely place old project work after the new messages.
-    if (index === undefined) continue
-    const existing = atRow.get(index)
-    if (existing) existing.push(transition)
-    else atRow.set(index, [transition])
-  }
-
-  const entries: TranscriptLaneEntry[] = []
-  const narration = new Set<string>()
-  let chunk: NestedTranscriptRow[] = []
-  const flush = () => {
-    if (chunk.length === 0) return
-    const grouped = layout([{ kind: 'rows', rows: chunk }])
-    for (const id of grouped.narration) narration.add(id)
-    entries.push(...grouped.entries)
-    chunk = []
-  }
-  const mark = (index: number) => {
-    const matching = atRow.get(index)
-    if (!matching) return
-    flush()
-    for (const transition of matching) entries.push({ kind: 'transition', transition })
-  }
-  mark(-1)
-  const parts = transcriptMode === 'focused'
-    ? deriveFocusedTranscript(rows, turnLive, new Set([...atRow.keys()].flatMap(index => rows[index] ? [rows[index]!.id] : [])))
-    : [{ kind: 'rows' as const, rows }]
-  for (const part of parts) {
-    if (part.kind === 'focused-turn') {
-      flush()
-      entries.push({ kind: 'focused', turn: part })
-      const last = part.rows.at(-1)
-      if (last) mark(visibleIndexById.get(last.id)!)
-    } else {
-      for (const row of part.rows) {
-        chunk.push(row)
-        mark(visibleIndexById.get(row.id)!)
-      }
-    }
-  }
-  flush()
-  return { entries, narration }
-}
 
 /**
  * Sent images sit closer to the text of their own message than rows do to each
