@@ -1,5 +1,35 @@
 const SLOT = 10
 const POINTER_RADIUS = 24
+const GRID_MIN_TICKS = 512
+
+// At rest every button has the same height. Describe that geometry once on
+// the rail so appending a prompt doesn't restyle every button and its mark.
+// Blink uses 64 layout units per scaled pixel. It snaps absolute top and
+// height separately. A second track accounts for the occasional one-unit
+// seam between buttons without accumulating error down the rail.
+function placeEvenTicks(rail: HTMLElement, ticks: HTMLButtonElement[], pitch: number, scale: number) {
+  const units = (px: number) => Math.floor(Math.fround(px * scale) * 64)
+  const height = units(pitch)
+  const slot = `${height / (64 * scale)}px`
+  const snug = `${slot} 0px`
+  const spaced = `${slot} ${1 / (64 * scale)}px`
+  const tracks: string[] = []
+  let top = 0
+  for (let i = 0; i < ticks.length; i++) {
+    const next = units((i + 1) * pitch)
+    tracks.push(next - top === height ? snug : spaced)
+    top = next
+    const style = ticks[i]!.style
+    const line = String(2 * i + 1)
+    if (style.gridRowStart === line && !style.top) continue
+    style.gridRow = `${line} / span 1`
+    style.top = ''
+    style.height = '100%'
+    style.removeProperty('--outline-mark-y')
+  }
+  rail.style.display = 'grid'
+  rail.style.gridTemplateRows = tracks.join(' ')
+}
 
 function lensSide(span: number, pitch: number) {
   const stretch = SLOT / pitch
@@ -18,6 +48,7 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
   // Non-inherited geometry avoids restyling every button before measuring the rail.
   rail.style.maxHeight = `${ticks.length * SLOT}px`
   let pitch = 0
+  let scale = 0
   let pivot: number | null = null
   let focusedIndex: number | null = null
   let pointerY: number | null = null
@@ -37,6 +68,15 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
     }
 
     rail.toggleAttribute('data-releasing', release)
+    // Keep explicit positions for lens transitions and fractional zoom,
+    // where converting scaled units back to CSS can move a hit box.
+    if (!magnified && !release && ticks.length >= GRID_MIN_TICKS && (scale === 1 || scale === 2)) {
+      placeEvenTicks(rail, ticks, pitch, scale)
+      onLayout()
+      return
+    }
+    rail.style.display = ''
+    rail.style.gridTemplateRows = ''
     let start = 0
     let mark = first
     for (let i = 0; i < ticks.length; i++) {
@@ -70,8 +110,9 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
   const resize = () => {
     const box = rail.getBoundingClientRect()
     const next = Math.min(SLOT, box.height / ticks.length)
-    if (pitch === next) return
+    if (pitch === next && scale === window.devicePixelRatio) return
     pitch = next
+    scale = window.devicePixelRatio
     pivot = null
     rail.toggleAttribute('data-dense', pitch < 4)
     if (pointerY !== null && pitch > 0 && pitch < SLOT) move(box)
@@ -79,6 +120,11 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
   }
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize)
   observer?.observe(rail)
+  // Moving between displays can change the scale with no CSS size change.
+  const resolutions = ticks.length >= GRID_MIN_TICKS && window.matchMedia
+    ? [window.matchMedia('(resolution: 1dppx)'), window.matchMedia('(resolution: 2dppx)')]
+    : []
+  for (const query of resolutions) query.addEventListener('change', resize)
   resize()
 
   return {
@@ -104,6 +150,7 @@ export function mountTranscriptOutlineLens(rail: HTMLElement, onLayout: () => vo
       if (pitch < SLOT) paint(true)
     },
     dispose() {
+      for (const query of resolutions) query.removeEventListener('change', resize)
       observer?.disconnect()
       if (frame !== 0) cancelAnimationFrame(frame)
     },
