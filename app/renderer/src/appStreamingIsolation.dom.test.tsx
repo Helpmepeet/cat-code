@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
 import { App } from './App.js'
+import * as composerDom from './composerDom.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import { sessionDescriptor } from './sessionDescriptorFixture.js'
 import { PROTOCOL_VERSION, type CatCodeBridge, type ServerFrame } from '../../shared/protocol.js'
@@ -14,7 +15,7 @@ afterEach(async () => {
 })
 afterAll(async () => { await harness.teardown() })
 
-test('real App token batches do not execute unrelated shell work-mark consumers', async () => {
+test('real App token batches skip unrelated shell work marks and composer reconciliation', async () => {
   const sessionId = 'isolation-live'
   let receive!: (frames: ServerFrame[]) => void
   let serial = 0
@@ -33,6 +34,7 @@ test('real App token batches do not execute unrelated shell work-mark consumers'
 
   // Only Sidebar/TabBar rows read this particular map value. Observing that
   // read proves execution inside the actual consumers, not a wrapper or paint.
+  const reconcile = spyOn(composerDom, 'renderComposerDom')
   const original = Map.prototype.get
   let workReads = 0
   const reads = spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
@@ -54,12 +56,16 @@ test('real App token batches do not execute unrelated shell work-mark consumers'
     // Complete the shell's own entrance before isolating streamed updates.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
     const before = workReads
+    expect(reconcile).toHaveBeenCalled()
+    reconcile.mockClear()
     for (let token = 0; token < 20; token++) {
       await act(async () => { receive([event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ' more' } })]) })
     }
     expect(workReads).toBe(before)
+    expect(reconcile).not.toHaveBeenCalled()
     expect(tree.container.textContent).toContain('Hello more')
   } finally {
+    reconcile.mockRestore()
     reads.mockRestore()
   }
 })

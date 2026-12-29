@@ -45,6 +45,7 @@ import {
   reduceSessionImagesReplaced,
   reduceSessionImagesRestored,
   reduceSessionPastesCleared,
+  reduceSessionPastesRestored,
   removePasteOccurrence,
   selectAgentMentionItems,
   selectHistory,
@@ -358,6 +359,49 @@ describe('paste collapse model', () => {
     state = reduceSessionPastesCleared(state, S1)
     expect(selectSessionPasteList(state, S1)).toEqual([])
     expect(selectSessionPasteList(state, S2)).toHaveLength(1)
+  })
+
+  test('paste list identity stays stable across reads and changes to another session', () => {
+    let state = createPasteState()
+    const empty = selectSessionPasteList(state, S1)
+    expect(empty).toEqual([])
+    expect(selectSessionPasteList(state, S1)).toBe(empty)
+    state = reducePasteAdded(state, S2, 'other').state
+    expect(selectSessionPasteList(state, S1)).toBe(empty)
+
+    state = reducePasteAdded(state, S1, 'first').state
+    state = reducePasteAdded(state, S1, 'second').state
+    const list = selectSessionPasteList(state, S1)
+    expect(list.map(entry => entry.id)).toEqual([1, 2])
+    expect(selectSessionPasteList(state, S1)).toBe(list)
+    state = reduceSessionPastesCleared(state, S2)
+    expect(selectSessionPasteList(state, S1)).toBe(list)
+    expect(empty).toEqual([])
+  })
+
+  test('paste list invalidates on remove, same-id restore and clear without changing earlier snapshots', () => {
+    let state = createPasteState()
+    state = reducePasteAdded(state, S1, 'old').state
+    state = reducePasteAdded(state, S1, 'second').state
+    const original = selectSessionPasteList(state, S1)
+
+    state = reducePasteRemoved(state, S1, 2)
+    const removed = selectSessionPasteList(state, S1)
+    expect(removed).not.toBe(original)
+    expect(removed.map(entry => entry.id)).toEqual([1])
+
+    state = reduceSessionPastesRestored(state, S1, [{ id: 1, content: 'new', numLines: 0 }])
+    const restored = selectSessionPasteList(state, S1)
+    expect(restored).not.toBe(removed)
+    expect(restored).toEqual([{ id: 1, content: 'new', numLines: 0 }])
+
+    state = reduceSessionPastesCleared(state, S1)
+    const cleared = selectSessionPasteList(state, S1)
+    expect(cleared).not.toBe(restored)
+    expect(cleared).toEqual([])
+    expect(original.map(entry => entry.content)).toEqual(['old', 'second'])
+    expect(removed.map(entry => entry.content)).toEqual(['old'])
+    expect(restored.map(entry => entry.content)).toEqual(['new'])
   })
 })
 

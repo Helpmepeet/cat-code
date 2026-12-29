@@ -71,7 +71,7 @@ type ComposerInputProps = {
   onPointerDown: () => void
   /** `at` is the live start offset of the occurrence the user clicked. */
   onRemovePaste: (entry: PasteEntry, at: number) => void
-  onValueChange: (next: string, restoredPastes?: PasteEntry[]) => void
+  onValueChange: (next: string, restoredPastes?: readonly PasteEntry[]) => void
   placeholder: string
   placeholderDimmed?: boolean
   /**
@@ -83,7 +83,7 @@ type ComposerInputProps = {
    */
   placeholderParts?: ComposerPlaceholderParts | null
   /** Collapsed pastes for this session, oldest first. */
-  pastes: PasteEntry[]
+  pastes: readonly PasteEntry[]
   /** A live session that cannot accept input right now (history, crashed). */
   readOnly: boolean
   ref?: React.Ref<ComposerInputHandle>
@@ -266,9 +266,8 @@ export function ComposerInput({
   // programmatic rewrite, a session swap, a submit that cleared it — and
   // whenever a pill's own content changed under an unchanged draft string.
   //
-  // Compared by VALUE, not identity: `pastes` is rebuilt by a selector on every
-  // render, so an identity check would force a rebuild on every render and tear
-  // the caret out of the field mid-keystroke.
+  // Undo can restore an equivalent list with a new identity. Rebuild pills
+  // only when their displayed values change to preserve the live caret.
   const pastesSignature = pastes
     .map(entry => `${entry.id}:${entry.content.length}`)
     .join(',')
