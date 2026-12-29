@@ -92,6 +92,25 @@ test.skipIf(!layoutBrowser)('the narrow outline clears the full Focused hit targ
         };
       };
       const narrow = measure(480), wide = measure(1100);
+      const restWrapperWidth = rect(outline).width;
+      const expandedRailRight = rect(rail).right - rect(region).left;
+      const preview = document.createElement('div');
+      preview.className = 'transcript-outline-preview';
+      preview.style.top = '16px';
+      preview.innerHTML = '<button class="transcript-outline-jump">Jump to prompt</button><button class="transcript-outline-bookmark">Bookmark</button>';
+      outline.append(preview);
+      const centerReachable = button => {
+        const { left, top, width, height } = rect(button);
+        return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      };
+      const previews = [310, 480, 1100].map(width => {
+        pane.style.width = width + 'px';
+        return [rect(preview).left - rect(region).left, rect(preview).width,
+          centerReachable(preview.querySelector('.transcript-outline-bookmark')),
+          centerReachable(preview.querySelector('.transcript-outline-jump'))];
+      });
+      preview.remove();
+      pane.style.width = '1100px';
       const collapsedHeight = rect(recovered).height;
       recovered.querySelector('summary').click();
       const expandedHeight = rect(recovered).height;
@@ -99,12 +118,13 @@ test.skipIf(!layoutBrowser)('the narrow outline clears the full Focused hit targ
       const reclosedHeight = rect(recovered).height;
       outline.remove();
       const withoutRail = measure(480);
-      q('#result').textContent = JSON.stringify({ narrow, wide, withoutRail, collapsedHeight, expandedHeight, reclosedHeight });
+      q('#result').textContent = JSON.stringify({ narrow, wide, withoutRail, collapsedHeight, expandedHeight, reclosedHeight, restWrapperWidth, expandedRailRight, previews });
     </script>`)
     const run = runLayoutBrowser(file, join(scratch, 'profile'), 1240)
     const output = run.stdout.match(/<pre id="result">(.+?)<\/pre>/)?.[1]
     expect(output, run.diagnostics).toBeDefined()
-    const { narrow, wide, withoutRail, error, collapsedHeight, expandedHeight, reclosedHeight } = JSON.parse(output!)
+    const { narrow, wide, withoutRail, error, collapsedHeight, expandedHeight, reclosedHeight,
+      restWrapperWidth, expandedRailRight, previews } = JSON.parse(output!)
     expect(error).toBeUndefined()
     expect(expandedHeight).toBeGreaterThan(collapsedHeight)
     expect(reclosedHeight).toBe(collapsedHeight)
@@ -113,6 +133,8 @@ test.skipIf(!layoutBrowser)('the narrow outline clears the full Focused hit targ
     expect(wide).toEqual({ top: 16, railLeft: 10, dashWidths: ['28px', '21px'], railClear: true,
       foldReachable: true, stepReachable: true, padding: [32, 32, 32] })
     expect(withoutRail.padding).toEqual([32, 32, 32])
+    expect(restWrapperWidth).toBeLessThanOrEqual(expandedRailRight)
+    expect(previews).toEqual([[28, 238, true, true], [28, 320, true, true], [58, 320, true, true]])
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
