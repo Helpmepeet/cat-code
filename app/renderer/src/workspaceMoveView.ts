@@ -28,16 +28,25 @@ export function readWorkspaceMoveDisplay(value: unknown): WorkspaceMoveDisplay |
 const filteredRows = new WeakMap<NestedTranscriptRow[], NestedTranscriptRow[]>()
 /** Hide workspace plumbing before grouping, including any nested tool cards. */
 export function withoutWorkspaceTools(rows: NestedTranscriptRow[]): NestedTranscriptRow[] {
+  if (rows.length === 0) return rows
   const cached = filteredRows.get(rows)
   if (cached) return cached
-  const result: NestedTranscriptRow[] = []
-  for (const row of rows) {
-    if (row.kind === 'tool-use' && (row.toolName === 'ListWorkspaces' || row.toolName === 'ListProjects' || row.toolName === 'JumpWorkspace' || row.toolName === 'JumpToProject')) continue
+  let result: NestedTranscriptRow[] | undefined
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!
+    if (row.kind === 'tool-use' && (row.toolName === 'ListWorkspaces' || row.toolName === 'ListProjects' || row.toolName === 'JumpWorkspace' || row.toolName === 'JumpToProject')) {
+      result ??= rows.slice(0, index)
+      continue
+    }
     const children = withoutWorkspaceTools(row.children)
-    result.push(children === row.children ? row : { ...row, children })
+    if (children !== row.children) {
+      result ??= rows.slice(0, index)
+      result.push({ ...row, children })
+    } else {
+      result?.push(row)
+    }
   }
-  const unchanged = result.length === rows.length && result.every((row, index) => row === rows[index])
-  const value = unchanged ? rows : result
+  const value = result ?? rows
   filteredRows.set(rows, value)
   return value
 }
