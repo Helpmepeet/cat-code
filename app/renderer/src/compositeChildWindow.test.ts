@@ -76,6 +76,40 @@ describe('selectCompositeChildEntries', () => {
 })
 
 describe('withLiveChildHeights', () => {
+  test('preserves unchanged entries in a measured block near the end', () => {
+    const entries = uniformEntries(400, 120)
+    const originals = [...entries]
+    const measurements = entries.slice(390).map(entry => ({ key: entry.key, height: entry.height }))
+    expect(withLiveChildHeights(entries, measurements, 390)).toBe(entries)
+
+    measurements[4] = { key: 'k394', height: 88.25 }
+    const updated = withLiveChildHeights(entries, measurements, 390)
+    expect(updated).not.toBe(entries)
+    expect(updated[394]).toEqual({ key: 'k394', height: 88.25 })
+    expect(updated[394]).not.toBe(originals[394])
+    for (const [index, original] of originals.entries()) {
+      expect(entries[index]).toBe(original)
+      if (index !== 394) expect(updated[index]).toBe(original)
+    }
+    expect(entries).toEqual(uniformEntries(400, 120))
+  })
+
+  test('a stale or discontinuous measurement hint has the same result as no hint', () => {
+    const entries = uniformEntries(400, 120)
+    const cases = [
+      { start: 389, measurements: [{ key: 'k390', height: 44.5 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'k392', height: 88.25 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'k2', height: 88.25 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'k390', height: 44.75 }] },
+      { start: 390, measurements: [{ key: 'k390', height: 44.5 }, { key: 'missing', height: 200 }] },
+    ]
+    for (const { start, measurements } of cases) {
+      expect(withLiveChildHeights(entries, measurements, start)).toEqual(withLiveChildHeights(entries, measurements))
+    }
+    const repeated = cases[3]!
+    expect(withLiveChildHeights(entries, repeated.measurements, repeated.start)[390]?.height).toBe(44.75)
+  })
+
   test('returns the original entries when no measured height changes', () => {
     const entries = uniformEntries(4, 120)
 
