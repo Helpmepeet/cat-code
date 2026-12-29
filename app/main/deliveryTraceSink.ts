@@ -189,14 +189,18 @@ type PendingFrame = {
   rendererProcessStartedAt?: string
 }
 
-// Usually just the source and current document. Link the groups so each
-// sequence pays only for the attempts and contexts it actually sees.
+// Most sequences have one attempt, with a source and one document. Keep
+// those masks on the frame and allocate groups only for additional scopes.
 type StageGroup = { context: string | null; attempt: number; mask: number; next: StageGroup | null }
 type SequenceState = {
   trace: DeliveryTrace
   frameKind: string | undefined
   messageKind: DeliveryMessageKind | undefined
-  stages: StageGroup | null
+  ordinal: number | undefined
+  sourceMask: number
+  documentMask: number
+  document: string | null
+  extraStages: StageGroup | null
 }
 
 const stageBits = new Map(DELIVERY_STAGES.map((stage, index) => [stage, 1 << index]))
@@ -211,8 +215,12 @@ type StreamState = {
   highestByStage: Map<string, number>
   dispatch: {
     context: string
+    documentId: string
+    subscriptionEpoch: number
     nextOrdinal: number
-    bySequence: Map<number, number>
+    // A replay can dispatch sequences already below the eviction watermark.
+    // Preserve their order without reopening them for acknowledgements.
+    lateOrdinals?: Map<number, number>
     highestByStage: Map<string, number>
   } | null
   watermarks: DeliveryWatermarks
@@ -682,8 +690,12 @@ export function createDeliveryTraceSink({
       state.lastMarkedAtMs = monotonicNow()
       state.quiescenceReported = false
       state.highestSequence = Math.max(state.highestSequence, trace.sequence)
-      const context = documentId && subscriptionEpoch !== undefined
-        ? JSON.stringify([documentId, subscriptionEpoch]) : null
+      const active = state.dispatch
+      const context = !documentId || subscriptionEpoch === undefined
+        ? null
+        : active?.documentId === documentId && active.subscriptionEpoch === subscriptionEpoch
+          ? active.context
+          : JSON.stringify([documentId, subscriptionEpoch])
       if (stage === 'main.ipc.sent' && context && state.dispatch?.context !== context) {
         // The old document cannot acknowledge this one. Flush its unfinished
         // delivery records, then release its per-sequence stage keys.
@@ -693,33 +705,34 @@ export function createDeliveryTraceSink({
           }
         }
         for (const frame of state.sequences.values()) {
-          frame.stages = skipOtherDocuments(frame.stages, context)
-          for (let group = frame.stages; group; group = group.next) {
+          frame.ordinal = undefined
+          if (frame.document !== context) {
+            frame.document = null
+            frame.documentMask = 0
+          }
+          frame.extraStages = skipOtherDocuments(frame.extraStages, context)
+          for (let group = frame.extraStages; group; group = group.next) {
             group.next = skipOtherDocuments(group.next, context)
           }
         }
-        state.dispatch = { context, nextOrdinal: 0, bySequence: new Map(), highestByStage: new Map() }
+        state.dispatch = {
+          context, documentId: documentId!, subscriptionEpoch: subscriptionEpoch!,
+          nextOrdinal: 0, highestByStage: new Map(),
+        }
       }
       const sourceOrdered = isSourceOrderedStage(stage)
       const scope = sourceOrdered ? null : context
       let frame = state.sequences.get(trace.sequence)
       if (!frame) {
-        frame = { trace, frameKind: undefined, messageKind: undefined, stages: null }
+        frame = {
+          trace, frameKind: undefined, messageKind: undefined, ordinal: undefined,
+          sourceMask: 0, documentMask: 0, document: null, extraStages: null,
+        }
         state.sequences.set(trace.sequence, frame)
       } else if (stage === 'attachment.replayed' || stage === 'main.ipc.sent') {
         frame.trace = trace
       }
-      let group = frame.stages
-      while (group && (group.attempt !== trace.deliveryAttempt || group.context !== scope)) group = group.next
-      if (!group) {
-        // Share the document string across frames without interning retired documents.
-        const shared = scope === state.dispatch?.context ? state.dispatch.context : scope
-        group = { context: shared, attempt: trace.deliveryAttempt, mask: 0, next: frame.stages }
-        frame.stages = group
-      }
-      const bit = stageBits.get(stage)!
-      const duplicateStage = (group.mask & bit) !== 0
-      group.mask |= bit
+      const duplicateStage = markStage(frame, trace.deliveryAttempt, scope, stage)
       if (duplicateStage) {
         appendAnomaly(state, sessionId, trace, stage, 'trace.sequence.duplicate')
       }
@@ -732,9 +745,13 @@ export function createDeliveryTraceSink({
         state.highestByStage.set(stage, Math.max(previousAtStage, trace.sequence))
       } else if (context && state.dispatch?.context === context) {
         if (stage === 'main.ipc.sent' && !duplicateStage) {
-          state.dispatch.bySequence.set(trace.sequence, ++state.dispatch.nextOrdinal)
+          frame.ordinal = ++state.dispatch.nextOrdinal
+          if (trace.sequence <= state.evictedThrough) {
+            state.dispatch.lateOrdinals ??= new Map()
+            state.dispatch.lateOrdinals.set(trace.sequence, frame.ordinal)
+          }
         } else if (isRendererOrderedStage(stage)) {
-          const ordinal = state.dispatch.bySequence.get(trace.sequence)
+          const ordinal = frame.ordinal ?? state.dispatch.lateOrdinals?.get(trace.sequence)
           if (ordinal !== undefined) {
             const previous = state.dispatch.highestByStage.get(stage) ?? 0
             if (ordinal < previous) appendAnomaly(state, sessionId, trace, stage, 'trace.sequence.out_of_order')
@@ -961,10 +978,41 @@ function skipOtherDocuments(group: StageGroup | null, context: string): StageGro
   return group
 }
 
-function hasStage(state: StreamState, sequence: number, stage: DeliveryStage): boolean {
-  let group = state.sequences.get(sequence)?.stages
-  if (!group) return false
+/** Record a stage and return whether this same attempt and scope already saw it. */
+function markStage(frame: SequenceState, attempt: number, scope: string | null, stage: DeliveryStage): boolean {
   const bit = stageBits.get(stage)!
+  if (attempt === 1) {
+    if (scope === null) {
+      const previous = frame.sourceMask
+      frame.sourceMask |= bit
+      return (previous & bit) !== 0
+    }
+    // A queued mark can precede a document switch. If there are extra
+    // groups, the newly active document might already have one there.
+    if (frame.document === null && !frame.extraStages) frame.document = scope
+    if (frame.document === scope) {
+      const previous = frame.documentMask
+      frame.documentMask |= bit
+      return (previous & bit) !== 0
+    }
+  }
+  let group = frame.extraStages
+  while (group && (group.attempt !== attempt || group.context !== scope)) group = group.next
+  if (!group) {
+    frame.extraStages = { context: scope, attempt, mask: bit, next: frame.extraStages }
+    return false
+  }
+  const previous = group.mask
+  group.mask |= bit
+  return (previous & bit) !== 0
+}
+
+function hasStage(state: StreamState, sequence: number, stage: DeliveryStage): boolean {
+  const frame = state.sequences.get(sequence)
+  if (!frame) return false
+  const bit = stageBits.get(stage)!
+  if (((frame.sourceMask | frame.documentMask) & bit) !== 0) return true
+  let group = frame.extraStages
   while (group) {
     if ((group.mask & bit) !== 0) return true
     group = group.next
@@ -1005,7 +1053,6 @@ function trimState(
     // here or nowhere: past this line its stages are gone from memory.
     flushPendingFrames(state, 'evicted', oldest)
     state.sequences.delete(oldest)
-    state.dispatch?.bySequence.delete(oldest)
     state.evictedThrough = Math.max(state.evictedThrough, oldest)
     noteLoss(oldest, 'in_memory_eviction', { state, sessionId, streamEpoch })
   }
