@@ -746,6 +746,51 @@ test('explicit display snapshots data without running getters or proxy traps', a
   } finally { h.runtime.dispose() }
 })
 
+test('a large shared array display does not exhaust a busy notebook heap', async () => {
+  const h = harness()
+  try {
+    expect(await h.run("let held = 'x'.repeat(108 * 1024 * 1024); output(held.length);")).toMatchObject({ status: 'ok' })
+    expect(await h.run('output(Array(150_000).fill([]));')).toMatchObject({ status: 'ok' })
+    expect(await h.run('output(held.length);')).toMatchObject({ status: 'ok' })
+    const [before, repeated, after] = h.outputs.map(event => event.value)
+    expect(before).toBe(108 * 1024 * 1024)
+    expect(JSON.stringify(repeated)).toBe('[' + '[],'.repeat(149_999) + '[]]')
+    expect(after).toBe(before)
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
+test('shared display snapshots charge each expansion and do not survive a call', async () => {
+  const h = harness({ outputBytes: 1024 })
+  try {
+    expect(await h.run(`
+      const shared = { text: 'x'.repeat(60) };
+      const group = [shared, shared];
+      let oversized = group;
+      for (let i = 0; i < 25; i++) oversized = [oversized, oversized];
+      try { output(oversized); }
+      catch (error) {
+        if (!error.message.includes('Selected output exceeds the 1024-byte output limit')) throw error;
+      }
+      shared.text = 'before';
+      output(group);
+      shared.text = 'after';
+      output(group);
+    `)).toMatchObject({ status: 'ok' })
+    expect(h.outputs.map(event => event.value)).toEqual([
+      [{ text: 'before' }, { text: 'before' }], [{ text: 'after' }, { text: 'after' }],
+    ])
+    expect(await h.run(`
+      let shallow = [shared];
+      let deep = shallow;
+      for (let i = 0; i < 63; i++) deep = [deep];
+      output([shallow, deep]);
+    `)).toMatchObject({ status: 'error', error: 'JSON nesting limit' })
+    expect(h.outputs).toHaveLength(2)
+    expect(h.requests).toEqual([])
+  } finally { h.runtime.dispose() }
+})
+
 test('unsafe output keys leave saved data available without weakening tool inputs', async () => {
   const h = harness()
   try {

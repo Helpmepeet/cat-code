@@ -670,12 +670,34 @@ async function initialize(l: RuntimeLimits) {
       return writes;
     };
     const selectionBudget = ${selectionBytes};
-    const validate = (value, display, ancestors = [], depth = 0, field = 'value', copy = display) => {
+    const SelectionSnapshots = WeakMap;
+    const spendSelection = (selection, bytes) => {
+      if ((selection.remaining -= bytes) < 0) {
+        throw new ErrorType('Selected output exceeds the ' + selectionBudget + '-byte output limit. Select a smaller result.');
+      }
+    };
+    const validate = (value, display, ancestors = [], depth = 0, field = 'value', copy = display, selection) => {
       if (depth > 64) throw new ErrorType('JSON nesting limit');
-      if (display) value = displayPrimitive(value);
+      if (selection) {
+        if (depth > selection.deepest) selection.deepest = depth;
+        value = displayPrimitive(value);
+        // Count a lower bound on emitted JSON bytes. The bridge checks escapes and UTF-8.
+        if (typeof value === 'string') spendSelection(selection, value.length + 2);
+        else if (value === null) spendSelection(selection, 4);
+        else if (typeof value === 'boolean') spendSelection(selection, value ? 4 : 5);
+        else if (typeof value === 'number') spendSelection(selection, asString(value).length);
+      }
       if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
       if (typeof value === 'number' && finite(value)) return value;
       if (typeof value !== 'object') throw new ErrorType('Non-JSON data at ' + field);
+      const cached = selection && apply(lookup, selection.snapshots, [value]);
+      if (cached) {
+        const deepest = depth + cached.height;
+        if (deepest > 64) throw new ErrorType('JSON nesting limit');
+        if (deepest > selection.deepest) selection.deepest = deepest;
+        spendSelection(selection, cached.bytes);
+        return cached.snapshot;
+      }
       for (let i = 0; i < depth; i++) {
         if (ancestors[i] === value) throw new ErrorType('Non-JSON data at ' + field);
       }
@@ -687,13 +709,18 @@ async function initialize(l: RuntimeLimits) {
       }
       // Display serializes a snapshot so inherited toJSON hooks and sparse
       // array indices cannot run guest code. Shell inputs also use strict copies.
+      const before = selection?.remaining, previousDepth = selection?.deepest;
+      if (selection) selection.deepest = depth;
       const out = copy ? (array ? completionArray() : create(null)) : undefined;
+      let length = 0, entries = 0;
       if (copy && array) {
-        const length = descriptor(value, 'length').value;
+        length = descriptor(value, 'length').value;
         if (display && 2 * length + 1 > selectionBudget) throw new ErrorType('Array exceeds the selected output limit. Select a smaller result.');
         if (!display && length > ${l.messageBytes}) throw new ErrorType('Array exceeds the request limit');
+        // Delimiters, commas and at least one byte per element, even for holes.
+        if (selection) spendSelection(selection, length ? 2 * length + 1 : 2);
         out.length = length;
-      }
+      } else if (selection) spendSelection(selection, 2);
       define(ancestors, depth, completionDescriptor(value));
       const own = keys(value);
       for (let i = 0; i < own.length; i++) {
@@ -712,8 +739,26 @@ async function initialize(l: RuntimeLimits) {
           if (!array) continue;
           item = null; // Match implicit display without dropping the array position.
         }
-        const snapshot = validate(item, display, ancestors, depth + 1, key, copy);
+        if (selection) {
+          const index = array ? completionNumber(key) : -1;
+          if (array && index >= 0 && index < length && index % 1 === 0 && asString(index) === key) {
+            entries++;
+            selection.remaining++; // The array already paid for one byte at this index.
+          } else {
+            // Also bound inspection of extra array properties, which JSON does not emit.
+            spendSelection(selection, 3 + key.length + (!array && entries > 0 ? 1 : 0));
+            if (!array) entries++;
+          }
+        }
+        const snapshot = validate(item, display, ancestors, depth + 1, key, copy, selection);
         if (out) define(out, key, completionDescriptor(snapshot));
+      }
+      if (selection) {
+        if (array) spendSelection(selection, 3 * (length - entries)); // Holes serialize as null.
+        // Cache only completed snapshots. Active ancestors still reject cycles.
+        apply(put, selection.snapshots, [value, { snapshot: out, height: selection.deepest - depth,
+          bytes: before - selection.remaining }]);
+        if (previousDepth > selection.deepest) selection.deepest = previousDepth;
       }
       return out;
     };
@@ -728,7 +773,8 @@ async function initialize(l: RuntimeLimits) {
       }
       let text;
       try {
-        const snapshot = validate(value, display);
+        const selection = display ? { snapshots: new SelectionSnapshots(), remaining: selectionBudget, deepest: 0 } : undefined;
+        const snapshot = validate(value, display, undefined, 0, 'value', display, selection);
         text = stringify(display ? snapshot : value);
       } catch (error) {
         if (!display) invalidInput();
