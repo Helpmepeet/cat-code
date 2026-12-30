@@ -120,12 +120,28 @@ export const CLAUDE_SONNET_5_5_CONFIG = {
   openai: 'claude-sonnet-5-5',
 } as const satisfies ModelConfig
 
+export const CLAUDE_SONNET_5_6_CONFIG = {
+  firstParty: 'claude-sonnet-5-6',
+  bedrock: 'global.anthropic.claude-sonnet-5-6',
+  vertex: 'claude-sonnet-5-6',
+  foundry: 'claude-sonnet-5-6',
+  openai: 'claude-sonnet-5-6',
+} as const satisfies ModelConfig
+
 export const CLAUDE_OPUS_5_5_CONFIG = {
   firstParty: 'claude-opus-5-5',
   bedrock: 'anthropic.claude-opus-5-5',
   vertex: 'claude-opus-5-5',
   foundry: 'claude-opus-5-5',
   openai: 'claude-opus-5-5',
+} as const satisfies ModelConfig
+
+export const CLAUDE_OPUS_5_6_CONFIG = {
+  firstParty: 'claude-opus-5-6',
+  bedrock: 'global.anthropic.claude-opus-5-6',
+  vertex: 'claude-opus-5-6',
+  foundry: 'claude-opus-5-6',
+  openai: 'claude-opus-5-6',
 } as const satisfies ModelConfig
 
 export const CLAUDE_HAIKU_5_5_CONFIG = {
@@ -454,6 +470,11 @@ const opus4 = {
 } as const
 
 const CLAUDE_RELEASES = {
+  sonnet56: {
+    ...frontier, wire: CLAUDE_SONNET_5_6_CONFIG, family: 'sonnet', label: 'Sonnet 5.6',
+    attributionId: CLAUDE_SONNET_5_CONFIG.foundry, knowledgeCutoff: 'October 2026', effort: 'xhigh', autoMode: true,
+    vertexRegionEnv: 'VERTEX_REGION_CLAUDE_5_SONNET', requiredAdaptiveThinking: true, strictThinkingPrefix: true,
+  },
   sonnet55: {
     ...frontier, wire: CLAUDE_SONNET_5_5_CONFIG, family: 'sonnet', label: 'Sonnet 5.5',
     attributionId: CLAUDE_SONNET_5_CONFIG.foundry, knowledgeCutoff: 'June 2026', effort: 'xhigh', autoMode: true,
@@ -488,6 +509,15 @@ const CLAUDE_RELEASES = {
     wire: CLAUDE_3_5_V2_SONNET_CONFIG, family: 'sonnet', label: 'Claude 3.5 Sonnet',
     publicLabel: 'Sonnet 3.5', vertexRegionEnv: 'VERTEX_REGION_CLAUDE_3_5_SONNET',
     outputTokens: { default: 8_192, upperLimit: 8_192 },
+  },
+  // Opus 5.6 has no fast mode on the Claude API, so CLAUDE_FAST_MODE_RELEASE
+  // keeps /fast on Opus 5.5 as upstream does.
+  opus56: {
+    ...frontier, wire: CLAUDE_OPUS_5_6_CONFIG, family: 'opus', label: 'Opus 5.6',
+    attributionId: CLAUDE_OPUS_5_CONFIG.foundry, knowledgeCutoff: 'October 2026', effort: 'xhigh', autoMode: true,
+    subscriberMediumEffort: true, leanPrompt: true,
+    vertexRegionEnv: 'VERTEX_REGION_CLAUDE_5_OPUS',
+    requiredAdaptiveThinking: true, strictThinkingPrefix: true, codexTranslation: 'reject',
   },
   opus55: {
     ...frontier, wire: CLAUDE_OPUS_5_5_CONFIG, family: 'opus', label: 'Opus 5.5',
@@ -563,9 +593,12 @@ export const CLAUDE_JOB_RELEASES = {
   remoteScheduled: 'sonnet5',
 } as const satisfies Record<string, ClaudeReleaseKey>
 
+// The Opus release /fast switches to when the selected model can't run fast.
+export const CLAUDE_FAST_MODE_RELEASE = 'opus55' as const satisfies ClaudeReleaseKey
+
 const CLAUDE_FAMILIES = {
-  sonnet: { current: 'sonnet55', cloud: 'sonnet45' },
-  opus: { current: 'opus55', cloud: 'opus46' },
+  sonnet: { current: 'sonnet56', cloud: 'sonnet45' },
+  opus: { current: 'opus56', cloud: 'opus46' },
   haiku: { current: 'haiku55', cloud: 'haiku45' },
   fable: { current: 'fable52', cloud: 'fable52' },
 } as const satisfies Record<ClaudeFamily, Record<'current' | 'cloud', ClaudeReleaseKey>>

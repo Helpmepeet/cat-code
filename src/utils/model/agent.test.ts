@@ -6,12 +6,13 @@ import {
   setSessionProvider,
 } from '../../bootstrap/state.js'
 import { AGENT_MODEL_OPTIONS, getAgentModelOptions, resolveAgentModel } from './agent.js'
-import { currentCodexRelease } from './configs.js'
+import { currentClaudeRelease, currentCodexRelease } from './configs.js'
 import { getCanonicalName } from './model.js'
 import { getModelStrings } from './modelStrings.js'
 import type { APIProvider } from './providers.js'
 
 const getAgentModel = (...args: Parameters<typeof resolveAgentModel>) => resolveAgentModel(...args).model
+const currentOpus = currentClaudeRelease('opus')
 
 describe('getAgentModel explicit override', () => {
   beforeAll(() => {
@@ -111,28 +112,28 @@ describe('subagent Opus resolution per session provider', () => {
     resetModelStringsForTestingOnly()
   })
 
-  test('a Codex session resolves the opus alias to Opus 5.5, not Opus 4.6', () => {
+  test('a Codex session resolves the opus alias to current Opus, not Opus 4.6', () => {
     // The operator's real shape: settings model gpt-5.6-sol, session provider
     // openai. `getAPIProvider() !== 'firstParty'` used to sweep openai into the
     // lagging-3P branch and hand every subagent Opus 4.6.
     const resolved = withProvider('openai', () =>
       getAgentModel(undefined, 'gpt-5.6-sol', 'opus', 'default'),
     )
-    expect(resolved).toBe('claude-opus-5-5')
+    expect(resolved).toBe(currentOpus.wire.firstParty)
   })
 
-  test('an agent-file opus pin in a Codex session also resolves to Opus 5.5', () => {
+  test('an agent-file opus pin in a Codex session also resolves to current Opus', () => {
     const resolved = withProvider('openai', () =>
       getAgentModel('opus', 'gpt-5.6-sol', undefined, 'default'),
     )
-    expect(resolved).toBe('claude-opus-5-5')
+    expect(resolved).toBe(currentOpus.wire.firstParty)
   })
 
   test('first-party sessions are unchanged', () => {
     const resolved = withProvider('firstParty', () =>
       getAgentModel(undefined, 'gpt-5.6-sol', 'opus', 'default'),
     )
-    expect(resolved).toBe('claude-opus-5-5')
+    expect(resolved).toBe(currentOpus.wire.firstParty)
   })
 
   for (const provider of ['bedrock', 'vertex', 'foundry'] as const) {
@@ -147,7 +148,7 @@ describe('subagent Opus resolution per session provider', () => {
   }
 })
 
-describe('explicit Opus 5.5 subagent pin', () => {
+describe('explicit Opus subagent pin', () => {
   const originalProvider = getSessionProvider()
 
   beforeAll(() => {
@@ -159,12 +160,12 @@ describe('explicit Opus 5.5 subagent pin', () => {
     resetModelStringsForTestingOnly()
   })
 
-  test('is offered as a selectable subagent model', () => {
-    expect(AGENT_MODEL_OPTIONS).toContain('claude-opus-5-5')
+  test('offers the current Opus release as a selectable subagent model', () => {
+    expect(AGENT_MODEL_OPTIONS).toContain(currentOpus.wire.firstParty)
     expect(
-      getAgentModelOptions().find(option => option.value === 'claude-opus-5-5')
+      getAgentModelOptions().find(option => option.value === currentOpus.wire.firstParty)
         ?.label,
-    ).toBe('Opus 5.5')
+    ).toBe(currentOpus.label)
   })
 
   test('survives an Opus 4.6 parent, which the bare opus alias does not', () => {

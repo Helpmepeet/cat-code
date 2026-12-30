@@ -1,4 +1,4 @@
-import { CODEX_ROUTES, currentClaudeRelease, currentCodexRelease, getCodexRelease, matchClaudeCapability } from './model/configs.js'
+import { CLAUDE_FAST_MODE_RELEASE, CODEX_ROUTES, currentCodexRelease, getClaudeRelease, getCodexRelease, matchClaudeCapability } from './model/configs.js'
 import axios from 'axios'
 import { getOauthConfig, OAUTH_BETA_HEADER } from 'src/constants/oauth.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js'
@@ -145,7 +145,7 @@ export function getFastModeUnavailableReason(): string | null {
   return null
 }
 
-const fastModeOpus = currentClaudeRelease('opus')
+const fastModeOpus = getClaudeRelease(CLAUDE_FAST_MODE_RELEASE)
 export const FAST_MODE_MODEL_DISPLAY = fastModeOpus.fastModeLabel ?? fastModeOpus.label
 
 export function getFastModeModelDisplay(): string {
@@ -164,7 +164,10 @@ export function getFastModeModel(): string {
   if (getAPIProvider() === 'openai') {
     return currentCodexRelease(CODEX_ROUTES.fastMode).id
   }
-  return 'opus' + (isOpus1mMergeEnabled() ? '[1m]' : '')
+  // The opus alias follows the family; pin the fast mode release when the
+  // current Opus can't run fast.
+  const opus = isFastModeSupportedByModel('opus') ? 'opus' : fastModeOpus.wire.firstParty
+  return opus + (isOpus1mMergeEnabled() ? '[1m]' : '')
 }
 
 export function getInitialFastModeSetting(model: ModelSetting): boolean {

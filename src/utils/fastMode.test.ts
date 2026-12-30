@@ -51,6 +51,22 @@ describe('fast mode', () => {
     expect(isFastModeSupportedByModel(getFastModeModel())).toBe(true)
   })
 
+  // Opus 5.6 can't run fast on the Claude API, so the opus alias alone would
+  // leave /fast on a model that rejects it.
+  test('lands first-party fast mode on an Opus release that can run fast', () => {
+    // Skip the subscription lookup behind the [1m] suffix; only the release matters here.
+    const original = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
+    process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1'
+    try {
+      setSessionProvider('firstParty')
+
+      expect(isFastModeSupportedByModel(getFastModeModel())).toBe(true)
+    } finally {
+      if (original === undefined) delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
+      else process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = original
+    }
+  })
+
   test('is available for Codex/OpenAI provider sessions', () => {
     setIsInteractive(true)
     setSessionProvider('openai')

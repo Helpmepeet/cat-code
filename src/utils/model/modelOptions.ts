@@ -361,7 +361,7 @@ function getModelOptionsBase(fastMode = false): ModelOption[] {
     return standardOptions
   }
 
-  // PAYG 1P API: Default + Fable + Opus 5.5 + Opus 1M + Sonnet 5.5 + Haiku
+  // PAYG 1P API: Default + Fable + Opus + Opus 1M + Sonnet + Haiku
   if (getAPIProvider() === 'firstParty') {
     const payg1POptions = [getDefaultOptionForUser(fastMode)]
     payg1POptions.push(getCurrentClaudeOption('fable'))
@@ -485,7 +485,7 @@ function resolveSettingOrNull(setting: string): string | null {
  * Whether an option already offers `setting`. The raw string is the fast path;
  * the resolved comparison catches the alias-vs-canonical split that otherwise
  * appends a second, byte-identical row — the picker offers Sonnet as the alias
- * `sonnet`, while a Codex session persists the canonical `claude-sonnet-5-5`
+ * `sonnet`, while a Codex session persists the canonical `claude-sonnet-5-6`
  * in a provider-dependent row. The `[1m]` suffix survives
  * resolution, so a 1M variant stays distinct from its base model.
  */

@@ -12,11 +12,13 @@ import {
   CLAUDE_OPUS_4_CONFIG,
   CLAUDE_OPUS_5_CONFIG,
   CLAUDE_OPUS_5_5_CONFIG,
+  CLAUDE_OPUS_5_6_CONFIG,
   CLAUDE_SONNET_4_5_CONFIG,
   CLAUDE_SONNET_4_6_CONFIG,
   CLAUDE_SONNET_4_CONFIG,
   CLAUDE_SONNET_5_CONFIG,
   CLAUDE_SONNET_5_5_CONFIG,
+  CLAUDE_SONNET_5_6_CONFIG,
   getCodexRelease,
   getExactClaudeRelease,
   GPT_6_1_TERRA_CONFIG,
@@ -60,6 +62,8 @@ const COST_FABLE_52 = { inputTokens: 8, outputTokens: 40, promptCacheWriteTokens
 
 export const COST_SONNET_55 = { inputTokens: 2, outputTokens: 10, promptCacheWriteTokens: 2.5, promptCacheReadTokens: 0.2, webSearchRequests: 0.01 } as const satisfies ModelCosts
 export const COST_OPUS_55 = { inputTokens: 4, outputTokens: 20, promptCacheWriteTokens: 5, promptCacheReadTokens: 0.4, webSearchRequests: 0.01 } as const satisfies ModelCosts
+const COST_SONNET_56 = { inputTokens: 2, outputTokens: 10, promptCacheWriteTokens: 2.5, promptCacheReadTokens: 0.1, webSearchRequests: 0.01 } as const satisfies ModelCosts
+const COST_OPUS_56 = { inputTokens: 4, outputTokens: 20, promptCacheWriteTokens: 5, promptCacheReadTokens: 0.2, webSearchRequests: 0.01 } as const satisfies ModelCosts
 
 // https://developers.openai.com/api/docs/models/gpt-6.1-terra
 export const COST_GPT_61_TERRA = {
@@ -93,6 +97,8 @@ const STANDARD_CONFIG_COSTS = [
   [CLAUDE_OPUS_5_CONFIG, COST_TIER_5_25],
   [CLAUDE_SONNET_5_5_CONFIG, COST_SONNET_55],
   [CLAUDE_OPUS_5_5_CONFIG, COST_OPUS_55],
+  [CLAUDE_SONNET_5_6_CONFIG, COST_SONNET_56],
+  [CLAUDE_OPUS_5_6_CONFIG, COST_OPUS_56],
   [CLAUDE_FABLE_5_CONFIG, COST_FABLE_10_50],
   [CLAUDE_FABLE_5_2_CONFIG, COST_FABLE_52],
   [GPT_6_1_TERRA_CONFIG, COST_GPT_61_TERRA],

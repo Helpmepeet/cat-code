@@ -9,7 +9,7 @@ import { collectIndexedUsage, emptyUsageIndexMetrics, readSavedUsage, usageIndex
 import { collectRetainedUsage, UsageResourceError } from './statsUsage.js';
 import { projectAutoModeDiagnosticPayload, reduceAutoModeUsage, type RetainedAutoModeRecord } from './autoModeUsage.js';
 import { UsageFailure } from './statsFailure.js';
-import { usageProjectId } from '../../app/shared/usageDashboard.js';
+import { USAGE_PRICING_VERSION, usageProjectId } from '../../app/shared/usageDashboard.js';
 import { fitUsageDashboardSnapshot, groupUsageSummary } from '../../app/sidecar/usageSummary.js';
 import * as debug from './debug.js';
 const roots: string[] = [];
@@ -979,7 +979,7 @@ test('pricing-rate revisions invalidate saved summaries without rereading unchan
     let reads = 0;
     const rebuilt = await collectIndexedUsage([file], cutoff, { ...opts(path), onReadSource() { reads++; } });
     expect(reads).toBe(0);
-    expect(rebuilt.pricingVersion).toBe(5);
+    expect(rebuilt.pricingVersion).toBe(USAGE_PRICING_VERSION);
     expect(rebuilt.ranges).toEqual(original.ranges);
 });
 

@@ -283,7 +283,7 @@ export function getDefaultCodexModel(): ModelName {
  *
  * This handles the built-in default:
  * - Opus for Max and Team Premium users
- * - Sonnet 5.5 for all other users (including Team Standard, Pro, Enterprise)
+ * - Sonnet for all other users (including Team Standard, Pro, Enterprise)
  *
  * @returns The default model setting to use
  */
