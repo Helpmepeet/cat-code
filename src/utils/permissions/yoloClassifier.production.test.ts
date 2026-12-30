@@ -16,6 +16,7 @@ test('Claude-only Auto defaults and missing-account fallback cross the real retr
     const { sideQuery } = await import(${JSON.stringify(join(sourceRoot, 'utils/sideQuery.ts'))})
     const { CannotRetryError } = await import(${JSON.stringify(join(sourceRoot, 'services/api/withRetry.ts'))})
     const { currentCodexRelease } = await import(${JSON.stringify(join(sourceRoot, 'utils/model/configs.ts'))})
+    const { setSessionProvider } = await import(${JSON.stringify(join(sourceRoot, 'bootstrap/state.ts'))})
     const { getGlobalConfig } = await import(${JSON.stringify(join(sourceRoot, 'utils/config.ts'))})
     const { resetSettingsCache } = await import(${JSON.stringify(join(sourceRoot, 'utils/settings/settingsCache.ts'))})
     const { writeFile } = await import('node:fs/promises')
@@ -41,7 +42,11 @@ test('Claude-only Auto defaults and missing-account fallback cross the real retr
     const cfg = getGlobalConfig()
     cfg.codexOAuth = { accessToken: 'synthetic', refreshToken: 'synthetic',
       expiresAt: Date.now() + 3600000, accountId: 'synthetic' }
+    setSessionProvider('firstParty')
+    expect(_forTest.getClassifierModel()).toBe('sonnet')
+    setSessionProvider('openai')
     expect(_forTest.getClassifierModel()).toBe(currentCodexRelease('terra').id)
+    setSessionProvider(null)
     delete cfg.codexOAuth
     await writeFile(process.env.CLAUDE_CONFIG_DIR + '/settings.json', JSON.stringify({
       autoMode: { model: 'claude-custom-explicit' } }))

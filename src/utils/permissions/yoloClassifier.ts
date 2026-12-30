@@ -36,6 +36,7 @@ import {
 } from '../envUtils.js'
 import { errorMessage } from '../errors.js'
 import { hasCodexTokens } from '../auth.js'
+import { getAPIProvider } from '../model/providers.js'
 import { getCwd } from '../cwd.js'
 import type { Attachment } from '../attachments.js'
 import { lazySchema } from '../lazySchema.js'
@@ -1894,9 +1895,11 @@ type AutoModeConfig = {
 export function getConfiguredAutoModeModel(): string {
   const envModel = process.env.CLAUDE_CODE_AUTO_MODE_MODEL
   if (envModel) return envModel
+  // Review with the session's own provider. A Claude session with Codex
+  // credentials signed in had its Script reviews fail on the Codex reviewer.
   // A temporarily capped Codex account still counts as configured.
-  // Claude-only installs should not spend an attempt on missing Codex auth.
-  return getAutoModeConfig()?.model ?? (hasCodexTokens() ? currentCodexRelease(CODEX_ROUTES.classifier).id : 'sonnet')
+  return getAutoModeConfig()?.model ??
+    (getAPIProvider() === 'openai' && hasCodexTokens() ? currentCodexRelease(CODEX_ROUTES.classifier).id : 'sonnet')
 }
 
 function getClassifierMaxRetries(): number {
