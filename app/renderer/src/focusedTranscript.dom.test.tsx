@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test'
 import { act } from 'react'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
+import { FilePaneContext } from './filePaneContext.js'
 import { TranscriptRowsView } from './TranscriptView.js'
 import { TranscriptModeContext, type TranscriptMode } from './transcriptMode.js'
 import { ToolsExpandedContext } from './toolsExpanded.js'
@@ -69,7 +70,7 @@ test('a step naming one finished command shows its output without repeating the 
 test('successful work folds at turn end and reopens with all updates, independent of expanded tool detail', async () => {
   const tree = await harness.mount(view(complete, false, true))
   const head = tree.container.querySelector('.focused-fold-head')!
-  expect(head.textContent).toContain('Worked')
+  expect(head.textContent).toBe('Ran tests 1m 44s')
   expect(head.textContent).toContain('1m 44s')
   expect(head.getAttribute('aria-expanded')).toBe('false')
   expect(tree.container.textContent).toContain('The loader is fixed.')
@@ -308,7 +309,7 @@ test('the head holds its live wording briefly when the turn finishes, then shows
   expect(tree.container.querySelector('.focused-fold-head .focused-fold-label')?.textContent).toBe('Working')
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 140)) })
   const head = tree.container.querySelector('.focused-fold-head')!
-  expect(head.textContent).toContain('Worked')
+  expect(head.textContent).toBe('Ran tests 1m 44s')
   expect(head.textContent).toContain('1m 44s')
 })
 
@@ -495,4 +496,36 @@ test('computer steps read as their own titles, with the latest screenshot under 
   await click(tree.container.querySelector('.focused-shot'))
   expect(tree.container.querySelector('.focused-step-head')?.getAttribute('aria-expanded')).toBe('true')
   expect(tree.container.querySelector('.focused-shot')).toBeNull()
+})
+
+test('a finished turn lists the files it changed under its closed line, and each opens in the file pane', async () => {
+  const edits = Array.from({ length: 9 }, (_, index) => ({ ...source(`edit-${index}`), kind: 'tool-use', toolUseId: `edit-${index}`, toolName: 'Edit', toolFamily: 'edit',
+    input: { file_path: `/repo/part-${index}.ts` }, status: 'success', agentCompletion: null,
+    result: { content: 'ok', isError: false, diff: { filePath: `/repo/part-${index}.ts`, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['+a', '-b'] }] } } }) as unknown as NestedTranscriptRow)
+  const opened: string[] = []
+  const opener = (async (_session: string, path: string) => { opened.push(path); return { ok: true } }) as never
+  const render = (rows: NestedTranscriptRow[], live: boolean) => <FilePaneContext.Provider value={opener}>{view(rows, live)}</FilePaneContext.Provider>
+  const tree = await harness.mount(render([user, ...edits], true))
+  expect(tree.container.querySelector('.focused-files')).toBeNull()
+  await tree.unmount()
+  const done = await harness.mount(render([user, ...edits, text('answer', 'Done.'), result], false))
+  expect(done.container.querySelector('.focused-fold-head')?.getAttribute('aria-expanded')).toBe('false')
+  expect(done.container.querySelector('.focused-fold-head')?.textContent).toBe('Edited 9 files 1m 44s')
+  const files = () => [...done.container.querySelectorAll<HTMLElement>('.focused-files > .focused-file')]
+  expect(files().map(file => file.textContent)).toEqual([...Array.from({ length: 6 }, (_, index) => `part-${index}.ts+1−1`), '3 more'])
+  await click(files()[1]!)
+  expect(opened).toEqual(['/repo/part-1.ts'])
+  await click(files()[6]!)
+  expect(files()).toHaveLength(9)
+})
+
+test('a refused step leads with its shield instead of a tool icon', async () => {
+  const refused = { ...tool, status: 'error', result: { content: 'Denied', isError: true, diff: null }, autoModeReview: { outcome: 'blocked', reason: 'Deletes build output', startedAt: 0, completedAt: 1 } } as unknown as NestedTranscriptRow
+  const tree = await harness.mount(view([user, refused, text('answer', 'Skipped.'), result]))
+  await click(tree.container.querySelector('.focused-fold-head'))
+  const head = tree.container.querySelector('.focused-step-head')!
+  expect(head.querySelectorAll('.auto-mode-review')).toHaveLength(1)
+  expect(head.querySelector('.focused-step-gutter .auto-mode-review')).not.toBeNull()
+  expect(head.querySelector('.focused-step-gutter')?.hasAttribute('aria-hidden')).toBe(false)
+  expect(head.querySelector('[data-script-icon]')).toBeNull()
 })

@@ -24,9 +24,7 @@ test('Focused preview folds completed work, keeps real tools and reasoning reach
   expect(APPEARANCE_PREVIEW_FOCUSED_TURN.completed).toBe(true)
   const { container } = await harness.mount(preview('focused', 0, true))
   const fold = container.querySelector<HTMLButtonElement>('.focused-fold-head')!
-  expect(fold.textContent).toContain('Worked')
-  expect(fold.textContent).toContain('1m 44s')
-  expect(fold.textContent).toContain('1m 44s · read 1 · searched 1 · ran 1')
+  expect(fold.textContent).toBe('Ran tests 1m 44s')
   expect(fold.getAttribute('aria-expanded')).toBe('false')
   expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
   expect(container.querySelector('.appearance-preview-reply')?.textContent).toContain(PROSE_PREVIEW_CHUNKS.join(''))

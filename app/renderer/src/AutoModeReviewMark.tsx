@@ -25,7 +25,7 @@ function useReviewTooltip<T extends HTMLElement>(visible: boolean, text: string 
   return { anchor, tooltip, id }
 }
 
-function ReviewShield({ outcome, size = 13 }: { outcome?: ReviewSummary['outcome']; size?: number }) {
+export function ReviewShield({ outcome, size = 13 }: { outcome?: ReviewSummary['outcome']; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M12 3l7 3v5c0 4.5-3 7.8-7 10-4-2.2-7-5.5-7-10V6z" />

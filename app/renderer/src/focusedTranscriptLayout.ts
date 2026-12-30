@@ -11,9 +11,20 @@ import { countDiff, countWrittenLines, selectToolDiffs } from './toolDiffs.js'
 import { isMemoryRecall } from './memoryRecall.js'
 import { isSessionBrowserTool } from './browserToolPresentation.js'
 
+/** Lines each finished edit added and removed, summed per file. Not a net diff: a line edited twice counts twice. */
+export type FocusedChangedFile = {
+  path: string
+  additions: number
+  deletions: number
+  /** The top-level row that changed it, which knows the folder a relative path belongs to. */
+  rowId: string
+}
+
 export type FocusedSummary = {
   readPaths: readonly string[]
+  /** Includes files a failed edit was for. */
   editedPaths: readonly string[]
+  changedFiles: readonly FocusedChangedFile[]
   searchedPatterns: readonly string[]
   commands: number
   otherFamilies: Readonly<Partial<Record<ToolFamily, number>>>
@@ -112,9 +123,12 @@ function createdLineCount(row: NestedToolUseRow): number | null {
 }
 
 /** Recover missing Script totals when the child results cover every changed file. */
-function scriptTotals(row: NestedToolUseRow, cell: CodeModeEnvelope): { adds: number; dels: number } | null {
-  let adds = 0, dels = 0
-  const counted = new Set<string>()
+function scriptTotals(row: NestedToolUseRow, cell: CodeModeEnvelope): ReadonlyMap<string, { adds: number; dels: number }> | null {
+  const counted = new Map<string, { adds: number; dels: number }>()
+  const add = (path: string, adds: number, dels: number) => {
+    const file = counted.get(path)
+    counted.set(path, { adds: (file?.adds ?? 0) + adds, dels: (file?.dels ?? 0) + dels })
+  }
   const children = new Map<string, NestedToolUseRow>()
   for (const child of row.children) {
     if (child.kind !== 'tool-use' || child.sessionId !== row.sessionId) continue
@@ -131,27 +145,29 @@ function scriptTotals(row: NestedToolUseRow, cell: CodeModeEnvelope): { adds: nu
       const created = createdLineCount(child)
       const path = toolCardFilePath(child)
       if (created === null || !path) return null
-      adds += created
-      counted.add(path)
+      add(path, created, 0)
       continue
     }
     for (const diff of diffs) {
       // An empty hunk list also represents an unavailable diff.
       if (!diff.hunks.length) return null
       const counts = countDiff(diff)
-      adds += counts.adds
-      dels += counts.dels
-      counted.add(diff.filePath)
+      add(diff.filePath, counts.adds, counts.dels)
     }
   }
-  return cell.changedFiles.every(file => counted.has(file.path) || [...counted].some(path =>
+  return cell.changedFiles.every(file => counted.has(file.path) || [...counted.keys()].some(path =>
     !file.path.startsWith('/') && path.endsWith(`/${file.path}`) ||
-    !path.startsWith('/') && file.path.endsWith(`/${path}`))) ? { adds, dels } : null
+    !path.startsWith('/') && file.path.endsWith(`/${path}`))) ? counted : null
 }
 
 /** Only top-level calls contribute counts; their original nested rows remain reachable. */
 export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): FocusedSummary {
   const reads = new Set<string>(), edits = new Set<string>(), searches = new Set<string>()
+  const files = new Map<string, FocusedChangedFile>()
+  const changed = (path: string, adds: number, dels: number, rowId: string) => {
+    const file = files.get(path)
+    files.set(path, { path, additions: (file?.additions ?? 0) + adds, deletions: (file?.deletions ?? 0) + dels, rowId })
+  }
   const other: Partial<Record<ToolFamily, number>> = {}
   let commands = 0, toolCalls = 0, additions = 0, deletions = 0, errorCount = 0, stoppedCount = 0, blockedCount = 0, notRunCount = 0, questions = 0, recalls = 0
   let browserCalls = 0, browserFailures = 0
@@ -227,12 +243,14 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
         edits.add(file.path)
         additions += file.additions ?? 0
         deletions += file.deletions ?? 0
+        changed(file.path, file.additions ?? 0, file.deletions ?? 0, row.id)
       }
       if (cell?.changedFiles.length && cell.changedFiles.every(file => file.additions === undefined && file.deletions === undefined)) {
         const totals = scriptTotals(row, cell)
-        if (totals) {
-          additions += totals.adds
-          deletions += totals.dels
+        for (const [path, { adds, dels }] of totals ?? []) {
+          additions += adds
+          deletions += dels
+          changed(path, adds, dels, row.id)
         }
       }
       continue
@@ -263,15 +281,16 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
       }
       continue
     }
-    additions += createdLineCount(row) ?? 0
+    const created = createdLineCount(row) ?? 0
+    additions += created
     switch (row.toolFamily) {
       case 'read': if (isMemoryRecall(row)) recalls++; else if (path) reads.add(path); break
       case 'edit': case 'write': {
         // Diffs name every file a call changed (added below). Without them, a patch's
         // headers still say which files it was for, as a failed patch has none.
         if (!diffs.length) {
-          if (path) edits.add(path)
-          for (const header of patchFilePaths(row)) edits.add(header)
+          if (path) { edits.add(path); changed(path, created, 0, row.id) }
+          for (const header of patchFilePaths(row)) { edits.add(header); changed(header, 0, 0, row.id) }
         }
         break
       }
@@ -287,15 +306,25 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     }
     for (const diff of diffs) {
       edits.add(diff.filePath)
+      let adds = 0, dels = 0
       for (const hunk of diff.hunks) for (const line of hunk.lines) {
-        if (line.startsWith('+')) additions++
-        else if (line.startsWith('-')) deletions++
+        if (line.startsWith('+')) adds++
+        else if (line.startsWith('-')) dels++
       }
+      additions += adds
+      deletions += dels
+      changed(diff.filePath, adds, dels, row.id)
     }
   }
   // A patch header is relative and a diff path absolute; one file must not count twice.
   for (const edited of [...edits]) {
     if (!edited.startsWith('/') && [...edits].some(other => other.endsWith(`/${edited}`))) edits.delete(edited)
+  }
+  for (const [path, file] of [...files]) {
+    const absolute = path.startsWith('/') ? undefined : [...files.keys()].find(other => other.endsWith(`/${path}`))
+    if (absolute === undefined) continue
+    files.delete(path)
+    changed(absolute, file.additions, file.deletions, files.get(absolute)!.rowId)
   }
   // Paths still name what a failed edit was for; only the words stop calling it edited.
   const editedPaths = new Set([...edits, ...attemptedEdits])
@@ -353,7 +382,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   }
   const summary = parts.join(', ') || (tried.length ? tried.join(', ') : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
     : toolCalls && !errorCount ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : hasTools ? 'Tool activity' : 'Reasoned')
-  return { readPaths: [...reads], editedPaths: [...editedPaths], searchedPatterns: [...searches], commands,
+  return { readPaths: [...reads], editedPaths: [...editedPaths], changedFiles: [...files.values()], searchedPatterns: [...searches], commands,
     otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
     compact: compact.join(' · ') || (refusedAll || tried.length || errorCount ? '' : summary), activeCall }
 }
@@ -417,6 +446,36 @@ export function deriveFocusedSegments(rows: readonly NestedTranscriptRow[]): rea
   }
   segmentCache.set(rows, segments)
   return segments
+}
+
+const finishedSegments = new WeakMap<FocusedSegment, readonly FocusedSegment[]>()
+
+/**
+ * A finished stretch gives each Script its own line, since a Script says in a
+ * sentence what it was for. Plain calls between them stay counted together.
+ * Live stretches keep one rolling line.
+ */
+export function separateFinishedScripts(segment: FocusedSegment): readonly FocusedSegment[] {
+  const tools = segment.rows.filter(row => row.kind === 'tool-use')
+  if (segment.kind !== 'stretch' || tools.length < 2 || !tools.some(row => row.toolName === 'REPL')) return [segment]
+  const cached = finishedSegments.get(segment)
+  if (cached) return cached
+  const groups: NestedTranscriptRow[][] = []
+  let open: NestedTranscriptRow[] | null = null
+  for (const row of segment.rows) {
+    if (row.kind === 'tool-use' && row.toolName === 'REPL') {
+      groups.push([row])
+      open = null
+    } else if (row.kind !== 'tool-use' && groups.length) groups.at(-1)!.push(row)
+    else {
+      if (!open) groups.push(open = [])
+      open.push(row)
+    }
+  }
+  const result = groups.map((rows): FocusedSegment =>
+    ({ kind: 'stretch', id: `focused-stretch:${rows[0]!.id}`, rows, ...summarizeFocusedWork(rows) }))
+  finishedSegments.set(segment, result)
+  return result
 }
 
 const cache = new WeakMap<readonly NestedTranscriptRow[], Map<boolean, readonly FocusedTranscriptItem[]>>()

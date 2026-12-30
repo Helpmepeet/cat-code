@@ -628,14 +628,16 @@ test('a running agent shows its latest three calls, and a child that has not rep
   expect(tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"])')).toHaveLength(0)
 })
 
-test('web, skill and MCP calls carry their family mark and colour', async () => {
+test('skill and MCP calls carry their family mark and colour, and a web call the web icon', async () => {
+  const web = await harness.mount(view(answer(toolCalls(start(), [{ id: 'w', name: 'WebFetch', input: { url: 'https://bun.sh/docs', prompt: 'x' } }]), 'w', 'ok')))
+  expect(web.container.querySelector('.focused-step-gutter [data-script-icon="web"] svg')).not.toBeNull()
+  await web.unmount()
   for (const [call, mark, colour] of [
-    [{ id: 'w', name: 'WebFetch', input: { url: 'https://bun.sh/docs', prompt: 'x' } }, '↗', 'text-[light-dark(#0e7490,#22d3ee)]'],
     [{ id: 's', name: 'Skill', input: { skill: 'design-html' } }, '§', 'text-[light-dark(#0f766e,#5eead4)]'],
     [{ id: 'm', name: 'mcp__cua-driver__click', input: { element_index: 3 } }, '⧉', 'text-[light-dark(#7c3aed,#c084fc)]'],
   ] as const) {
     const tree = await harness.mount(view(answer(toolCalls(start(), [call]), call.id, 'ok')))
-    const glyph = tree.container.querySelector('.focused-step-mark')!
+    const glyph = tree.container.querySelector('.focused-step-gutter .focused-icon')!
     expect(glyph.textContent).toBe(mark)
     expect(glyph.className).toContain(colour)
     await tree.unmount()
@@ -652,7 +654,7 @@ test('SendMessage and ToolSearch read as their own sentences', async () => {
   tree = await harness.mount(view(endTurn(search, null), 'focused', null, false))
   await openTurn(tree)
   expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Loaded TaskOutput')
-  expect(tree.container.querySelector('.focused-step-mark')?.textContent).toBe('⌕')
+  expect(tree.container.querySelector('.focused-step-gutter .focused-icon')?.textContent).toBe('⌕')
 })
 
 test('a call waiting for approval is warned, not shimmered', async () => {
@@ -740,7 +742,7 @@ test('failed reads name attempts while a successful retry is the only completed 
   state = toolCalls(state, [read('retry', '/repo/found.ts')])
   state = answer(state, 'retry', 'export {}')
   const retry = await harness.mount(view(endTurn(state, 'Found it.'), 'focused', null, false, '/repo'))
-  expect(foldHead(retry).textContent).toContain('read 1')
+  expect(foldHead(retry).textContent).toContain('Read a file')
   expect(foldHead(retry).textContent).not.toContain('failed')
   await openTurn(retry)
   expect(visibleText(retry.container.querySelector('.focused-step-text'))).toBe('Read 1 file')

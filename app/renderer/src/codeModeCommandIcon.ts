@@ -58,6 +58,15 @@ function addShellKinds(command: string, kinds: Set<CodeModeCommandKind>): void {
   }
 }
 
+export function commandIconForKinds(kinds: readonly CodeModeCommandKind[]): CodeModeCommandIconIntent {
+  switch (kinds.length) {
+    case 0: return SCRIPT_ICON
+    case 1: return { key: kinds[0]!, kinds }
+    case 2: return { key: [...kinds].sort().join('+') as CodeModeCommandPairKey, kinds }
+    default: return { key: 'pipeline', kinds }
+  }
+}
+
 /** Classify recorded children only; Script source is not execution evidence. */
 export function classifyCodeModeCommandIcon(calls: readonly CodeModeCall[]): CodeModeCommandIconIntent {
   const distinct = new Set<CodeModeCommandKind>()
@@ -75,11 +84,5 @@ export function classifyCodeModeCommandIcon(calls: readonly CodeModeCall[]): Cod
       default: distinct.add(call.name === 'ToolSearch' ? 'search' : 'bash'); break
     }
   }
-  const kinds = [...distinct]
-  switch (kinds.length) {
-    case 0: return SCRIPT_ICON
-    case 1: return { key: kinds[0]!, kinds }
-    case 2: return { key: [...kinds].sort().join('+') as CodeModeCommandPairKey, kinds }
-    default: return { key: 'pipeline', kinds }
-  }
+  return commandIconForKinds([...distinct])
 }

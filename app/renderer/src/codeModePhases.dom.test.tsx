@@ -261,7 +261,7 @@ test('mixed Focused steps keep diffs, reviews and concurrent live output with th
     .filter(preview => !preview.closest('[aria-hidden="true"]')).map(preview => preview.querySelector('.focused-ticker')?.textContent)
   expect(head.querySelector('.focused-step-text')?.textContent).toBe('Edited 1 file')
   expect(head.querySelector('.focused-diff')?.textContent).toBe('+1−1')
-  expect(head.querySelector('[data-script-icon]')).toBeNull()
+  expect(head.querySelectorAll('[data-script-icon]')).toHaveLength(1)
   expect(previews()).toEqual(['renderer output', 'test output'])
   await act(async () => head.click())
   const cards = [...tree.container.querySelectorAll('.focused-step-body .code-mode')]
@@ -297,7 +297,7 @@ test('Focused keeps a detached Script running after its launch turn finishes', a
   expect(step.textContent).not.toContain('Stopped')
 })
 
-test('the collapsed Focused group shows both detached Scripts still running after the turn ends', async () => {
+test('a finished turn names both detached Scripts still running, each on its own step', async () => {
   const data = fixture('focused-detached-group')
   data.submitted()
   data.receipt('running', 'first-task')
@@ -308,20 +308,19 @@ test('the collapsed Focused group shows both detached Scripts still running afte
   const turn = tree.container.querySelector<HTMLButtonElement>('.focused-fold-head')!
   expect(turn.textContent).toContain('2 scripts running')
   if (turn.getAttribute('aria-expanded') === 'false') await act(async () => { turn.click() })
-  const step = tree.container.querySelector('.focused-step-head')!
-  expect(step.getAttribute('aria-expanded')).toBe('false')
-  expect(step.textContent).toContain('2 scripts running')
+  const steps = () => [...tree.container.querySelectorAll('.focused-step-text > span:last-child')].map(node => node.textContent)
+  expect(steps()).toEqual(['Running script Inspect phases', 'Running script Inspect phases'])
 
   data.child()
   data.activity('reviewing', 'inner')
   await tree.render(view(data, 'focused', false))
   expect(turn.textContent).toContain('1 script reviewing · 1 script running')
-  expect(step.textContent).toContain('1 script reviewing · 1 script running')
+  expect(steps()).toHaveLength(2)
   data.activity('executing', 'inner')
   data.receipt('completed', 'second-task', 'second-script')
   await tree.render(view(data, 'focused', false))
   expect(turn.textContent).toContain('1 script running')
-  expect(step.textContent).toContain('1 script running')
+  expect(steps()).toEqual(['Running script Inspect phases · 1 call', 'Inspect phases'])
 })
 
 test('a historical launch shows an unknown outcome until a matching terminal receipt is available', async () => {

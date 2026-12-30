@@ -1,20 +1,31 @@
+import { AgentFace } from './AgentChrome.js'
+import { useAgentFaceRegistry } from './agentFace.js'
+import { deriveAgentDisplayVocabulary } from './agentIdentity.js'
+import { agentToolSourceOf } from './transcriptAgent.js'
+import { useFilePaneOpener } from './filePaneContext.js'
+import { isPaneFilePath } from './filePaneState.js'
+import { FileTypeIcon } from './FileTypeIcon.js'
+import { commandKindsOf, focusedGist, type FocusedGistIcon } from './focusedGist.js'
+import { useToast } from './toastContext.js'
+import { scopedTranscriptFilePath, TranscriptFileScopeContext } from './transcriptFileScope.js'
+import { displayFilePath } from './transcriptToolTarget.js'
 import { duration, preparingCalls, rollingCalls, scriptOutputActivity, type FocusedCall } from './focusedLive.js'
 import { focusedCallLine, focusedCallMark, type FocusedCallContext, type FocusedCallLine } from './focusedCallText.js'
 import { isPeerSpeechCall } from './peerSurfaces.js'
 import type { FocusedLiveState } from './transcriptProjector.js'
 import type { TasksSnapshot } from '../../shared/protocol.js'
-import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import { BoundedChildList } from './BoundedChildList.js'
-import { focusedNamedCall, isFocusedDeliverable, latestComputerScreenshot, summarizeFocusedWork, type FocusedSegment, type FocusedSummary, type FocusedTurnItem } from './focusedTranscriptLayout.js'
+import { focusedNamedCall, isFocusedDeliverable, latestComputerScreenshot, separateFinishedScripts, summarizeFocusedWork, type FocusedChangedFile, type FocusedSegment, type FocusedSummary, type FocusedTurnItem } from './focusedTranscriptLayout.js'
 import { RetainToolCardAncestorsContext, useToolCardExpanded } from './toolCardExpansion.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { AgentRevealContext, containsAgentTool } from './transcriptAgentReveal.js'
 import { TranscriptMotionContext } from './transcriptMotion.js'
 import { FocusedNamedCallContext, FocusedTurnSettledContext } from './transcriptMode.js'
-import { AutoModeReviewMark } from './AutoModeReviewMark.js'
+import { AutoModeReviewMark, ReviewShield } from './AutoModeReviewMark.js'
 import { commandAutoModeReview, summarizeAutoModeReviews } from './autoModeReview.js'
-import { classifyCodeModeCommandIcon } from './codeModeCommandIcon.js'
+import { classifyCodeModeCommandIcon, commandIconForKinds, type CodeModeCommandIconIntent } from './codeModeCommandIcon.js'
 import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
 import { codeModeLiveView, codeModeReviewingChild, codeModeScriptReview } from './codeModeLiveView.js'
 import { BrowserToolRow } from './BrowserToolRow.js'
@@ -29,6 +40,7 @@ const TURN_BODY_EXIT_MS = 480
 /** The head keeps its live wording until the body has started to settle. */
 const HEAD_SETTLE_MS = 320
 const CASCADE_MS = 1200
+const MAX_CHANGED_FILES = 6
 /** The stylesheet's `.focused-tick-out` duration. */
 const TICK_OUT_MS = 180
 
@@ -77,13 +89,13 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   useEffect(() => () => { if (cascadeTimer.current) clearTimeout(cascadeTimer.current) }, [])
   const headLive = useSettling(turn.live)
   const resting = turn.live && latestLive && restingUntil !== undefined
-  const label = resting ? 'Resting' : headLive ? 'Working' : 'Worked'
+  const label = resting ? 'Resting' : 'Working'
   const time = headLive || turn.durationMs === null ? '' : formatDuration(turn.durationMs)
   // A running Script can already own completed inner work.
   const settled = useMemo(() => headLive
     ? summarizeFocusedWork(turn.rows.filter(row => row.kind === 'tool-use' && (row.status !== 'pending' || row.toolName === 'REPL')))
     : turn, [turn, headLive])
-  const detail = [time, settled.toolCalls > 0 || settled.detachedScriptStatus ? settled.compact : ''].filter(Boolean).join(' · ')
+  const detail = settled.toolCalls > 0 || settled.detachedScriptStatus ? settled.compact : ''
   const preparingId = preparing[0]?.toolUseId
   const imageResults = useMemo(() => turn.segments.filter(segment =>
     segment.kind === 'image' && segment.rows.some(isFocusedDeliverable)), [turn.segments])
@@ -92,12 +104,12 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   const segments = useMemo(() => {
     if (previewsOnly) return imageResults
     const result = turn.segments.filter(segment => segment.kind !== 'stretch' || segment.toolCalls > 0 ||
-      segment.rows.some(row => row.kind === 'tool-use'))
+      segment.rows.some(row => row.kind === 'tool-use')).flatMap(segment => headLive ? [segment] : separateFinishedScripts(segment))
     if (preparingId && result.at(-1)?.kind !== 'stretch') {
       result.push({ kind: 'stretch', id: `focused-preparing:${preparingId}`, rows: [], ...summarizeFocusedWork([]) })
     }
     return result
-  }, [turn.segments, preparingId, previewsOnly, imageResults])
+  }, [turn.segments, preparingId, previewsOnly, imageResults, headLive])
   const segmentKeys = useMemo(() => segments.map(segment => segment.id), [segments])
   const revealSegment = reveal ? segments.find(segment => containsAgentTool(segment.rows, reveal.toolUseId)) : null
   const latestStretch = [...segments].reverse().find(segment => segment.kind === 'stretch' || segment.kind === 'image' || segment.kind === 'browser')
@@ -120,11 +132,13 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
     <section className="focused-turn" data-focused-turn={turn.id} data-focused-completed={turn.completed ? '' : undefined}
       data-focused-live={turn.live ? '' : undefined}>
       <button type="button" className="focused-fold-head" aria-expanded={open} aria-controls={bodyId} onClick={toggle} data-pane-anchor-exclude="">
-        <span className="focused-fold-chevron" data-open={open ? '' : undefined} aria-hidden><FocusedChevron /></span>
-        <FocusedTicker tickKey={label} className="focused-fold-label"><span className={resting ? undefined : 'focused-shimmer'}>{label}</span></FocusedTicker>
-        <FocusedTicker tickKey={detail} className="focused-fold-detail">{detail}</FocusedTicker>
-        <DiffTotals summary={settled} />
-        <StepInterruptions summary={turn} />
+        {headLive ? <>
+          <FocusedTicker tickKey={label} className="focused-fold-label"><span className={resting ? undefined : 'focused-shimmer'}>{label}</span></FocusedTicker>
+          <FocusedTicker tickKey={detail} className="focused-fold-detail">{detail}</FocusedTicker>
+          <DiffTotals summary={settled} />
+          <StepInterruptions summary={turn} />
+          <span className="focused-end-chevron" aria-hidden><FocusedChevron /></span>
+        </> : <FinishedLine turn={turn} time={time} />}
       </button>
       <FocusedDisclosure open={open || imageResults.length > 0} id={bodyId} exitMs={TURN_BODY_EXIT_MS} className="focused-turn-disclosure">
         <RetainToolCardAncestorsContext.Provider value={retainTurn}>
@@ -135,7 +149,7 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
           renderChild={index => {
             const segment = segments[index]
             if (!segment) return null
-            return <FocusedSegmentBlock key={segment.id} segment={segment} live={turn.live} following={index > 0}>
+            return <FocusedSegmentBlock key={segment.id} segment={segment} live={turn.live} gap={segmentGap(segments[index - 1], segment)}>
             {segment.kind === 'update'
               ? <div data-focused-update data-latest={segment.id === latestUpdate ? '' : undefined}><FocusedStaticRows segment={segment} narration renderRows={renderRows} /></div>
               : segment.kind === 'speech' ? <div className="focused-lifted-speech"><FocusedStaticRows segment={segment} narration={false} renderRows={renderRows} /></div>
@@ -161,8 +175,62 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
         />
         </RetainToolCardAncestorsContext.Provider>
       </FocusedDisclosure>
+      {!headLive && turn.changedFiles.length > 0 ? <ChangedFiles files={turn.changedFiles} sessionId={turn.rows[0]!.sessionId} cwd={cwd} /> : null}
     </section>
   )
+})
+
+/** What a finished turn came down to. Phrases wrap as units, never mid-phrase. */
+const FinishedLine = memo(function FinishedLine({ turn, time }: { turn: FocusedTurnItem; time: string }) {
+  const items = useMemo(() => focusedGist(turn.rows, turn), [turn])
+  // The spaces separate the phrases for a screen reader; the flex row does not draw them.
+  return <>
+    {items.map(item => <Fragment key={item.key}><span className="focused-gist"><GistIcon icon={item.icon} />{item.text}</span>{' '}</Fragment>)}
+    {turn.notRunCount > 0 ? <><span className="focused-gist focused-gist-refused"><ReviewShield outcome="blocked" size={17} />{turn.notRunCount} not run</span>{' '}</> : null}
+    {turn.stoppedCount > 0 ? <><span className="focused-warn-note">{turn.stoppedCount} stopped</span>{' '}</> : null}
+    <span className="focused-gist-end" data-bare={!time && !turn.detachedScriptStatus ? '' : undefined}>
+      {[turn.detachedScriptStatus, time].filter(Boolean).join(' · ')}
+      <span className="focused-end-chevron" aria-hidden><FocusedChevron /></span>
+    </span>
+  </>
+})
+
+function GistIcon({ icon }: { icon: FocusedGistIcon | null }) {
+  const faces = useAgentFaceRegistry()
+  if (icon === null) return null
+  if (icon.kind === 'command') return <CommandMark icon={icon.icon} />
+  if (icon.kind === 'face') return <span className="focused-icon focused-icon-face" aria-hidden><AgentFace face={faces.faceFor(icon.id, icon.name)} /></span>
+  return <span className={`focused-icon focused-icon-glyph ${icon.markClass}`} aria-hidden>{icon.mark}</span>
+}
+
+function CommandMark({ icon }: { icon: CodeModeCommandIconIntent }) {
+  return <span className="focused-icon code-mode-identity" data-script-icon={icon.key} aria-hidden><CodeModeCommandIcon icon={icon} size={17} /></span>
+}
+
+const ChangedFiles = memo(function ChangedFiles({ files, sessionId, cwd }: { files: readonly FocusedChangedFile[]; sessionId: string; cwd: string | null }) {
+  const [all, setAll] = useState(false)
+  const opener = useFilePaneOpener()
+  const scopes = useContext(TranscriptFileScopeContext)
+  const toast = useToast()
+  const shown = all || files.length <= MAX_CHANGED_FILES + 1 ? files : files.slice(0, MAX_CHANGED_FILES)
+  return <div className="focused-files">
+    {shown.map(file => {
+      const words = <>
+        <FileTypeIcon path={file.path} />
+        <span className="focused-file-name">{file.path.slice(file.path.lastIndexOf('/') + 1)}</span>
+        <DiffTotals summary={file} />
+      </>
+      const title = displayFilePath(file.path, cwd)
+      return opener && isPaneFilePath(file.path)
+        ? <button key={file.path} type="button" className="focused-file" title={title} onClick={event => {
+          void opener(sessionId, scopedTranscriptFilePath(file.path, scopes?.get(file.rowId) ?? cwd ?? undefined), { external: event.metaKey }).then(result => {
+            if (!result.ok) toast(result.message, { tone: 'warn' })
+          }).catch(() => toast('Could not open this file', { tone: 'warn' }))
+        }}>{words}</button>
+        : <span key={file.path} className="focused-file" title={title}>{words}</span>
+    })}
+    {shown.length < files.length ? <button type="button" className="focused-file focused-files-more" onClick={() => setAll(true)}>{files.length - shown.length} more</button> : null}
+  </div>
 })
 
 // Keep presentation gates outside row rendering: a new latest update need not rerender its predecessor.
@@ -205,12 +273,24 @@ function FocusedBackground({ jobs }: { jobs: NonNullable<TasksSnapshot['focusedB
     </div>)}</>
 }
 
-function FocusedSegmentBlock({ segment, live, following, children }: { segment: FocusedSegment; live: boolean; following: boolean; children: ReactNode }) {
+type SegmentGap = 'none' | 'step' | 'near' | 'far'
+const SEGMENT_GAP_CLASS: Record<SegmentGap, string> = {
+  none: '', step: '', near: ' focused-segment-near', far: ' focused-segment-far',
+}
+/** Steps sit close together under the update that announced them; a new update opens a new passage. */
+function segmentGap(previous: FocusedSegment | undefined, segment: FocusedSegment): SegmentGap {
+  if (!previous) return 'none'
+  const isStep = (kind: FocusedSegment['kind']) => kind === 'stretch' || kind === 'image' || kind === 'browser'
+  if (isStep(segment.kind)) return isStep(previous.kind) ? 'step' : 'near'
+  return segment.kind === 'update' ? 'far' : 'near'
+}
+
+function FocusedSegmentBlock({ segment, live, gap, children }: { segment: FocusedSegment; live: boolean; gap: SegmentGap; children: ReactNode }) {
   const id = useId()
   const motion = useContext(TranscriptMotionContext)
   const arriving = live && segment.rows.some(row => motion.rows.active.has(row.id) || motion.freshProse.has(row.id))
   return <FocusedDisclosure open id={id} childKey={segment.id} animateArrival={arriving}
-    className={`focused-segment${following ? ' focused-segment-following' : ''}`}>{children}</FocusedDisclosure>
+    className={`focused-segment${SEGMENT_GAP_CLASS[gap]}`}>{children}</FocusedDisclosure>
 }
 
 function FocusedStep({ segment, live, rolling, preparing, liveState, callContext, renderRows }: {
@@ -274,16 +354,19 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
     : stopped
       ? [`stop:${stopped.toolUseId}:${summary.detachedScriptStatus}`, <>Stopped <span className={(stoppedLine?.targetFace ?? 'mono') === 'mono' ? 'focused-step-target' : 'focused-step-title'}>{stoppedLine?.target ?? stopped.target}</span>{summary.detachedScriptStatus ? ` · ${summary.detachedScriptStatus}` : ''}</>]
       : named
-        ? [`named:${named.line.verb}:${named.line.target}`, <CallWords line={namedScriptDenial ? scriptDenialTitle(named.line) : named.line} call={null} kind="named" />]
+        ? [`named:${named.line.verb}:${named.line.target}`, <CallWords line={namedScriptDenial ? scriptDenialTitle(named.line) : withoutScriptWord(named.line)} call={null} kind="named" />]
         : [`sum:${summary.summary}`, summary.summary === 'Tool activity' && live && activeCall ? 'Working' : capitalize(summary.summary)]
   const mainTool = grouped ? undefined : liveHead ?? stoppedRow ?? calls[0]
   const first = calls[0]
   const groupMark = grouped && first?.toolName !== 'REPL' && calls.every(call => call.toolFamily === first?.toolFamily) ? first : undefined
   const mainMark = mainTool ? focusedCallMark(mainTool) : groupMark ? focusedCallMark(groupMark) : null
+  const blockedHead = headLine?.phase === 'blocked' || headNames?.line.phase === 'blocked'
   const scriptHeading = mainTool?.toolName === 'REPL'
   const review = scriptHeading ? codeModeScriptReview(mainTool) : mainTool?.autoModeReview
   const reviewSummary = grouped ? summarizeAutoModeReviews(calls.map(call =>
     call.toolName === 'REPL' ? undefined : commandAutoModeReview(call.autoModeReview))) : undefined
+  // A refused step leads with its shield, which carries the reason.
+  const leadsWithReview = blockedHead && !grouped && review?.outcome === 'blocked' && (scriptHeading || review.scope !== 'script')
   const screenshot = latestComputerScreenshot(segment.rows)
   // A running agent's own newest calls show what it is doing; child calls get no activity reports, so none is "queued".
   const agentHead = live && !open && liveHead?.toolFamily === 'agent' && liveHead.status === 'pending' ? liveHead : null
@@ -301,17 +384,18 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
     <FocusedCallClock live={live && (Boolean(expandedOutput?.size) || clockCalls.some(call =>
       call.status === 'pending' && (call.activity && call.activity.phase !== 'queued' || !!call.scriptOutput) && !call.preparing && !call.awaitingApproval))}>
     <div className="focused-step">
-      <button type="button" className="focused-step-head" data-script-heading={scriptHeading ? '' : undefined} data-open={open ? '' : undefined} data-running={headLine?.verbTone === 'live' && headLine.phase !== 'preparing' ? '' : undefined}
+      <button type="button" className="focused-step-head" data-script-heading={scriptHeading ? '' : undefined} data-blocked={blockedHead ? '' : undefined} data-running={headLine?.verbTone === 'live' && headLine.phase !== 'preparing' ? '' : undefined}
         aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
-        <span className="focused-step-gutter" aria-hidden>
-          {scriptHeading ? <FocusedScriptMark row={mainTool} />
-            : <span className={`focused-step-mark ${mainMark?.markClass ?? ''}`}>{mainMark?.mark ?? '·'}</span>}
-          <span className="focused-step-chevron"><FocusedChevron /></span>
+        <span className="focused-step-gutter" aria-hidden={leadsWithReview ? undefined : true}>
+          {leadsWithReview ? <AutoModeReviewMark review={review} script={scriptHeading} />
+            : blockedHead ? <span className="focused-icon"><ReviewShield outcome="blocked" size={17} /></span>
+            : <StepMark main={mainTool} calls={calls} fallback={mainMark} />}
         </span>
         <FocusedTicker tickKey={key} className="focused-step-text">{text}</FocusedTicker>
-        <AutoModeReviewMark review={review} summary={reviewSummary} script={scriptHeading} />
+        {leadsWithReview ? null : <AutoModeReviewMark review={review} summary={reviewSummary} script={scriptHeading} />}
         <DiffTotals summary={summary} />
         <StepInterruptions summary={summary} omitStopped={stoppedNamed} />
+        <span className="focused-end-chevron" aria-hidden><FocusedChevron /></span>
         {liveHead && headLine && !liveDenial ? <CallMeta call={liveHead} line={headLine} reviewStartedAt={reviewStartedAt} />
           : headNames && mainTool ? <CallMeta call={mainTool} line={headNames.line} scriptFailedCalls={scriptHeading ? summary.errorCount : 0} /> : null}
       </button>
@@ -333,6 +417,11 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
     </div>
     </FocusedCallClock>
   )
+}
+
+/** The step's icon already says a finished Script is one. */
+function withoutScriptWord(line: FocusedCallLine): FocusedCallLine {
+  return line.verb === 'Script' && line.target ? { ...line, verb: '' } : line
 }
 
 function scriptDenialOverrides(line: FocusedCallLine): boolean {
@@ -406,9 +495,23 @@ const LiveOutput = memo(function LiveOutput({ activity, className = '' }: { acti
 function FocusedScriptMark({ row, rolling = false }: { row: FocusedCall; rolling?: boolean }) {
   const calls = codeModeLiveView(row)?.calls
   const icon = useMemo(() => classifyCodeModeCommandIcon(calls ?? []), [calls])
-  return <span className={`${rolling ? 'focused-call-mark' : 'focused-step-mark'} code-mode-identity`} data-script-icon={icon.key} aria-hidden>
-    <CodeModeCommandIcon icon={icon} size={rolling ? 12 : 13} />
+  if (!rolling) return <CommandMark icon={icon} />
+  return <span className="focused-call-mark code-mode-identity" data-script-icon={icon.key} aria-hidden>
+    <CodeModeCommandIcon icon={icon} size={12} />
   </span>
+}
+
+/** One step's mark, from the same set as the finished line. */
+function StepMark({ main, calls, fallback }: { main: FocusedCall | undefined; calls: readonly FocusedCall[]; fallback: { mark: string; markClass: string } | null }) {
+  const faces = useAgentFaceRegistry()
+  if (main?.toolName === 'REPL') return <FocusedScriptMark row={main} />
+  if (main?.toolFamily === 'agent') {
+    const { id, name } = deriveAgentDisplayVocabulary(agentToolSourceOf(main)).identity
+    return <span className="focused-icon focused-icon-face"><AgentFace face={faces.faceFor(id, name)} /></span>
+  }
+  const kinds = calls.length ? commandKindsOf(main ? [main] : calls) : null
+  if (kinds?.length) return <CommandMark icon={commandIconForKinds(kinds)} />
+  return <span className={`focused-icon focused-icon-glyph ${fallback?.markClass ?? ''}`}>{fallback?.mark ?? '·'}</span>
 }
 
 function RollingCalls({ calls, callContext, scriptDenials }: {
@@ -523,7 +626,7 @@ function StepInterruptions({ summary, omitStopped = false }: { summary: FocusedS
   </>
 }
 
-function DiffTotals({ summary }: { summary: FocusedSummary }) {
+function DiffTotals({ summary }: { summary: Pick<FocusedSummary, 'additions' | 'deletions'> }) {
   return summary.additions + summary.deletions > 0 ? <span className="focused-diff">
     {summary.additions > 0 ? <span className="focused-diff-add">+{summary.additions}</span> : null}
     {summary.deletions > 0 ? <span className="focused-diff-remove">−{summary.deletions}</span> : null}

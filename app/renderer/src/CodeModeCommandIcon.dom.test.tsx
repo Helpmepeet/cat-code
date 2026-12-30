@@ -104,5 +104,8 @@ test('pipeline uses three-node or capped four-node geometry', async () => {
   expect(four?.querySelectorAll('circle[fill="currentColor"]')).toHaveLength(4)
   expect(four?.querySelectorAll('g path')).toHaveLength(3)
   expect(four?.querySelector('circle')?.getAttribute('cy')).toBe('3.5')
-  expect(seven?.innerHTML).toBe(four?.innerHTML)
+  const geometry = (svg?: Element) => svg?.innerHTML.replace(/ data-kind="\w+"/g, '')
+  expect(geometry(seven)).toBe(geometry(four))
+  // Each dot stands for one kind of work.
+  expect([...four!.querySelectorAll('circle')].map(dot => dot.getAttribute('data-kind'))).toEqual(['search', 'read', 'edit', 'bash'])
 })

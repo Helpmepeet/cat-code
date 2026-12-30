@@ -143,7 +143,12 @@ const PAIRS: Record<CodeModeCommandPairKey, Pair> = {
   'test+web': overlap(HOST.web, BADGE.test),
 }
 
-function PairMark({ pair: { host, badge, knockout } }: { pair: Pair }) {
+/** Which of a pair's two kinds is the larger shape. */
+const HOST_ORDER: readonly CodeModeCommandKind[] = ['read', 'git', 'web', 'test', 'search', 'bash']
+
+/** `data-kind` names what each part stands for, so a surface may colour the parts separately. */
+function PairMark({ pair: { host, badge, knockout }, kinds }: { pair: Pair; kinds: readonly CodeModeCommandKind[] }) {
+  const hostKind = HOST_ORDER.find(kind => kinds.includes(kind))
   const id = useId()
   return <>
     {knockout && <defs>
@@ -152,32 +157,32 @@ function PairMark({ pair: { host, badge, knockout } }: { pair: Pair }) {
         <g fill="black" stroke="black" strokeWidth={knockout.width}>{knockout.shape}</g>
       </mask>
     </defs>}
-    <g mask={knockout ? `url(#${id})` : undefined}>{host}</g>
-    <g>{badge}</g>
+    <g data-kind={hostKind} mask={knockout ? `url(#${id})` : undefined}>{host}</g>
+    <g data-kind={kinds.find(kind => kind !== hostKind)}>{badge}</g>
   </>
 }
 
-function pipeline(spots: readonly (readonly [number, number])[]) {
+function pipeline(spots: readonly (readonly [number, number])[], kinds: readonly CodeModeCommandKind[]) {
   return <>
-    <g opacity="0.58" strokeWidth="1.35">{spots.slice(1).map(([x1, y1], i) => {
+    <g data-kind="link" opacity="0.58" strokeWidth="1.35">{spots.slice(1).map(([x1, y1], i) => {
       const [x0, y0] = spots[i]!
       const length = Math.hypot(x1 - x0, y1 - y0)
       const dx = (x1 - x0) / length * 2.35, dy = (y1 - y0) / length * 2.35
       return <path key={i} d={`M${point(x0 + dx, y0 + dy)}L${point(x1 - dx, y1 - dy)}`} />
     })}</g>
-    {spots.map(([x, y]) => <circle key={`${x},${y}`} cx={x} cy={y} r="2.15" fill="currentColor" stroke="none" />)}
+    {spots.map(([x, y], i) => <circle key={`${x},${y}`} data-kind={kinds[i]} cx={x} cy={y} r="2.15" fill="currentColor" stroke="none" />)}
   </>
 }
 
-const PIPELINE_THREE = pipeline([[3, 12.1], [8, 3.4], [13, 12.1]])
-const PIPELINE_FOUR = pipeline([[3.3, 3.5], [12.7, 3.5], [3.3, 12.5], [12.7, 12.5]])
+const PIPELINE_THREE = [[3, 12.1], [8, 3.4], [13, 12.1]] as const
+const PIPELINE_FOUR = [[3.3, 3.5], [12.7, 3.5], [3.3, 12.5], [12.7, 12.5]] as const
 
 function geometry({ key, kinds }: CodeModeCommandIconIntent) {
   switch (key) {
     case 'script': return SCRIPT
-    case 'pipeline': return kinds.length === 3 ? PIPELINE_THREE : PIPELINE_FOUR
+    case 'pipeline': return pipeline(kinds.length === 3 ? PIPELINE_THREE : PIPELINE_FOUR, kinds)
     case 'bash': case 'edit': case 'git': case 'read': case 'search': case 'test': case 'web': return PURE[key]
-    default: return <PairMark pair={PAIRS[key]} />
+    default: return <PairMark pair={PAIRS[key]} kinds={kinds} />
   }
 }
 

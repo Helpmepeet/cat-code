@@ -83,7 +83,7 @@ for (const mode of ['focused', 'full'] as const) test(mode + ' keeps the four br
   const { container } = tree
   if (mode === 'focused') {
     const fold = container.querySelector('.focused-fold-head')!
-    expect(fold.textContent).toContain('browser 4 (1 failed) · other 1')
+    expect(fold.textContent).toContain('Used the browser')
     expect(fold.getAttribute('aria-expanded')).toBe('false')
     await click(fold)
     expect([...container.querySelectorAll('.focused-browser-rows')].map(run => run.querySelectorAll('[data-browser-tool]').length)).toEqual([2, 2])

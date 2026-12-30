@@ -29,7 +29,7 @@ test('a long single turn bounds segment mounts while retaining the live tail and
   expect(tree.container.querySelectorAll('.focused-segment').length).toBeLessThanOrEqual(MAX_MOUNTED_COMPOSITE_CHILDREN)
   expect(callbacks).toBeLessThanOrEqual(MAX_MOUNTED_COMPOSITE_CHILDREN)
   expect(tree.container.querySelector('[data-focused-update][data-latest]')?.textContent).toBe('update-1199')
-  expect(tree.container.querySelector('.focused-segment-following')).not.toBeNull()
+  expect(tree.container.querySelector('.focused-segment-far')).not.toBeNull()
   expect(tree.container.querySelector('.focused-turn-body > [data-transcript-child]')).not.toBeNull()
   const next = turn([...rows.slice(0, -1), { ...prose(1199), content: 'more streaming text' }])
   await tree.render(<FocusedTranscript turn={next} renderRows={render} renderReasoning={renderReasoning} />)

@@ -14,7 +14,11 @@
 .focused-browser-rows .browser-tool-line { margin-inline-start: calc(-1 * var(--browser-hit)); }
 .focused-browser-rows .browser-tool-error,
 .focused-browser-rows .browser-tool-text,
-.focused-browser-rows .browser-tool-shot { margin-inline-start: var(--focused-hang); }
+.focused-browser-rows .browser-tool-shot { margin-inline-start: var(--focused-indent); }
+.focused-browser-rows .browser-tool-line { grid-template-columns: 17px minmax(0, 1fr) auto; column-gap: 11px; min-height: 28px; font-size: 14px; }
+.focused-browser-rows .browser-tool-glyph { width: 17px; }
+.focused-browser-rows .browser-tool-icon { width: 17px; height: 17px; }
+.focused-browser-rows .browser-tool-path { font-size: 13px; }
 .focused-browser-rows { display: flex; flex-direction: column; }
 .browser-tool-line {
   display: grid;
@@ -81,7 +85,7 @@ button.browser-tool-line:is(:hover, :focus-visible, [aria-expanded="true"]) .bro
   border-radius: 4px;
   cursor: zoom-in;
 }
-.focused-browser-rows .browser-tool-shot { max-width: calc(100% - var(--focused-hang)); }
+.focused-browser-rows .browser-tool-shot { max-width: calc(100% - var(--focused-indent)); }
 .browser-tool-shot img { display: block; height: 196px; width: auto; max-width: 100%; object-fit: contain; border-radius: 4px; }
 .browser-tool-shot:hover { outline: 1px solid var(--tone-info, var(--accent)); outline-offset: 2px; }
 @media (max-width: 480px) {

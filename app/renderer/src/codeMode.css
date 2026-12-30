@@ -9,8 +9,7 @@
 .code-mode-word { flex: none; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; }
 .code-mode-mark, .code-mode-word, .code-mode-identity { color: var(--script-command-ink, var(--script-ink)); }
 .code-mode-identity { --script-ink: light-dark(#4f46b8, #b3adff); }
-.focused-step-mark.code-mode-identity, .focused-call-mark.code-mode-identity { display: inline-flex; align-items: center; justify-content: center; }
-.focused-step-mark.code-mode-identity { width: 16px; height: 16px; }
+.focused-call-mark.code-mode-identity { display: inline-flex; align-items: center; justify-content: center; }
 .focused-call-mark.code-mode-identity { height: 12px; }
 .code-mode-mark > svg, .code-mode-identity > svg { display: block; flex: none; }
 

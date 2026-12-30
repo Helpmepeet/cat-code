@@ -27,7 +27,7 @@ test('Script marks follow observed and settled calls in Full and Focused transcr
     expect(header().querySelector('.code-mode-mark svg')?.getAttribute('width')).toBe('14')
     expect(header().querySelector('.code-mode-word')?.textContent).toMatch(/^script$/i)
     expect(focusMark().getAttribute('data-script-icon')).toBe(kind)
-    expect(focusMark().querySelector('svg')?.getAttribute('width')).toBe('13')
+    expect(focusMark().querySelector('svg')?.getAttribute('width')).toBe('17')
   }
   try {
     expectKind('script')
