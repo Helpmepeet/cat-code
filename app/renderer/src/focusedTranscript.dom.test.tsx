@@ -498,7 +498,7 @@ test('computer steps read as their own titles, with the latest screenshot under 
   expect(tree.container.querySelector('.focused-shot')).toBeNull()
 })
 
-test('a finished turn lists the files it changed under its closed line, and each opens in the file pane', async () => {
+test('a finished turn boxes the files it changed under the answer, and each opens in the file pane', async () => {
   const edits = Array.from({ length: 9 }, (_, index) => ({ ...source(`edit-${index}`), kind: 'tool-use', toolUseId: `edit-${index}`, toolName: 'Edit', toolFamily: 'edit',
     input: { file_path: `/repo/part-${index}.ts` }, status: 'success', agentCompletion: null,
     result: { content: 'ok', isError: false, diff: { filePath: `/repo/part-${index}.ts`, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['+a', '-b'] }] } } }) as unknown as NestedTranscriptRow)
@@ -511,14 +511,19 @@ test('a finished turn lists the files it changed under its closed line, and each
   const done = await harness.mount(render([user, ...edits, text('answer', 'Done.'), result], false))
   expect(done.container.querySelector('.focused-fold-head')?.getAttribute('aria-expanded')).toBe('false')
   expect(done.container.querySelector('.focused-fold-head')?.textContent).toBe('Edited 9 files 1m 44s')
-  const files = () => [...done.container.querySelectorAll<HTMLElement>('.focused-files > .focused-file')]
-  expect(files().map(file => file.textContent)).toEqual([...Array.from({ length: 6 }, (_, index) => `part-${index}.ts+1−1`), '3 more'])
+  const box = done.container.querySelector<HTMLElement>('.focused-files')!
+  const entries = [...done.container.querySelectorAll('[data-transcript-entry]')]
+  expect(entries[entries.findIndex(entry => entry.contains(box)) - 1]?.textContent).toContain('Done.')
+  const head = box.querySelector<HTMLElement>('.focused-files-head')!
+  const files = () => [...box.querySelectorAll<HTMLElement>('.focused-file')]
+  expect(head.textContent).toBe('part-0.ts, part-1.tsand 7 more+9−9')
+  expect(files()).toHaveLength(0)
+  await click(head)
+  expect(head.getAttribute('aria-expanded')).toBe('true')
+  expect(head.textContent).toBe('9 files+9−9')
+  expect(files().map(file => file.textContent)).toEqual(Array.from({ length: 9 }, (_, index) => `part-${index}.ts+1−1`))
   await click(files()[1]!)
   expect(opened).toEqual(['/repo/part-1.ts'])
-  await click(files()[6]!)
-  expect(files()).toHaveLength(9)
-  // The control that went away hands its place to the first file it revealed.
-  expect(document.activeElement).toBe(files()[6]!)
 })
 
 test('a refused step leads with its shield instead of a tool icon', async () => {
@@ -548,9 +553,16 @@ test('a step opened while working stays open when the finished turn separates it
   expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['false', 'true', 'true'])
 })
 
-test('changed files that share a name show their folder', async () => {
+test('one changed file needs no fold, and files in different folders name them', async () => {
   const edit = (path: string) => ({ ...source(path), kind: 'tool-use', toolUseId: path, toolName: 'Edit', toolFamily: 'edit', input: { file_path: path }, status: 'success', agentCompletion: null,
     result: { content: 'ok', isError: false, diff: { filePath: path, hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+a'] }] } } }) as unknown as NestedTranscriptRow
-  const tree = await harness.mount(view([user, edit('/repo/a/index.ts'), edit('/repo/b/index.ts'), edit('/repo/b/main.ts'), text('answer', 'Done.'), result]))
-  expect([...tree.container.querySelectorAll('.focused-file-name')].map(name => name.textContent)).toEqual(['a/index.ts', 'b/index.ts', 'main.ts'])
+  const one = await harness.mount(view([user, edit('/repo/a/index.ts'), text('answer', 'Done.'), result]))
+  expect(one.container.querySelector('.focused-files-head')).toBeNull()
+  expect(one.container.querySelector('.focused-files')?.textContent).toBe('index.ts/repo/a+1')
+  await one.unmount()
+  const tree = await harness.mount(view([user, edit('/repo/a/index.ts'), edit('/repo/b/index.ts'), text('answer', 'Done.'), result]))
+  const head = tree.container.querySelector('.focused-files-head')!
+  expect(head.textContent).toBe('a/index.ts, b/index.ts+2')
+  await click(head)
+  expect([...tree.container.querySelectorAll('.focused-file')].map(file => file.textContent)).toEqual(['index.ts/repo/a+1', 'index.ts/repo/b+1'])
 })

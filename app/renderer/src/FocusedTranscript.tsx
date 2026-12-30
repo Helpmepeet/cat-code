@@ -40,7 +40,6 @@ const TURN_BODY_EXIT_MS = 480
 /** The head keeps its live wording until the body has started to settle. */
 const HEAD_SETTLE_MS = 320
 const CASCADE_MS = 1200
-const MAX_CHANGED_FILES = 6
 /** The stylesheet's `.focused-tick-out` duration. */
 const TICK_OUT_MS = 180
 
@@ -177,7 +176,6 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
         />
         </RetainToolCardAncestorsContext.Provider>
       </FocusedDisclosure>
-      {!headLive && turn.changedFiles.length > 0 ? <ChangedFiles files={turn.changedFiles} sessionId={turn.rows[0]!.sessionId} cwd={cwd} /> : null}
     </section>
   )
 })
@@ -215,34 +213,57 @@ function fileLabels(files: readonly FocusedChangedFile[]): readonly string[] {
   return parts.map(path => parts.filter(other => other.at(-1) === path.at(-1)).length > 1 ? path.slice(-2).join('/') : path.at(-1)!)
 }
 
-const ChangedFiles = memo(function ChangedFiles({ files, sessionId, cwd }: { files: readonly FocusedChangedFile[]; sessionId: string; cwd: string | null }) {
-  const [all, setAll] = useState(false)
+/** One line under the answer: the largest changes by name, then every file once opened. */
+export const ChangedFiles = memo(function ChangedFiles({ id, files, sessionId, cwd }: { id: string; files: readonly FocusedChangedFile[]; sessionId: string; cwd: string | null }) {
+  const [open, setOpen] = useToolCardExpanded(id, false)
+  const listId = useId()
+  const { largest, names, totals, folders } = useMemo(() => {
+    const labels = fileLabels(files)
+    const order = files.map((_, index) => index).sort((a, b) => files[b]!.additions + files[b]!.deletions - files[a]!.additions - files[a]!.deletions)
+    return {
+      largest: files[order[0]!]!,
+      names: order.slice(0, 2).map(index => labels[index]).join(', '),
+      totals: { additions: files.reduce((sum, file) => sum + file.additions, 0), deletions: files.reduce((sum, file) => sum + file.deletions, 0) },
+      folders: new Set(files.map(file => file.path.slice(0, file.path.lastIndexOf('/')))).size,
+    }
+  }, [files])
+  if (files.length === 1) return <div className="focused-files"><ChangedFile file={files[0]!} folder sessionId={sessionId} cwd={cwd} /></div>
+  return <div className="focused-files">
+    <button type="button" className="focused-files-head" aria-expanded={open} aria-controls={listId} onClick={() => setOpen(!open)}>
+      <FileTypeIcon path={largest.path} />
+      <span className="focused-file-name">{open ? `${files.length} files` : names}</span>
+      {!open && files.length > 2 ? <span className="focused-files-rest">and {files.length - 2} more</span> : null}
+      <DiffTotals summary={totals} />
+      <span className="focused-end-chevron" aria-hidden><FocusedChevron /></span>
+    </button>
+    <FocusedDisclosure open={open} id={listId}>
+      <div className="focused-files-list">
+        {files.map(file => <ChangedFile key={file.path} file={file} folder={folders > 1} sessionId={sessionId} cwd={cwd} />)}
+      </div>
+    </FocusedDisclosure>
+  </div>
+})
+
+function ChangedFile({ file, folder, sessionId, cwd }: { file: FocusedChangedFile; folder: boolean; sessionId: string; cwd: string | null }) {
   const opener = useFilePaneOpener()
   const scopes = useContext(TranscriptFileScopeContext)
   const toast = useToast()
-  const list = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (all) list.current?.querySelectorAll<HTMLElement>('.focused-file')[MAX_CHANGED_FILES]?.focus() }, [all])
-  const names = useMemo(() => fileLabels(files), [files])
-  const shown = all || files.length <= MAX_CHANGED_FILES + 1 ? files : files.slice(0, MAX_CHANGED_FILES)
-  return <div ref={list} className="focused-files">
-    {shown.map((file, index) => {
-      const words = <>
-        <FileTypeIcon path={file.path} />
-        <span className="focused-file-name">{names[index]}</span>
-        <DiffTotals summary={file} />
-      </>
-      const title = displayFilePath(file.path, cwd)
-      return opener && isPaneFilePath(file.path)
-        ? <button key={file.path} type="button" className="focused-file" title={title} onClick={event => {
-          void opener(sessionId, scopedTranscriptFilePath(file.path, scopes?.get(file.rowId) ?? cwd ?? undefined), { external: event.metaKey }).then(result => {
-            if (!result.ok) toast(result.message, { tone: 'warn' })
-          }).catch(() => toast('Could not open this file', { tone: 'warn' }))
-        }}>{words}</button>
-        : <span key={file.path} className="focused-file" title={title}>{words}</span>
-    })}
-    {shown.length < files.length ? <button type="button" className="focused-file focused-files-more" onClick={() => setAll(true)}>{files.length - shown.length} more</button> : null}
-  </div>
-})
+  const path = displayFilePath(file.path, cwd)
+  const slash = path.lastIndexOf('/')
+  const words = <>
+    <FileTypeIcon path={file.path} />
+    <span className="focused-file-name">{path.slice(slash + 1)}</span>
+    {folder && slash > 0 ? <span className="focused-file-folder">{path.slice(0, slash)}</span> : null}
+    <DiffTotals summary={file} />
+  </>
+  return opener && isPaneFilePath(file.path)
+    ? <button type="button" className="focused-file" title={path} onClick={event => {
+      void opener(sessionId, scopedTranscriptFilePath(file.path, scopes?.get(file.rowId) ?? cwd ?? undefined), { external: event.metaKey }).then(result => {
+        if (!result.ok) toast(result.message, { tone: 'warn' })
+      }).catch(() => toast('Could not open this file', { tone: 'warn' }))
+    }}>{words}</button>
+    : <span className="focused-file" title={path}>{words}</span>
+}
 
 // Keep presentation gates outside row rendering: a new latest update need not rerender its predecessor.
 const FocusedStaticRows = memo(function FocusedStaticRows({ segment, narration, renderRows }: {

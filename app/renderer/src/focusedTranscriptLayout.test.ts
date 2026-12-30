@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { NestedToolUseRow, NestedTranscriptRow, ToolDiffProjection, ToolFamily } from './transcriptProjector.js'
 import type { CodeModeCall, CodeModeEnvelope } from './codeMode.js'
 import { codeModeSteps } from './codeModeSteps.js'
-import { deriveFocusedSegments, deriveFocusedTranscript, focusedNamedCall, isFocusedDeliverable, summarizeFocusedWork } from './focusedTranscriptLayout.js'
+import { deriveFocusedSegments, deriveFocusedTranscript, focusedNamedCall, isFocusedDeliverable, summarizeFocusedWork, type FocusedTranscriptItem } from './focusedTranscriptLayout.js'
 
 const base = (id: string) => ({ id, frameId: id, sessionId: 's', messageId: id, blockIndex: 0, parentToolUseId: null, children: [] })
 const user = (id = 'u'): NestedTranscriptRow => ({ ...base(id), kind: 'user-text', role: 'user', content: 'Go', isReplay: false })
@@ -13,6 +13,8 @@ const tool = (id = 't', family: ToolFamily = 'read'): NestedTranscriptRow => ({
 })
 const result = (isError = false): Extract<NestedTranscriptRow, { kind: 'result' }> => ({ ...base('r'), kind: 'result', subtype: isError ? 'error' : 'success', isError, errors: [], durationMs: 1234 })
 const groups = (rows: readonly NestedTranscriptRow[], live = false) => deriveFocusedTranscript(rows, live).filter(x => x.kind === 'focused-turn')
+
+const rowsOf = (item: FocusedTranscriptItem) => item.kind === 'focused-files' ? [] : item.rows
 
 describe('focused transcript layout', () => {
   test('new live-tail arrays preserve historical models through insertion and resets', () => {
@@ -48,6 +50,20 @@ describe('focused transcript layout', () => {
     const restored = deriveFocusedTranscript(rows, false, dividers).filter(x => x.kind === 'focused-turn')
     expect(restored.map(item => item.rows)).toEqual(before.map(item => item.rows))
     expect(restored[1]).toBe(before[1])
+  })
+
+  test('a finished turn ends with one list of the files it changed, whatever split its work', () => {
+    const edit = (id: string, path: string) => ({ ...tool(id, 'edit'), input: { file_path: path }, result: { content: 'ok', isError: false,
+      diff: { filePath: path, hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+a'] }] } } }) as unknown as NestedTranscriptRow
+    const answer = (id: string) => ({ ...text(id), phase: 'final_answer' as const })
+    const rows = [user(), edit('one', '/repo/a.ts'), answer('first'), edit('two', '/repo/a.ts'), edit('three', '/repo/b.ts'), edit('four', '/tmp/x'), answer('last'), result()]
+    const items = deriveFocusedTranscript(rows, false)
+    expect(items.map(item => item.kind)).toEqual(['rows', 'focused-turn', 'rows', 'focused-turn', 'rows', 'focused-files', 'rows'])
+    const files = items.find(item => item.kind === 'focused-files')!
+    expect(files.kind === 'focused-files' && files.files.map(file => [file.path, file.additions])).toEqual([['/repo/a.ts', 2], ['/repo/b.ts', 1]])
+    // Later messages rebuild the list of items; an unchanged turn keeps its files object.
+    expect(deriveFocusedTranscript([...rows, user('next')], false).find(item => item.kind === 'focused-files')).toBe(files)
+    expect(deriveFocusedTranscript(rows.slice(0, -2), true).some(item => item.kind === 'focused-files')).toBe(false)
   })
 
   test('result metadata and live transitions invalidate turns but retain unchanged segments', () => {
@@ -98,7 +114,7 @@ describe('focused transcript layout', () => {
     if (group.kind !== 'focused-turn') throw Error('missing group')
     expect(group.completed).toBe(true)
     expect(group.durationMs).toBe(1234)
-    expect(done.at(-1)?.rows.map(x => x.id)).toEqual(['answer', 'r'])
+    expect(rowsOf(done.at(-1)!).map(x => x.id)).toEqual(['answer', 'r'])
     expect(group.id).toBe(live.id)
   })
   test('explicit commentary is never an answer and a partial tagged answer does not hide stopped work', () => {
@@ -112,10 +128,10 @@ describe('focused transcript layout', () => {
       const work = items.find(item => item.kind === 'focused-turn')!
       expect(work.rows.map(row => row.id)).toEqual(['update', 't'])
       expect(work.kind === 'focused-turn' && work.completed).toBe(false)
-      expect(items.at(-1)?.rows.map(row => row.id)).toEqual(['answer', end.id])
+      expect(rowsOf(items.at(-1)!).map(row => row.id)).toEqual(['answer', end.id])
     }
     const finalOnly = deriveFocusedTranscript([user(), answer], true)
-    expect(finalOnly.flatMap(item => item.rows).map(row => row.id)).toEqual(['u', 'answer'])
+    expect(finalOnly.flatMap(rowsOf).map(row => row.id)).toEqual(['u', 'answer'])
     expect(finalOnly.every(item => item.kind === 'rows')).toBe(true)
   })
   test('stopped, failed and no-answer turns never collapse', () => {
@@ -131,7 +147,7 @@ describe('focused transcript layout', () => {
     for (const boundary of [notice, injected, { ...text('hidden'), isHidden: true as const }, { ...base('history'), kind: 'history-boundary', children: [] } as unknown as NestedTranscriptRow]) {
       const rows = [user(), tool(), boundary, text('tail'), result()]
       const items = deriveFocusedTranscript(rows, false)
-      expect(items.flatMap(x => x.rows)).toEqual(rows)
+      expect(items.flatMap(rowsOf)).toEqual(rows)
       expect(groups(rows)[0]!.completed).toBe(boundary.kind !== 'history-boundary')
     }
     const continuation = groups([tool(), text('answer'), result()])
@@ -172,7 +188,7 @@ describe('focused transcript layout', () => {
     expect(new Set(done.map(x => x.id)).size).toBe(3)
     expect(done.every(x => x.completed && x.durationMs === null)).toBe(true)
     expect(done.map(x => x.toolCalls)).toEqual([1, 1, 1])
-    expect(items.flatMap(x => x.rows)).toEqual(doneRows)
+    expect(items.flatMap(rowsOf)).toEqual(doneRows)
     expect(items.filter(x => x.kind === 'rows').flatMap(x => x.rows).map(x => x.id)).toEqual(['u', 'notice', 'injected', 'answer', 'r'])
     for (const end of [result(true), { ...base('stop'), kind: 'turn-stopped' } as NestedTranscriptRow]) {
       const failed = groups([...rows, end])
@@ -193,7 +209,7 @@ describe('focused transcript layout', () => {
     expect(done.map(item => item.id)).toEqual(live.map(item => item.id))
     expect(done.map(item => item.rows.map(row => row.id))).toEqual([['update'], ['t', 'continued'], ['t2']])
     expect(done.every(item => !item.live && item.completed && item.answering && item.durationMs === null)).toBe(true)
-    expect(derive(doneRows).flatMap(item => item.rows)).toEqual(doneRows)
+    expect(derive(doneRows).flatMap(rowsOf)).toEqual(doneRows)
     // Calls without divider positions still use the unsplit cached layout.
     expect(groups(doneRows)).toHaveLength(1)
     expect(groups(doneRows)[0]!.durationMs).toBe(1234)

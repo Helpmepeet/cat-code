@@ -53,3 +53,11 @@ for (const mode of ['full', 'focused'] as const) {
     }
   })
 }
+
+test('a move made after the answer follows the files the turn changed', () => {
+  const edit = { ...base('edit'), kind: 'tool-use', toolUseId: 'edit', toolName: 'Edit', toolFamily: 'edit', input: { file_path: '/a.ts' }, status: 'success', agentCompletion: null,
+    result: { content: 'ok', isError: false, diff: { filePath: '/a.ts', hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+a'] }] } } } as unknown as NestedTranscriptRow
+  const turn = [previousUser, edit, response, currentUser]
+  const { entries } = createTranscriptLaneSelector()(turn, turn, 'blocks', [transition], 'focused', false)
+  expect(entries.map(entry => entry.kind)).toEqual(['item', 'focused', 'item', 'focused-files', 'transition', 'item'])
+})

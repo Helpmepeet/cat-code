@@ -150,7 +150,7 @@ import {
   type TranscriptLaneEntry,
 } from './transcriptLane.js'
 import { preparingCalls } from './focusedLive.js'
-import { FocusedChevron, FocusedTranscript, PollWaitStatus } from './FocusedTranscript.js'
+import { ChangedFiles, FocusedChevron, FocusedTranscript, PollWaitStatus } from './FocusedTranscript.js'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import './taskNotification.css'
 import {
@@ -907,6 +907,11 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
         <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} restingUntil={entry.turn.live ? restingUntil : undefined} waitingForUpdate={entry.turn.live && pollWaitStartedAt !== null} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
       </div>
     )
+    if (entry.kind === 'focused-files') return (
+      <div data-row-key={entry.item.id} data-transcript-entry={entryKeys[index]} key={entry.item.id}>
+        <ChangedFiles id={entry.item.id} files={entry.item.files} sessionId={entry.item.sessionId} cwd={cwd} />
+      </div>
+    )
     const item = entry.item
     const key = displayItemKey(item)
     const firstRowId = displayItemFirstRowId(item)
@@ -940,7 +945,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     )
   }
   const revealIndex = revealAgent ? entries.findIndex(entry => entry.kind === 'focused'
-    ? containsAgentTool(entry.turn.rows, revealAgent.toolUseId) : entry.kind !== 'transition' && (
+    ? containsAgentTool(entry.turn.rows, revealAgent.toolUseId) : entry.kind === 'item' && (
     entry.item.kind === 'single' ? containsAgentTool([entry.item.row], revealAgent.toolUseId) :
     entry.item.kind === 'agent-group' ? containsAgentTool(entry.item.members, revealAgent.toolUseId) : false
   )) : -1

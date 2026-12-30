@@ -67,7 +67,9 @@ export type FocusedTurnItem = {
   answering: boolean
   durationMs: number | null
 } & FocusedSummary
-export type FocusedTranscriptItem = { kind: 'rows'; rows: readonly NestedTranscriptRow[] } | FocusedTurnItem
+/** What a finished turn changed, shown after its answer. */
+export type FocusedFilesItem = { kind: 'focused-files'; id: string; sessionId: string; files: readonly FocusedChangedFile[] }
+export type FocusedTranscriptItem = { kind: 'rows'; rows: readonly NestedTranscriptRow[] } | FocusedTurnItem | FocusedFilesItem
 
 /**
  * A finished generated image is a result for the reader, like the answer, so it
@@ -398,6 +400,25 @@ const segmentCache = new WeakMap<readonly NestedTranscriptRow[], readonly Focuse
 // outer arrays can reuse history without retaining a session-wide version log.
 const segmentModels = new WeakMap<NestedTranscriptRow, FocusedSegment>()
 const turnModels = new WeakMap<NestedTranscriptRow, FocusedTurnItem>()
+const filesModels = new WeakMap<FocusedTurnItem, { parts: readonly FocusedTurnItem[]; item: FocusedFilesItem | null }>()
+
+/** One list for the turn, however many parts its answers and dividers split the work into. */
+function changedFilesOf(parts: readonly FocusedTurnItem[], id: string): FocusedFilesItem | null {
+  const last = parts.at(-1)
+  if (!last) return null
+  const cached = filesModels.get(last)
+  if (cached?.item?.id === id && cached.parts.length === parts.length && cached.parts.every((part, index) => part === parts[index])) return cached.item
+  const files = new Map<string, FocusedChangedFile>()
+  for (const part of parts) for (const file of part.changedFiles) {
+    const earlier = files.get(file.path)
+    files.set(file.path, earlier ? { ...file, additions: earlier.additions + file.additions, deletions: earlier.deletions + file.deletions } : file)
+  }
+  const lasting = [...files.values()].filter(file => !SCRATCH_PATH.test(file.path))
+  const item: FocusedFilesItem | null = files.size
+    ? { kind: 'focused-files', id, sessionId: last.rows[0]!.sessionId, files: lasting.length ? lasting : [...files.values()] } : null
+  filesModels.set(last, { parts, item })
+  return item
+}
 const sameRows = (left: readonly NestedTranscriptRow[], right: readonly NestedTranscriptRow[]) =>
   left.length === right.length && left.every((row, index) => row === right[index])
 
@@ -555,6 +576,7 @@ export function deriveFocusedTranscript(
     }
     if (!fragments.length && live && !answers.size) fragments.push({ start: i, end: i })
     let fragmentIndex = 0
+    const parts: FocusedTurnItem[] = []
     for (let j = start; j <= i;) {
       const fragment = fragments[fragmentIndex]
       if (!fragment || fragment.start !== j) {
@@ -578,6 +600,7 @@ export function deriveFocusedTranscript(
         previous.hasErrors === (previous.errorCount > 0 || result?.isError === true) &&
         sameRows(previous.rows, work)) {
         items.push(previous)
+        parts.push(previous)
       } else {
         const summary = summarizeFocusedWork(work)
         const model: FocusedTurnItem = { kind: 'focused-turn', id, rows: work,
@@ -585,9 +608,15 @@ export function deriveFocusedTranscript(
           ...summary, hasErrors: summary.hasErrors || result?.isError === true }
         turnModels.set(key, model)
         items.push(model)
+        parts.push(model)
       }
       fragmentIndex++
       j = fragment.end > j ? fragment.end : j + 1
+    }
+    const files = live ? null : changedFilesOf(parts, `focused-files:${anchor.id}`)
+    if (files) {
+      flush()
+      items.push(files)
     }
     // The result and all non-work boundaries remain visible through the normal renderer.
   }

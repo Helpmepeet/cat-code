@@ -8,6 +8,7 @@ import {
   deriveFocusedSegments,
   deriveFocusedTranscript,
   summarizeFocusedWork,
+  type FocusedFilesItem,
   type FocusedTranscriptItem,
   type FocusedTurnItem,
 } from './focusedTranscriptLayout.js'
@@ -38,6 +39,7 @@ export type ContextTransition = Omit<PersistedContextTransition, 'binding'> & { 
 export type TranscriptLaneEntry =
   | { kind: 'item'; item: TranscriptLayoutItem }
   | { kind: 'focused'; turn: FocusedTurnItem }
+  | { kind: 'focused-files'; item: FocusedFilesItem }
   | { kind: 'transition'; transition: ContextTransition }
 
 type Lane = ReturnType<typeof layoutWithContextTransitions> & { entryKeys: string[] }
@@ -99,7 +101,7 @@ export function createTranscriptLaneSelector() {
     const { entries, narration } = layoutWithContextTransitions(...args)
     const entryKeys = entries.map(entry => entry.kind === 'transition'
       ? `context-transition:${entry.transition.id}`
-      : entry.kind === 'focused' ? entry.turn.id : displayItemKey(entry.item))
+      : entry.kind === 'focused' ? entry.turn.id : entry.kind === 'focused-files' ? entry.item.id : displayItemKey(entry.item))
     const lane = { entries, entryKeys, narration }
     prior = transitions.length ? undefined : { rows, mode, transcriptMode, turnLive, lane }
     return lane
@@ -121,6 +123,10 @@ export function layoutWithContextTransitions(
     for (const part of parts) {
       if (part.kind === 'focused-turn') {
         entries.push({ kind: 'focused', turn: part })
+        continue
+      }
+      if (part.kind === 'focused-files') {
+        entries.push({ kind: 'focused-files', item: part })
         continue
       }
       const items = groupUserImages(groupToolRuns(groupDisplayItems(groupAgentDelegates(part.rows), mode)))
@@ -181,6 +187,12 @@ export function layoutWithContextTransitions(
       entries.push({ kind: 'focused', turn: part })
       const last = part.rows.at(-1)
       if (last) mark(visibleIndexById.get(last.id)!)
+    } else if (part.kind === 'focused-files') {
+      flush()
+      // A move made after the answer comes after the turn's files too.
+      let at = entries.length
+      while (entries[at - 1]?.kind === 'transition') at--
+      entries.splice(at, 0, { kind: 'focused-files', item: part })
     } else {
       for (const row of part.rows) {
         chunk.push(row)

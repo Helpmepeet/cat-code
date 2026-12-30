@@ -16,7 +16,7 @@
   line-height: 24px;
   color: var(--text-subtle);
 }
-.focused-fold-head:focus-visible, .focused-step-head:focus-visible, .focused-file:focus-visible {
+.focused-fold-head:focus-visible, .focused-step-head:focus-visible {
   outline: 1px solid rgb(var(--accent-rgb) / 0.4);
   outline-offset: 2px;
 }
@@ -57,11 +57,27 @@
 /* 22.5px keeps the pixel faces on whole device pixels at 2x. */
 .focused-icon-face .agent-face { width: 22.5px; height: 22.5px; margin: 0 -3px; }
 
-.focused-files { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 0 2px; font-size: 14px; line-height: 24px; }
-.focused-file { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 7px; border-radius: 4px; color: light-dark(#27272a, #dedede); }
+/* The files a finished turn changed: one line in a box under the answer. */
+.focused-files {
+  --focused-files-line: light-dark(rgba(9, 9, 11, 0.12), rgba(255, 255, 255, 0.1));
+  margin: 24px 0 12px; overflow: hidden; border: 1px solid var(--focused-files-line); border-radius: 9px;
+  font-size: 14px; line-height: 20px; color: light-dark(#27272a, #dedede);
+}
+.focused-files-head, .focused-file { display: flex; width: 100%; min-width: 0; align-items: center; gap: 9px; padding: 6px 13px; text-align: left; }
+.focused-files-head, .focused-files > .focused-file { padding-block: 9px; }
+.focused-files-head:hover, button.focused-file:hover { background: var(--shell-hover); }
+.focused-files :is(.focused-files-head, .focused-file):focus-visible { outline: 1px solid rgb(var(--accent-rgb) / 0.4); outline-offset: -2px; border-radius: 8px; }
+.focused-files .file-type-icon { flex-shrink: 0; }
 .focused-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-button.focused-file:hover .focused-file-name, .focused-files-more:hover { text-decoration: underline; text-decoration-color: var(--text-ghost); text-underline-offset: 4px; }
-.focused-files-more { color: var(--text-subtle); }
+.focused-file-folder { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-faint); }
+.focused-files-rest { flex-shrink: 0; margin-left: -5px; color: var(--text-subtle); }
+.focused-files .focused-diff { margin-left: auto; }
+.focused-files .focused-end-chevron { margin-left: 0; }
+.focused-files-list { border-top: 1px solid var(--focused-files-line); padding: 4px 0; }
+/* The added and removed columns line up with the totals above, which end at the chevron. */
+.focused-files-list > .focused-file { padding-right: 34px; }
+.focused-files-list .focused-diff { display: grid; grid-template-columns: minmax(44px, auto) minmax(44px, auto); gap: 0; text-align: right; }
+.focused-files-list .focused-diff-remove { grid-column: 2; }
 
 .focused-disclosure { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 260ms var(--ease-standard), opacity 140ms linear; }
 .focused-disclosure[data-open] { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 200ms var(--ease-standard), opacity 180ms var(--ease-enter); }
