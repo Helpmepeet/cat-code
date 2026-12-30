@@ -20,6 +20,15 @@ test('prices Fable 5.2 without rewriting Fable 5 history', () => {
   })
 })
 
+test('prices Opus and Sonnet 5.5 and 5.6 cache reads at 0.05x input', () => {
+  for (const [model, read] of [
+    ['claude-opus-5-5', 0.2], ['claude-opus-5-6', 0.2],
+    ['claude-sonnet-5-5', 0.1], ['claude-sonnet-5-6', 0.1],
+  ] as const) {
+    expect(getConfiguredStandardModelCosts(model)?.promptCacheReadTokens).toBe(read)
+  }
+})
+
 describe('calculateUSDCost', () => {
   const model = firstPartyNameToCanonical(
     CLAUDE_SONNET_4_5_CONFIG.firstParty,
