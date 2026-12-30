@@ -11,6 +11,8 @@ import { countDiff, countWrittenLines, selectToolDiffs } from './toolDiffs.js'
 import { isMemoryRecall } from './memoryRecall.js'
 import { isSessionBrowserTool } from './browserToolPresentation.js'
 
+const SCRATCH_PATH = /^\/(?:tmp|var\/folders)\//
+
 /** Lines each finished edit added and removed, summed per file. Not a net diff: a line edited twice counts twice. */
 export type FocusedChangedFile = {
   path: string
@@ -164,7 +166,9 @@ function scriptTotals(row: NestedToolUseRow, cell: CodeModeEnvelope): ReadonlyMa
 export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): FocusedSummary {
   const reads = new Set<string>(), edits = new Set<string>(), searches = new Set<string>()
   const files = new Map<string, FocusedChangedFile>()
-  const changed = (path: string, adds: number, dels: number, rowId: string) => {
+  const changed = (recorded: string, adds: number, dels: number, rowId: string) => {
+    // macOS reports one scratch file under both names.
+    const path = recorded.replace(/^\/private(?=\/(?:tmp|var)\/)/, '')
     const file = files.get(path)
     files.set(path, { path, additions: (file?.additions ?? 0) + adds, deletions: (file?.deletions ?? 0) + dels, rowId })
   }
@@ -326,6 +330,8 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
     files.delete(path)
     changed(absolute, file.additions, file.deletions, files.get(absolute)!.rowId)
   }
+  // Scratch files beside real ones are not what the turn changed.
+  const lasting = [...files.values()].filter(file => !SCRATCH_PATH.test(file.path))
   // Paths still name what a failed edit was for; only the words stop calling it edited.
   const editedPaths = new Set([...edits, ...attemptedEdits])
   for (const path of [...editedPaths]) {
@@ -382,7 +388,7 @@ export function summarizeFocusedWork(rows: readonly NestedTranscriptRow[]): Focu
   }
   const summary = parts.join(', ') || (tried.length ? tried.join(', ') : refusedAll ? `blocked ${blockedCount} call${blockedCount === 1 ? '' : 's'}`
     : toolCalls && !errorCount ? `used ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : hasTools ? 'Tool activity' : 'Reasoned')
-  return { readPaths: [...reads], editedPaths: [...editedPaths], changedFiles: [...files.values()], searchedPatterns: [...searches], commands,
+  return { readPaths: [...reads], editedPaths: [...editedPaths], changedFiles: lasting.length ? lasting : [...files.values()], searchedPatterns: [...searches], commands,
     otherFamilies: other, toolCalls, additions, deletions, hasErrors: errorCount > 0, errorCount, stoppedCount, blockedCount, notRunCount, scriptAutoDenied, detachedScriptStatus, summary,
     compact: compact.join(' · ') || (refusedAll || tried.length || errorCount ? '' : summary), activeCall }
 }
@@ -460,18 +466,20 @@ export function separateFinishedScripts(segment: FocusedSegment): readonly Focus
   if (segment.kind !== 'stretch' || tools.length < 2 || !tools.some(row => row.toolName === 'REPL')) return [segment]
   const cached = finishedSegments.get(segment)
   if (cached) return cached
-  const groups: NestedTranscriptRow[][] = []
+  const groups: NestedTranscriptRow[][] = [], leading: NestedTranscriptRow[] = []
   let open: NestedTranscriptRow[] | null = null
   for (const row of segment.rows) {
     if (row.kind === 'tool-use' && row.toolName === 'REPL') {
       groups.push([row])
       open = null
     } else if (row.kind !== 'tool-use' && groups.length) groups.at(-1)!.push(row)
+    else if (row.kind !== 'tool-use') leading.push(row)
     else {
       if (!open) groups.push(open = [])
       open.push(row)
     }
   }
+  groups[0]!.unshift(...leading)
   const result = groups.map((rows): FocusedSegment =>
     ({ kind: 'stretch', id: `focused-stretch:${rows[0]!.id}`, rows, ...summarizeFocusedWork(rows) }))
   finishedSegments.set(segment, result)

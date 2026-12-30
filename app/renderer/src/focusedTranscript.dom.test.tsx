@@ -517,6 +517,8 @@ test('a finished turn lists the files it changed under its closed line, and each
   expect(opened).toEqual(['/repo/part-1.ts'])
   await click(files()[6]!)
   expect(files()).toHaveLength(9)
+  // The control that went away hands its place to the first file it revealed.
+  expect(document.activeElement).toBe(files()[6]!)
 })
 
 test('a refused step leads with its shield instead of a tool icon', async () => {
@@ -528,4 +530,27 @@ test('a refused step leads with its shield instead of a tool icon', async () => 
   expect(head.querySelector('.focused-step-gutter .auto-mode-review')).not.toBeNull()
   expect(head.querySelector('.focused-step-gutter')?.hasAttribute('aria-hidden')).toBe(false)
   expect(head.querySelector('[data-script-icon]')).toBeNull()
+})
+
+test('a step opened while working stays open when the finished turn separates its Scripts', async () => {
+  const script = (id: string, description: string) => ({ ...source(id), kind: 'tool-use', toolUseId: id, toolName: 'REPL', toolFamily: 'other', input: { description, code: '1' }, status: 'success', agentCompletion: null,
+    result: { content: '', isError: false, diff: null, codeMode: { kind: 'code-mode', cellId: id, generation: 'g', description, code: '1', status: 'completed', output: '', calls: [], changedFiles: [] } } }) as unknown as NestedTranscriptRow
+  const store = createToolCardExpansionStore()
+  const rows = [user, tool, script('one', 'Inspect loader'), script('two', 'Verify fix')]
+  const tree = await harness.mount(view(rows, true, false, 'focused', store))
+  await click(tree.container.querySelector('.focused-step-head'))
+  await tree.render(view([...rows, text('answer', 'Fixed.'), result], false, false, 'focused', store))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 560)) })
+  const heads = () => [...tree.container.querySelectorAll<HTMLElement>('.focused-step-head')]
+  expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['true', 'true', 'true'])
+  // From here each is its own step.
+  await click(heads()[0]!)
+  expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['false', 'true', 'true'])
+})
+
+test('changed files that share a name show their folder', async () => {
+  const edit = (path: string) => ({ ...source(path), kind: 'tool-use', toolUseId: path, toolName: 'Edit', toolFamily: 'edit', input: { file_path: path }, status: 'success', agentCompletion: null,
+    result: { content: 'ok', isError: false, diff: { filePath: path, hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+a'] }] } } }) as unknown as NestedTranscriptRow
+  const tree = await harness.mount(view([user, edit('/repo/a/index.ts'), edit('/repo/b/index.ts'), edit('/repo/b/main.ts'), text('answer', 'Done.'), result]))
+  expect([...tree.container.querySelectorAll('.focused-file-name')].map(name => name.textContent)).toEqual(['a/index.ts', 'b/index.ts', 'main.ts'])
 })

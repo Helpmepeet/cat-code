@@ -1,7 +1,9 @@
 /* The line, the steps and the answer share one left edge. A step's icon starts
  * on it and its words sit one indent in, and so do reasoning and browser steps.
  * Heads reach past both edges by the hit inset for a roomier target. */
-.focused-turn { --focused-hang: 0px; --focused-hit: 6px; --focused-indent: 28px; padding: 5px 0 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+.focused-turn { --focused-hang: 0px; --focused-hit: 6px; --focused-indent: 28px; padding: 5px 0 10px; }
+/* Named one by one so a tool card inside a step keeps the font it has everywhere else. */
+.focused-fold-head, .focused-step-head, .focused-files, .focused-calls, .focused-browser-rows, .focused-thinking, .focused-bg { font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
 .focused-fold-head, .focused-step-head {
   display: flex;
   width: calc(100% + 2 * var(--focused-hit));
@@ -55,7 +57,7 @@
 /* 22.5px keeps the pixel faces on whole device pixels at 2x. */
 .focused-icon-face .agent-face { width: 22.5px; height: 22.5px; margin: 0 -3px; }
 
-.focused-files { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 4px 0 2px; font-size: 14px; line-height: 24px; }
+.focused-files { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 0 2px; font-size: 14px; line-height: 24px; }
 .focused-file { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 7px; border-radius: 4px; color: light-dark(#27272a, #dedede); }
 .focused-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.focused-file:hover .focused-file-name, .focused-files-more:hover { text-decoration: underline; text-decoration-color: var(--text-ghost); text-underline-offset: 4px; }
@@ -241,7 +243,8 @@ html:not([data-glass='on']) .focused-turn[data-focused-live] > .focused-fold-hea
 }
 
 
-.focused-meta { margin-left: auto; flex-shrink: 0; padding-left: 12px; font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--text-faint); }
+.focused-meta { margin-left: auto; flex-shrink: 0; padding-left: 12px; font-family: var(--font-mono); font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--text-faint); }
+:is(.focused-calls, .focused-thinking, .focused-bg) .focused-meta { font-size: 11.5px; }
 .focused-meta-limit { color: var(--text-ghost); }
 .focused-meta-fail, .focused-meta-word, .focused-meta-warn { font-family: var(--font-sans); }
 .focused-meta-fail { color: var(--tone-danger); }

@@ -8,7 +8,7 @@
 import { deriveAgentDisplayVocabulary } from './agentIdentity.js'
 import { isSessionBrowserTool } from './browserToolPresentation.js'
 import { bashResultHasExit, codeModeCallCompleted, codeModeCallExecuted, codeModeInput, type CodeModeCall } from './codeMode.js'
-import { classifyCodeModeCommandIcon, commandIconForKinds, type CodeModeCommandIconIntent, type CodeModeCommandKind } from './codeModeCommandIcon.js'
+import { classifyCodeModeCommandIcon, commandIconForKinds, withoutShellText, type CodeModeCommandIconIntent, type CodeModeCommandKind } from './codeModeCommandIcon.js'
 import { codeModeLiveView } from './codeModeLiveView.js'
 import { codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
 import { getEmailToolIdentity } from './emailToolPresentation.js'
@@ -82,7 +82,7 @@ function classifiedKinds(row: NestedToolUseRow): readonly CodeModeCommandKind[] 
 }
 
 type GitOutcome = 'commit' | 'push' | 'open' | 'merge'
-const GIT = String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+=\S+)*\s+`
+const GIT = String.raw`\bgit(?:\s+-[cC]\s+\S+|\s+--\S+)*\s+`
 const GIT_OUTCOMES: readonly (readonly [GitOutcome, RegExp, RegExp])[] = [
   ['commit', new RegExp(`${GIT}commit(?![-\\w])`), /\s--dry-run\b/],
   ['push', new RegExp(`${GIT}push(?![-\\w])`), /\s(?:--dry-run|-n|--delete|-d)(?=\s|$)/],
@@ -94,9 +94,11 @@ const GIT_OUTCOMES: readonly (readonly [GitOutcome, RegExp, RegExp])[] = [
 const QUOTING = /^\s*(?:echo|printf|rg|grep|ag|cat|sed|awk|man|which)\b/
 
 function gitOutcomes(command: string, output: string): readonly GitOutcome[] {
+  // Still running: how it ends is not recorded here.
+  if (/^Command (?:is )?running in (?:the )?background\b/m.test(output)) return []
   // Quoted text is an argument (a commit message, a PR body), except a quoted
   // command substitution such as url="$(gh pr create)".
-  const plain = command.replace(/\\\r?\n/g, ' ').replace(/"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g,
+  const plain = withoutShellText(command).replace(/\\\r?\n/g, ' ').replace(/"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g,
     token => /^"\$\((?!\s*cat\b)/.test(token) ? ` ${token.slice(3, -2)} ` : '""')
   const found: GitOutcome[] = []
   for (const statement of plain.split(/\|\||&&|[;\n|]/)) {
@@ -105,6 +107,7 @@ function gitOutcomes(command: string, output: string): readonly GitOutcome[] {
       if (!does.test(statement) || except.test(statement)) continue
       // A later command in the same call can hide git's own refusal.
       if (outcome === 'commit' && /^(?:nothing to commit|nothing added to commit|no changes added to commit|Aborting commit)/m.test(output)) continue
+      if (/^fatal: /m.test(output) || outcome === 'push' && /\[(?:remote )?rejected\]|^error: failed to push/m.test(output)) continue
       found.push(outcome)
     }
   }
@@ -135,7 +138,7 @@ function plainWork(calls: readonly RecordedCall[], summary: FocusedSummary): Foc
   if (kinds.has('read')) parts.push(['read', 'read'])
   if (kinds.has('search')) parts.push(['search', 'searched'])
   if (shell && (kinds.has('bash') || kinds.has('web') || kinds.has('git') && parts.length)) parts.push(['bash', 'ran commands'])
-  if (!parts.length && shell && kinds.has('git')) parts.push(['git', 'checked git'])
+  if (!parts.length && shell && kinds.has('git')) parts.push(['git', 'used git'])
   if (!parts.length) return null
   const only = parts.length === 1 ? parts[0]![0] : null
   const words = only === 'read' && !shell && summary.readPaths.length ? `read ${count(summary.readPaths.length, 'a file', 'files')}`
@@ -175,7 +178,9 @@ export function focusedGist(rows: readonly NestedTranscriptRow[], summary: Focus
     else if (family === 'mcp') services.add(call.name.split('__')[1] || call.name)
     else if (family === 'agent') {
       const identity = row ? deriveAgentDisplayVocabulary(agentToolSourceOf(row)).identity : null
-      agents.push({ id: identity?.id ?? null, name: identity?.name ?? '' })
+      const agent = { id: identity?.id ?? null, name: identity?.name ?? '' }
+      // Resuming a worker is not a second one.
+      if (agent.id === null || !agents.some(({ id }) => id === agent.id)) agents.push(agent)
     } else if (family === 'skill') skills.add(String(input.skill ?? input.command ?? ''))
     else if (family === 'imagegen') images++
     else if (family === 'computer') computer = true

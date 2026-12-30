@@ -24,6 +24,16 @@ button.task-notification-head:focus-visible { outline: 1px solid rgb(var(--accen
 .task-notification-word[data-outcome="was stopped"] { color: var(--text-faint); }
 .task-notification-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-faint); }
 .task-notification-result { margin: 3px 0 4px; border-left: 1px solid var(--shell-seam); padding: 1px 0 1px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.625; color: var(--text-muted); }
+/* Focus: the face takes the step icon's column, and the chevron follows the words. */
+.task-notification[data-focused] { --finish-hang: 0px; }
+.task-notification[data-focused] .task-notification-head { gap: 11px; line-height: 24px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 14px; }
+.task-notification[data-focused] .task-notification-head > .agent-face { width: 22.5px; height: 22.5px; margin: 0 -2.75px; }
+.task-notification[data-focused] .task-notification-line { flex: 0 1 auto; }
+.task-notification[data-focused] .task-notification-gutter { order: 1; margin-left: -6px; }
+.task-notification[data-focused] .task-notification-gutter:empty { display: none; }
+.task-notification[data-focused] .focused-meta { order: 2; }
+.task-notification[data-focused] .task-notification-name { font-family: inherit; font-weight: 500; }
+.task-notification[data-focused] .task-notification-result { margin-left: 8px; padding-left: 19px; }
 @media (prefers-reduced-motion: reduce) {
   .task-notification-head { transition: none; }
 }

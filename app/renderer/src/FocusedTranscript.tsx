@@ -18,7 +18,7 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useI
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import { BoundedChildList } from './BoundedChildList.js'
 import { focusedNamedCall, isFocusedDeliverable, latestComputerScreenshot, separateFinishedScripts, summarizeFocusedWork, type FocusedChangedFile, type FocusedSegment, type FocusedSummary, type FocusedTurnItem } from './focusedTranscriptLayout.js'
-import { RetainToolCardAncestorsContext, useToolCardExpanded } from './toolCardExpansion.js'
+import { RetainToolCardAncestorsContext, useToolCardExpanded, useToolCardExpansionStore } from './toolCardExpansion.js'
 import type { NestedTranscriptRow } from './transcriptProjector.js'
 import { AgentRevealContext, containsAgentTool } from './transcriptAgentReveal.js'
 import { TranscriptMotionContext } from './transcriptMotion.js'
@@ -87,7 +87,9 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   const [cascading, setCascading] = useState(false)
   const cascadeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (cascadeTimer.current) clearTimeout(cascadeTimer.current) }, [])
-  const headLive = useSettling(turn.live)
+  const headLive = useSettling(turn.live, HEAD_SETTLE_MS)
+  // Regrouping waits for the fold to finish closing, so its height never changes on the way.
+  const stepsLive = useSettling(turn.live, TURN_BODY_EXIT_MS + 20)
   const resting = turn.live && latestLive && restingUntil !== undefined
   const label = resting ? 'Resting' : 'Working'
   const time = headLive || turn.durationMs === null ? '' : formatDuration(turn.durationMs)
@@ -104,12 +106,12 @@ export const FocusedTranscript = memo(function FocusedTranscript({ turn, renderR
   const segments = useMemo(() => {
     if (previewsOnly) return imageResults
     const result = turn.segments.filter(segment => segment.kind !== 'stretch' || segment.toolCalls > 0 ||
-      segment.rows.some(row => row.kind === 'tool-use')).flatMap(segment => headLive ? [segment] : separateFinishedScripts(segment))
+      segment.rows.some(row => row.kind === 'tool-use')).flatMap(segment => stepsLive ? [segment] : separateFinishedScripts(segment))
     if (preparingId && result.at(-1)?.kind !== 'stretch') {
       result.push({ kind: 'stretch', id: `focused-preparing:${preparingId}`, rows: [], ...summarizeFocusedWork([]) })
     }
     return result
-  }, [turn.segments, preparingId, previewsOnly, imageResults, headLive])
+  }, [turn.segments, preparingId, previewsOnly, imageResults, stepsLive])
   const segmentKeys = useMemo(() => segments.map(segment => segment.id), [segments])
   const revealSegment = reveal ? segments.find(segment => containsAgentTool(segment.rows, reveal.toolUseId)) : null
   const latestStretch = [...segments].reverse().find(segment => segment.kind === 'stretch' || segment.kind === 'image' || segment.kind === 'browser')
@@ -207,17 +209,26 @@ function CommandMark({ icon }: { icon: CodeModeCommandIconIntent }) {
   return <span className="focused-icon code-mode-identity" data-script-icon={icon.key} aria-hidden><CodeModeCommandIcon icon={icon} size={17} /></span>
 }
 
+/** The file's name, with its folder when another changed file shares the name. */
+function fileLabels(files: readonly FocusedChangedFile[]): readonly string[] {
+  const parts = files.map(file => file.path.split('/'))
+  return parts.map(path => parts.filter(other => other.at(-1) === path.at(-1)).length > 1 ? path.slice(-2).join('/') : path.at(-1)!)
+}
+
 const ChangedFiles = memo(function ChangedFiles({ files, sessionId, cwd }: { files: readonly FocusedChangedFile[]; sessionId: string; cwd: string | null }) {
   const [all, setAll] = useState(false)
   const opener = useFilePaneOpener()
   const scopes = useContext(TranscriptFileScopeContext)
   const toast = useToast()
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (all) list.current?.querySelectorAll<HTMLElement>('.focused-file')[MAX_CHANGED_FILES]?.focus() }, [all])
+  const names = useMemo(() => fileLabels(files), [files])
   const shown = all || files.length <= MAX_CHANGED_FILES + 1 ? files : files.slice(0, MAX_CHANGED_FILES)
-  return <div className="focused-files">
-    {shown.map(file => {
+  return <div ref={list} className="focused-files">
+    {shown.map((file, index) => {
       const words = <>
         <FileTypeIcon path={file.path} />
-        <span className="focused-file-name">{file.path.slice(file.path.lastIndexOf('/') + 1)}</span>
+        <span className="focused-file-name">{names[index]}</span>
         <DiffTotals summary={file} />
       </>
       const title = displayFilePath(file.path, cwd)
@@ -299,6 +310,12 @@ function FocusedStep({ segment, live, rolling, preparing, liveState, callContext
   const bodyId = useId()
   // A denied Script shows its reason without waiting for the turn to settle.
   const [open, setOpen] = useToolCardExpanded(segment.id, segment.scriptAutoDenied)
+  // A finished step separates into its Scripts; each part keeps the choice made here.
+  const expansion = useToolCardExpansionStore()
+  useEffect(() => {
+    if (!live || expansion?.get(segment.id) === undefined) return
+    for (const part of separateFinishedScripts(segment)) if (part.id !== segment.id) expansion.set(part.id, open)
+  }, [live, open, segment, expansion])
   const retainStep = useCallback(() => setOpen(true), [setOpen])
   const reveal = useContext(AgentRevealContext)
   const revealMatch = reveal !== null && containsAgentTool(segment.rows, reveal.toolUseId)
@@ -607,14 +624,14 @@ function FocusedTicker({ tickKey, className, children }: { tickKey: string; clas
 }
 
 /** Holds the live wording briefly after the turn ends so the settle reads in order. */
-function useSettling(live: boolean): boolean {
+function useSettling(live: boolean, holdMs: number): boolean {
   const [held, setHeld] = useState(live)
   useEffect(() => {
     if (live) { setHeld(true); return }
     if (prefersReducedMotion()) { setHeld(false); return }
-    const timer = setTimeout(() => setHeld(false), HEAD_SETTLE_MS)
+    const timer = setTimeout(() => setHeld(false), holdMs)
     return () => clearTimeout(timer)
-  }, [live])
+  }, [live, holdMs])
   return live || held
 }
 

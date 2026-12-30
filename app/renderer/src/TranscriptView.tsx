@@ -6432,6 +6432,7 @@ const NOTICE_STYLE: Record<
 /** Structured display fields only: the model-facing banner contains private task paths. */
 function TaskNotificationBox({ row }: { row: TaskNotificationRow }) {
   const faces = useAgentFaceRegistry()
+  const focused = useContext(TranscriptModeContext).mode === 'focused'
   const [open, setOpen] = useTranscriptDisclosure(`agent-finish:${row.id}`)
   const bodyId = useId()
   const { summary, result, usage } = row
@@ -6459,7 +6460,7 @@ function TaskNotificationBox({ row }: { row: TaskNotificationRow }) {
     {stats.length ? <>{' '}<span className="focused-meta">{stats.join(' · ')}</span></> : null}
   </>
   return (
-    <div className="task-notification">
+    <div className="task-notification" data-focused={focused ? '' : undefined}>
       {result !== null
         ? <button type="button" className="task-notification-head" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>{head}</button>
         : <div className="task-notification-head">{head}</div>}

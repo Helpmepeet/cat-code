@@ -32,6 +32,33 @@ test('a command that failed, was scheduled, or only mentions an outcome does not
   expect(words(row('Read', { file_path: '/repo/none.ts' }, { status: 'error' }))).toEqual(['Worked'])
 })
 
+test('text the shell never runs, a refused push and a command still running claim nothing', () => {
+  for (const command of ["cat > notes.md <<'EOF'\ngit commit\ngit push\nbun test a\nEOF", 'ls # then git commit && git push && bun test a'])
+    expect(words(bash(command)).join()).not.toMatch(/ommitted|ushed|tests/)
+  expect(words(bash("git commit -F - <<'EOF'\nExplain why we don't git push\nEOF"))).toEqual(['Committed'])
+  expect(words(bash('git push 2>&1 | tail -3', { output: ' ! [rejected] main -> main (fetch first)' }))).toEqual(['Used git'])
+  expect(words(bash('git push || true', { output: 'fatal: unable to access' }))).toEqual(['Used git'])
+  expect(words(bash('git commit -m x', { output: 'Command running in background with ID: b1' }))).toEqual(['Used git'])
+  expect(words(row('Bash', { command: 'git push', run_in_background: true }))).toEqual(['Used git'])
+})
+
+test('tests are recognised through node, python and wrappers', () => {
+  for (const command of ['node --test a.mjs', 'python3 -m unittest', 'env CI=1 bun test a', 'timeout 600 bun test a', 'CI=1 bun test a'])
+    expect(words(bash(command))).toEqual(['Ran tests'])
+  expect(words(bash('node test.mjs'))).toEqual(['Ran a command'])
+})
+
+test('commands inside a Script count, and refused ones do not', () => {
+  const call = (toolUseId: string, command: string, status: string, extra = {}) => ({ toolUseId, name: 'Bash', input: { command }, status, ...extra })
+  const script = (...calls: object[]) => {
+    const cell = row('REPL', { description: 'Finish', code: '1' })
+    return { ...cell, result: { content: '', isError: false, diff: null, codeMode: { kind: 'code-mode', cellId: cell.toolUseId, generation: 'g',
+      description: 'Finish', code: '1', status: 'completed', output: '', calls, changedFiles: [] } } } as unknown as NestedToolUseRow
+  }
+  expect(words(script(call('1', 'bun test a', 'completed'), call('2', 'git commit -m x', 'completed')))).toEqual(['Ran tests', 'Committed'])
+  expect(words(script(call('1', 'bun test a', 'completed'), call('2', 'git commit -m x', 'blocked', { error: 'Denied by Auto Mode.' })))).toEqual(['Ran tests'])
+})
+
 test('a turn of plain work says what kind it was, and at most three phrases are kept', () => {
   expect(words(row('Read', { file_path: '/repo/a.ts' }), row('Read', { file_path: '/repo/b.ts' }))).toEqual(['Read 2 files'])
   expect(words(row('Read', { file_path: '/repo/a.ts' }), row('Grep', { pattern: 'x' }))).toEqual(['Read and searched'])
@@ -45,12 +72,27 @@ test('several workers are counted and a single one is named', () => {
   const agent = (name: string) => row('Agent', { description: 'Look', prompt: 'x' }, { extra: { result: { content: 'ok', isError: false, diff: null, agentName: name, agentId: name } } })
   expect(words(agent('Hopper'))).toEqual(['Asked Hopper'])
   expect(words(agent('Hopper'), agent('Knuth'))).toEqual(['Asked 2 agents'])
+  // Resuming a worker is still one worker.
+  expect(words(agent('Hopper'), agent('Hopper'))).toEqual(['Asked Hopper'])
 })
 
 test('changed files sum each file and leave out attempts that failed', () => {
   const summary = summarizeFocusedWork([edit('/repo/a.ts', ['+a', '-b']), edit('/repo/a.ts', ['+c']), edit('/repo/b.ts', [], 'error')])
   expect(summary.changedFiles.map(({ path, additions, deletions }) => [path, additions, deletions])).toEqual([['/repo/a.ts', 2, 1]])
   expect([summary.additions, summary.deletions]).toEqual([2, 1])
+})
+
+test('scratch files count only when nothing else changed, and one file has one name', () => {
+  const paths = (...rows: NestedToolUseRow[]) => summarizeFocusedWork(rows).changedFiles.map(file => file.path)
+  expect(paths(edit('/repo/a.ts', ['+a']), edit('/private/tmp/body.md', ['+a']))).toEqual(['/repo/a.ts'])
+  expect(paths(edit('/private/tmp/body.md', ['+a']), edit('/tmp/body.md', ['+a']))).toEqual(['/tmp/body.md'])
+})
+
+test('reasoning before the first Script joins it instead of making an empty step', () => {
+  const blank = { ...row('Bash', {}), kind: 'redacted-thinking' } as unknown as NestedTranscriptRow
+  const rows = [blank, row('REPL', { code: '1' }), row('REPL', { code: '2' })]
+  const turn = deriveFocusedTranscript(rows, false).find((item): item is FocusedTurnItem => item.kind === 'focused-turn')!
+  expect(turn.segments.flatMap(separateFinishedScripts).map(segment => segment.rows.length)).toEqual([2, 1])
 })
 
 test('a finished stretch gives each Script its own line and keeps plain calls together', () => {
