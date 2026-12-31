@@ -9,6 +9,17 @@ export function shownOutput(content: string): string {
   return content.split('\n').filter(line => !/^\$ |^EXIT=0$/.test(line)).join('\n').replace(/^\s*\n/, '').trimEnd()
 }
 
+export type SavedOutput = { path: string; text: string }
+
+/** A large output is kept in a file, and the record holds only a part of it. */
+export function savedOutputOf(content: string): SavedOutput | null {
+  const match = /<persisted-output>\n[^\n]*\bsaved to: ([^\n]+)\n+(?:Preview \([^\n]*\):\n)?/.exec(content)
+  if (!match) return null
+  const from = match.index + match[0].length, close = content.lastIndexOf('</persisted-output>')
+  const text = content.slice(from, close < from ? undefined : close).replace(/\n(?:\.\.\.\n)?$/, '')
+  return { path: match[1]!.trim(), text: content.slice(0, match.index) + text }
+}
+
 export function toolErrorText(text: string): string {
   return text.replace(/^<tool_use_error>([\s\S]*)<\/tool_use_error>$/, '$1').trim()
 }

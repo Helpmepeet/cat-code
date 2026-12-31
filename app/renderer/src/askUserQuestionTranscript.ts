@@ -116,6 +116,17 @@ function readQuestionTexts(value: unknown): string[] | null {
   return questions
 }
 
+/** Whether a refusal came from the reader, and what they said with it. Its other words are for the agent. */
+export function userRejection(text: string | null | undefined): { said: string | null } | null {
+  if (!text) return null
+  // The app's own Deny button, and a refusal inside a Script.
+  if (text === 'Denied by user') return { said: null }
+  const inScript = /^(?:Declined|Skipped) by the user\.\s*([\s\S]*)$/.exec(text)
+  if (inScript) return userRejection(inScript[1]) ?? { said: inScript[1]!.trim() || null }
+  if (!text.startsWith(USER_REJECTION_PREFIX)) return null
+  return { said: /the user said:\s*([\s\S]+)$/.exec(text)?.[1]?.trim() || null }
+}
+
 export function isUserRejectionResult(result: ToolResultProjection | null): boolean {
   return (
     result?.isError === true &&

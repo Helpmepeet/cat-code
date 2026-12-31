@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { CodeModeCall, CodeModeEnvelope } from './codeMode.js'
-import { focusedStepLines, netChangedFiles, scriptEnding, scriptTitle, type StepLine } from './stepTimeline.js'
+import { focusedStepLines, netChangedFiles, scriptEnding, scriptTitle, stepProblems, type StepLine } from './stepTimeline.js'
 import { deriveToolFamily, type NestedToolUseRow, type ToolDiffProjection } from './transcriptProjector.js'
 
 type Call = { name: string; input: Record<string, unknown>; content?: string; diff?: ToolDiffProjection; status?: CodeModeCall['status']; error?: string; result?: unknown }
@@ -89,4 +89,31 @@ test('a turn lists what it left changed, not every edit on the way', () => {
   expect(net([script([edit('/r/a.ts', 'one', 'two')]), script([edit('/r/a.ts', 'other', 'three')])])).toEqual([['/r/a.ts', 2, 2]])
   expect(net([script([edit('/tmp/x.ts', 'a', 'b'), edit('/r/a.ts', 'x', 'y')])])).toEqual([['/r/a.ts', 1, 1]])
   expect(net([script([], { changedFiles: [{ path: '/r/c.ts', additions: 4, deletions: 2 }] })])).toEqual([['/r/c.ts', 4, 2]])
+})
+
+test('a call the reader declined never reads as failed, and keeps only their words', () => {
+  const engine = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file)."
+  const declined = (content: string, error?: string) => {
+    const line = focusedStepLines(script([bash('git push --force', content, { status: 'failed', error: error ?? content })]))[0]!
+    return [line.state, line.reason]
+  }
+  expect(declined('Denied by user')).toEqual(['declined', null])
+  expect(declined('Denied by user', 'Declined by the user. Denied by user')).toEqual(['declined', null])
+  expect(declined('Use a branch', 'Declined by the user. Use a branch')).toEqual(['declined', 'Use a branch'])
+  expect(declined(engine + ' STOP what you are doing and wait for the user to tell you how to proceed.')).toEqual(['declined', null])
+  expect(declined(engine + ' To tell you how to proceed, the user said:\nUse a branch')).toEqual(['declined', 'Use a branch'])
+  const refused = script([bash('git push', '', { status: 'blocked', error: 'Denied by Auto Mode. Too broad.' })], { description: '' })
+  expect(scriptTitle(refused, focusedStepLines(refused))).toBe('git push')
+  const missed = script([{ name: 'Edit', input: { file_path: '/a.ts' }, status: 'failed', content: 'Not found', error: 'Not found' }], { description: '' })
+  expect(scriptTitle(missed, focusedStepLines(missed))).toBe('Edit a.ts')
+  expect(stepProblems(focusedStepLines(missed))).toEqual(['1 failed'])
+  expect(stepProblems(focusedStepLines(refused))).toEqual(['1 blocked'])
+})
+
+test('a deleted file is listed as deleted, and one created and deleted is not listed', () => {
+  const remove = (path: string): Call => ({ name: 'apply_patch', input: {}, content: 'ok', diff: { filePath: path, operation: 'delete', hunks: [] } })
+  const create = (path: string): Call => ({ name: 'Write', input: { file_path: path, content: 'one\n' }, content: 'File created successfully at: ' + path })
+  expect(netChangedFiles([script([create('/r/a.ts')]), script([remove('/r/a.ts')])])).toEqual([])
+  expect(netChangedFiles([script([create('/r/a.ts'), remove('/r/a.ts')])])).toEqual([])
+  expect(netChangedFiles([script([edit('/r/b.ts', 'x', 'y')]), script([remove('/r/b.ts')])]).map(file => [file.path, file.deleted, file.created])).toEqual([['/r/b.ts', true, false]])
 })

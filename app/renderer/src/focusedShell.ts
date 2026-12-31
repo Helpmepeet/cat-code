@@ -78,7 +78,12 @@ const GLUE = new Set(['cd', 'echo', 'printf', 'true', ':', 'pwd', 'set', 'export
 const FILTERS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'jq', 'sed', 'awk', 'rg', 'grep', 'cat', 'column', 'nl', 'paste', 'fold'])
 const READERS = new Set(['cat', 'head', 'tail', 'nl', 'wc', 'stat', 'file', 'sed', 'jq', 'awk', 'less', 'bat'])
 const LISTERS = new Set(['ls', 'find', 'fd', 'tree'])
-const SEARCH_VALUES = /^(?:-[gtTmABCMdjrf]|--(?:glob|iglob|type|type-not|max-count|after-context|before-context|context|max-columns|max-depth|threads|replace|sort|color|include|exclude|exclude-dir))$/
+/** Options that take the next word, including at the end of a cluster such as "-nA 3". */
+const SEARCH_VALUES = {
+  rg: /^(?:-[a-zA-Z]*[gtTmABCMdjrfeE]|--(?:glob|iglob|type|type-not|max-count|after-context|before-context|context|max-columns|max-depth|threads|replace|sort|sortr|color|regexp|file|encoding))$/,
+  // For grep "-r" is recursive and takes nothing.
+  grep: /^(?:-[a-zA-Z]*[mABCefdD]|--(?:max-count|after-context|before-context|context|color|include|exclude|exclude-dir|regexp|file))$/,
+}
 const READ_VALUES = /^-[ncdbs]$/
 
 /** The program a stage runs, past leading assignments; an assignment alone runs nothing. */
@@ -116,8 +121,10 @@ function lookParts(statement: Statement): Part[] {
     const where: string[] = []
     for (let i = 0; i < args.length; i++) {
       const word = args[i]!
-      if (word === '-e' || word === '--regexp') pattern ??= args[++i] ?? ''
-      else if (SEARCH_VALUES.test(word)) i++
+      if (SEARCH_VALUES[bin === 'grep' ? 'grep' : 'rg'].test(word)) {
+        const value = args[++i] ?? ''
+        if (/^(?:-[a-zA-Z]*[ef]|--(?:regexp|file))$/.test(word)) pattern ??= value
+      }
       else if (word.startsWith('-') && word.length > 1) continue
       else if (pattern === null) pattern = word
       else where.push(word)
@@ -169,13 +176,20 @@ function splitOutput(statements: readonly Statement[], looks: readonly (readonly
   const none = flat.map(() => null)
   if (rest < 0 || open.length > 1 || !open.length && rest !== 0) return none
   const own: (string | null)[] = []
+  // A file shorter than its range shifts every later boundary. Then a match
+  // sits where the range or a heading should end, so check those lines.
+  const located = (line: string | undefined) => line === undefined || line === '--' || /^(?:[^\s:]+[:-])?\d+[:-]/.test(line)
   let at = 0
   for (const [index, parts] of looks.entries()) {
     const lines = all.slice(at, at + (lengths[index] ?? rest))
     at += lines.length
+    if (open.length && lengths[index]) {
+      const [bin, ...words] = statements[index]!.stages[0]!
+      if (!parts.length ? bin === 'echo' && lines.join('\n') !== words.join(' ') : located(lines[0]) || located(lines.at(-1))) return none
+    }
     if (lengths[index] === null) {
       // An open part is trusted only when every line carries a match locator.
-      if (parts[0]?.verb !== 'Searched' || !lines.length || !lines.every(line => line === '--' || /^(?:[^\s:]+[:-])?\d+[:-]/.test(line))) return none
+      if (parts[0]?.verb !== 'Searched' || !lines.length || !lines.every(located)) return none
       own.push(lines.join('\n'))
       continue
     }
@@ -220,35 +234,62 @@ const QUIET_WORK = new Set([...GLUE, ...READERS, ...LISTERS, 'rg', 'grep', 'ag']
 const isGitRead = (stage: readonly string[]) => program(stage) === 'git' &&
   /^(?:status|log|diff|show|branch|rev-parse|ls-files|blame)$/.test(stage.slice(1).find(word => !word.startsWith('-')) ?? '')
 
-/** Whether the exit status recorded for a command can hide a failure of the part that did the work. */
-export function shellStatusIsMasked(command: string, output: string): boolean {
+/** What a reader, search or git printed when it failed and the shell carried on. */
+const QUIET_FAILURE = /^(?:(?:\S+: )?(?:line )?\d+: )?(?:rg|grep|ag|cat|head|tail|nl|wc|stat|file|sed|jq|awk|less|bat|ls|find|fd|tree|fatal|zsh|bash|\(eval\))(?:: |:\d+: )/m
+
+/** Whether "echo EXIT=$?" printed zero, which the shell itself then discards. */
+function printedSuccess(statement: Statement | undefined, output: string): boolean {
+  const [bin, ...words] = statement?.stages[0] ?? []
+  const text = words.join(' ')
+  if (bin !== 'echo' || text.split('$?').length !== 2) return false
+  const [before, after] = text.split('$?').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const printed = [...output.matchAll(new RegExp('^' + before + '(\\d+)' + after + '[ \\t]*$', 'gm'))]
+  return printed.length > 0 && printed.every(match => Number(match[1]) === 0)
+}
+
+/**
+ * The work whose failure the recorded exit status would not show, or null when
+ * the command cannot be followed. A shell reports only its last pipeline: "a; b"
+ * and "a || b" drop a's status, and "a | b" drops it unless pipefail is set.
+ */
+function hiddenWork(command: string, output: string): string[] | null {
   const statements = statementsOf(command)
-  if (!statements) return true
-  if (statements.some(({ stages }) => stages[0]!.includes('pipefail'))) return false
-  return statements.some(({ stages, next }, index) => {
-    const work = stages[0]!
-    if (QUIET_WORK.has(program(work)) || isGitRead(work)) return false
-    if (stages.length > 1) return true
-    if (next === null || next === '&&') return false
-    // "cmd; echo EXIT=$?" prints the status the shell then discards.
-    const after = statements[index + 1]
-    return !(after && program(after.stages[0]!) === 'echo' && after.stages[0]!.some(word => /\$\?/.test(word)) && /(?:^|\n)\w*=?\s?0(?:\n|$)/.test(output))
-  })
+  if (!statements) return null
+  const hidden: string[] = []
+  let pipefail = false, errexit = false
+  for (const [index, { stages, next }] of statements.entries()) {
+    if (program(stages[0]!) === 'set') {
+      pipefail ||= stages[0]!.includes('pipefail')
+      errexit ||= stages[0]!.some(word => /^-[a-z]*e/.test(word))
+      continue
+    }
+    let end = index
+    while (statements[end]!.next === '&&') end++
+    const after = statements[end]!.next
+    const reported = after === null || after === ';' && (errexit && next === ';' || printedSuccess(statements[end + 1], output))
+    for (const [at, stage] of stages.entries()) {
+      if (QUIET_WORK.has(program(stage)) || isGitRead(stage)) continue
+      if (!reported || at < stages.length - 1 && !pipefail) hidden.push(stage.join(' '))
+    }
+  }
+  return hidden
 }
 
 export type ShellVerdict = { tone: 'good' | 'bad' | null; text: string | null }
 
+type TestCounts = { passed: number; failed: number; total: number; broken: boolean; complete: boolean }
+
 /** Test totals from the runners' own summary lines. */
-function testCounts(output: string): { passed: number; failed: number; total: number } | null {
-  let passed = 0, failed = 0, skipped = 0, seen = false
+function testCounts(output: string): TestCounts | null {
+  let passed = 0, failed = 0, skipped = 0, seen = false, complete = false
   const add = (count: string | undefined, kind: 'pass' | 'fail' | 'skip') => {
     if (count === undefined) return
     seen = true
     if (kind === 'pass') passed += Number(count)
-    else if (kind === 'fail') failed += Number(count)
+    else if (kind === 'fail') { failed += Number(count); complete = true }
     else skipped += Number(count)
   }
-  // Bun: " 12 pass". Node: "ℹ pass 12" or "# pass 12".
+  // Bun: " 12 pass". Node: "ℹ pass 12" or "# pass 12". Both always print the failures too.
   for (const match of output.matchAll(/^[ \t]*(?:(\d+) (pass|fail|skip)|[ℹ#] (pass|fail|skipped) (\d+))[ \t]*$/gm)) {
     add(match[1] ?? match[4], (match[2] ?? match[3]) === 'skipped' ? 'skip' : (match[2] ?? match[3]) as 'pass')
   }
@@ -257,18 +298,27 @@ function testCounts(output: string): { passed: number; failed: number; total: nu
     add(/(\d+) failed/.exec(match[0])?.[1], 'fail')
     add(/(\d+) passed/.exec(match[0])?.[1], 'pass')
     add(/(\d+) (?:skipped|ignored)/.exec(match[0])?.[1], 'skip')
+    complete = true
   }
-  return seen ? { passed, failed, total: passed + failed + skipped } : null
+  // A file or suite that never ran is not among the counted tests.
+  const broken = /^[ \t]*[1-9]\d* errors?[ \t]*$|^=+ .*\b[1-9]\d* errors?\b.*=+$|^[ \t]*(?:Test Files|Test Suites:?|Errors)[ \t]+[1-9]\d* (?:failed|errors?)\b/m.test(output)
+  return seen ? { passed, failed, total: passed + failed + skipped, broken, complete } : null
 }
 
 /** Only what the record proves: a hidden exit status without other evidence says nothing. */
 export function shellVerdict(command: string, result: { isError: boolean; content: string }): ShellVerdict {
-  const masked = shellStatusIsMasked(command, result.content)
+  const hidden = hiddenWork(command, result.content)
+  const proven = hidden !== null && !hidden.length
   const counts = /^\s*git\b/.test(shortShellCommand(command)) ? null : testCounts(result.content)
-  if (counts?.failed && (result.isError || masked)) return { tone: 'bad', text: counts.failed.toLocaleString('en-US') + ' of ' + counts.total.toLocaleString('en-US') + ' failed' }
-  if (result.isError || masked && /^\(fail\) |exited with code [1-9]|\berror TS\d+:/m.test(result.content)) return { tone: 'bad', text: 'Failed' }
-  if (counts?.passed) return { tone: 'good', text: counts.passed.toLocaleString('en-US') + ' passed' }
-  return { tone: masked ? null : 'good', text: null }
+  const runsTests = /test|spec|jest/i
+  const number = (value: number) => value.toLocaleString('en-US')
+  if (counts?.failed && (result.isError || !proven || runsTests.test(command))) return { tone: 'bad', text: number(counts.failed) + ' of ' + number(counts.total) + ' failed' }
+  if (result.isError || counts?.broken || !proven && /^\(fail\) |exited with code [1-9]|\berror TS\d+:/m.test(result.content)) return { tone: 'bad', text: 'Failed' }
+  if (counts?.failed) return { tone: null, text: null }
+  // Counts settle a hidden test run, but not other work hidden beside it.
+  const settled = proven || !!counts?.complete && !!hidden && hidden.every(work => runsTests.test(work)) && hidden.length === 1
+  if (counts?.passed) return { tone: settled ? 'good' : null, text: number(counts.passed) + ' passed' }
+  return { tone: proven && !QUIET_FAILURE.test(result.content) ? 'good' : null, text: null }
 }
 
 export type ShellToken = { kind: 'program' | 'flag' | 'string' | 'operator' | 'path' | 'variable' | 'number' | null; text: string }

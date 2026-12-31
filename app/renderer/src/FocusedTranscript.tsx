@@ -202,10 +202,10 @@ const NO_CONTEXT: FocusedCallContext = { signalled: false, cwd: null, tasks: nul
 export const ChangedFiles = memo(function ChangedFiles({ id, files, reply, renderRows }: {
   id: string; files: readonly NetChangedFile[]; reply: string | null; renderRows: RowRenderer
 }) {
-  const lines = useMemo(() => files.map((file): FileLine => ({ kind: 'file', key: `${id}:${file.path}`, row: file.row, state: 'done', reason: null, deleted: false,
-    path: file.path, created: file.created, diff: file.diff, additions: file.additions, deletions: file.deletions })), [files, id])
+  const lines = useMemo(() => files.map((file): FileLine => ({ kind: 'file', key: `${id}:${file.path}`, row: file.row, state: 'done', reason: null,
+    path: file.path, created: file.created, deleted: file.deleted, diff: file.diff, additions: file.additions, deletions: file.deletions })), [files, id])
   return <div className="focused-end-files" data-copy={reply === null ? undefined : ''}>
-    <FocusedStepLines id={id} lines={lines} liveState={null} callContext={NO_CONTEXT} renderRows={renderRows} />
+    <FocusedStepLines lines={lines} liveState={null} callContext={NO_CONTEXT} renderRows={renderRows} />
     {reply !== null ? <CopyButton label="Copy response" text={() => reply} /> : null}
   </div>
 })

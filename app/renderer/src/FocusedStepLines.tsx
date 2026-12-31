@@ -7,7 +7,7 @@ import { duration } from './focusedLive.js'
 import { FocusedLineBody } from './FocusedLineBody.js'
 import { toolErrorText } from './focusedLineText.js'
 import { shellTokens } from './focusedShell.js'
-import type { StepLine } from './stepTimeline.js'
+import { REFUSED, type StepLine } from './stepTimeline.js'
 import { useToolCardExpanded, useToolCardExpansionStore } from './toolCardExpansion.js'
 import { FocusedTurnSettledContext } from './transcriptMode.js'
 import { AgentRevealContext, containsAgentTool } from './transcriptAgentReveal.js'
@@ -23,8 +23,7 @@ const MIN_FOLD = 3
  * Everything one step did, in order. A long step folds quiet lines in place and
  * keeps the ones that need the reader, so nothing moves past anything else.
  */
-export const FocusedStepLines = memo(function FocusedStepLines({ id, lines, liveState, callContext, renderRows, showAll = false }: {
-  id: string
+export const FocusedStepLines = memo(function FocusedStepLines({ lines, liveState, callContext, renderRows, showAll = false }: {
   lines: readonly StepLine[]
   liveState: FocusedLiveState | null
   callContext: FocusedCallContext
@@ -44,20 +43,22 @@ export const FocusedStepLines = memo(function FocusedStepLines({ id, lines, live
     awaiting={!!liveState?.awaitingApproval[line.row.toolUseId]} />
   const flush = () => {
     if (!fold.length) return
-    const key = 'step-lines:' + id + ':' + fold[0]!.key
-    if (fold.length < MIN_FOLD || showAll || store?.getDisclosureState(key)) parts.push(...fold.map(draw))
+    // Kept per line, so a list that grows or settles does not fold them again.
+    const shown = (line: StepLine) => 'step-line:' + line.key
+    if (fold.length < MIN_FOLD || showAll || fold.some(line => store?.getDisclosureState(shown(line)))) parts.push(...fold.map(draw))
     else {
-      const count = fold.length
-      parts.push(<button key={key} type="button" className="focused-lines-more" onClick={() => {
-        store?.setDisclosureState(key, true)
+      const folded = fold
+      parts.push(<button key={'fold:' + folded[0]!.key} type="button" className="focused-lines-more" onClick={() => {
+        for (const line of folded) store?.setDisclosureState(shown(line), true)
         setRevealed(value => value + 1)
-      }}>{count} more</button>)
+      }}>{folded.length} more</button>)
     }
     fold = []
   }
   lines.forEach((line, index) => {
     const quiet = line.state === 'done' && !(line.kind === 'command' && line.verdict.tone === 'bad') || line.state === 'not-run'
-    if (index >= SHOWN_LINES && quiet && lines.length > SHOWN_LINES + MIN_FOLD - 1) fold.push(line)
+    // A line the reader opened or closed stays where they left it.
+    if (index >= SHOWN_LINES && quiet && store?.get(line.key) === undefined && lines.length > SHOWN_LINES + MIN_FOLD - 1) fold.push(line)
     else { flush(); parts.push(draw(line)) }
   })
   flush()
@@ -76,10 +77,10 @@ const FocusedLine = memo(function FocusedLine({ line: recorded, activity, awaiti
   const reveal = useContext(AgentRevealContext)
   const revealed = line.kind === 'row' && reveal !== null && containsAgentTool([line.row], reveal.toolUseId)
   useEffect(() => { if (revealed) setOpen(true) }, [reveal?.sequence, revealed])
-  const refused = line.state === 'blocked' || line.state === 'not-run'
+  const refused = REFUSED.has(line.state)
   const empty = line.kind === 'look' && line.state === 'done' && isEmptyLook(line)
   const canOpen = !refused && !awaiting && !empty
-  const reason = line.reason && (line.state === 'blocked' || line.state === 'failed' && line.kind !== 'command') ? toolErrorText(line.reason) : null
+  const reason = line.reason && (line.state === 'blocked' || line.state === 'declined' || line.state === 'failed' && line.kind !== 'command') ? toolErrorText(line.reason) : null
   const review = line.row.autoModeReview?.scope !== 'script' && line.row.autoModeReview?.outcome === 'allowed' ? line.row.autoModeReview : undefined
   const head = <>
     <LineMark line={line} />
@@ -106,7 +107,7 @@ function isEmptyLook(line: Extract<StepLine, { kind: 'look' }>): boolean {
 
 function LineMark({ line }: { line: StepLine }) {
   if (line.kind === 'command') return <span className="focused-line-mark" data-mark="command" aria-hidden>$</span>
-  if (line.kind === 'file') return <span className="focused-line-mark" data-mark="file" aria-hidden>{line.created ? '+' : line.deleted ? '−' : '±'}</span>
+  if (line.kind === 'file') return <span className="focused-line-mark" data-mark="file" aria-hidden>{line.deleted ? '−' : line.created ? '+' : '±'}</span>
   if (line.kind === 'look') return <span className="focused-line-mark" data-mark={line.verb === 'Searched' ? 'search' : 'read'} aria-hidden>{line.verb === 'Searched' ? '⌕' : '≡'}</span>
   const { mark, markClass } = focusedCallMark(line.row)
   return <span className={'focused-line-mark ' + markClass} aria-hidden>{mark}</span>
@@ -115,9 +116,11 @@ function LineMark({ line }: { line: StepLine }) {
 // The code theme's own classes, so commands follow the reader's choice.
 const TOKEN_CLASS = { program: 'hljs-title', flag: 'hljs-number', number: 'hljs-number', string: 'hljs-string', operator: 'hljs-keyword', variable: 'hljs-type', path: 'hljs-attr' } as const
 
-export function ShellText({ command }: { command: string }) {
+const MAX_TITLE_CHARS = 2000
+
+export function ShellText({ command, full = command }: { command: string; full?: string }) {
   const [first = '', ...rest] = command.split('\n')
-  return <code className="focused-shell">{shellTokens(first).map((token, index) => token.kind ? <span key={index} className={TOKEN_CLASS[token.kind]}>{token.text}</span> : token.text)}{rest.length ? ' …' : null}</code>
+  return <code className="focused-shell" title={full.slice(0, MAX_TITLE_CHARS)}>{shellTokens(first).map((token, index) => token.kind ? <span key={index} className={TOKEN_CLASS[token.kind]}>{token.text}</span> : token.text)}{rest.length ? ' …' : null}</code>
 }
 
 const PRESENT = { Read: 'Reading', Searched: 'Searching for', Listed: 'Listing' } as const
@@ -138,7 +141,7 @@ export function LookText({ line }: { line: Extract<StepLine, { kind: 'look' }> }
 }
 
 function LineWords({ line, withFolder, callContext }: { line: StepLine; withFolder: boolean; callContext: FocusedCallContext }) {
-  if (line.kind === 'command') return <ShellText command={line.short} />
+  if (line.kind === 'command') return <ShellText command={line.short} full={line.command} />
   if (line.kind === 'look') return <LookText line={line} />
   if (line.kind === 'file') {
     const name = withFolder ? line.path.split('/').slice(-2).join('/') : fileName(line.path)
@@ -177,6 +180,7 @@ export function LineResult({ line, activity, awaiting, callContext }: { line: St
   if (awaiting) return <span className="focused-warn-verb">Waiting for approval</span>
   switch (line.state) {
     case 'blocked': return <span className="focused-line-bad"><ReviewShield outcome="blocked" size={12} />Blocked</span>
+    case 'declined': return <>Declined</>
     case 'not-run': return <>Not run</>
     case 'stopped': return <>Stopped</>
     case 'unknown': return <>Outcome unknown</>
@@ -194,7 +198,7 @@ export function LineResult({ line, activity, awaiting, callContext }: { line: St
   const { tone, text } = line.verdict
   return <>
     {tone === 'bad' ? <span className="focused-line-bad"><Cross />{text}</span>
-      : tone === 'good' ? <span className="focused-line-good" role={text ? undefined : 'img'} aria-label={text ? undefined : 'Succeeded'}><Tick />{text}</span> : null}
+      : tone === 'good' ? <span className="focused-line-good" role={text ? undefined : 'img'} aria-label={text ? undefined : 'Succeeded'}><Tick />{text}</span> : text}
     {time}
   </>
 }

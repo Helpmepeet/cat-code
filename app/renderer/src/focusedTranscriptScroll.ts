@@ -23,7 +23,7 @@ export type FocusedTranscriptScrollOptions = {
 export const FOCUSED_PREVIOUS_OUTPUT_PEEK_PX = 72
 
 /** Everything a reader can open or close in place. */
-const DISCLOSURES = '.focused-fold-head, .focused-step-head, .focused-line-head, .focused-lines-more, .focused-reasoning-head, .focused-shot'
+const DISCLOSURES = '[aria-expanded]:not([aria-haspopup]), .focused-fold-head, .focused-step-head, .focused-lines-more, .focused-shot'
 /** Covers the slowest closing transition: a finished turn's. */
 const HOLD_MS = 520
 

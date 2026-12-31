@@ -6,6 +6,7 @@
  * edited is listed before the edit. Edits to one file with nothing else between
  * them are one line, showing the change they came to.
  */
+import { userRejection } from './askUserQuestionTranscript.js'
 import { visibleAutoModeReason } from './autoModeReview.js'
 import { codeModeForRow, type CodeModeCall, type CodeModeEnvelope } from './codeMode.js'
 import { codeModeChildView } from './codeModeChildView.js'
@@ -14,12 +15,13 @@ import { codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
 import { isSessionBrowserTool } from './browserToolPresentation.js'
 import { shellLooks, shellVerdict, shortShellCommand, type ShellLook, type ShellVerdict } from './focusedShell.js'
 import { isMemoryRecall } from './memoryRecall.js'
+import { savedOutputOf } from './focusedLineText.js'
 import { createdFileDiff, netFileDiff } from './netFileDiff.js'
 import { countDiff, selectToolDiffs } from './toolDiffs.js'
 import type { NestedToolUseRow, NestedTranscriptRow, ToolDiffProjection } from './transcriptProjector.js'
 import { patchFilePaths, toolCardFilePath } from './transcriptToolTarget.js'
 
-export type StepLineState = 'done' | 'running' | 'reviewing' | 'background' | 'blocked' | 'not-run' | 'stopped' | 'unknown' | 'failed'
+export type StepLineState = 'done' | 'running' | 'reviewing' | 'background' | 'blocked' | 'declined' | 'not-run' | 'stopped' | 'unknown' | 'failed'
 
 type LineBase = {
   /** The first call's id, so an opened line stays open while its Script settles. */
@@ -127,8 +129,9 @@ export function focusedStepLines(row: NestedToolUseRow): readonly StepLine[] {
   let open = new Map<string, { index: number; edits: Edit[] }>()
   for (const source of callsOf(row, cell)) {
     const { call, row: child } = source
-    const state = stateOf(source)
-    const reason = visibleAutoModeReason(child.autoModeReview) ?? source.error ?? (state === 'failed' ? child.result?.content || null : null)
+    const declined = child.autoModeReview?.outcome === 'blocked' ? null : userRejection(source.error) ?? (child.result?.isError ? userRejection(child.result.content) : null)
+    const state = declined ? 'declined' : stateOf(source)
+    const reason = declined ? declined.said : visibleAutoModeReason(child.autoModeReview) ?? source.error ?? (state === 'failed' ? child.result?.content || null : null)
     const base = { key: child.toolUseId, row: child, state, reason }
     if (child.toolFamily === 'edit' || child.toolFamily === 'write') {
       const edits = editsOf(source)
@@ -154,7 +157,7 @@ export function focusedStepLines(row: NestedToolUseRow): readonly StepLine[] {
       const { command } = child.input
       const content = child.result?.content ?? ''
       const looks = state === 'done' && !child.input.run_in_background && !BACKGROUND.test(content)
-        ? shellLooks(command, call?.savedOutput ? null : content) : state === 'running' ? shellLooks(command, null) : null
+        ? shellLooks(command, call?.savedOutput || savedOutputOf(content) ? null : content) : state === 'running' ? shellLooks(command, null) : null
       if (looks) {
         for (const [index, look] of looks.entries()) lines.push({ ...base, ...look, kind: 'look', key: index ? child.toolUseId + ':' + index : child.toolUseId })
         continue
@@ -215,6 +218,16 @@ export function scriptEnding(row: NestedToolUseRow, lines: readonly StepLine[]):
   }
 }
 
+export const REFUSED: ReadonlySet<StepLineState> = new Set(['blocked', 'declined', 'not-run'])
+
+/** What went wrong inside a step, for its title once the lines are out of sight. */
+export function stepProblems(lines: readonly StepLine[]): string[] {
+  const count = (test: (line: StepLine) => boolean) => new Set(lines.filter(test).map(line => line.row.toolUseId)).size
+  const failed = count(line => line.state === 'failed' || line.kind === 'command' && line.verdict.tone === 'bad')
+  const blocked = count(line => line.state === 'blocked'), declined = count(line => line.state === 'declined')
+  return [failed ? failed + ' failed' : '', blocked ? blocked + ' blocked' : '', declined ? declined + ' declined' : ''].filter(Boolean)
+}
+
 const MAX_NAMES = 2
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const listed = (names: readonly string[]) => {
@@ -226,10 +239,15 @@ const listed = (names: readonly string[]) => {
 export function scriptTitle(row: NestedToolUseRow, lines: readonly StepLine[]): string {
   const given = codeModeLiveView(row)?.description ?? row.input.description
   if (typeof given === 'string' && given.trim() && given.trim() !== 'Script') return given.trim()
-  const files = lines.flatMap(line => line.kind === 'file' && line.path ? [fileName(line.path)] : [])
-  if (files.length) return 'Edited ' + listed(files)
-  const command = lines.find((line): line is CommandLine => line.kind === 'command')
+  const changed = lines.filter((line): line is FileLine => line.kind === 'file' && !!line.path)
+  const edited = changed.filter(line => line.state === 'done')
+  if (edited.length) return 'Edited ' + listed(edited.map(line => fileName(line.path)))
+  const commands = lines.filter((line): line is CommandLine => line.kind === 'command')
+  const command = commands.find(line => !REFUSED.has(line.state))
   if (command) return 'Ran ' + command.short.split('\n')[0]
+  // Nothing went through, so the title says only what was asked for.
+  if (changed.length) return 'Edit ' + listed(changed.map(line => fileName(line.path)))
+  if (commands.length) return commands[0]!.short.split('\n')[0]!
   const look = (verb: ShellLook['verb']) => lines.flatMap(line => line.kind === 'look' && line.verb === verb ? [line.target] : [])
   const reads = look('Read'), searches = look('Searched')
   if (reads.length) return 'Read ' + listed(reads.map(fileName))
@@ -238,7 +256,7 @@ export function scriptTitle(row: NestedToolUseRow, lines: readonly StepLine[]): 
 }
 
 const SCRATCH_PATH = /^(?:\/private)?\/(?:tmp|var\/folders)\//
-export type NetChangedFile = { path: string; diff: ToolDiffProjection | null; additions: number; deletions: number; created: boolean; row: NestedToolUseRow }
+export type NetChangedFile = { path: string; diff: ToolDiffProjection | null; additions: number; deletions: number; created: boolean; deleted: boolean; row: NestedToolUseRow }
 
 const netByRows = new WeakMap<readonly NestedTranscriptRow[], readonly NetChangedFile[]>()
 
@@ -263,8 +281,9 @@ export function netChangedFiles(rows: readonly NestedTranscriptRow[]): readonly 
   }
   const files = [...byPath].flatMap(([path, { row, edits, counted }]): NetChangedFile[] => {
     const { diff, additions, deletions, created, deleted } = fileLine(path, row, edits)
-    if (!diff) return [{ path, diff, created, row, ...counted }]
-    return diff.hunks.length || deleted || created ? [{ path, diff, additions, deletions, created, row }] : []
+    if (!diff) return [{ path, diff, created, deleted, row, ...counted }]
+    // Created and deleted again leaves nothing.
+    return diff.hunks.length || created !== deleted ? [{ path, diff, additions, deletions, created, deleted, row }] : []
   })
   // Scratch files beside real ones are not what the work changed.
   const lasting = files.filter(file => !SCRATCH_PATH.test(file.path))

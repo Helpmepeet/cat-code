@@ -392,6 +392,18 @@ async function prepare(id: string, path: string, source?: FilePreviewSource, tex
       message: result.reason === 'missing' ? `Could not find ${paneTargetLabel(path)}` : result.reason === 'binary' ? `${paneTargetLabel(path)} is not a text file` : 'Could not open this file' }
   } catch { return { ok: false, message: normalizeLocalhostPreviewUrl(path) ? 'Could not open this page' : 'Could not open this file' } }
 }
+/** Read a file once without showing it. Shares the pane's preview when one is open. */
+export async function readFileText(id: string, path: string): Promise<{ text: string; shownBytes: number; truncated: boolean } | null> {
+  const token = ++nextOpening
+  beginOpening(id, token)
+  try {
+    const result = await prepare(id, path, undefined, 'start')
+    if (!result.ok) return null
+    const { text, textWindow } = result.descriptor
+    releaseUnusedCandidate(id, result.descriptor)
+    return text === undefined ? null : { text, shownBytes: textWindow?.shownBytes ?? text.length, truncated: textWindow?.truncated ?? false }
+  } finally { finishOpening(id, token) }
+}
 export async function requestOpenFile(id: string, path: string, options?: { external?: boolean; source?: FilePreviewSource; focus?: 'composer' | 'viewer'; textWindow?: 'start' | 'end' }): Promise<PreviewOpenResult> {
   cancelSidePaneStep(id)
   return openFile(id, path, options)

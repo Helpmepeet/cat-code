@@ -53,3 +53,10 @@ test('random edit histories always reproduce the final file', () => {
     expect(applied).toBe(text(current))
   }
 })
+
+test('deleting a file ends what the edits before it came to', () => {
+  const gone: ToolDiffProjection = { filePath: 'a.ts', operation: 'delete', hunks: [] }
+  expect(netFileDiff([createdFileDiff('a.ts', 'one\n'), gone])).toEqual({ filePath: 'a.ts', hunks: [] })
+  expect(netFileDiff([patch(base, replaced(base, 3, 'three')), gone])).toEqual(gone)
+  expect(netFileDiff([gone, createdFileDiff('a.ts', 'one\n')])).toBeNull()
+})

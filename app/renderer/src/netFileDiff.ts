@@ -125,14 +125,22 @@ export function netFileDiff(diffs: readonly ToolDiffProjection[]): ToolDiffProje
   const first = diffs[0]
   if (!first) return null
   if (diffs.length === 1) return first
+  const last = diffs.at(-1)!
+  const removed = (diff: ToolDiffProjection) => diff.operation === 'delete' && !diff.hunks.length
+  // What was removed is not recorded, so nothing after it can be compared.
+  if (diffs.slice(0, -1).some(removed)) return null
+  if (last.operation === 'delete') {
+    if (first.operation === 'add') return { filePath: last.filePath, hunks: [] }
+    if (removed(last)) return last
+  }
   let ops: Op[] | null = opsOf(first.hunks)
   for (const diff of diffs.slice(1)) {
     const next = opsOf(diff.hunks)
     ops = ops && next && compose(ops, next)
     if (!ops) return null
   }
-  const operation = first.operation === 'add' ? 'add' as const : undefined
-  return { filePath: diffs.at(-1)!.filePath, hunks: hunksOf(settle(ops!)), ...(operation ? { operation } : {}) }
+  const operation = first.operation === 'add' ? 'add' as const : last.operation === 'delete' ? 'delete' as const : undefined
+  return { filePath: last.filePath, hunks: hunksOf(settle(ops!)), ...(operation ? { operation } : {}) }
 }
 
 /** What a created file holds, as a diff from nothing. */

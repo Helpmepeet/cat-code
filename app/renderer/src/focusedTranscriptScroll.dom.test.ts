@@ -452,11 +452,11 @@ test('closing a detail near the end keeps the reader where they are until they s
   f.cleanup()
 })
 
-test('opening a detail while following stops at the row and adds no space', () => {
+test.each(['focused-step-head', 'browser-tool-line', 'memory-recall-line'])('opening %s while following stops at the row and adds no space', name => {
   const f = fixture()
   f.controller.update({ generating: true, userRowId: null })
   const head = document.createElement('button')
-  head.className = 'focused-step-head'
+  head.className = name
   head.setAttribute('aria-expanded', 'false')
   f.scroller.firstElementChild!.append(head)
   const before = f.scroller.scrollTop

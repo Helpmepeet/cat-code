@@ -8,7 +8,7 @@ import { isSessionBrowserTool, browserToolView } from './browserToolPresentation
 import { commandIconForKinds, classifyCodeModeCommandIcon, type CodeModeCommandIconIntent } from './codeModeCommandIcon.js'
 import { CodeModeCommandIcon } from './CodeModeCommandIconSvg.js'
 import { codeModeEmptyResult } from './codeModeDisplayOutput.js'
-import { codeModeForRow } from './codeMode.js'
+import { bashResultHasExit, codeModeForRow } from './codeMode.js'
 import { codeModeLiveView, codeModeReviewingChild, codeModeScriptReview } from './codeModeLiveView.js'
 import { FocusedClockContext, useLiveClock } from './focusedClock.js'
 import { focusedCallLine, focusedCallMark, focusedCallPhase, type FocusedCallContext, type FocusedCallLine } from './focusedCallText.js'
@@ -20,7 +20,7 @@ import { FocusedLineBody } from './FocusedLineBody.js'
 import { shortShellCommand } from './focusedShell.js'
 import { toolErrorText } from './focusedLineText.js'
 import { DiffTotals, FocusedStepLines, LineResult, LiveOutput, LookText, ShellText } from './FocusedStepLines.js'
-import { focusedStepLines, netChangedFiles, scriptEnding, scriptTitle, type StepLine } from './stepTimeline.js'
+import { focusedStepLines, netChangedFiles, REFUSED, scriptEnding, scriptTitle, stepProblems, type StepLine } from './stepTimeline.js'
 import { FocusedTicker } from './FocusedTicker.js'
 import { focusedToolIconName } from './focusedToolIconName.js'
 import { FocusedToolIcon } from './FocusedToolIcon.js'
@@ -135,7 +135,7 @@ function ScriptStep({ segment, live, latest, liveState, callContext, renderRows,
   const childRuns = lines.some(line => line.state === 'running' && liveState?.activities[line.row.toolUseId]?.phase === 'executing')
   const canOpen = lines.length > 0 || !!emptyResult || !!ending?.reason || !!refusal
   const commands = lines.filter(line => line.kind === 'command')
-  const failures = commands.filter(line => line.kind === 'command' && line.verdict.tone === 'bad').length
+  const problems = stepProblems(lines)
   return <StepClock live={(running || detached) && (childRuns || startedAt !== undefined && !awaiting && !childAwaits)}>
     <div className="focused-step" data-script="">
       <StepHead open={open} bodyId={bodyId} onToggle={canOpen ? () => setOpen(!open) : undefined} blocked={!!refusal} running={phase === 'running' || phase === 'reviewing' || detached} quiet={!worked}
@@ -146,10 +146,10 @@ function ScriptStep({ segment, live, latest, liveState, callContext, renderRows,
         <DiffTotals summary={totals} />
         {phase ? <ScriptPhase phase={phase} startedAt={startedAt} latest={latest} told={open && (childAwaits && !awaiting || showsRunning && latest || !!reviewing)} />
           : detached && !refusal ? <span className="focused-meta focused-line-running"><span className="focused-line-dot" aria-hidden />Running in background</span> : null}
-        {!open && worked ? <span className="focused-step-closed">
+        {!open && (worked || problems.length) ? <span className="focused-step-closed">
           {[files.length ? plural(files.length, 'file') : null, commands.length ? plural(commands.length, 'command') : null].filter(Boolean).join(', ')}
           {refusal ? <span className="focused-line-bad">Blocked</span> : ending ? <span className={ending.tone === 'bad' ? 'focused-line-bad' : undefined}>{ending.label}</span>
-            : failures ? <span className="focused-line-bad">{failures} failed</span> : null}
+            : problems.length ? <span className="focused-line-bad">{problems.join(', ')}</span> : null}
         </span> : null}
       </StepHead>
       {open && canOpen ? <div id={bodyId} className="focused-step-lines">
@@ -158,7 +158,7 @@ function ScriptStep({ segment, live, latest, liveState, callContext, renderRows,
           {refusal ? refusal.reason ? <div className="focused-step-ending" data-tone="bad"><b>Blocked</b> {refusal.reason}</div> : null
             : ending ? <div className="focused-step-ending" data-tone={ending.tone ?? undefined}><b>{ending.label}</b>{ending.reason ? ' ' + ending.reason : null}</div> : null}
           {emptyResult ? <div className="focused-box"><div className="focused-box-note">{emptyResult}</div></div> : null}
-          <FocusedStepLines id={segment.id} lines={lines} liveState={running || detached ? liveState : null} callContext={callContext} renderRows={renderRows} showAll={revealed} />
+          <FocusedStepLines lines={lines} liveState={running || detached ? liveState : null} callContext={callContext} renderRows={renderRows} showAll={revealed} />
         </RetainToolCardAncestorsContext.Provider>
         </FocusedTurnSettledContext.Provider>
       </div> : null}
@@ -198,7 +198,7 @@ function CallStep({ segment, live, latest, preparing, liveState, callContext, re
   const { open, setOpen, retain, revealed } = useStepOpen(segment, false)
   const review = row.autoModeReview
   const leadsWithReview = refused && review?.outcome === 'blocked'
-  const reason = refused ? visibleAutoModeReason(review) ?? row.result?.content : only?.kind === 'file' && only.state === 'failed' ? only.reason : null
+  const reason = refused ? visibleAutoModeReason(review) ?? row.result?.content : only?.state === 'declined' || only?.kind === 'file' && only.state === 'failed' ? only.reason : null
   const running = live && pending
   const screenshot = latestComputerScreenshot([row])
   const detailRows = useMemo(() => segment.rows.filter(item => !isFocusedDeliverable(item)), [segment.rows])
@@ -207,7 +207,7 @@ function CallStep({ segment, live, latest, preparing, liveState, callContext, re
   const several = lines.length > 1
   const key = several ? 'lines' : only ? 'done:' + only.key + ':' + only.state : line.phase + ':' + line.verb
   // Nothing more to say than the line itself.
-  const canOpen = !preparing && !(row.toolFamily === 'skill' && row.status === 'success' && /^Launching skill: \S+$/.test(row.result?.content.trim() ?? ''))
+  const canOpen = !preparing && only?.state !== 'declined' && !(row.toolFamily === 'skill' && row.status === 'success' && /^Launching skill: \S+$/.test(row.result?.content.trim() ?? ''))
   return <StepClock live={running && !call.awaitingApproval && activity !== undefined && activity.phase !== 'queued'}>
     <div className="focused-step">
       <StepHead open={open} bodyId={bodyId} onToggle={canOpen ? () => setOpen(!open) : undefined} blocked={refused} running={running && line.verbTone === 'live'}
@@ -228,7 +228,7 @@ function CallStep({ segment, live, latest, preparing, liveState, callContext, re
       </button> : null}
       <FocusedDisclosure open={open && canOpen} id={bodyId}>
         <RetainToolCardAncestorsContext.Provider value={retain}>
-          {several ? <div className="focused-step-lines"><FocusedStepLines id={segment.id} lines={lines} liveState={null} callContext={callContext} renderRows={renderRows} showAll={revealed} /></div>
+          {several ? <div className="focused-step-lines"><FocusedStepLines lines={lines} liveState={null} callContext={callContext} renderRows={renderRows} showAll={revealed} /></div>
             : only ? <div className="focused-step-lines"><FocusedLineBody line={only} renderRows={renderRows} /></div>
             : running && row.toolFamily === 'bash' ? <div className="focused-step-lines"><FocusedLineBody line={runningCommand(row)} activity={activity} renderRows={renderRows} /></div>
             : <FocusedNamedCallContext.Provider value={row.toolUseId}><div className="focused-step-body">{renderRows(detailRows, false)}</div></FocusedNamedCallContext.Provider>}
@@ -246,12 +246,12 @@ const runningCommand = (row: NestedToolUseRow): StepLine => {
 function OnlyLineWords({ line }: { line: StepLine }) {
   if (line.kind === 'look') return <LookText line={line} />
   if (line.kind === 'command') {
-    const verb = line.state === 'background' ? 'Started ' : line.state === 'stopped' ? 'Stopped ' : line.state === 'blocked' || line.state === 'not-run' ? '' : 'Ran '
-    return <>{verb ? <span className="focused-step-verb">{verb}</span> : null}<ShellText command={line.short} /></>
+    const verb = line.state === 'background' ? 'Started ' : line.state === 'stopped' ? 'Stopped ' : REFUSED.has(line.state) || line.state === 'failed' && !bashResultHasExit(line.row.result?.content) ? '' : 'Ran '
+    return <>{verb ? <span className="focused-step-verb">{verb}</span> : null}<ShellText command={line.short} full={line.command} /></>
   }
   if (line.kind !== 'file') return null
   const name = line.path.slice(line.path.lastIndexOf('/') + 1)
-  const verb = line.state === 'failed' ? 'Failed to edit' : line.state === 'blocked' || line.state === 'not-run' ? 'Edit' : line.created ? 'Created' : line.deleted ? 'Deleted' : 'Edited'
+  const verb = line.state === 'failed' ? 'Failed to edit' : REFUSED.has(line.state) ? 'Edit' : line.deleted ? 'Deleted' : line.created ? 'Created' : 'Edited'
   return <><span className="focused-step-verb">{verb}</span> <code title={line.path}>{name || 'a file'}</code></>
 }
 
@@ -262,7 +262,7 @@ function CallWords({ line, call }: { line: FocusedCallLine; call: FocusedCall })
   const command = call.toolFamily === 'bash' && !call.preparing && line.targetFace === 'mono' && typeof call.input.command === 'string' ? call.input.command : null
   return <>
     {line.verb === '' ? <span className="focused-step-verb">{line.target}</span>
-      : <><span className={verbClass}>{line.verb}</span>{' '}{command ? <ShellText command={shortShellCommand(command)} />
+      : <><span className={verbClass}>{line.verb}</span>{' '}{command ? <ShellText command={shortShellCommand(command)} full={command} />
         : <span className={line.targetFace === 'mono' ? 'focused-step-target' : 'focused-step-title'}>{line.target}</span>}</>}
     {line.detail ? <span className="focused-step-title"> · {line.detail}</span> : null}
     {call.additions ? <span className="focused-diff-add"> +{call.additions}</span> : null}
@@ -301,11 +301,13 @@ function AgentsStep({ segment, live, liveState, callContext, renderRows, rows }:
   const bodyId = useId()
   const { open, setOpen, retain } = useStepOpen(segment, true)
   const running = live && rows.some(row => row.status === 'pending')
+  const failed = rows.filter(row => deriveAgentDisplayVocabulary(agentToolSourceOf(row)).state.key === 'failed').length
   return <StepClock live={running}>
     <div className="focused-step">
       <StepHead open={open} bodyId={bodyId} onToggle={() => setOpen(!open)} running={running}
         gutter={<span className="focused-icon focused-icon-glyph text-accent" aria-hidden>◆</span>}>
         <span className="focused-step-text"><span className="focused-step-verb">{running ? 'Asking' : 'Asked'} {rows.length} agents</span></span>
+        {!open && failed ? <span className="focused-step-closed"><span className="focused-line-bad">{failed} failed</span></span> : null}
       </StepHead>
       {open ? <div id={bodyId} className="focused-step-lines">
         <RetainToolCardAncestorsContext.Provider value={retain}>
@@ -355,7 +357,10 @@ function BrowserStep({ segment, live, liveState, renderRows, rows }: StepProps &
   const newest = [...views].reverse()
   const place = newest.find(({ view }) => view.location)?.view.location
   const picture = newest.find(({ view }) => view.image)?.view.image
-  const failed = views.filter(({ phase }) => phase === 'failed' || phase === 'blocked').length
+  const problems = (['failed', 'blocked'] as const).flatMap(kind => {
+    const count = views.filter(({ phase }) => phase === kind).length
+    return count ? [count + ' ' + kind] : []
+  })
   const problem = newest.find(({ phase }) => phase === 'failed' || phase === 'blocked')?.view.error
   const running = live && last?.phase === 'running'
   const awaiting = rows.some(row => liveState?.awaitingApproval[row.toolUseId])
@@ -367,7 +372,7 @@ function BrowserStep({ segment, live, liveState, renderRows, rows }: StepProps &
         {place ? <>{running ? ' ' : ' at '}<code title={place.title}>{place.host || place.path.split('/').at(-1) || place.path}</code></> : null}</span>
       <span className="focused-meta">{plural(rows.length, 'action')}</span>
       {awaiting ? <span className="focused-meta focused-warn-verb">Waiting for approval</span> : null}
-      {failed ? <span className="focused-line-bad focused-meta">{failed} failed</span> : null}
+      {problems.length ? <span className="focused-line-bad focused-meta">{problems.join(', ')}</span> : null}
     </StepHead>
     {!open && problem ? <div className="focused-step-why">{problem}</div> : null}
     {!open && picture ? <button type="button" className="focused-shot" aria-label="Open this step" onClick={() => setOpen(true)}>

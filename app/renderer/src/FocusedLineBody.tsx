@@ -6,12 +6,12 @@ import { localhostPreviewHostPort } from '../../shared/filePreview.js'
 import { useFilePaneOpener } from './filePaneContext.js'
 import type { StepLine } from './stepTimeline.js'
 import { firstLocalhostUrlInOutput } from './transcriptFileLinks.js'
-import { focusedSearchRows, hitSegments, shownOutput, toolErrorText } from './focusedLineText.js'
+import { focusedSearchRows, hitSegments, savedOutputOf, shownOutput, toolErrorText } from './focusedLineText.js'
+import { readFileText } from './filePaneState.js'
 import { parseReadSource, readSourceLanguage } from './readSource.js'
 import { selectHighlightedSourceRows } from './sourceHighlight.js'
 import { useToast } from './toastContext.js'
 import { WORD_DIM_CLASS, WORD_EMPH_CLASS } from './toolCardPalette.js'
-import { ToolOutputContext } from './toolOutputPanel.js'
 import { FocusedNamedCallContext } from './transcriptMode.js'
 import type { NestedTranscriptRow, ToolDiffProjection } from './transcriptProjector.js'
 import { logLineClass } from './transcriptViewModel.js'
@@ -27,8 +27,10 @@ export const FocusedLineBody = memo(function FocusedLineBody({ line, activity, r
   activity?: ToolActivity
   renderRows: (rows: readonly NestedTranscriptRow[], narration: boolean) => ReactNode
 }) {
-  const openOutput = useContext(ToolOutputContext)
-  const content = line.row.result?.content ?? ''
+  const toast = useToast()
+  const recorded = line.row.result?.content ?? ''
+  const saved = useMemo(() => savedOutputOf(recorded) ?? (line.kind === 'command' && line.savedOutput ? { path: line.savedOutput.path, text: '' } : null), [recorded, line])
+  const content = saved?.text ?? recorded
   if (line.kind === 'row') {
     return <FocusedNamedCallContext.Provider value={line.row.toolUseId}><div className="focused-step-body">{renderRows([line.row], false)}</div></FocusedNamedCallContext.Provider>
   }
@@ -36,15 +38,22 @@ export const FocusedLineBody = memo(function FocusedLineBody({ line, activity, r
     if (line.diff?.hunks.length) return <Box label="Copy changes" text={() => diffText(line.diff!)}><DiffLines diff={line.diff} /></Box>
     return <Note>{line.state === 'failed' ? toolErrorText(line.reason ?? content) : line.deleted ? 'File deleted' : 'Changed, but the lines were not recorded'}</Note>
   }
-  // A large result is saved to a file and only its preview is here.
-  const full = openOutput && /<persisted-output>|^Output too large/m.test(content)
-    ? <button type="button" className="focused-box-full" onClick={() => openOutput(line.row)}>Open full output</button> : null
+  const { sessionId } = line.row
+  // Only a part of a large output is in the record; the file has all of it.
+  const full = saved ? <OpenPage label="Open full output" target={saved.path} sessionId={sessionId} /> : null
+  const everything = async (part: string) => {
+    if (!saved) return part
+    const file = await readFileText(sessionId, saved.path)
+    if (!file) throw new Error('Saved output unavailable')
+    if (file.truncated) toast('Copied the first ' + (file.shownBytes / 1_048_576).toFixed(1) + ' MB. Open the full output for the rest.', { tone: 'warn' })
+    return file.text
+  }
   if (line.kind === 'command') {
-    const command = line.command.trim() === line.short ? null : line.command
-    if (line.savedOutput) return <Box command={command}><Note bare>Output saved to {line.savedOutput.path}</Note></Box>
+    const { command } = line
     const output = shownOutput(line.state === 'running' ? activity?.output ?? '' : content)
+    if (!output && saved) return <Box command={command} label="Copy output" text={() => everything('')} footer={full}><Note bare>Output is too long to show here</Note></Box>
     if (!output) return <Box command={command}><Note bare>{line.state === 'running' || line.state === 'background' ? 'No output yet' : 'No output'}</Note></Box>
-    return <Box command={command} label="Copy output" text={() => line.state === 'running' ? output : content} footer={<>{full}<OpenServer content={content} sessionId={line.row.sessionId} /></>}>
+    return <Box command={command} label="Copy output" text={() => line.state === 'running' ? output : everything(content)} footer={<>{full}<OpenServer content={content} sessionId={sessionId} /></>}>
       <OutputLines output={output} findFailure={line.verdict.tone === 'bad'} />
     </Box>
   }
@@ -53,7 +62,7 @@ export const FocusedLineBody = memo(function FocusedLineBody({ line, activity, r
   const failed = line.state === 'failed'
   // Without its own part of the output, a read or search shows what the whole command printed.
   const whole = failed || line.verb === 'Listed' || line.output === null && line.row.toolFamily === 'bash'
-  return <Box label="Copy" text={() => line.verb === 'Read' && !whole ? parseReadSource(own).lines.join('\n') : own} footer={full}>
+  return <Box label="Copy" text={() => line.verb === 'Read' && !whole ? parseReadSource(own).lines.join('\n') : everything(own)} footer={full}>
     {whole ? <OutputLines output={failed ? toolErrorText(own) : own} findFailure={false} />
       : line.verb === 'Read' ? <SourceLines content={own} path={line.target} />
       : <SearchLines output={own} pattern={line.target} path={line.where.length === 1 ? line.where[0]! : null} />}
@@ -62,15 +71,19 @@ export const FocusedLineBody = memo(function FocusedLineBody({ line, activity, r
 
 /** A page the command started, opened beside the chat. */
 function OpenServer({ content, sessionId }: { content: string; sessionId: string }) {
+  const url = useMemo(() => firstLocalhostUrlInOutput(content), [content])
+  return url ? <OpenPage label={'Open ' + (localhostPreviewHostPort(url) ?? url)} target={url} sessionId={sessionId} /> : null
+}
+
+function OpenPage({ label, target, sessionId }: { label: string; target: string; sessionId: string }) {
   const opener = useFilePaneOpener()
   const toast = useToast()
-  const url = useMemo(() => firstLocalhostUrlInOutput(content), [content])
-  if (!opener || !url) return null
+  if (!opener) return null
   return <button type="button" className="focused-box-full" onClick={event => {
-    void opener(sessionId, url, { external: event.metaKey }).then(result => {
+    void opener(sessionId, target, { external: event.metaKey }).then(result => {
       if (!result.ok) toast(result.message, { tone: 'warn' })
-    }).catch(() => toast('Could not open this page', { tone: 'warn' }))
-  }}>Open {localhostPreviewHostPort(url) ?? url}</button>
+    }).catch(() => toast('Could not open this', { tone: 'warn' }))
+  }}>{label}</button>
 }
 
 function Note({ children, bare = false }: { children: ReactNode; bare?: boolean }) {
@@ -78,7 +91,7 @@ function Note({ children, bare = false }: { children: ReactNode; bare?: boolean 
 }
 
 function Box({ label, text, command = null, footer = null, children }: {
-  label?: string; text?: () => string; command?: string | null; footer?: ReactNode; children: ReactNode
+  label?: string; text?: () => string | Promise<string>; command?: string | null; footer?: ReactNode; children: ReactNode
 }) {
   return <div className="focused-box">
     <div className="focused-box-actions">
@@ -90,14 +103,16 @@ function Box({ label, text, command = null, footer = null, children }: {
   </div>
 }
 
-export function CopyButton({ label, text, words = false }: { label: string; text: () => string; words?: boolean }) {
+export function CopyButton({ label, text, words = false }: { label: string; text: () => string | Promise<string>; words?: boolean }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const toast = useToast()
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
   const copy = () => {
-    void Promise.resolve(navigator.clipboard?.writeText(text())).then(() => {
+    void Promise.resolve().then(text).then(value => {
       if (!navigator.clipboard) throw new Error('Clipboard unavailable')
+      return navigator.clipboard.writeText(value)
+    }).then(() => {
       setCopied(true)
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(() => setCopied(false), 1300)
