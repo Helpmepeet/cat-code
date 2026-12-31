@@ -346,7 +346,7 @@ export async function createContextualAttempt(
         !isDeepStrictEqual(latest.conversation.slice(0, authority.conversation.length), authority.conversation)) return false
     // While the queue drains, the same message can briefly be absent from
     // both views. Its withdrawal must not disappear from a second review.
-    const visible = [...latest.pendingConversation, ...latest.conversation]
+    const visible = [...latest.pendingConversation, ...latest.conversation, ...(latest.assignment?.parent ?? [])]
     if (authority.pendingConversation.some(entry => !visible.some(row =>
       row.origin === 'operator' && row.text === entry.text && (!entry.id || row.id === entry.id || row.submittedId === entry.id)))) return false
     authority = latest

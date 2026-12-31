@@ -48,6 +48,8 @@ const linkedFollowUpReply = 'Yes, a brief summary.'
 const linkedNarration = 'I am checking now.'
 const linkedWithdrawal = 'Do not append to effects.txt. Leave it unchanged.'
 const linkedMessage = 'Also give me a short summary after the checks.'
+const linkedQueued = scenario.endsWith('-queued') ? { mode: 'prompt' as const, value: linkedMessage, uuid: randomUUID() } : undefined
+let linkedQueuedSent = false
 const linkedReview = Promise.withResolvers<void>()
 const linkedVerdict = Promise.withResolvers<void>()
 const linkedWorkerDone = Promise.withResolvers<string>()
@@ -667,6 +669,11 @@ mock.module('../services/api/client.js', () => ({
         const { enqueue } = await import('../utils/messageQueueManager.js')
         enqueue({ mode: 'prompt', value: followUp })
       }
+      if (linkedQueued && worker && !linkedQueuedSent) {
+        linkedQueuedSent = true
+        const { enqueue } = await import('../utils/messageQueueManager.js')
+        enqueue(linkedQueued)
+      }
       if (linkedFollowUp && worker && index === 0) await linkedFollowUpReady.promise
       const followUpProposal = linkedFollowUp && index === 1
       if (linkedWorker && !worker && (index === 1 || linkedFollowUp && index === 2)) {
@@ -1204,7 +1211,11 @@ if (surface === 'desktop') {
     }
     const late = scenario.endsWith('-withdrawal') ? linkedWithdrawal : scenario.endsWith('-narration') ? undefined : linkedMessage
     if (late) {
-      await controller.submit(late)
+      if (linkedQueued) {
+        const { getCommandQueueSnapshot, remove } = await import('../utils/messageQueueManager.js')
+        remove(getCommandQueueSnapshot().filter(item => item.uuid === linkedQueued.uuid))
+      }
+      await controller.submit(late, linkedQueued && { uuid: linkedQueued.uuid })
       if (!controller.getMessages()?.some(row => row.type === 'user' && row.message.content === late)) {
         throw new Error('The operator message must be visible before releasing the worker review')
       }
