@@ -1032,6 +1032,7 @@ test.each([
   ['a long one-line Script', longLine + '[1].map(x => x); const s = "a"; s.splitt(","); s.trim()', 'not a function\nLine 1 calls: .map, s.splitt, s.trim'],
   ['a long line without a call error', longLine + 'missing + 1', "'missing' is not defined"],
   ['a long line in a longer Script', longLine + '\n' + longLine + 'missing + 1', "'missing' is not defined\nLine 2"],
+  ['a one-line function', 'const lines = text => text.splitt(",")\nconst text = "a,b"\nlines(text)', 'not a function\nIn lines, reached from:\nLine 3: lines(text)'],
   ['a syntax error', 'const a = 1\n  const b = call(;', 'SyntaxError: Unexpected token (2:17)\nconst b = call(;\n               ^'],
   ['an authored error', 'throw new Error("stopped")', 'stopped'],
 ])('an uncaught error points at its source: %s', async (_label, source, error) => {
@@ -1047,6 +1048,10 @@ test('an error in a function kept from an earlier Script does not quote the curr
     expect(await h.run('function pick(value) {\n  return value.first.second\n}')).toMatchObject({ status: 'ok' })
     expect((await h.run('const one = 1\nconst two = 2\npick({})')).error)
       .toContain("cannot read property 'second' of undefined\nIn a function from an earlier Script, line 2")
+    // The failing callback is in this Script, although a kept helper called it.
+    expect(await h.run('function each(items, use) {\n  for (const item of items) use(item)\n}')).toMatchObject({ status: 'ok' })
+    expect((await h.run('const one = 1\neach([one], item => item.nope())')).error)
+      .toBe('not a function\nIn an unnamed function, reached from:\nLine 2: each([one], item => item.nope())')
   } finally { h.runtime.dispose() }
 })
 

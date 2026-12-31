@@ -127,12 +127,18 @@ function failedAt(error: QuickJSHandle, message: string): string {
     return ''
   }
   const stack = ctx.unwrapResult(result)
-  const match = ctx.getString(stack).match(/cell-([a-zA-Z0-9_-]+)\.js:(\d+)/)
+  const frames = [...ctx.getString(stack).matchAll(/at (.+) \(cell-([a-zA-Z0-9_-]+)\.js(?::(\d+))?\)/g)]
   stack.dispose()
-  if (!match) return ''
+  if (!frames.length) return ''
+  const [, name, cellId, line] = frames[0]!
   // A function kept from another cell has its own source and line numbers.
-  return match[1] === cell.current ? failureLine(cell.source, Number(match[2]), message)
-    : `\nIn a function from an earlier Script, line ${match[2]}`
+  const earlier = cellId === cell.current ? '' : ' from an earlier Script'
+  if (line) return earlier ? `\nIn a function${earlier}, line ${line}` : failureLine(cell.source, Number(line), message)
+  // The engine omits the line for a function written on one line. The next
+  // numbered frame only shows where the failing function was reached from.
+  const caller = frames.find(frame => frame[3] && frame[2] === cell.current)
+  const at = caller ? failureLine(cell.source, Number(caller[3]), message) : ''
+  return at && `\nIn ${name!.startsWith('<') ? 'an unnamed function' : name}${earlier}, reached from:${at}`
 }
 function recordError(error: QuickJSHandle) {
   closeAfterFailure()
