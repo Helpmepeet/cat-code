@@ -156,7 +156,7 @@ test('ordinary child failure details reach the Script catch and uncaught cell re
 test('Script reads oversized saved stdout without rerunning the successful command', async () => {
   await withCodingEvidence('shell-result-errors', async (evidence, workspace) => {
     const prompt = evidence.modelBodies[0].tools.find((tool: { name: string }) => tool.name === 'REPL').description
-    expect(prompt).toContain('cd <directory> && <command>')
+    expect(prompt).toContain('In the main session, `cd` can also move later tools.')
     const searches = scriptResultInRequest(evidence.modelBodies[1].messages, 'cell-0')
     expect(JSON.parse(searches.split('\n\n[Code Mode]')[0]!)).toEqual({ a: '', b: '', empty: '', emptyFailed: false })
     expect(searches).toContain('3 child calls completed; 0 failed')
