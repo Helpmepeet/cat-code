@@ -37,6 +37,14 @@ test('facts that are missing, stale or passing do not move a chat', () => {
   expect(selectUnusableProviders(pool([], [], { initialized: false, anthropicInitialized: false }), NOW)).toEqual({})
 })
 
+test('at launch a saved reading of a used-up limit counts until its reset', () => {
+  const stale = { usageStale: true, usagePrimary: 100 }
+  expect(selectUnusableProviders(pool([codex(stale)]), NOW)).toEqual({ openai: 'limit_reached' })
+  expect(selectUnusableProviders(pool([codex({ ...stale, usageResetAt: NOW / 1000 - 1 })]), NOW)).toEqual({})
+  // A live verdict wins: credits can keep an account serving past 100%.
+  expect(selectUnusableProviders(pool([codex({ usagePrimary: 100 })]), NOW)).toEqual({})
+})
+
 test('Claude limits and sign-in count, but an API key or cloud route always serves', () => {
   expect(selectUnusableProviders(pool([codex()], [claude({ usageWeekly: 100, usageWeeklyResetAt: LATER })]), NOW))
     .toEqual({ anthropic: 'limit_reached' })

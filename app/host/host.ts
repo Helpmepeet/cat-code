@@ -153,7 +153,7 @@ export type HostOptions = {
   validateCwd: (cwd: string) => CwdValidation
   projectNameForCwd?: (cwd: string) => string | undefined
   /** Latest account facts, read when a new chat starts on the saved model. */
-  unusableProviders?: () => UnusableProviders
+  unusableProviders?: () => UnusableProviders | Promise<UnusableProviders>
   /** Host-owned storage allocator; app-data base is supplied by Electron main. */
   managedStorage?: ManagedStorage
   relocate?: (request: RelocationRequest) => Promise<void>
@@ -1129,10 +1129,10 @@ export class Host implements HostApi {
       }
       const savedAccounts = this.registry.getAccountSelection(appSessionId)
       if (savedAccounts) await this.recordAccountSelection(appSessionId, savedAccounts)
-      const unusable = resumeEngineSessionId === undefined && input.model == null
-        ? this.unusableProviders?.() ?? {} : {}
+      const accountFacts = await this.newChatAccountFacts(resumeEngineSessionId, input.model)
+      if (this.shutdownStarted) throw new Error('Application is shutting down')
       this.supervisor.spawnSession(appSessionId, {
-        ...(Object.keys(unusable).length > 0 ? { unusableProviders: unusable } : {}),
+        ...accountFacts,
         accountSelection: this.registry.getAccountSelection(appSessionId),
         cwd,
         binding,
@@ -1677,6 +1677,16 @@ export class Host implements HostApi {
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'invalid'
     }
+  }
+
+  /** Only a chat that opens on the saved model may be moved off it. */
+  private async newChatAccountFacts(
+    resumeEngineSessionId: string | undefined,
+    model: string | null | undefined,
+  ): Promise<{ unusableProviders?: UnusableProviders }> {
+    if (!this.unusableProviders || resumeEngineSessionId !== undefined || model != null) return {}
+    const unusableProviders = await this.unusableProviders()
+    return Object.keys(unusableProviders).length > 0 ? { unusableProviders } : {}
   }
 
   private isEmptySession(row: RegistrySession): boolean {
@@ -2225,11 +2235,14 @@ export class Host implements HostApi {
       const savedAccounts = this.registry.getAccountSelection(appSessionId)
       if (savedAccounts) await this.recordAccountSelection(appSessionId, savedAccounts)
       const accountSelection = this.registry.getAccountSelection(appSessionId)
+      const resumeId = row.engineSessionId !== null && !this.isEmptySession(row) ? row.engineSessionId : undefined
+      const accountFacts = await this.newChatAccountFacts(resumeId, relocationControls?.model)
       if (recovery && (this.workspaceJumpReservations.get(appSessionId)?.operationId !== recovery.operationId || this.getSessionGeneration(appSessionId) !== recovery.generation)) throw new Error('Recovery ownership changed')
       this.prepareSessionRecovery?.(appSessionId)
       // Evict replay only after recovery succeeds, before replacing the child.
       this.evictReplay(appSessionId)
       await this.supervisor.restartSession(appSessionId, {
+        ...accountFacts,
         accountSelection,
         cwd: validatedCwd.realpath,
         binding: row.binding,

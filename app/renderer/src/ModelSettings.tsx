@@ -54,8 +54,8 @@ export function ModelSettings({ snapshot, layer, onWrite, pending, unusableProvi
         </section>
       ))}
       <p className="model-settings-note">
-        {layer === 'userSettings' ? 'Picking a model in a chat changes this choice too. ' : null}
-        Each model remembers its own reasoning effort, set from the model menu in a chat.
+        {layer === 'userSettings' ? 'Picking a model before a chat’s first message changes this choice too. ' : null}
+        Each model remembers the reasoning effort you set there.
       </p>
     </div>
   )

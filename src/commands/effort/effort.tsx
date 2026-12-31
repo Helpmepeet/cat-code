@@ -4,7 +4,7 @@ import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import { useAppState, useSetAppState } from '../../state/AppState.js';
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
-import { EFFORT_LEVELS, type EffortLevel, type EffortValue, getDisplayedEffortLevel, getEffortEnvOverride, getEffortLevelLabel, getEffortValueDescription, getSupportedEffortLevels, isEffortLevel, modelSupportsEffort, toPersistableEffort } from '../../utils/effort.js';
+import { EFFORT_LEVELS, type EffortValue, getDisplayedEffortLevel, getEffortEnvOverride, getEffortLevelLabel, getEffortValueDescription, getSupportedEffortLevels, isEffortLevel, modelSupportsEffort, toPersistableEffort } from '../../utils/effort.js';
 import { getMainLoopModel } from '../../utils/model/model.js';
 import { updateSettingsForSource } from '../../utils/settings/settings.js';
 const COMMON_HELP_ARGS = ['help', '-h', '--help'];
@@ -14,17 +14,12 @@ type EffortCommandResult = {
     value: EffortValue | undefined;
   };
 };
-/** Saves the level later sessions start on; undefined means auto. */
-export type SaveDefaultEffort = (level: EffortLevel | undefined) => {
-  error: Error | null;
-};
-const saveUserEffort: SaveDefaultEffort = level => updateSettingsForSource('userSettings', {
-  effortLevel: level
-});
-function setEffortValue(effortValue: EffortValue, saveDefault: SaveDefaultEffort): EffortCommandResult {
-  const persistable = toPersistableEffort(effortValue);
+function setEffortValue(effortValue: EffortValue, saveDefault: boolean): EffortCommandResult {
+  const persistable = saveDefault ? toPersistableEffort(effortValue) : undefined;
   if (persistable !== undefined) {
-    const result = saveDefault(persistable);
+    const result = updateSettingsForSource('userSettings', {
+      effortLevel: persistable
+    });
     if (result.error) {
       return {
         message: `Failed to set effort level: ${result.error.message}`
@@ -85,9 +80,11 @@ export function showCurrentEffort(appStateEffort: EffortValue | undefined, model
     message: `Current effort level: ${label} (${description})`
   };
 }
-function unsetEffortLevel(saveDefault: SaveDefaultEffort): EffortCommandResult {
-  const result = saveDefault(undefined);
-  if (result.error) {
+function unsetEffortLevel(saveDefault: boolean): EffortCommandResult {
+  const result = saveDefault ? updateSettingsForSource('userSettings', {
+    effortLevel: undefined
+  }) : undefined;
+  if (result?.error) {
     return {
       message: `Failed to set effort level: ${result.error.message}`
     };
@@ -117,7 +114,8 @@ function unsetEffortLevel(saveDefault: SaveDefaultEffort): EffortCommandResult {
 export function executeEffort(
   args: string,
   model: string = getMainLoopModel(),
-  saveDefault: SaveDefaultEffort = saveUserEffort,
+  // False leaves the shared default alone, for a caller that keeps its own.
+  saveDefault = true,
 ): EffortCommandResult {
   const normalized = args.toLowerCase();
   if (normalized === 'auto' || normalized === 'unset') {

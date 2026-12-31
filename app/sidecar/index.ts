@@ -509,7 +509,9 @@ async function main(): Promise<void> {
     // saved default (PEER-SESSIONS R7). It deliberately does not resolve a
     // default, so when the user has chosen no model there is none to report and
     // the field stays absent.
-    const specifiedModel = readSpawnModel() ?? getUserSpecifiedModelSetting()
+    // With a provider out of service the saved model may not be the one used.
+    const specifiedModel = readSpawnModel() ??
+      (process.env.CATCODE_SIDECAR_UNUSABLE_PROVIDERS ? undefined : getUserSpecifiedModelSetting())
     const hookMessages = await processSessionStartHooks('startup', {
       ...(typeof specifiedModel === 'string' ? { model: specifiedModel } : {}),
     })

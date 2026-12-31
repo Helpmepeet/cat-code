@@ -135,7 +135,7 @@ test('the account-pool refresh channel has no payload and reuses the existing dr
     'ipcMain.on(CH_OPEN_LOGS',
   )
   expect(refresh).toContain('isMainWindowSender(event)')
-  expect(refresh).toContain('refreshAccountsPoolNow()')
+  expect(refresh).toContain('rereadAccountsPool()')
   expect(refresh).not.toContain('payload')
   expect(refresh).not.toContain('forward(')
 })

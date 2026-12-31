@@ -1,17 +1,17 @@
 import { setInitialMainLoopModel, setMainLoopModelOverride, setSessionProvider } from '../../src/bootstrap/state.js'
 import { getGlobalConfig, saveGlobalConfig } from '../../src/utils/config.js'
 import { isEffortLevel, type EffortLevel } from '../../src/utils/effort.js'
-import { getCanonicalName, getDefaultCodexModel, remapFirstPartyClaudeSelection, remapRetiredGptModel, type ModelSetting } from '../../src/utils/model/model.js'
+import { getCanonicalName, getDefaultCodexModel, getDefaultMainLoopModelSetting, remapFirstPartyClaudeSelection, remapRetiredGptModel, type ModelSetting } from '../../src/utils/model/model.js'
 import { isModelAllowed } from '../../src/utils/model/modelAllowlist.js'
-import { getAPIProvider, getConfiguredAnthropicProvider, persistStartupProviderPreference } from '../../src/utils/model/providers.js'
-import { updateSettingsForSource } from '../../src/utils/settings/settings.js'
+import { getAPIProvider, getConfiguredAnthropicProvider, getProviderForModel, persistStartupProviderPreference } from '../../src/utils/model/providers.js'
+import { getSettingsForSource, updateSettingsForSource } from '../../src/utils/settings/settings.js'
 import type { ProviderFamily, UnusableProviders } from '../shared/newChatFallback.js'
 
 /** What the composer remembers for the next new chat. */
 export type ModelMemory = {
   /** undefined when nothing was picked for this model; 'auto' is a real pick. */
   readEffort(model: string): EffortLevel | 'auto' | undefined
-  saveEffort(model: string, level: EffortLevel | undefined): { error: Error | null }
+  saveEffort(model: string, level: EffortLevel | undefined): void
   /** undefined when nothing was picked; null is the provider's own default. */
   lastModel(provider: ProviderFamily): string | null | undefined
   saveModel(model: string | null, provider: ProviderFamily): void
@@ -36,7 +36,7 @@ export const modelMemory: ModelMemory = {
       },
     }))
     // saveGlobalConfig logs and swallows write failures, so read the result back.
-    return { error: modelMemory.readEffort(model) === value ? null : new Error('the choice could not be saved') }
+    if (modelMemory.readEffort(model) !== value) throw new Error('the config file did not take the change')
   },
   lastModel(provider) {
     const saved = getGlobalConfig().desktopModelMemory?.lastModel?.[provider]
@@ -47,6 +47,10 @@ export const modelMemory: ModelMemory = {
     return isModelAllowed(model) ? model : undefined
   },
   saveModel(model, provider) {
+    // The default being replaced may predate this memory or come from Settings.
+    // Keep it as its own provider's last model when the new one is elsewhere.
+    const replaced = getSettingsForSource('userSettings')?.model
+    const replacedProvider: ProviderFamily = getProviderForModel(replaced) === 'openai' ? 'openai' : 'anthropic'
     const { error } = updateSettingsForSource('userSettings', { model: model ?? undefined })
     if (error) throw error
     persistStartupProviderPreference(provider === 'openai' ? 'openai' : getConfiguredAnthropicProvider())
@@ -54,7 +58,11 @@ export const modelMemory: ModelMemory = {
       ...current,
       desktopModelMemory: {
         ...current.desktopModelMemory,
-        lastModel: { ...current.desktopModelMemory?.lastModel, [provider]: model },
+        lastModel: {
+          ...current.desktopModelMemory?.lastModel,
+          ...(replaced && replacedProvider !== provider ? { [replacedProvider]: replaced } : {}),
+          [provider]: model,
+        },
       },
     }))
   },
@@ -72,9 +80,12 @@ export function applyNewChatFallback(
   const provider = currentProviderFamily()
   const other: ProviderFamily = provider === 'openai' ? 'anthropic' : 'openai'
   if (!unusable[provider] || unusable[other]) return null
-  const model = memory.lastModel(other) ?? (other === 'openai' ? getDefaultCodexModel() : null)
+  setSessionProvider(other === 'openai' ? 'openai' : getConfiguredAnthropicProvider())
+  // Always a named model. "No choice" would be read again as the saved model
+  // when the chat is moved, putting it back on the provider it left.
+  const model = memory.lastModel(other) ??
+    (other === 'openai' ? getDefaultCodexModel() : getDefaultMainLoopModelSetting())
   setInitialMainLoopModel(model)
   setMainLoopModelOverride(model)
-  setSessionProvider(other === 'openai' ? 'openai' : getConfiguredAnthropicProvider())
   return { model }
 }

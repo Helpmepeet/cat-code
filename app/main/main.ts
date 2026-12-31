@@ -46,7 +46,7 @@ import { ProjectCreationController } from './projectCreation.js'
 import { registerProjectIpc } from './projectIpc.js'
 import type { DesktopProject } from '../shared/projects.js'
 import { selectUnusableProviders } from '../shared/newChatFallback.js'
-import type { AccountsSnapshot } from '../shared/protocol.js'
+import { createAccountFacts } from './accountFacts.js'
 import { runSessionRelocationWorker } from './sessionRelocationRunner.js'
 import { resolveNewChatWorkspace } from './newChatWorkspace.js'
 import { parseMoveSessionCommand } from '../shared/sessionRelocationWorker.js'
@@ -931,8 +931,7 @@ let scheduledOptions: ScheduledTaskOptionsService | null = null
 let accountProfileMutationInFlight = false
 let accountProfileMutationAbort: AbortController | null = null
 const accountsPoolPublicationGate = createAccountsPoolPublicationGate()
-/** Latest published pool, or null while a known account change is being re-read. */
-let latestAccountsPool: AccountsSnapshot | null = null
+const accountFacts = createAccountFacts()
 const accountInvalidation = createAccountInvalidationDispatcher({
   send: (sessionId, notice) => {
     try {
@@ -1314,7 +1313,7 @@ function startAccountsPoolRefresh(): void {
       cwd: process.cwd(), signal: abort.signal, onWorkerLifecycle,
       onPool: pool => {
         if (!accountsPoolPublicationGate.canPublish(generation)) return
-        latestAccountsPool = pool
+        accountFacts.publish(pool)
         sendHostEvent({ type: 'accounts-pool', pool })
       },
       log: line => process.stderr.write(`${line}\n`),
@@ -1345,7 +1344,12 @@ function startAccountsPoolRefresh(): void {
  * cadence into a per-interaction engine boot.
  */
 function refreshAccountsPoolNow(): void {
-  latestAccountsPool = null
+  accountFacts.invalidate()
+  rereadAccountsPool()
+}
+
+/** Read the pool early without declaring what is already known wrong. */
+function rereadAccountsPool(): void {
   accountsPoolActivityGate?.allowNextRun()
   accountsPoolDriver?.refreshNow()
 }
@@ -3456,7 +3460,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.on(CH_REFRESH_ACCOUNTS_POOL, event => {
     if (!isMainWindowSender(event)) return
-    refreshAccountsPoolNow()
+    rereadAccountsPool()
   })
 
   ipcMain.on(CH_REFRESH_USAGE_DASHBOARD, event => {
@@ -5373,7 +5377,7 @@ function ensureHost(): Host {
     registry,
     validateCwd,
     projectNameForCwd: cwd => storedProjectsForDiscovery().find(project => project.cwd === cwd)?.name,
-    unusableProviders: () => selectUnusableProviders(latestAccountsPool),
+    unusableProviders: async () => selectUnusableProviders(await accountFacts.read()),
     managedStorage,
     prepareWorkspaceRecovery: (id, operationId, generation, recoveryId) => workspaceJump?.prepareRecovery(id, operationId, generation, recoveryId) ?? Promise.resolve({ ok: false as const, reason: 'invalid_state' as const }),
     cancelWorkspaceRecovery: async (id, operationId, generation, recoveryId) => { await workspaceJump?.cancelRecovery(id, operationId, generation, recoveryId) },

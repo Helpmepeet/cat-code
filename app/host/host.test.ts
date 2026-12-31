@@ -180,6 +180,7 @@ class FakeSupervisor {
     record.status = 'spawning'
     record.cwd = config?.cwd ?? record.cwd
     record.accountSelection = config?.accountSelection
+    record.unusableProviders = config?.unusableProviders
     record.recreatedFolderNotice = config?.recreatedFolderNotice
     if (config?.resumeEngineSessionId !== undefined) {
       record.resumeEngineSessionId = config.resumeEngineSessionId
@@ -982,6 +983,12 @@ test('only a new chat on the saved model is told which providers cannot serve it
   expect(await spawn({})).toEqual({ openai: 'free_plan' })
   expect(await spawn({ model: 'gpt-6-luna' })).toBeUndefined()
   expect(await spawn({ resumeEngineSessionId: crypto.randomUUID() })).toBeUndefined()
+
+  const created = await h.host.createSession({ cwd: h.cwd })
+  if (!created.ok) throw new Error(created.error.message)
+  h.supervisor.records.get(created.value.appSessionId)!.unusableProviders = undefined
+  expect((await h.host.restartSession(created.value.appSessionId)).ok).toBe(true)
+  expect(h.supervisor.records.get(created.value.appSessionId)?.unusableProviders).toEqual({ openai: 'free_plan' })
 })
 
 test('createSession spawns, persists a live row, and emits session-added', async () => {

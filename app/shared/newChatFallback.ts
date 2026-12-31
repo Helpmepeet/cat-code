@@ -17,6 +17,10 @@ function codexReason(account: AccountStatus, now: number): ProviderUnusableReaso
     if (account.status === 'dead') return 'unavailable'
     return pending(account.usageResetAt, now) ? 'limit_reached' : null
   }
+  // A saved reading carries percentages but no verdict; launch has only these.
+  if (account.usageStale && (
+    (account.usagePrimary ?? 0) >= 100 && pending(account.usageResetAt, now) ||
+    (account.usageWeekly ?? 0) >= 100 && pending(account.usageWeeklyResetAt, now))) return 'limit_reached'
   // Saved plan metadata can outlive a renewal, so the live window must agree:
   // only free accounts are metered over something longer than a week.
   return account.planType === 'free' && (account.usagePrimaryWindowSeconds ?? 0) > WEEKLY_WINDOW_SECONDS

@@ -318,9 +318,11 @@ export function initializeSidecarModelProvider(
   // move can carry a newer composer selection that has not sent a turn; only
   // that host-marked launch gives its spawn model precedence. Fresh peers use
   // their creator's model from the spawn environment.
-  const specifiedModel = preferSpawnModel
-    ? spawnModel ?? getUserSpecifiedModelSetting()
-    : resumedModel ?? spawnModel ?? getUserSpecifiedModelSetting()
+  // A moved chat on its provider's default carries no model of its own, and the
+  // saved one belongs to new chats, so its transcript answers first.
+  const specifiedModel = (preferSpawnModel
+    ? spawnModel ?? resumedModel
+    : resumedModel ?? spawnModel) ?? getUserSpecifiedModelSetting()
   const selectedModel = specifiedModel ?? null
   const implicitProvider = getEnvAPIProvider()
   // Avoid resolving the Anthropic default here: credential-less desktop startup
@@ -346,7 +348,7 @@ export function initializeSidecarModelProvider(
   // does: it was chosen for THIS session, so it must decide the provider rather
   // than let a saved setting or a `CLAUDE_CODE_USE_*` flag decide for it.
   const hasExplicitStartupModel =
-    (preferSpawnModel ? spawnModel !== undefined : resumedModel !== undefined || spawnModel !== undefined) ||
+    resumedModel !== undefined || spawnModel !== undefined ||
     getModelEnvOverride() !== undefined ||
     (selectedModel !== null && !isProviderForcedByEnv())
 

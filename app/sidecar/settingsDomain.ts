@@ -49,7 +49,7 @@ import {
   updateSettingsForSource,
 } from '../../src/utils/settings/settings.js'
 import { getAllOutputStyles } from '../../src/constants/outputStyles.js'
-import { getModelOptions } from '../../src/utils/model/modelOptions.js'
+import { getModelOptions, optionCoversModelSetting } from '../../src/utils/model/modelOptions.js'
 import type {
   EditableSettingSource,
   EditableSettingValue,
@@ -438,8 +438,11 @@ export async function loadAvailableSettingOptions(
     // null row is the engine's own "Default (recommended)" — the state of having
     // no override. It maps onto the reserved token so the select can offer it
     // and the write path can clear the key; every other row is a real model id.
+    // Settings files and the picker can spell one Claude model two ways (`sonnet`
+    // or its full id). Offer the spelling on disk, so the saved choice is a row.
+    const saved = SETTING_SOURCES.flatMap(source => getSettingsForSource(source)?.model ?? [])
     const options = getModelOptions().map(option => ({
-      value: option.value ?? SETTINGS_ENGINE_DEFAULT,
+      value: saved.find(model => optionCoversModelSetting(option.value, model)) ?? option.value ?? SETTINGS_ENGINE_DEFAULT,
       label: option.label,
       ...(option.description ? { description: option.description } : {}),
     }))

@@ -4467,7 +4467,7 @@ export class SidecarServer {
     switch (verb.type) {
       case 'model.set':
         result = runControls.setModel(verb.model)
-        // The pick is also the saved default, which Settings shows.
+        // The pick can also be the saved default, which the session inspector lists.
         if (result.ok) void this.refreshSettingsSnapshot()
         break
       case 'effort.set':

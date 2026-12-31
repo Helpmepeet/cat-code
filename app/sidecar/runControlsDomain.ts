@@ -58,6 +58,7 @@ import {
   convertEffortValueToLevel,
   getEffortEnvOverride,
   getSupportedEffortLevels,
+  isEffortLevel,
   modelSupportsEffort,
   reconcileEffortForModel,
   resolveAppliedEffort,
@@ -158,10 +159,12 @@ export function createRealRunControlExecutor(
     setSessionProvider(resolveModelSelectionProvider(model))
     setMainLoopModelOverride(model)
   }
+  /** Levels chosen in this chat, which outrank what later chats start on. */
+  const chosenHere = new Map<string, AppState['effortValue'] | 'auto'>()
   /** A model returns at the effort last chosen for it, else keeps what fits. */
   function effortFor(current: AppState['effortValue']): AppState['effortValue'] {
     const model = getMainLoopModel()
-    const remembered = memory?.readEffort(model)
+    const remembered = chosenHere.get(model) ?? memory?.readEffort(model)
     return remembered === 'auto' ? undefined : reconcileEffortForModel(model, remembered ?? current)
   }
   return {
@@ -190,11 +193,10 @@ export function createRealRunControlExecutor(
       // With memory the level belongs to this model alone, so a quick low-effort
       // chat on one model cannot lower every other model's next chat.
       const model = getMainLoopModel()
-      const result = memory
-        ? executeEffort(effort, model, level => memory.saveEffort(model, level))
-        : executeEffort(effort, model)
+      const result = executeEffort(effort, model, memory === undefined)
       if (!result.effortUpdate) throw new Error(result.message)
       const value = result.effortUpdate.value
+      if (memory) chosenHere.set(model, value ?? 'auto')
       store.setState(prev => ({
         ...prev,
         effortValue: value,
@@ -425,6 +427,23 @@ export function createSidecarRunControlsDomain(
     }
   }
 
+  /**
+   * Save a pick for later chats. Only what is chosen before the first message
+   * counts: once a chat is under way a change is about that conversation, and
+   * resumed, scheduled and agent-created chats are always under way.
+   */
+  function remember(result: RunControlSetResult, save: (memory: ModelMemory) => void): RunControlSetResult {
+    if (!result.ok || !options.memory || snapshot().model.providerSwitchLocked) return result
+    try {
+      save(options.memory)
+      return result
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      process.stderr.write(`[sidecar] choice was not saved for new chats: ${reason}\n`)
+      return { ...result, message: `${result.message} It could not be saved for new chats.` }
+    }
+  }
+
   function runWrite(
     run: () => void,
     okMessage: string,
@@ -515,26 +534,20 @@ export function createSidecarRunControlsDomain(
           changed: false,
         }
       }
-      const result = runWrite(
+      return remember(runWrite(
         () => executor.setModel(model),
         model === null ? 'Model set to provider default.' : `Model set to ${model}.`,
         'Could not set model',
-      )
-      if (!result.ok || !options.memory) return result
-      try {
-        options.memory.saveModel(model, currentProviderFamily())
-      } catch (error) {
-        // This chat did change; only the starting point for later chats is lost.
-        process.stderr.write(`[sidecar] model choice was not saved for new chats: ${error instanceof Error ? error.message : String(error)}\n`)
-        return { ...result, message: `${result.message} New chats will not start on it because it could not be saved.` }
-      }
-      return result
+      ), memory => memory.saveModel(model, currentProviderFamily()))
     },
     modelForProvider(provider) {
       const offered = snapshot().model.options.filter(option =>
         option.value !== null && (option.provider === 'openai') === (provider === 'openai'))
       const last = options.memory?.lastModel(provider)
-      return (offered.find(option => option.value === last) ?? offered[0])?.value ?? undefined
+      // A Claude model is spelled differently in GPT and Claude chats.
+      const match = last == null ? undefined
+        : offered.find(option => optionCoversModelSetting(option.value, last))
+      return (match ?? offered[0])?.value ?? undefined
     },
     setPersistent(active) {
       const mode = snapshot().persistent
@@ -583,7 +596,10 @@ export function createSidecarRunControlsDomain(
         message,
         'Could not set effort',
       )
-      return result.ok ? { ...result, message } : result
+      return remember(result.ok ? { ...result, message } : result, memory => {
+        const level = String(store.getState().effortValue)
+        memory.saveEffort(getMainLoopModel(), isEffortLevel(level) ? level : undefined)
+      })
     },
     setFast(active) {
       const currentSnapshot = snapshot()

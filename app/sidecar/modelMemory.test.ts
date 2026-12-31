@@ -1,3 +1,4 @@
+import type { Message } from '../../src/types/message.js'
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,10 +9,11 @@ import { createStore } from '../../src/state/store.js'
 import { getGlobalConfig, saveGlobalConfig } from '../../src/utils/config.js'
 import { resetSettingsCache } from '../../src/utils/settings/settingsCache.js'
 import { modelMemory } from './modelMemory.js'
-import { buildRunControlsSnapshot, createSidecarRunControlsDomain } from './runControlsDomain.js'
+import { loadAvailableSettingOptions } from './settingsDomain.js'
+import { createSidecarRunControlsDomain } from './runControlsDomain.js'
 import { createNormalSidecarQueryEngineConfig, initializeSidecarModelProvider, startupEffort } from './sessionController.js'
 
-const ENV = ['CLAUDE_CONFIG_DIR', 'CAT_CODE_MODEL', 'ANTHROPIC_MODEL', 'CLAUDE_CODE_USE_OPENAI', 'CLAUDE_CODE_USE_BEDROCK',
+const ENV = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'CAT_CODE_MODEL', 'ANTHROPIC_MODEL', 'CLAUDE_CODE_USE_OPENAI', 'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_EFFORT_LEVEL', 'CATCODE_SIDECAR_MODEL', 'CATCODE_SIDECAR_EFFORT',
   'CATCODE_SIDECAR_PREFER_SPAWN_MODEL', 'CATCODE_SIDECAR_UNUSABLE_PROVIDERS'] as const
 let configDir: string
@@ -29,18 +31,20 @@ function newChat(): void {
 
 beforeEach(() => {
   const env = ENV.map(key => [key, process.env[key]] as const)
-  const { lastUsedProvider, desktopModelMemory } = getGlobalConfig()
+  const { lastUsedProvider, desktopModelMemory, codexOAuth } = getGlobalConfig()
   const override = getMainLoopModelOverride()
   const provider = getSessionProvider()
   configDir = mkdtempSync(join(tmpdir(), 'catcode-model-memory-'))
   for (const key of ENV) delete process.env[key]
   process.env.CLAUDE_CONFIG_DIR = configDir
   writeFileSync(settingsPath(), JSON.stringify({ model: 'gpt-6.2-sol', effortLevel: 'high' }))
-  saveGlobalConfig(current => ({ ...current, lastUsedProvider: 'openai', desktopModelMemory: undefined }))
+  saveGlobalConfig(current => ({ ...current, lastUsedProvider: 'openai', desktopModelMemory: undefined,
+    codexOAuth: { accessToken: 'fake', refreshToken: 'fake', expiresAt: Date.now() + 3_600_000, accountId: 'fake', credentialGeneration: 0 } }))
+  process.env.ANTHROPIC_API_KEY = 'test-anthropic-api-key'
   newChat()
   restore = () => {
     for (const [key, value] of env) if (value === undefined) delete process.env[key]; else process.env[key] = value
-    saveGlobalConfig(current => ({ ...current, lastUsedProvider, desktopModelMemory }))
+    saveGlobalConfig(current => ({ ...current, lastUsedProvider, desktopModelMemory, codexOAuth }))
     setMainLoopModelOverride(override)
     setSessionProvider(provider)
     setProviderSwitchLocked(false)
@@ -50,22 +54,10 @@ beforeEach(() => {
 })
 afterEach(() => restore())
 
-function openChat() {
+function openChat(history = false) {
   const model = initializeSidecarModelProvider()
   const store = createStore({ ...getDefaultAppState(), mainLoopModel: model, effortValue: startupEffort() })
-  const runControls = createSidecarRunControlsDomain(store, {
-    memory: modelMemory,
-    // The offered list depends on this machine's logins, which are not under test.
-    buildSnapshot: state => {
-      const snapshot = buildRunControlsSnapshot(state)
-      return { ...snapshot, model: { ...snapshot.model, options: [
-        { value: 'gpt-6.2-sol', label: 'Sol', provider: 'openai', effortOptions: [] },
-        { value: 'gpt-6-luna', label: 'Luna', provider: 'openai', effortOptions: [] },
-        { value: 'claude-fable-5-2', label: 'Fable', provider: 'anthropic', effortOptions: [] },
-        { value: 'claude-opus-5-6', label: 'Opus', provider: 'anthropic', effortOptions: [] },
-      ] } }
-    },
-  })
+  const runControls = createSidecarRunControlsDomain(store, { memory: modelMemory, providerSwitchLocked: history })
   return { model, store, runControls, effort: store.getState().effortValue }
 }
 
@@ -107,13 +99,72 @@ test('effort belongs to the model it was chosen for', () => {
   expect(openChat().effort).toBeUndefined()
 })
 
-test('a level the engine keeps to one session is not remembered', () => {
+test('a level above high is remembered too, not replaced by an older one', () => {
   const chat = openChat()
-  chat.runControls.setEffort('medium')
+  chat.runControls.setEffort('low')
   chat.runControls.setEffort('xhigh')
+  chat.runControls.setModel('gpt-6-luna')
+  chat.runControls.setModel('gpt-6.2-sol')
   expect(chat.store.getState().effortValue).toBe('xhigh')
   newChat()
-  expect(openChat().effort).toBe('medium')
+  expect(openChat().effort).toBe('xhigh')
+  expect(savedSettings().effortLevel).toBe('high')
+})
+
+test('a chat already under way changes only itself', () => {
+  const chat = openChat(true)
+  expect(chat.runControls.setModel('gpt-6-luna').ok).toBe(true)
+  expect(chat.runControls.setEffort('low').ok).toBe(true)
+  // Its own choice still survives a switch away and back.
+  chat.runControls.setModel('gpt-6.2-sol')
+  chat.runControls.setModel('gpt-6-luna')
+  expect(chat.store.getState().effortValue).toBe('low')
+  expect(savedSettings()).toEqual({ model: 'gpt-6.2-sol', effortLevel: 'high' })
+  expect(getGlobalConfig().desktopModelMemory).toBeUndefined()
+})
+
+test('a Claude pick is found again under either spelling', async () => {
+  const offered = (chat: ReturnType<typeof openChat>, label: string) =>
+    chat.runControls.getSnapshot().model.options.find(option => option.label === label)!.value!
+  const gpt = openChat()
+  const fromGpt = offered(gpt, 'Sonnet 5.6')
+  gpt.runControls.setModel(fromGpt)
+  newChat()
+  const claude = openChat()
+  const fromClaude = offered(claude, 'Sonnet 5.6')
+  expect(fromClaude).not.toBe(fromGpt)
+  expect(claude.runControls.modelForProvider!('anthropic')).toBe(fromClaude)
+
+  // Settings lists the saved spelling whichever provider its own process is on.
+  for (const saved of [fromGpt, fromClaude]) {
+    writeFileSync(settingsPath(), JSON.stringify({ model: saved }))
+    for (const provider of ['openai', 'firstParty'] as const) {
+      newChat()
+      setSessionProvider(provider)
+      const options = (await loadAvailableSettingOptions(configDir)).find(entry => entry.key === 'model')!.options
+      expect(options.filter(option => option.label === 'Sonnet 5.6').map(option => option.value)).toEqual([saved])
+    }
+  }
+
+  claude.runControls.setModel(fromClaude)
+  writeFileSync(settingsPath(), JSON.stringify({ model: 'gpt-6.2-sol' }))
+  newChat()
+  expect(openChat().runControls.modelForProvider!('anthropic')).toBe(fromGpt)
+})
+
+test('a chat moved off its saved provider stays there when it changes workspace', async () => {
+  process.env.CATCODE_SIDECAR_UNUSABLE_PROVIDERS = '{"openai":"free_plan"}'
+  const { appStateStore } = await createNormalSidecarQueryEngineConfig(configDir)
+  // Never picked a Claude model: the chat still has to know which one it is on.
+  expect(appStateStore.getState().mainLoopModel).toBeString()
+  // A chat on a provider's default carries no model through a move.
+  newChat()
+  process.env.CATCODE_SIDECAR_UNUSABLE_PROVIDERS = ''
+  process.env.CATCODE_SIDECAR_PREFER_SPAWN_MODEL = '1'
+  const transcript = [{ type: 'assistant', uuid: 'a', message: { role: 'assistant', model: 'claude-opus-5-6', content: [] } }] as unknown as Message[]
+  const moved = await createNormalSidecarQueryEngineConfig(configDir, transcript)
+  expect(moved.appStateStore.getState().mainLoopModel).toBe('claude-opus-5-6')
+  expect(getSessionProvider()).toBe('firstParty')
 })
 
 test('a new chat leaves a provider with no working account, and the saved model stays saved', async () => {
