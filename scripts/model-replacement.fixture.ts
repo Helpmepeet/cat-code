@@ -254,7 +254,7 @@ async function verifyClaude() {
     assert.equal(buildRunControlsSnapshot(getDefaultAppState()).model.currentLabel, 'Catalog Fixture Sonnet')
     assert.equal(parseUserSpecifiedModel('opusplan'), successor)
     assert.equal(renderDefaultModelSetting('opusplan'), `${opus.label} in plan mode, else Catalog Fixture Sonnet`)
-    assert.equal(getMarketingNameForModel(successor + '[1m]'), 'Catalog Fixture Sonnet (with 1M context)')
+    assert.equal(getMarketingNameForModel(successor + '[1m]'), 'Catalog Fixture Sonnet')
     setMainLoopModelOverride('opusplan')
     assert.equal(getRuntimeMainLoopModel({ permissionMode: 'plan', mainLoopModel: successor }), opus.wire.firstParty)
     setMainLoopModelOverride(undefined)

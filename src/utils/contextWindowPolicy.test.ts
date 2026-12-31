@@ -150,9 +150,9 @@ describe('context window policy: no behavior change for a healthy account', () =
         blocking: 349_000,
       },
       'claude-sonnet-5': {
-        effective: 980_000,
-        autocompact: 927_000,
-        blocking: 977_000,
+        effective: 480_000,
+        autocompact: 438_600,
+        blocking: 477_000,
       },
     }
 
@@ -166,14 +166,14 @@ describe('context window policy: no behavior change for a healthy account', () =
     }
   })
 
-  test('a healthy 1M session reports only the output reservation', () => {
+  test('a healthy long-context session reports only the output reservation', () => {
     const policy = resolveContextWindowPolicy('claude-sonnet-5')
 
-    expect(policy.native).toBe(1_000_000)
-    expect(policy.nativeSource).toBe('frontier_1m_default')
-    expect(policy.entitled).toBe(1_000_000)
-    expect(policy.configured).toBe(1_000_000)
-    expect(policy.effective).toBe(980_000)
+    expect(policy.native).toBe(500_000)
+    expect(policy.nativeSource).toBe('frontier_default')
+    expect(policy.entitled).toBe(500_000)
+    expect(policy.configured).toBe(500_000)
+    expect(policy.effective).toBe(480_000)
     expect(policy.clamps.map(clamp => clamp.reason)).toEqual([
       'output_reservation',
     ])
@@ -185,12 +185,12 @@ describe('context window policy: provenance for each clamp', () => {
     process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = 'true'
     const policy = resolveContextWindowPolicy('claude-sonnet-5')
 
-    // The model still advertises 1M. What narrowed it is now nameable.
-    expect(policy.native).toBe(1_000_000)
+    // The model still advertises its full window. What narrowed it is now nameable.
+    expect(policy.native).toBe(500_000)
     expect(policy.configured).toBe(200_000)
     expect(policy.effective).toBe(180_000)
     expect(policy.clamps).toEqual([
-      { reason: 'disable_1m_context', from: 1_000_000, to: 200_000 },
+      { reason: 'disable_1m_context', from: 500_000, to: 200_000 },
       { reason: 'output_reservation', from: 200_000, to: 180_000 },
     ])
   })
@@ -199,11 +199,11 @@ describe('context window policy: provenance for each clamp', () => {
     process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '150000'
     const policy = resolveContextWindowPolicy('claude-sonnet-5')
 
-    expect(policy.entitled).toBe(1_000_000)
+    expect(policy.entitled).toBe(500_000)
     expect(policy.configured).toBe(150_000)
     expect(policy.effective).toBe(130_000)
     expect(policy.clamps).toEqual([
-      { reason: 'auto_compact_window', from: 1_000_000, to: 150_000 },
+      { reason: 'auto_compact_window', from: 500_000, to: 150_000 },
       { reason: 'output_reservation', from: 150_000, to: 130_000 },
     ])
   })
@@ -215,24 +215,24 @@ describe('context window policy: provenance for each clamp', () => {
         resolveContextWindowPolicy('claude-sonnet-5'),
       ),
     ).toBe(
-      'native=1000000(frontier_1m_default) long_context_entitlement=1000000->200000 output_reservation=200000->180000',
+      'native=500000(frontier_default) long_context_entitlement=500000->200000 output_reservation=200000->180000',
     )
   })
 })
 
 describe('long-context entitlement clamp', () => {
   test('a refusal narrows the nominal and effective windows', () => {
-    expect(getContextWindowForModel('claude-sonnet-5')).toBe(1_000_000)
+    expect(getContextWindowForModel('claude-sonnet-5')).toBe(500_000)
 
     noteLongContextEntitlementRefused()
 
     const policy = resolveContextWindowPolicy('claude-sonnet-5')
-    expect(policy.native).toBe(1_000_000)
+    expect(policy.native).toBe(500_000)
     expect(policy.entitled).toBe(200_000)
     expect(policy.effective).toBe(180_000)
     expect(policy.clamps[0]).toEqual({
       reason: 'long_context_entitlement',
-      from: 1_000_000,
+      from: 500_000,
       to: 200_000,
     })
     // The statusline/cost-tracker denominator narrows with it, so the gauge and
@@ -294,7 +294,7 @@ describe('long-context entitlement clamp', () => {
       activeClaudeAccountUuid: 'account-b',
     }))
     expect(isLongContextEntitlementRefused()).toBe(false)
-    expect(getContextWindowForModel('claude-sonnet-5')).toBe(1_000_000)
+    expect(getContextWindowForModel('claude-sonnet-5')).toBe(500_000)
   })
 
   test('models already at or below the cap are untouched', () => {
@@ -308,7 +308,7 @@ describe('long-context entitlement clamp', () => {
 
   test('the narrowed budget is what autocompact actually decides on', async () => {
     const MODEL = 'claude-sonnet-5'
-    // Comfortably inside a 1M budget, far past a 200K one. This is the decision
+    // Comfortably inside a 500K budget, far past a 200K one. This is the decision
     // that routes into reactive prefix compaction (autoCompact.ts
     // tryReactivePrefixCompaction), so a clamp that did not reach here would be
     // a number nothing spends.
@@ -415,6 +415,6 @@ describe('long-context entitlement latch: live error path', () => {
     )
 
     expect(isLongContextEntitlementRefused()).toBe(false)
-    expect(getEffectiveContextWindowSize('claude-sonnet-5')).toBe(980_000)
+    expect(getEffectiveContextWindowSize('claude-sonnet-5')).toBe(480_000)
   })
 })

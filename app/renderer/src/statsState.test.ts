@@ -38,8 +38,9 @@ describe('statsState', () => {
   })
 
   test('formatModelDisplayName keeps the 1M-context marker, which changes what the run is', () => {
-    expect(formatModelDisplayName('claude-sonnet-5[1m]')).toBe('Sonnet 5 (with 1M context)')
-    expect(formatModelDisplayName('claude-opus-5[1M]')).toBe('Opus 5 (with 1M context)')
+    expect(formatModelDisplayName('claude-sonnet-5[1m]')).toBe('Sonnet 5')
+    expect(formatModelDisplayName('claude-opus-5[1M]')).toBe('Opus 5')
+    expect(formatModelDisplayName('claude-sonnet-4-5[1m]')).toBe('Sonnet 4.5 (with 1M context)')
   })
 
 })

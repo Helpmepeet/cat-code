@@ -358,22 +358,27 @@ describe('getModelOptions duplicate-row fallback', () => {
     expect(labelCount(options, fableRelease.label)).toBe(1)
   })
 
-  test('a 1M variant stays distinct from its base model', async () => {
+  test('a [1m] pin on a Claude 5 model is covered by its base row', async () => {
     const { getModelOptions, optionCoversModelSetting } = await import(
       './modelOptions.js'
     )
 
     const longSonnet = sonnetRelease.wire.firstParty + '[1m]'
-    expect(optionCoversModelSetting('sonnet', longSonnet)).toBe(false)
+    expect(optionCoversModelSetting('sonnet', longSonnet)).toBe(true)
     expect(optionCoversModelSetting('sonnet[1m]', longSonnet)).toBe(true)
 
     setMainLoopModelOverride(longSonnet)
     const options = getModelOptions(false)
-    // Not swallowed by the plain Sonnet row: the 1M setting still gets a row.
+    // Both have the same window, so a second row would be a duplicate.
     expect(labelCount(options, sonnetRelease.label)).toBe(1)
     expect(
       options.some(option => option.value === longSonnet),
-    ).toBe(true)
+    ).toBe(false)
+
+    // On older models the suffix selects a larger window.
+    expect(
+      optionCoversModelSetting('claude-sonnet-4-5', 'claude-sonnet-4-5[1m]'),
+    ).toBe(false)
   })
 
   test('opaque aliases only ever match by exact string', async () => {
@@ -390,19 +395,19 @@ describe('getModelOptions duplicate-row fallback', () => {
 
 describe('1M-context rows and Sonnet 4.6', () => {
   test('no roster row advertises "(1M context)" on first-party', async () => {
-    // Claude 5 frontier models already use the 1M window with no suffix
-    // (`modelUses1MContextByDefault`), so the suffix named a window identical to
-    // the plain row beside it and read as arbitrary next to Opus 5.5 and Fable 5,
-    // which are equally 1M and never carried it.
+    // Claude 5 frontier models have the same window with or without the suffix
+    // (`modelUsesFrontierContext`).
     const { getModelOptions } = await import('./modelOptions.js')
 
     for (const currentTier of ['max', 'codex'] as const) {
       tier = currentTier
       const options = getModelOptions(false)
       expect(options.length).toBeGreaterThan(0)
-      expect(options.some(option => option.label.includes('(1M context)'))).toBe(
-        false,
-      )
+      expect(
+        options.some(option =>
+          /1M context/.test(option.label + option.description),
+        ),
+      ).toBe(false)
     }
   })
 

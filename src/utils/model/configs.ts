@@ -682,7 +682,7 @@ export function getClaudeMarketingName(model: string): string | undefined {
   const normalized = model.toLowerCase()
   const release = matchClaudeRelease(normalized)
   if (!release) return undefined
-  return release.longContext && normalized.includes('[1m]')
+  return release.longContext === 'optional' && normalized.includes('[1m]')
     ? `${release.label} (with 1M context)`
     : release.label
 }

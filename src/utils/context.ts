@@ -11,6 +11,13 @@ import { getProviderForModel } from './model/providerForModel.js'
 // Model context window size (200k tokens for all models right now)
 export const MODEL_CONTEXT_WINDOW_DEFAULT = 200_000
 
+/**
+ * Local budget for Claude 5 frontier models. The API accepts 1M, but Cat Code
+ * holds them to the same window as GPT Astra and Sol so both providers compact
+ * at the same point.
+ */
+export const CLAUDE_FRONTIER_CONTEXT_WINDOW = 500_000
+
 // Maximum output tokens for compact operations
 export const COMPACT_MAX_OUTPUT_TOKENS = 20_000
 
@@ -62,15 +69,15 @@ function supports1M(model: string, disabled: boolean): boolean {
 }
 
 /**
- * Claude 5 frontier models use the 1M context window without requiring the
- * legacy `[1m]` model-selection suffix. Keep the suffix support above for
- * older models and explicit user configuration.
+ * Claude 5 frontier models get `CLAUDE_FRONTIER_CONTEXT_WINDOW` with or without
+ * the legacy `[1m]` model-selection suffix. The suffix still selects a 1M window
+ * on older models.
  */
-export function modelUses1MContextByDefault(model: string): boolean {
-  return uses1MByDefault(model, is1mContextDisabled())
+export function modelUsesFrontierContext(model: string): boolean {
+  return usesFrontierContext(model, is1mContextDisabled())
 }
 
-function uses1MByDefault(model: string, disabled: boolean): boolean {
+function usesFrontierContext(model: string, disabled: boolean): boolean {
   if (disabled) {
     return false
   }
@@ -87,7 +94,7 @@ function uses1MByDefault(model: string, disabled: boolean): boolean {
 export type ContextWindowSource =
   | 'max_context_tokens_override'
   | 'model_1m_suffix'
-  | 'frontier_1m_default'
+  | 'frontier_default'
   | 'model_capability_cache'
   | 'context_1m_beta'
   | 'sonnet_1m_experiment'
@@ -120,11 +127,11 @@ export type NativeContextWindowOptions = {
 /**
  * The window the MODEL advertises, plus which branch said so.
  *
- * Eleven branches, in precedence order: the ant operator override, the `[1m]`
- * suffix, the Claude 5 frontier default, the first-party capability cache, the
- * 1M beta header, the Sonnet 1M experiment, GPT-5.6 Sol, other GPT-5.6 Codex,
+ * Eleven branches, in precedence order: the ant operator override, the Claude 5
+ * frontier default, the `[1m]` suffix, the first-party capability cache, the 1M
+ * beta header, the Sonnet 1M experiment, GPT-5.6 Sol, other GPT-5.6 Codex,
  * other `gpt-*`, the ant model catalog, and the 200,000 fallback. Every
- * Claude-side 1M branch is nullified by
+ * Claude-side long-context branch is nullified by
  * `CLAUDE_CODE_DISABLE_1M_CONTEXT`, and the capability-cache branch clamps back
  * to 200,000 under it rather than falling through.
  */
@@ -146,16 +153,16 @@ export function resolveNativeContextWindow(
     }
   }
 
-  // [1m] suffix — explicit client-side opt-in, respected over all detection
-  if (has1mSuffix(model, disabled)) {
-    return { window: 1_000_000, source: 'model_1m_suffix' }
+  // This must precede the [1m] suffix, which default Opus selections carry, and
+  // the capability cache, which reports the API's 1M limit when warm and falls
+  // back to the legacy 200k default when cold.
+  if (usesFrontierContext(model, disabled)) {
+    return { window: CLAUDE_FRONTIER_CONTEXT_WINDOW, source: 'frontier_default' }
   }
 
-  // Claude 5 frontier models have a 1M context window by default. This must
-  // precede capability-cache lookup so a cold or stale cache cannot make the
-  // statusline and compaction logic fall back to the legacy 200k default.
-  if (uses1MByDefault(model, disabled)) {
-    return { window: 1_000_000, source: 'frontier_1m_default' }
+  // [1m] suffix: explicit client-side opt-in for older models
+  if (has1mSuffix(model, disabled)) {
+    return { window: 1_000_000, source: 'model_1m_suffix' }
   }
 
   const cap = getModelCapability(model)

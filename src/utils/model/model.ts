@@ -379,8 +379,7 @@ export function getClaudeAiUserDefaultModelDescription(
   }
   if (isMaxSubscriber() || isTeamPremiumSubscriber()) {
     const { label } = currentClaudeRelease('opus')
-    const context = isOpus1mMergeEnabled() ? ' with 1M context' : ''
-    return `${label}${context} · Most capable for complex work${fastMode ? getOpus46PricingSuffix(true) : ''}`
+    return `${label} · Most capable for complex work${fastMode ? getOpus46PricingSuffix(true) : ''}`
   }
   return `${currentClaudeRelease('sonnet').label} · Best for everyday tasks`
 }
@@ -446,7 +445,7 @@ export function getPublicModelDisplayName(model: ModelName): string | null {
   const key = (Object.keys(strings) as ModelKey[]).find(key => strings[key] === id)
   const release = key ? getExactClaudeRelease(ALL_MODEL_CONFIGS[key].firstParty) : getExactClaudeRelease(id)
   if (!release || (long && !release.longContext)) return null
-  return (release.publicLabel ?? release.label) + (long ? ' (1M context)' : '')
+  return (release.publicLabel ?? release.label) + (long && release.longContext === 'optional' ? ' (1M context)' : '')
 }
 
 function maskModelCodename(baseName: string): string {

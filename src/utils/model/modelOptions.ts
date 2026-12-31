@@ -48,7 +48,7 @@ import {
   renderDefaultModelSetting,
   type ModelSetting,
 } from './model.js'
-import { has1mContext, modelUses1MContextByDefault } from '../context.js'
+import { has1mContext, modelUsesFrontierContext } from '../context.js'
 import { getGlobalConfig } from '../config.js'
 
 export type ModelOption = {
@@ -94,7 +94,7 @@ function getCustomSonnetOption(): ModelOption | undefined {
   const customSonnetModel = process.env.ANTHROPIC_DEFAULT_SONNET_MODEL
   // When a 3P user has a custom sonnet model string, show it directly
   if (is3P && customSonnetModel) {
-    const is1m = has1mContext(customSonnetModel)
+    const is1m = has1mContext(customSonnetModel) && !modelUsesFrontierContext(customSonnetModel)
     return {
       value: 'sonnet',
       label:
@@ -112,7 +112,7 @@ function getCustomOpusOption(): ModelOption | undefined {
   const customOpusModel = process.env.ANTHROPIC_DEFAULT_OPUS_MODEL
   // When a 3P user has a custom opus model string, show it directly
   if (is3P && customOpusModel) {
-    const is1m = has1mContext(customOpusModel)
+    const is1m = has1mContext(customOpusModel) && !modelUsesFrontierContext(customOpusModel)
     return {
       value: 'opus',
       label: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME ?? customOpusModel,
@@ -125,20 +125,17 @@ function getCustomOpusOption(): ModelOption | undefined {
 }
 
 /**
- * `(1M context)` only distinguishes a row when the model it names is not ALREADY
- * 1M. Claude 5 frontier models are (`modelUses1MContextByDefault`,
- * `context.ts:56-67`, resolved at `:91-96`), so on first-party these rows named a
- * window identical to the plain row beside them and the suffix described nothing.
- * On a 3P provider the same rows still target 4.6-era models, which are NOT 1M by
- * default, so both the extra row and the suffix stay meaningful there.
+ * Claude 5 frontier models have one window whether or not `[1m]` is present
+ * (`modelUsesFrontierContext`), so a `[1m]` row duplicates the plain one. On a
+ * 3P provider the same rows still target 4.6-era models, where `[1m]` selects a
+ * larger window, so both the extra row and the suffix stay meaningful there.
  */
-function oneMContextSuffix(): string {
-  return modelUses1MContextByDefault(getDefaultOpusModel()) ? '' : ' (1M context)'
+function offersDistinctOpus1m(): boolean {
+  return !modelUsesFrontierContext(getDefaultOpusModel())
 }
 
-/** A separate `[1m]` row is a duplicate once the base model is already 1M. */
-function offersDistinctOpus1m(): boolean {
-  return !modelUses1MContextByDefault(getDefaultOpusModel())
+function oneMContextSuffix(): string {
+  return offersDistinctOpus1m() ? ' (1M context)' : ''
 }
 
 function getLegacyOpusOption(): ModelOption {
@@ -263,11 +260,12 @@ export function getMaxOpus46_1MOption(fastMode = false): ModelOption {
 function getMergedOpus1MOption(fastMode = false): ModelOption {
   const is3P = getAPIProvider() !== 'firstParty'
   const { label } = getClaudeRelease(getClaudeFamilyKey('opus', is3P))
+  const context = offersDistinctOpus1m() ? ' with 1M context' : ''
   return {
     value: is3P ? getCatalogClaudeModel('opus', true) + '[1m]' : 'opus[1m]',
     label: `${label}${oneMContextSuffix()}`,
-    description: `${label} with 1M context · Most capable for complex work${!is3P && fastMode ? getOpus46PricingSuffix(fastMode) : ''}`,
-    descriptionForModel: `${label} with 1M context - most capable for complex work`,
+    description: `${label}${context} · Most capable for complex work${!is3P && fastMode ? getOpus46PricingSuffix(fastMode) : ''}`,
+    descriptionForModel: `${label}${context} - most capable for complex work`,
   }
 }
 
@@ -475,7 +473,8 @@ function isResolutionOpaqueSetting(setting: string): boolean {
 
 function resolveSettingOrNull(setting: string): string | null {
   try {
-    return parseUserSpecifiedModel(setting)
+    const model = parseUserSpecifiedModel(setting)
+    return modelUsesFrontierContext(model) ? model.replace(/\[1m]$/i, '') : model
   } catch {
     return null
   }
@@ -487,7 +486,7 @@ function resolveSettingOrNull(setting: string): string | null {
  * appends a second, byte-identical row — the picker offers Sonnet as the alias
  * `sonnet`, while a Codex session persists the canonical `claude-sonnet-5-6`
  * in a provider-dependent row. The `[1m]` suffix survives
- * resolution, so a 1M variant stays distinct from its base model.
+ * resolution only on models where it selects a different window.
  */
 export function optionCoversModelSetting(
   optionValue: ModelSetting,

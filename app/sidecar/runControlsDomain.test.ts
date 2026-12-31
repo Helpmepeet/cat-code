@@ -514,8 +514,8 @@ test('selected always names one of the offered options, so a row is always highl
  * overrides. So this asserts they come from the engine's OWN functions, on real
  * process state, not from a second table in app/ (§10). Comparing the window
  * against `getEffectiveContextWindowSize` is what pins the SOURCE; the literal
- * 980k pins the VALUE, since a Claude 5 model reserves 20k summary tokens from
- * its 1M raw window and 200k for it is simply wrong.
+ * 480k pins the VALUE, since a Claude 5 model reserves 20k summary tokens from
+ * its 500k window and 200k for it is simply wrong.
  */
 test('LIVE: the snapshot carries the engine display name and context window for the current model', () => {
   const prevOverride = getMainLoopModelOverride()
@@ -529,7 +529,7 @@ test('LIVE: the snapshot carries the engine display name and context window for 
     const opus = buildRunControlsSnapshot(getDefaultAppState()).model
     expect(opus.current).toBe('claude-opus-5')
     expect(opus.currentLabel).toBe('Opus 5')
-    expect(opus.contextWindow).toBe(980_000)
+    expect(opus.contextWindow).toBe(480_000)
     expect(opus.contextWindow).toBe(
       getEffectiveContextWindowSize('claude-opus-5'),
     )

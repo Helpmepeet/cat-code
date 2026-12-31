@@ -84,18 +84,23 @@ describe('autoCompact thresholds', () => {
     )
   })
 
-  test('uses the default 1M window for every Claude 5 frontier model', () => {
+  test('gives every Claude 5 frontier model the same budget as GPT Astra and Sol', () => {
     for (const model of [
       'claude-sonnet-5',
       'claude-opus-5',
       'claude-fable-5',
       'claude-fable-5-2',
+      'claude-sonnet-5-6',
+      'claude-opus-5-6',
+      // Max accounts default to the suffixed id.
+      'claude-opus-5-6[1m]',
     ]) {
-      expect(getContextWindowForModel(model)).toBe(1_000_000)
+      expect(getContextWindowForModel(model)).toBe(500_000)
       // StatusLine uses this same effective window as its percentage denominator.
-      expect(getEffectiveContextWindowSize(model)).toBe(980_000)
-      expect(getAutoCompactThreshold(model)).toBe(927_000)
-      expect(getBlockingLimit(model)).toBe(977_000)
+      expect(getEffectiveContextWindowSize(model)).toBe(480_000)
+      expect(getAutoCompactThreshold(model)).toBe(438_600)
+      expect(getAutoCompactThreshold(model)).toBe(getAutoCompactThreshold('gpt-6.2-sol'))
+      expect(getBlockingLimit(model)).toBe(477_000)
     }
   })
 
@@ -107,9 +112,8 @@ describe('autoCompact thresholds', () => {
   test('gives GPT-5.6 Sol a 1M window and Codex’s 900k compaction limit', () => {
     expect(getContextWindowForModel('gpt-5.6-sol')).toBe(1_000_000)
     expect(getEffectiveContextWindowSize('gpt-5.6-sol')).toBe(980_000)
-    // The buffer math alone would land on 927,000 here, exactly as it does for
-    // the Claude 5 models above. Sol stops earlier because Codex publishes its
-    // own limit for this model.
+    // The buffer math alone would land on 927,000 here. Sol stops earlier
+    // because Codex publishes its own limit for this model.
     expect(getAutoCompactThreshold('gpt-5.6-sol')).toBe(900_000)
   })
 
