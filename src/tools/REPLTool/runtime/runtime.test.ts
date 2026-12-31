@@ -1024,3 +1024,45 @@ test('the in-flight window has a bounded serialized backlog and recovers cleanly
     })).status).toBe('ok')
   } finally { runtime.dispose() }
 })
+
+const longLine = '/* ' + 'x'.repeat(220) + ' */ '
+test.each([
+  ['a short line', 'const a = [1]\nawait tools.call({})\na.mapp(x => x)', 'not a function\nLine 3: a.mapp(x => x)'],
+  ['an async function', 'async function later() {\n  await 0\n  null.x\n}\nawait later()', "cannot read property 'x' of null\nLine 3: null.x"],
+  ['a long one-line Script', longLine + '[1].map(x => x); const s = "a"; s.splitt(","); s.trim()', 'not a function\nLine 1 calls: .map, s.splitt, s.trim'],
+  ['a long line without a call error', longLine + 'missing + 1', "'missing' is not defined"],
+  ['a long line in a longer Script', longLine + '\n' + longLine + 'missing + 1', "'missing' is not defined\nLine 2"],
+  ['a syntax error', 'const a = 1\n  const b = call(;', 'SyntaxError: Unexpected token (2:17)\nconst b = call(;\n               ^'],
+  ['an authored error', 'throw new Error("stopped")', 'stopped'],
+])('an uncaught error points at its source: %s', async (_label, source, error) => {
+  const h = harness()
+  try {
+    expect(await h.run(source)).toMatchObject({ status: 'error', error })
+  } finally { h.runtime.dispose() }
+})
+
+test('an error in a function kept from an earlier Script does not quote the current source', async () => {
+  const h = harness()
+  try {
+    expect(await h.run('function pick(value) {\n  return value.first.second\n}')).toMatchObject({ status: 'ok' })
+    expect((await h.run('const one = 1\nconst two = 2\npick({})')).error)
+      .toContain("cannot read property 'second' of undefined\nIn a function from an earlier Script, line 2")
+  } finally { h.runtime.dispose() }
+})
+
+test('a named batch keeps the results that finished before one call failed', async () => {
+  const runtime = createRuntime()
+  const outputs: RuntimeOutput[] = []
+  const run = (source: string, cellId: string) => runtime.run({
+    source, cellId, signal: new AbortController().signal, onOutput: value => outputs.push(value),
+    dispatch: async request => {
+      if (JSON.stringify(request.payload).includes('bad')) { await Bun.sleep(20); throw new RuntimeRequestError('refused') }
+      return { answer: 42 }
+    },
+  })
+  try {
+    expect((await run('const jobs = [tools.call({n: "good"}), tools.call({n: "bad"})]; await Promise.all(jobs)', 'batch')).status).toBe('error')
+    expect((await run('output(await jobs[0])', 'later')).status).toBe('ok')
+    expect(outputs.at(-1)?.value).toEqual({ answer: 42 })
+  } finally { runtime.dispose() }
+})

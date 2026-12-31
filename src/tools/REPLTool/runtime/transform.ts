@@ -4,7 +4,7 @@ import type { Program } from 'estree'
 import { staleReads } from './staleReads'
 
 const cellBindings = ['tools', 'output', 'console', 'sh', '$', '__cmSelect']
-const cellSyntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true } as const
+export const cellSyntax = { ecmaVersion: 'latest', allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true } as const
 
 // A later cell referencing an unfinished binding waits for the writer.
 // Use decoded tokens so "a" doesn't block a separate "await" or "data",

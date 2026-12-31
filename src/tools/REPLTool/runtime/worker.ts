@@ -5,6 +5,7 @@ import {
   shellRangeCharge, shellTextFitsHeap, textFrames, type RuntimeLimits,
 } from './protocol'
 import { waitOwners } from './waitOwners'
+import { failureLine, syntaxErrorLine } from './failureLine'
 import { reservationReferences, transform } from './transform'
 import { completionHelpers } from './completion'
 import { asyncIteration } from './asyncIteration'
@@ -31,6 +32,7 @@ let observeSelection: QuickJSHandle
 let selectReturned: QuickJSHandle
 let parseResponse: QuickJSHandle
 let describeError: QuickJSHandle
+let engineErrorStack: QuickJSHandle
 let limits: RuntimeLimits
 let nextRequest = 0
 let requestBytes = 0
@@ -46,6 +48,7 @@ let heapExceeded = false
 
 class WorkerCell {
   current: string | undefined
+  source = ''
   hasBash = false
   hasRead = false
   hasEdit = false
@@ -117,6 +120,20 @@ function closeAfterFailure() {
   timers.disposeCell()
   send({ type: 'failure', cellId: cell.current })
 }
+function failedAt(error: QuickJSHandle, message: string): string {
+  const result = ctx.callFunction(engineErrorStack, ctx.undefined, error)
+  if (result.error) {
+    result.error.dispose()
+    return ''
+  }
+  const stack = ctx.unwrapResult(result)
+  const match = ctx.getString(stack).match(/cell-([a-zA-Z0-9_-]+)\.js:(\d+)/)
+  stack.dispose()
+  if (!match) return ''
+  // A function kept from another cell has its own source and line numbers.
+  return match[1] === cell.current ? failureLine(cell.source, Number(match[2]), message)
+    : `\nIn a function from an earlier Script, line ${match[2]}`
+}
 function recordError(error: QuickJSHandle) {
   closeAfterFailure()
   const result = ctx.callFunction(describeError, ctx.undefined, error)
@@ -124,8 +141,9 @@ function recordError(error: QuickJSHandle) {
     result.error.dispose()
   } else {
     const message = ctx.unwrapResult(result)
-    cell.diagnostic = boundRuntimeError(ctx.getString(message))
+    const text = ctx.getString(message)
     message.dispose()
+    cell.diagnostic = boundRuntimeError(text + failedAt(error, text))
   }
   error.dispose()
 }
@@ -585,6 +603,19 @@ async function initialize(l: RuntimeLimits) {
     };
     const typeofName = (name, read) => isUnset(name) ? 'undefined' : read();
     const describeFailure = error => describe(error) + invalidatedDetail;
+    // An authored error explains itself. These are raised by the engine or a
+    // helper. Read own data only, so no guest getter runs after the failure.
+    const enginePrototypes = [TypeError.prototype, ReferenceError.prototype, RangeError.prototype, SyntaxError.prototype];
+    const engineErrorStack = error => {
+      if (typeof error !== 'object' || error === null || isCompletionProxy(error)) return '';
+      const proto = getPrototype(error), stack = descriptor(error, 'stack');
+      for (let i = 0; i < enginePrototypes.length; i++) {
+        if (enginePrototypes[i] === proto) {
+          return stack && completionHasOwn(stack, 'value') && typeof stack.value === 'string' ? stack.value : '';
+        }
+      }
+      return '';
+    };
     const beginCell = names => {
       waitOwner = newWaitOwner();
       pendingWrites = create(null); invalidatedDetail = ''; setNamedTools(parseNamed(names));
@@ -955,7 +986,7 @@ async function initialize(l: RuntimeLimits) {
         mergeNamedTools({ add: [], remove: [] });
       };
     };
-    return { saveGuest, conflicts, delivering, isManagedWait, beginCell, mergeNamedTools, failTimerWrites, flush, checkSelection, selectReturned, describe: describeFailure, parseResponse: JSON.parse };
+    return { saveGuest, conflicts, delivering, isManagedWait, beginCell, mergeNamedTools, failTimerWrites, flush, checkSelection, selectReturned, describe: describeFailure, engineErrorStack, parseResponse: JSON.parse };
   })()`)
   const helpers = ctx.unwrapResult(bootstrap)
   saveGuest = ctx.getProp(helpers, 'saveGuest')
@@ -970,6 +1001,7 @@ async function initialize(l: RuntimeLimits) {
   selectReturned = ctx.getProp(helpers, 'selectReturned')
   parseResponse = ctx.getProp(helpers, 'parseResponse')
   describeError = ctx.getProp(helpers, 'describe')
+  engineErrorStack = ctx.getProp(helpers, 'engineErrorStack')
   helpers.dispose()
 }
 function applyNamedToolUpdate(namesJson: string, remove: boolean): void {
@@ -1203,11 +1235,12 @@ scope.onmessage = async ({ data }) => {
       } catch (error) {
         // Parsing and profile validation run before guest state can change.
         send({ type: 'failure', cellId: data.cellId })
-        send({ type: 'done', cellId: data.cellId, status: 'error', error: String(error).slice(0, 2048) })
+        send({ type: 'done', cellId: data.cellId, status: 'error', error: boundRuntimeError(String(error) + syntaxErrorLine(data.source)) })
         scheduleTurn()
         return
       }
       cell.current = data.cellId
+      cell.source = data.source
       cell.deadline = performance.now() + limits.wallTimeMs
       cell.running = true
       timers.beginCell()

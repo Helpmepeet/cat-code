@@ -221,7 +221,7 @@ test('base64 supports Latin-1, ASCII whitespace and forgiving padding', async ()
     expect(await h.run('unicode', 'return btoa("🐈");')).toMatchObject({ status: 'error', error: expect.stringContaining('Latin-1') })
     for (const [i, invalid] of ['A', 'YQ=', 'YQ===', 'Y=Q=', 'YQ\v=='].entries()) {
       expect(await h.run(`padding-${i}`, `return atob(${JSON.stringify(invalid)});`)).toMatchObject({
-        status: 'error', error: 'Invalid base64 text',
+        status: 'error', error: expect.stringContaining('Invalid base64 text'),
       })
     }
   } finally { h.runtime.dispose() }
