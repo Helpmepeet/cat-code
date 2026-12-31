@@ -258,6 +258,35 @@ test('restore claims reject changed identity and unavailable persistence without
   expect(h.registry.findSession('saved')?.shutdown).toBe('clean')
 })
 
+test.each([false, true])('a claim that overtakes this instance\'s own pending engine id write refuses only a foreign change: %s', async foreignEdit => {
+  let hold: Promise<void> | undefined
+  const h = makeRegistry({
+    acquireLock: async () => {
+      const held = hold
+      hold = undefined
+      await held
+      return async () => {}
+    },
+  })
+  await h.registry.launch()
+  await h.registry.upsertOnSpawn({ appSessionId: 'fresh', cwd: '/workspace' })
+  let release!: () => void
+  hold = new Promise<void>(resolve => { release = resolve })
+  const filling = h.registry.fillEngineSessionId('fresh', 'engine-fresh')
+  const onDisk = readDoc(h.registryPath)
+  expect(onDisk.sessions[0]?.engineSessionId).toBeNull()
+  if (foreignEdit) {
+    onDisk.sessions[0]!.engineSessionId = 'engine-foreign'
+    writeFileSync(h.registryPath, JSON.stringify(onDisk))
+  }
+  const claim = await h.registry.claimForRestore('fresh', h.registry.findSession('fresh')!)
+  expect(claim).toBe(foreignEdit ? 'changed' : 'claimed')
+  expect(readDoc(h.registryPath).sessions[0]?.engineSessionId).toBe(foreignEdit ? 'engine-foreign' : 'engine-fresh')
+  release()
+  await filling
+  expect(readDoc(h.registryPath).sessions[0]?.engineSessionId).toBe('engine-fresh')
+})
+
 test('scope notice survives park, persisted reload and restore, but not close or reopen', async () => {
   const { registry, storageDir, registryPath } = makeRegistry()
   await registry.launch()

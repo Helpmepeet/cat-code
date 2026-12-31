@@ -581,7 +581,7 @@ export class SessionRegistry {
 
   async claimForRestore(
     appSessionId: string,
-    expected: Pick<RegistrySession, 'cwd' | 'binding' | 'engineSessionId'>,
+    expected: SessionIdentity,
   ): Promise<'claimed' | 'foreign_owner' | 'missing' | 'changed' | 'unavailable'> {
     if (this.readFailed) return 'unavailable'
     let release: (() => Promise<void>) | undefined
@@ -589,15 +589,22 @@ export class SessionRegistry {
       ensureDir(this.dir)
       release = await this.acquireLock(this.path)
       const latest = readDocumentForMerge(this.path, this.readRegistryFile)
+      const baselineRow = this.persistedDoc.sessions.find(row => row.appSessionId === appSessionId)
       const merged = mergeRegistryDocuments(latest, this.persistedDoc, this.doc)
       this.doc = merged
       this.persistedDoc = cloneDocument(latest)
       const latestRow = latest.sessions.find(row => row.appSessionId === appSessionId)
       if (!latestRow) return 'missing'
       if (this.isLiveForeignOwner(latestRow)) return 'foreign_owner'
-      if (latestRow.cwd !== expected.cwd ||
-          latestRow.engineSessionId !== expected.engineSessionId ||
-          JSON.stringify(latestRow.binding) !== JSON.stringify(expected.binding)) return 'changed'
+      if (!sameSessionIdentity(latestRow, expected)) {
+        // This instance's own unsaved edit also differs from disk: a restart just
+        // after `ready` can take the lock before the engine id is written. That is
+        // not a foreign change when disk still matches our last known copy.
+        const mergedRow = merged.sessions.find(row => row.appSessionId === appSessionId)
+        const ownPendingEdit = baselineRow !== undefined && mergedRow !== undefined &&
+          sameSessionIdentity(latestRow, baselineRow) && sameSessionIdentity(mergedRow, expected)
+        if (!ownPendingEdit) return 'changed'
+      }
       // A parked tab has no engine lease. Claim its existing owner fields under
       // the registry lock so another app cannot restore it between check and spawn.
       const claimed = cloneDocument(merged)
@@ -1840,6 +1847,14 @@ function mergeRegistryDocuments(
     ...latest,
     sessions: [...mergedById.values()],
   }
+}
+
+type SessionIdentity = Pick<RegistrySession, 'cwd' | 'binding' | 'engineSessionId'>
+
+function sameSessionIdentity(left: SessionIdentity, right: SessionIdentity): boolean {
+  return left.cwd === right.cwd &&
+    left.engineSessionId === right.engineSessionId &&
+    JSON.stringify(left.binding) === JSON.stringify(right.binding)
 }
 
 function rowsEqual(left: RegistrySession, right: RegistrySession): boolean {
