@@ -482,6 +482,18 @@ test.each([400, 6_000])('a failed command with %i lines shows its real end and w
   })
 }, 2 * TEST_TIMEOUT_MS)
 
+// The shell reads the first 30,000 bytes, which here end inside a character.
+test('a failed command with long Thai output still shows its real end', async () => {
+  const log = 'ผลการทดสอบ '.repeat(6_000) + '\nFINAL CAUSE: wrong total\n'
+  expect(Buffer.from(log)[30_000]! & 0xc0).toBe(0x80)
+  await withFixture('await $`cat check.log; exit 3`', async workspace => {
+    await writeFile(join(workspace, 'check.log'), log)
+  }, async cell => {
+    expect(cell.output).toContain('FINAL CAUSE: wrong total\n\n[exit 3]')
+    expect(await readFile(cell.output.match(/Output saved to file: (\S+)/)![1]!, 'utf8')).toBe(log)
+  })
+}, TEST_TIMEOUT_MS)
+
 test('a short failed command is not saved to a file', async () => {
   await withFixture('await $`printf small; exit 3`', async () => {}, async cell => {
     expect(cell.output).toContain('small\n[exit 3]')

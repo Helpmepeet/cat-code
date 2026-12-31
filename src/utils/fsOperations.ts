@@ -13,6 +13,7 @@ import {
 } from 'fs/promises'
 import { homedir } from 'os'
 import * as nodePath from 'path'
+import { StringDecoder } from 'string_decoder'
 import { getErrnoCode } from './errors.js'
 import { slowLogging } from './slowOperations.js'
 
@@ -685,9 +686,12 @@ export async function readFileRange(
     throw new Error('Command output file changed while it was being read.')
   }
 
-  const content = buffer.toString('utf8', 0, totalRead)
+  const bytes = buffer.subarray(0, totalRead)
+  // The range can end inside a character. That is not invalid text, so leave
+  // the partial character out.
+  const content = offset + totalRead < size ? new StringDecoder('utf8').write(bytes) : bytes.toString('utf8')
   // A decoded replacement character can also be a valid part of the input.
-  const invalidUtf8 = content.includes('\uFFFD') && !isUtf8(buffer.subarray(0, totalRead))
+  const invalidUtf8 = content.includes('\uFFFD') && !isUtf8(bytes.subarray(0, Buffer.byteLength(content)))
   return {
     content,
     bytesRead: totalRead,

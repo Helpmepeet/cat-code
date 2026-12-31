@@ -280,14 +280,14 @@ describe('Script shell evidence from native Bash', () => {
     })
     const oversized = await capture("head -c 120000 /dev/zero | tr '\\000' z; exit 23")
     publishScriptShellOutcome(oversized.source, oversized.result, false)
-    expect(getScriptShellOutcome(oversized.result)).toMatchObject({ exitCode: 23, truncated: true, truncationReason: 'Only the beginning of the failed command’s output is available.' })
-    expect(getScriptShellOutcome(oversized.result)?.stdout).toMatch(/^z+$/)
+    expect(getScriptShellOutcome(oversized.result)).toMatchObject({ exitCode: 23, truncated: true, truncationReason: 'The middle of the failed command’s output was omitted.' })
+    expect(getScriptShellOutcome(oversized.result)?.stdout).toMatch(/^z+\n\.\.\. \[middle of the output omitted\] \.\.\.\nz+$/)
     const elided = await capture("printf 'FIRST'; head -c 15000 /dev/zero | tr '\\000' z; printf 'LAST'; exit 5")
     publishScriptShellOutcome(elided.source, elided.result, false)
     expect(getScriptShellOutcome(elided.result)).toMatchObject({
       exitCode: 5, truncated: true, truncationReason: 'The middle of the failed command’s output was omitted.',
     })
-    expect(getScriptShellOutcome(elided.result)?.stdout).toMatch(/^FIRSTz+LAST$/)
+    expect(getScriptShellOutcome(elided.result)?.stdout).toMatch(/^FIRSTz+\n\.\.\. \[middle of the output omitted\] \.\.\.\nz+LAST$/)
   })
 
   test('reads complete saved text only while its original file is unchanged', async () => {
