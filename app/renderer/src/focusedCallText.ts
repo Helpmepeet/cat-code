@@ -154,8 +154,8 @@ function askWords(call: FocusedCall): Words {
   const questions = call.input.questions
   const first = Array.isArray(questions) && typeof questions[0]?.question === 'string' ? questions[0].question as string : ''
   const presentation = askUserQuestionTranscriptPresentation(call.toolName, call.input, call.status, call.result)
-  const answer = presentation?.items[0]?.answer
-  return { present: 'Waiting for your answer', past: presentation?.state === 'declined' ? 'Declined' : 'Asked', target: first, face: 'sans', detail: answer ? answer : null }
+  const item = presentation?.items[0]
+  return { present: 'Waiting for your answer', past: presentation?.state === 'declined' ? 'Declined' : 'Asked', target: item?.question ?? first, face: 'sans', detail: item?.answer || null }
 }
 
 function callWords(call: FocusedCall, ctx: FocusedCallContext): Words {

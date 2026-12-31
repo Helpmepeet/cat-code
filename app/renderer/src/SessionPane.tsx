@@ -1927,6 +1927,7 @@ export function SessionPane({
             restorePhase={restorePhase}
             revealHidden={revealHidden}
             state={transcript}
+            pendingQuestions={pendingQuestions}
             compacting={compacting}
             leases={leases}
             agentBackground={activeDescriptor?.moving ? null : agentBackground}

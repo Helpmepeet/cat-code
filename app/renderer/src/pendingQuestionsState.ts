@@ -24,8 +24,11 @@ export function reducePendingQuestionsState(state: PendingQuestionsState, action
   return state
 }
 
-/** Lifecycle state overlays are selectors, never mutations of transcript rows. */
-const lifecycleRows = new WeakMap<QuestionSnapshot, WeakMap<NestedTranscriptRow, NestedTranscriptRow>>()
+/**
+ * Lifecycle state overlays are selectors, never mutations of transcript rows.
+ * A call whose questions all still wait has no row: the dock is where they show.
+ */
+const lifecycleRows = new WeakMap<QuestionSnapshot, WeakMap<NestedTranscriptRow, NestedTranscriptRow | null>>()
 export function projectQuestionLifecycles(rows: NestedTranscriptRow[], snapshot: QuestionSnapshot | undefined): NestedTranscriptRow[] {
   if (!snapshot) return rows
   let cache = lifecycleRows.get(snapshot)
@@ -35,16 +38,16 @@ export function projectQuestionLifecycles(rows: NestedTranscriptRow[], snapshot:
     let projected: NestedTranscriptRow[] | undefined
     rows.forEach((row, index) => {
       let next = cache.get(row)
-      if (!next) {
+      if (next === undefined) {
         next = project(row)
         cache.set(row, next)
       }
       if (next !== row && !projected) projected = rows.slice(0, index)
-      projected?.push(next)
+      if (next) projected?.push(next)
     })
     return projected ?? rows
   }
-  const project = (row: NestedTranscriptRow): NestedTranscriptRow => {
+  const project = (row: NestedTranscriptRow): NestedTranscriptRow | null => {
     const children = visit(row.children)
     if (row.kind !== 'tool-use' || row.toolName !== 'AskUserQuestion' || !Array.isArray(row.input.questions)) return children === row.children ? row : { ...row, children }
     const answers: Record<string, string> = Object.create(null)
@@ -59,7 +62,9 @@ export function projectQuestionLifecycles(rows: NestedTranscriptRow[], snapshot:
         if (state.notes) notesByQuestion[state.question] = state.notes
       }
     })
-    if (!Object.keys(statesByQuestion).length) return children === row.children ? row : { ...row, children }
+    const known = Object.values(statesByQuestion)
+    if (!known.length) return children === row.children ? row : { ...row, children }
+    if (known.every(state => state === 'pending')) return null
     const result = { ...(row.result ?? { isError: false, content: '', diff: null }), askUserQuestion: { answers, notesByQuestion, statesByQuestion } }
     return { ...row, children, status: 'success', result }
   }

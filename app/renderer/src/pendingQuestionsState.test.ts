@@ -25,6 +25,16 @@ test('partial answers, silent dismissal and pending rows overlay without changin
   expect(original.result?.askUserQuestion).toBeUndefined()
 })
 
+test('a call leaves the chat while every question waits, and comes back once one is settled', () => {
+  const before = { ...row(), id: 'before', toolUseId: 'before' }
+  const waiting: QuestionSnapshot = { pending: [question(0), question(1), question(2)], resolved: [] }
+  const rows = [before, row()]
+  expect(projectQuestionLifecycles(rows, waiting)).toEqual([before])
+  expect(projectQuestionLifecycles(rows, waiting)[0]).toBe(before)
+  expect(projectQuestionLifecycles(rows, snapshot)).toHaveLength(2)
+  expect(rows).toHaveLength(2)
+})
+
 test('missing lifecycle state preserves legacy rows; another call cannot inherit an answer', () => {
   const original = row()
   expect(projectQuestionLifecycles([original], undefined)[0]).toBe(original)

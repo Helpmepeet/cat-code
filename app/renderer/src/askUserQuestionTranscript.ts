@@ -5,7 +5,7 @@ import type {
 
 export type AskUserQuestionTranscriptItem = {
   question: string
-  state?: 'pending' | 'answered' | 'dismissed'
+  state?: 'answered' | 'dismissed'
   answer?: string
   note?: string
 }
@@ -51,11 +51,16 @@ export function askUserQuestionTranscriptPresentation(
   if (structured.statesByQuestion) {
     return {
       state: 'pending',
-      items: questions.map(question => ({
-        question, state: Object.prototype.hasOwnProperty.call(structured.statesByQuestion, question) ? structured.statesByQuestion![question] : 'pending',
-        ...(typeof structured.answers[question] === 'string' ? { answer: structured.answers[question] } : {}),
-        ...(typeof structured.notesByQuestion[question] === 'string' && structured.notesByQuestion[question] ? { note: structured.notesByQuestion[question] } : {}),
-      })),
+      // Questions still waiting stay in the dock until they are settled.
+      items: questions.flatMap(question => {
+        const state = Object.prototype.hasOwnProperty.call(structured.statesByQuestion, question) ? structured.statesByQuestion![question] : undefined
+        if (state !== 'answered' && state !== 'dismissed') return []
+        return [{
+          question, state,
+          ...(typeof structured.answers[question] === 'string' ? { answer: structured.answers[question] } : {}),
+          ...(typeof structured.notesByQuestion[question] === 'string' && structured.notesByQuestion[question] ? { note: structured.notesByQuestion[question] } : {}),
+        }]
+      }),
     }
   }
   if (structured.shown) return { state: 'pending', items: questions.map(question => ({ question })) }

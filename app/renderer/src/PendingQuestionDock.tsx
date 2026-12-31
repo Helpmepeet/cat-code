@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PendingQuestion, QuestionReplyBatch, QuestionDismiss } from '../../shared/nonblockingQuestions.js'
 import { MAX_NONBLOCKING_QUESTION_TEXT_CHARS } from '../../shared/nonblockingQuestions.js'
-import { OptionPreviews, QuestionGlyph } from './AskQuestionFlow.js'
+import { OptionPreviews } from './AskQuestionFlow.js'
 import { buildAskAnswerPayload, hasAskAnswer, type DraftAnswer } from './askQuestionFlowModel.js'
 import { useModalOverlayOpen } from './overlayFocus.js'
 import { restoreQuestionDraft, retainQuestionDraft, type DockDraft } from './pendingQuestionDrafts.js'
@@ -9,12 +9,12 @@ import './pendingQuestionDock.css'
 
 const keyOf = (q: { toolUseId: string; questionIndex: number }) => JSON.stringify([q.toolUseId, q.questionIndex])
 const empty = (): DraftAnswer => ({ optionIndices: [], other: '' })
-export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActivePane, suspended = false, onReply, onDismiss, onClosed }: {
+export function PendingQuestionDock({ sessionId, draftScopeId, questions: published, isActivePane, suspended = false, onReply, onDismiss, onClosed }: {
   sessionId: string
   draftScopeId?: string
   questions: PendingQuestion[]
   isActivePane: boolean
-  /** Permissions stay blocking below this card, without flushing its drafts. */
+  /** Permissions stay blocking below this card, without touching its drafts. */
   suspended?: boolean
   onReply: (batch: QuestionReplyBatch) => Promise<void>
   onDismiss: (request: QuestionDismiss) => Promise<void>
@@ -24,10 +24,14 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
   const [state, setState] = useState<DockDraft>(() => restoreQuestionDraft(scope))
   const stateRef = useRef(state)
   stateRef.current = state
+  // Sent questions leave at once and return only if the engine refuses the batch.
+  const [sent, setSent] = useState<ReadonlySet<string>>(() => new Set())
+  const questions = useMemo(() => published.filter(q => !sent.has(keyOf(q))), [published, sent])
   const questionsRef = useRef(questions)
   questionsRef.current = questions
   const card = useRef<HTMLElement>(null)
-  const pendingRow = useRef<HTMLButtonElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const pendingRow = useRef<HTMLDivElement>(null)
   const seenRows = useRef(new Set<string>())
   const previousCount = useRef(0)
   const outgoing = useRef<HTMLElement | null>(null)
@@ -36,17 +40,11 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
   const lockUntil = useRef(0)
   const reactivationUntil = useRef(0)
   const openedHere = useRef(false)
-  const closing = useRef<QuestionReplyBatch | null>(null)
-  const [sending, setSending] = useState(false)
-  const dismissed = useRef(new Set<string>(state.dismissIntents ?? []))
   const dismissing = useRef(false)
   const composing = useRef(false)
   const windowActive = useRef(true)
   const wheel = useRef({ sum: 0, until: 0 })
   const [cursor, setCursor] = useState(-1)
-  const [otherActive, setOtherActive] = useState(false)
-  const [noteIndex, setNoteIndex] = useState<number | null>(null)
-  const [previewHover, setPreviewHover] = useState<number | null>(null)
   const [slide, setSlide] = useState<'next' | 'prev' | null>(null)
   const modalOpen = useModalOverlayOpen()
   const enabled = isActivePane && !suspended && !modalOpen
@@ -56,7 +54,9 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
   const currentKey = current ? keyOf(current) : ''
   const draft = state.answers[currentKey] ?? empty()
   const at = questions.findIndex(q => keyOf(q) === currentKey)
-  const editable = enabled && !sending && !dismissing.current
+  const editable = enabled && !dismissing.current
+  const many = questions.length > 1
+  const answeredCount = questions.filter(q => hasAskAnswer(state.answers[keyOf(q)])).length
 
   function commit(next: DockDraft) {
     stateRef.current = next
@@ -66,53 +66,45 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
   function cancelAdvance() { if (timer.current !== null) clearTimeout(timer.current); timer.current = null }
   function update(answer: DraftAnswer) {
     if (!editable || performance.now() < lockUntil.current) return
-    dismissed.current.delete(currentKey)
-    commit({ ...stateRef.current, answers: { ...stateRef.current.answers, [currentKey]: answer }, dismissIntents: [...dismissed.current] })
+    commit({ ...stateRef.current, answers: { ...stateRef.current.answers, [currentKey]: answer } })
   }
+  /** Folds the card. Picks stay in the draft until Send. */
   function close() {
     if (!windowActive.current || !enabledRef.current || !stateRef.current.open) return
     cancelAdvance()
+    commit({ ...stateRef.current, open: false })
+    openedHere.current = false
+    composing.current = false
+    onClosed?.()
+  }
+  function send() {
+    if (!windowActive.current || !enabledRef.current || dismissing.current) return
+    cancelAdvance()
     const latest = stateRef.current
-    if (closing.current) {
-      commit({ ...latest, open: false, current: null })
-      openedHere.current = false
-      composing.current = false
-      onClosed?.()
-      return
-    }
-    const replies = questionsRef.current.flatMap(q => {
-      if (dismissed.current.has(keyOf(q))) return []
-      const answer = latest.answers[keyOf(q)]
-      return hasAskAnswer(answer) ? [{ toolUseId: q.toolUseId, questionIndex: q.questionIndex, answer: buildAskAnswerPayload([answer!])[0]! }] : []
-    })
+    const answered = questionsRef.current.filter(q => hasAskAnswer(latest.answers[keyOf(q)]))
+    if (!answered.length) return
+    const batch = { requestId: crypto.randomUUID(), replies: answered.map(q => ({
+      toolUseId: q.toolUseId, questionIndex: q.questionIndex, answer: buildAskAnswerPayload([latest.answers[keyOf(q)]!])[0]!,
+    })) }
+    const keys = answered.map(keyOf)
+    setSent(old => new Set([...old, ...keys]))
     commit({ ...latest, open: false, current: null })
     openedHere.current = false
     composing.current = false
-    setOtherActive(false)
-    setNoteIndex(null)
-    setPreviewHover(null)
-    if (replies.length) {
-      const batch = { requestId: crypto.randomUUID(), replies }
-      closing.current = batch
-      setSending(true)
-      void Promise.resolve().then(() => onReply(batch)).then(() => { closing.current = null; setSending(false) }, error => {
-        console.error('Question reply failed', { requestId: batch.requestId, questions: batch.replies.map(({ toolUseId, questionIndex }) => ({ toolUseId, questionIndex })), error })
-        closing.current = null
-        setSending(false)
-      })
-    }
+    void Promise.resolve().then(() => onReply(batch)).catch(error => {
+      console.error('Question reply failed', { requestId: batch.requestId, questions: batch.replies.map(({ toolUseId, questionIndex }) => ({ toolUseId, questionIndex })), error })
+      setSent(old => new Set([...old].filter(key => !keys.includes(key))))
+    })
     onClosed?.()
   }
   function open() {
     if (!enabled || questions.length === 0) return
     openedHere.current = true
-    commit({ ...stateRef.current, open: true, current: keyOf(questions[0]!) })
+    commit({ ...stateRef.current, open: true, current: currentKey })
     setCursor(-1)
-    setOtherActive(false)
-    setNoteIndex(null)
-    setPreviewHover(null)
     composing.current = false
   }
+  /** `auto` seeks the next unanswered question and stays put when none is left. */
   function go(delta: number, auto = false) {
     cancelAdvance()
     const all = questionsRef.current
@@ -121,7 +113,7 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
     let next = (position + delta + all.length) % all.length
     if (auto) {
       const unanswered = Array.from({ length: all.length }, (_, offset) => (position + 1 + offset) % all.length).find(index => !hasAskAnswer(stateRef.current.answers[keyOf(all[index]!)]))
-      if (unanswered === undefined) { close(); return }
+      if (unanswered === undefined) return
       next = unanswered
       lockUntil.current = performance.now() + 350
     }
@@ -139,74 +131,78 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
       outgoing.current = clone
     }
     commit({ ...stateRef.current, current: keyOf(q) })
-    setCursor(auto ? -1 : stateRef.current.answers[keyOf(q)]?.optionIndices[0] ?? 0)
-    setOtherActive(false)
-    setNoteIndex(null)
-    setPreviewHover(null)
+    setCursor(-1)
     composing.current = false
     setSlide(delta > 0 ? 'next' : 'prev')
     openedHere.current = true
   }
-  function settle() {
+  function settle(confirm: boolean) {
     if (!editable || performance.now() < lockUntil.current) return
     cancelAdvance()
     if (!hasAskAnswer(stateRef.current.answers[currentKey])) return
-    if (dismissed.current.has(currentKey)) update(stateRef.current.answers[currentKey]!)
-    timer.current = setTimeout(() => { timer.current = null; if (stateRef.current.open && enabled) go(1, true) }, 140)
+    timer.current = setTimeout(() => {
+      timer.current = null
+      if (!stateRef.current.open || !enabledRef.current) return
+      const all = questionsRef.current
+      const complete = all.every(q => hasAskAnswer(stateRef.current.answers[keyOf(q)]))
+      // A lone question sends on its pick. Several wait for Send or Enter, so
+      // the last pick stays editable.
+      if (complete && (confirm || all.length === 1)) send()
+      else go(1, true)
+    }, 140)
   }
   function choose(index: number) {
     if (!current || !editable || performance.now() < lockUntil.current) return
     const old = stateRef.current.answers[currentKey] ?? empty()
     const picked = old.optionIndices.includes(index)
-    update({ ...old, optionIndices: current.multiSelect ? picked ? old.optionIndices.filter(i => i !== index) : [...old.optionIndices, index] : picked ? [] : [index], ...(!current.multiSelect ? { other: '' } : {}) })
+    if (current.multiSelect) {
+      update({ ...old, optionIndices: picked ? old.optionIndices.filter(i => i !== index) : [...old.optionIndices, index] })
+      cancelAdvance()
+    } else {
+      const cleared = picked && many
+      update({ ...old, optionIndices: cleared ? [] : [index], other: '' })
+      if (cleared) cancelAdvance()
+      else settle(false)
+    }
     setCursor(index)
-    setPreviewHover(null)
-    setOtherActive(false)
-    setNoteIndex(null)
-    if (!current.multiSelect && !picked) settle()
-    else cancelAdvance()
   }
-  function note(index: number) {
-    if (!editable || performance.now() < lockUntil.current) return
+  function typeAnswer(other: string) {
     cancelAdvance()
-    const old = stateRef.current.answers[currentKey] ?? empty()
-    update({ ...old, optionIndices: current!.multiSelect ? [...new Set([...old.optionIndices, index])] : [index], notes: { ...old.notes, [index]: old.notes?.[index] ?? '' }, ...(!current!.multiSelect ? { other: '' } : {}) })
-    setCursor(index)
-    setNoteIndex(index)
-    setPreviewHover(null)
-    setOtherActive(false)
+    update({ ...draft, other, ...(!current?.multiSelect && other.trim() ? { optionIndices: [] } : {}) })
   }
   function dismiss() {
     if (!editable || !current || performance.now() < lockUntil.current) return
     cancelAdvance()
     const target = current
+    const key = keyOf(target)
+    const { [key]: answer, ...answers } = stateRef.current.answers
     dismissing.current = true
-    dismissed.current.add(keyOf(target))
-    commit({ ...stateRef.current, dismissIntents: [...dismissed.current] })
+    commit({ ...stateRef.current, answers })
     const order = questionsRef.current
-    const position = order.findIndex(q => keyOf(q) === keyOf(target))
+    const position = order.findIndex(q => keyOf(q) === key)
     void Promise.resolve().then(() => onDismiss({ requestId: crypto.randomUUID(), toolUseId: target.toolUseId, questionIndex: target.questionIndex })).then(() => {
       dismissing.current = false
-      dismissed.current.add(keyOf(target))
-      const all = questionsRef.current.filter(q => keyOf(q) !== keyOf(target))
-      const remaining = new Set(all.map(keyOf))
-      const next = [...order.slice(position + 1), ...order.slice(0, position), ...all].find(q =>
-        remaining.has(keyOf(q)) && !hasAskAnswer(stateRef.current.answers[keyOf(q)]))
+      const remaining = new Set(questionsRef.current.map(keyOf))
+      remaining.delete(key)
+      const later = [...order.slice(position + 1), ...order.slice(0, position), ...questionsRef.current].filter(q => remaining.has(keyOf(q)))
+      const next = later.find(q => !hasAskAnswer(stateRef.current.answers[keyOf(q)])) ?? later[0]
       if (!next) { close(); return }
       commit({ ...stateRef.current, current: keyOf(next) })
       setCursor(-1)
-      setOtherActive(false)
-      setNoteIndex(null)
-      setPreviewHover(null)
       lockUntil.current = performance.now() + 350
     }, error => {
       dismissing.current = false
-      setState({ ...stateRef.current })
+      commit(answer ? { ...stateRef.current, answers: { ...stateRef.current.answers, [key]: answer } } : { ...stateRef.current })
       console.error('Question dismissal failed', { toolUseId: target.toolUseId, questionIndex: target.questionIndex, error })
     })
   }
 
   useEffect(() => () => cancelAdvance(), [])
+  useEffect(() => {
+    // A rewind can publish a sent question again; only live keys stay hidden.
+    const live = new Set(published.map(keyOf))
+    setSent(old => [...old].every(key => live.has(key)) ? old : new Set([...old].filter(key => live.has(key))))
+  }, [published])
   useEffect(() => {
     if (!enabled) { cancelAdvance(); openedHere.current = false }
     else if (stateRef.current.open && !openedHere.current) {
@@ -227,16 +223,13 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
       cancelAdvance()
       commit({ ...stateRef.current, current: keyOf(questions[0]!) })
       setCursor(-1)
-      setOtherActive(false)
-      setNoteIndex(null)
-      setPreviewHover(null)
       lockUntil.current = performance.now() + 350
     }
   }, [currentKey])
   useLayoutEffect(() => {
     const clone = outgoing.current
-    if (!clone || !state.open || !card.current) { clone?.remove(); return }
-    card.current.appendChild(clone)
+    if (!clone || !state.open || !stage.current) { clone?.remove(); return }
+    stage.current.appendChild(clone)
     const remove = () => { clone.remove(); if (outgoing.current === clone) outgoing.current = null }
     clone.addEventListener('animationend', remove, { once: true })
     const timeout = setTimeout(remove, 230)
@@ -253,9 +246,9 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
   }, [questions.length, state.open, currentKey])
   useEffect(() => {
     if (!state.open || !enabled || !openedHere.current) return
-    if (current?.options.length === 0 || otherActive || noteIndex !== null) input.current?.focus({ preventScroll: true })
+    if (current?.options.length === 0) input.current?.focus({ preventScroll: true })
     else card.current?.focus({ preventScroll: true })
-  }, [state.open, currentKey, otherActive, noteIndex, enabled])
+  }, [state.open, currentKey, enabled])
   useEffect(() => {
     if (!enabled || !state.open) return
     const outside = (event: PointerEvent) => {
@@ -294,7 +287,7 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
       if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return
       event.preventDefault()
       const now = performance.now()
-      if (!windowActive.current || !enabledRef.current || closing.current || dismissing.current || now < lockUntil.current) return
+      if (!windowActive.current || !enabledRef.current || dismissing.current || now < lockUntil.current) return
       if (now < wheel.current.until) { wheel.current.until = Math.max(wheel.current.until, now + 150); return }
       wheel.current.sum += event.deltaX
       if (Math.abs(wheel.current.sum) >= 40) {
@@ -326,7 +319,12 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
       if (control && (event.key === 'Enter' || event.key === ' ') &&
         !(event.key === 'Enter' && control.matches('[role="radio"], [role="checkbox"]'))) return
       if (target?.closest('input, textarea')) {
-        if (event.key === 'Enter') { event.preventDefault(); if (noteIndex !== null && current?.multiSelect) { setNoteIndex(null); card.current?.focus() } else settle() }
+        if (event.key === 'Enter') { event.preventDefault(); settle(true) }
+        else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && current?.options.length) {
+          event.preventDefault()
+          card.current?.focus({ preventScroll: true })
+          setCursor(event.key === 'ArrowUp' ? current.options.length - 1 : 0)
+        }
         return
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); go(event.key === 'ArrowLeft' ? -1 : 1); return }
@@ -334,65 +332,80 @@ export function PendingQuestionDock({ sessionId, draftScopeId, questions, isActi
       if (!current || !current.options.length) return
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'j' || event.key === 'k' || event.ctrlKey && (event.key === 'n' || event.key === 'p')) {
         event.preventDefault()
-        setPreviewHover(null)
         const delta = event.key === 'ArrowUp' || event.key === 'k' || event.ctrlKey && event.key === 'p' ? -1 : 1
-        const rows = current.options.length + (current.multiSelect ? 2 : 1)
-        setCursor(index => index < 0 ? delta > 0 ? 0 : rows - 1 : (index + delta + rows) % rows)
+        const next = cursor < 0 && delta < 0 ? -1 : cursor + delta
+        // The own-answer row sits after the last option and before the first.
+        if (next < 0 || next >= current.options.length) input.current?.focus({ preventScroll: true })
+        else setCursor(next)
       } else if (/^[1-9]$/.test(event.key)) {
         const index = Number(event.key) - 1
         if (index < current.options.length) { event.preventDefault(); choose(index) }
-        else if (index === current.options.length) { event.preventDefault(); setOtherActive(true); setNoteIndex(null); setCursor(index) }
-      } else if (event.key === 'o' || event.key === 'O') { event.preventDefault(); setOtherActive(true); setNoteIndex(null); setCursor(current.options.length) }
-      else if (event.key === 'n' && cursor >= 0 && cursor < current.options.length) { event.preventDefault(); note(cursor) }
-      else if (event.key === ' ' && current.multiSelect && cursor >= 0 && cursor < current.options.length) { event.preventDefault(); choose(cursor) }
-      else if (event.key === 'Enter' && cursor >= 0) {
+        else if (index === current.options.length) { event.preventDefault(); input.current?.focus({ preventScroll: true }) }
+      } else if (event.key === 'o' || event.key === 'O') { event.preventDefault(); input.current?.focus({ preventScroll: true }) }
+      else if (event.key === ' ' && cursor >= 0) { event.preventDefault(); choose(cursor) }
+      else if (event.key === 'Enter') {
         event.preventDefault()
-        if (cursor === current.options.length) { setOtherActive(true); setNoteIndex(null) }
-        else if (current.multiSelect || draft.optionIndices.includes(cursor)) settle()
-        else choose(cursor)
+        if (cursor >= 0 && !current.multiSelect && !draft.optionIndices.includes(cursor)) choose(cursor)
+        else settle(true)
       }
     }
     window.addEventListener('keydown', keydown, true)
     return () => window.removeEventListener('keydown', keydown, true)
-  }, [enabled, state.open, questions, currentKey, cursor, draft, noteIndex, editable])
+  }, [enabled, state.open, questions, currentKey, cursor, draft, editable])
 
   if (!questions.length || !current) return null
-  if (!state.open) return <button ref={pendingRow} type="button" className="nq-pending" title="Open question  ⌘J" onClick={open}>
-    <span className="nq-glyph"><QuestionGlyph /></span><span className="nq-pending-text">{questions[0]!.question}</span>
-    {questions.length > 1 ? <span className="nq-count"><b>{questions.length}</b> pending</span> : null}
-  </button>
+  const sendButton = <button type="button" className="nq-send" disabled={answeredCount === 0} onClick={send}>Send{many && answeredCount > 0 ? ` ${answeredCount}` : ''}</button>
+  if (!state.open) return <div ref={pendingRow} className="nq-bar">
+    <button type="button" className="nq-pending" title="Open question  ⌘J" onClick={open}>
+      <span className="nq-pending-text">{current.question}</span>
+      {many ? <span className="nq-count"><b>{questions.length}</b> pending</span> : null}
+    </button>
+    {answeredCount > 0 ? sendButton : null}
+  </div>
   const options = current.options.map(option => ({ ...option, preview: option.preview ?? null }))
+  const hasOptions = options.length > 0
   const hasPreviews = !current.multiSelect && options.some(option => option.preview !== null)
-  const shownPreview = previewHover ?? (cursor >= 0 ? cursor : draft.optionIndices[0] ?? -1)
-  const selected = draft.optionIndices.length + (draft.other.trim() ? 1 : 0)
-  return <section ref={card} tabIndex={-1} role="group" aria-label="Pending questions" className={`nq-card${questions.length > 1 ? ' nq-many' : ''}`} onMouseLeave={() => setPreviewHover(null)}>
-    <div className="nq-nav"><button type="button" className="nq-nav-button" aria-label="Dismiss question" title="Dismiss" onClick={dismiss}>×</button>{questions.length > 1 ? <span className="nq-position">{at + 1}/{questions.length}</span> : null}</div>
-    <div key={currentKey} className={`nq-body${slide ? ` nq-in-${slide}` : ''}`} onAnimationEnd={() => setSlide(null)}>
-      <button type="button" className="nq-head" title="Close  esc" onClick={close}><span className="nq-glyph"><QuestionGlyph /></span><h2 className="nq-title">{current.question}</h2></button>
-      {current.multiSelect && current.options.length ? <p className="nq-hint">{selected ? `${selected} selected` : 'Pick as many as you like'}</p> : null}
-      <div className={hasPreviews ? 'ask-question-split' : undefined}>
-      {!current.options.length ? <input ref={input} aria-label="Your answer" className="nq-input nq-free" value={draft.other} maxLength={MAX_NONBLOCKING_QUESTION_TEXT_CHARS} onChange={event => update({ ...draft, other: event.target.value })} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }} /> : <div className="nq-options" role={current.multiSelect ? 'group' : 'radiogroup'}>
-        {current.options.map((option, index) => {
-          const checked = draft.optionIndices.includes(index) && !(otherActive && !current.multiSelect && !draft.other.trim())
-          const noted = checked && (noteIndex === index || draft.notes?.[index] !== undefined)
-          return <div className={`nq-wrap${noted ? ' nq-noted' : ''}`} key={index} onMouseEnter={() => setPreviewHover(index)}>
-            <button type="button" className={`nq-row${checked ? ' nq-checked' : ''}${cursor === index ? ' nq-active' : ''}`} role={current.multiSelect ? 'checkbox' : 'radio'} aria-checked={checked} onFocus={() => setCursor(index)} onClick={() => choose(index)}>
-              <span className={`nq-mark${current.multiSelect ? ' nq-box' : ''}`}>{checked ? '✓' : ''}</span><span className="nq-text"><span className="nq-label">{option.label}</span><span className="nq-description">{option.description}</span></span>
-              {!noted ? <span className="nq-note-space" /> : null}<span className="nq-key">{index + 1}</span>
-            </button>
-            {!noted ? <button type="button" className="nq-note-button" onClick={() => note(index)} aria-label={`Add a note to ${option.label}`}>note</button> : <div className="nq-note-field"><input ref={noteIndex === index ? input : undefined} className="nq-input" aria-label={`Note for ${option.label}`} value={draft.notes?.[index] ?? ''} maxLength={MAX_NONBLOCKING_QUESTION_TEXT_CHARS} onFocus={() => { setNoteIndex(index); setCursor(index); setOtherActive(false); setPreviewHover(null) }} onChange={event => update({ ...draft, notes: { ...draft.notes, [index]: event.target.value } })} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }} /></div>}
-          </div>
-        })}
-        <div onMouseEnter={() => setPreviewHover(current.options.length)} className={`nq-row nq-other${draft.other.trim() || otherActive && !current.multiSelect ? ' nq-checked' : ''}${cursor === current.options.length ? ' nq-active' : ''}`}>
-          <span className={`nq-mark${current.multiSelect ? ' nq-box' : ''}`}>{draft.other.trim() || otherActive && !current.multiSelect ? '✓' : ''}</span>
-          {otherActive ? <input ref={input} className="nq-input nq-other-input" aria-label="Other answer" placeholder="Type your own answer…" value={draft.other} maxLength={MAX_NONBLOCKING_QUESTION_TEXT_CHARS} onChange={event => update({ ...draft, other: event.target.value, ...(!current.multiSelect ? { optionIndices: [] } : {}) })} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }} /> : <button type="button" className="nq-other-label" onClick={() => { if (editable && performance.now() >= lockUntil.current) { setOtherActive(true); setNoteIndex(null); setCursor(current.options.length) } }}>{draft.other.trim() || 'Other…'}</button>}
-          <span className="nq-key">{current.options.length + 1}</span>
+  const shown = cursor >= 0 ? cursor : draft.optionIndices[0] ?? 0
+  const typed = draft.other.trim() !== ''
+  const ownAnswer = <label key={`own:${currentKey}`} className={`nq-own${hasOptions ? ' nq-own-row' : ''}${typed ? ' nq-typed' : ''}`} onMouseMove={() => setCursor(-1)}>
+    {hasOptions ? <span className={`nq-mark${current.multiSelect ? ' nq-box' : ''}`}>{typed ? <Tick /> : current.multiSelect ? null : options.length + 1}</span> : null}
+    <input ref={input} className="nq-input" aria-label="Your own answer" placeholder={hasOptions ? 'Something else' : 'Type your answer'} value={draft.other} maxLength={MAX_NONBLOCKING_QUESTION_TEXT_CHARS} onFocus={() => setCursor(-1)} onChange={event => typeAnswer(event.target.value)} onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }} />
+  </label>
+  return <section ref={card} tabIndex={-1} role="group" aria-label="Pending questions" className="nq-card">
+    <div ref={stage} className="nq-stage">
+      <div key={currentKey} className={`nq-body${slide ? ` nq-in-${slide}` : ''}`} onAnimationEnd={() => setSlide(null)}>
+        <div className="nq-head">
+          <button type="button" className="nq-title-button" title="Close  esc" onClick={close}><h2 className="nq-title">{current.question}</h2></button>
+          <button type="button" className="nq-skip" onClick={dismiss}>Skip</button>
         </div>
-        {current.multiSelect ? <button type="button" className={`nq-row nq-other${cursor === current.options.length + 1 ? ' nq-active' : ''}`} disabled={!hasAskAnswer(draft)} onClick={settle}><span className="nq-done-mark" /><span className="nq-other-label">Done</span><span className="nq-key">↵</span></button> : null}
-      </div>}
-      {hasPreviews ? <div className="ask-question-preview-panel"><OptionPreviews options={options} shownIndex={shownPreview} /></div> : null}
+        {hasOptions ? <div className={hasPreviews ? 'nq-split' : undefined}>
+          <div className="nq-options" role={current.multiSelect ? 'group' : 'radiogroup'} aria-label={current.question} onMouseLeave={() => setCursor(-1)}>
+            {options.map((option, index) => {
+              const checked = draft.optionIndices.includes(index)
+              return <button key={index} type="button" className={`nq-row${checked ? ' nq-checked' : ''}${cursor === index ? ' nq-active' : ''}${hasPreviews && cursor < 0 && shown === index ? ' nq-shown' : ''}`} role={current.multiSelect ? 'checkbox' : 'radio'} aria-checked={checked} onMouseMove={() => setCursor(index)} onFocus={() => setCursor(index)} onClick={() => choose(index)}>
+                <span className={`nq-mark${current.multiSelect ? ' nq-box' : ''}`}>{checked ? <Tick /> : current.multiSelect ? null : index + 1}</span>
+                <span className="nq-label">{option.label}</span>
+                {hasPreviews ? null : <span className="nq-description">{option.description}</span>}
+              </button>
+            })}
+            {hasPreviews ? ownAnswer : null}
+          </div>
+          {hasPreviews ? <div className="nq-preview"><p className="nq-description">{options[shown]?.description}</p><OptionPreviews options={options} shownIndex={shown} /></div> : null}
+        </div> : null}
       </div>
     </div>
-    {questions.length > 1 ? <div className="nq-pager"><button type="button" className="nq-nav-button" aria-label="Previous question" onClick={() => { if (editable && performance.now() >= lockUntil.current) go(-1) }}>‹</button><button type="button" className="nq-nav-button" aria-label="Next question" onClick={() => { if (editable && performance.now() >= lockUntil.current) go(1) }}>›</button></div> : null}
+    <div className="nq-foot">
+      {hasPreviews ? null : ownAnswer}
+      {many ? <div className="nq-pager">
+        <button type="button" className="nq-nav-button" aria-label="Previous question" onClick={() => { if (editable && performance.now() >= lockUntil.current) go(-1) }}>‹</button>
+        <span className="nq-position">{at + 1}/{questions.length}</span>
+        <button type="button" className="nq-nav-button" aria-label="Next question" onClick={() => { if (editable && performance.now() >= lockUntil.current) go(1) }}>›</button>
+      </div> : null}
+      {sendButton}
+    </div>
   </section>
+}
+
+function Tick() {
+  return <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 6.4 5 8.8l4.6-5.4" /></svg>
 }

@@ -4,6 +4,8 @@ import { SessionPane } from './SessionPane.js'
 import { idleSessionPaneProps } from './sessionPaneTestProps.js'
 import { createDomTestHarness, type DomTestHarness } from './domTestHarness.js'
 import type { QuestionSnapshot } from '../../shared/nonblockingQuestions.js'
+import { PROTOCOL_VERSION, type ServerFrame } from '../../shared/protocol.js'
+import { createTranscriptState, projectServerFrames } from './transcriptProjector.js'
 
 let harness: DomTestHarness
 let scrollIntoView: typeof HTMLElement.prototype.scrollIntoView
@@ -43,4 +45,24 @@ test('a blocking permission arrives below the open question without sending held
   expect(tree.container.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true')
   expect(replies).toBe(0)
   expect(activity(tree.container)).toBeDefined()
+})
+
+test('the chat leaves a waiting question to the dock, then shows it with its answer', async () => {
+  const sessionId = `question-pane-${++serial}`
+  const question = pending.pending[0]!
+  const frame = (message: unknown): ServerFrame => ({ kind: 'event', protocolVersion: PROTOCOL_VERSION, sessionId, event: { type: 'message', message: message as never } })
+  const transcript = projectServerFrames(createTranscriptState(), [
+    { kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId, engineSessionId: 'engine', payload: { type: 'app.ready', protocolVersion: 1, inputEnabled: true, activeTurn: false, abort: { status: 'idle' }, goalSnapshot: null, pendingPermissionRequests: [] } },
+    frame({ type: 'assistant', uuid: 'source', session_id: 'engine', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'I need one decision.' }, { type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ question: question.question, options: question.options, multiSelect: true }] } }] } }),
+    frame({ type: 'user', uuid: 'shown', session_id: 'engine', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ask', content: 'Question shown to the user.' }] }, tool_use_result: { questions: [question], shown: true } }),
+  ])
+  const props = { ...idleSessionPaneProps(), activeSessionId: sessionId, transcript, activeConnection: { status: 'ready' as const, inputEnabled: true }, onReplyPendingQuestions: async () => {}, onDismissPendingQuestion: async () => {} }
+  const tree = await harness.mount(<SessionPane {...props} pendingQuestions={pending} />)
+  const chat = () => tree.container.querySelector('.session-transcript-scroll')?.textContent
+  expect(chat()).toContain('I need one decision.')
+  expect(chat()).not.toContain('Which storage?')
+  expect(tree.container.querySelector('.nq-pending-text')?.textContent).toBe('Which storage?')
+  await tree.render(<SessionPane {...props} pendingQuestions={{ pending: [], resolved: [{ ...question, state: 'answered', answer: 'Local' }] }} />)
+  expect(chat()).toContain('Which storage?')
+  expect(chat()).toContain('Local')
 })

@@ -82,6 +82,8 @@ import {
   peerToolPresentation,
   type PeerToolPresentation,
 } from './peerSurfaces.js'
+import { projectQuestionLifecycles } from './pendingQuestionsState.js'
+import type { QuestionSnapshot } from '../../shared/nonblockingQuestions.js'
 import {
   LIST_PEERS_STATE_LABEL,
   formatNoticePostedAt,
@@ -369,6 +371,7 @@ function useTranscriptDisclosure(key: string): [boolean, (next: boolean) => void
 
 export const TranscriptView = memo(function TranscriptView({
   state,
+  pendingQuestions,
   compacting,
   turnLive = false,
   restingUntil,
@@ -410,6 +413,7 @@ export const TranscriptView = memo(function TranscriptView({
   moveBackDisabled = false,
 }: {
   state: TranscriptState
+  pendingQuestions?: QuestionSnapshot
   /** A compaction is running in this session (`selectIsCompacting`). */
   compacting?: boolean
   /** SessionPane's current turn liveness, never inferred from historical rows. */
@@ -484,7 +488,8 @@ export const TranscriptView = memo(function TranscriptView({
   onMoveBack?: () => void
   moveBackDisabled?: boolean
 }) {
-  const projectedRows = selectNestedTranscriptRows(state, activeSessionId, revealHidden)
+  const sourceRows = selectNestedTranscriptRows(state, activeSessionId, revealHidden)
+  const projectedRows = useMemo(() => projectQuestionLifecycles(sourceRows, pendingQuestions), [sourceRows, pendingQuestions])
   // The projector only ever prepends the boundary. Keep the original array
   // (and its changed-row range) while the history is complete.
   const visibleRows = useMemo(

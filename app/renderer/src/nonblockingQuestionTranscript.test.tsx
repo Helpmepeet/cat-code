@@ -34,6 +34,22 @@ test('same-turn replies fill original rows without an extra row; earlier-turn an
   expect(html).not.toContain('Current answer')
 })
 
+test('a partly answered call shows only its settled questions', () => {
+  const questions = ['Which one?', 'Skip this?', 'Still waiting?'].map(question => ({ question, options: [], multiSelect: false }))
+  const rows = project([
+    { type: 'assistant', uuid: 'ask-source', session_id: 'a', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'ask', name: 'AskUserQuestion', input: { questions } }] } },
+    { type: 'user', uuid: 'result', session_id: 'a', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ask', content: 'Question shown to the user.' }] }, tool_use_result: { questions, shown: true } },
+  ])
+  const at = (questionIndex: number) => ({ ...questions[questionIndex]!, toolUseId: 'ask', sourceMessageUuid: 'ask-source', questionIndex })
+  const html = renderToStaticMarkup(<TranscriptRowsView rows={projectQuestionLifecycles(rows, {
+    pending: [at(2)], resolved: [{ ...at(0), state: 'answered', answer: 'This one' }, { ...at(1), state: 'dismissed' }],
+  })} />)
+  expect(html).toContain('This one')
+  expect(html).toContain('Dismissed')
+  expect(html).not.toContain('Still waiting?')
+  expect(html).not.toContain('aria-label="running"')
+})
+
 test('headerless free-text saved answers keep rendering, and per-question dismissal is Dismissed', () => {
   const question = { question: 'What name?', options: [], multiSelect: false }
   const messages = [

@@ -1,13 +1,12 @@
 import type { DraftAnswer } from './askQuestionFlowModel.js'
 
-export type DockDraft = { open: boolean; current: string | null; answers: Record<string, DraftAnswer>; dismissIntents?: string[] }
+export type DockDraft = { open: boolean; current: string | null; answers: Record<string, DraftAnswer> }
 const retained = new Map<string, DockDraft>()
 const prefix = 'pending-question-drafts:'
 function valid(value: unknown): value is DockDraft {
   if (!value || typeof value !== 'object') return false
   const draft = value as DockDraft
   return typeof draft.open === 'boolean' && (draft.current === null || typeof draft.current === 'string') &&
-    (draft.dismissIntents === undefined || Array.isArray(draft.dismissIntents) && draft.dismissIntents.every(key => typeof key === 'string')) &&
     !!draft.answers && typeof draft.answers === 'object' && !Array.isArray(draft.answers) &&
     Object.values(draft.answers).every(answer => answer && Array.isArray(answer.optionIndices) &&
       answer.optionIndices.every(index => Number.isInteger(index) && index >= 0 && index < 4) && typeof answer.other === 'string' &&

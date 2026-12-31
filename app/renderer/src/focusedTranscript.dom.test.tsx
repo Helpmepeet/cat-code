@@ -390,6 +390,11 @@ for (const lifecycle of ['blocking', 'nonblocking'] as const) test(`${lifecycle}
   const store = createToolCardExpansionStore()
   const render = (resolved: boolean, live = true, mode: TranscriptMode = 'focused') => view(rows(resolved), live, false, mode, store)
   const tree = await harness.mount(render(false))
+  if (lifecycle === 'nonblocking') {
+    expect(tree.container.textContent).not.toContain(question.question)
+    frames.push(answered)
+    await tree.render(render(true))
+  }
   await click(tree.container.querySelector('.focused-step-head'))
   const originalStep = tree.container.querySelector('.focused-step')!
   const checkAnswer = () => {
@@ -400,7 +405,7 @@ for (const lifecycle of ['blocking', 'nonblocking'] as const) test(`${lifecycle}
     expect(body.textContent).toContain(note)
     expect(originalStep.contains(body)).toBe(true)
   }
-  frames.push(answered)
+  if (lifecycle === 'blocking') frames.push(answered)
   await tree.render(render(true))
   checkAnswer()
   frames.push(continuation)
