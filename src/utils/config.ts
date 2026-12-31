@@ -229,6 +229,11 @@ export type GlobalConfig = {
   activeClaudeAccountUuid?: string
   activeCodexAccountId?: string
   lastUsedProvider?: 'anthropic' | 'openai'
+  /** Desktop composer picks. A null model is that provider's own default. */
+  desktopModelMemory?: {
+    lastModel?: { anthropic?: string | null; openai?: string | null }
+    effortByModel?: Record<string, string>
+  }
 
   /**
    * OpenAI Codex OAuth tokens, stored separately from Anthropic credentials.

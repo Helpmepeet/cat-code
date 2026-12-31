@@ -122,6 +122,7 @@ import { getDefaultCodexModel, getDefaultMainLoopModel, getModelEnvOverride, get
 import { ensureModelStringsInitialized } from './utils/model/modelStrings.js';
 import {
   getEnvAPIProvider,
+  isProviderForcedByEnv,
   resolveStartupProvider,
 } from './utils/model/providers.js';
 import { PERMISSION_MODES } from './utils/permissions/PermissionMode.js';
@@ -2079,13 +2080,14 @@ async function run(): Promise<CommanderCommand> {
     let resolvedInitialModel = parseUserSpecifiedModel(initialMainLoopModel ?? defaultStartupModel);
     // A model chosen for THIS launch (--model, CAT_CODE_MODEL/ANTHROPIC_MODEL,
     // or the active agent) is a provider-selection event. A model that only
-    // sits in a settings FILE is not: CLAUDE_CODE_USE_* outranks saved
-    // settings, so `{"model":"sonnet"}` must not silently pull a
+    // sits in a settings FILE outranks the remembered lastUsedProvider but not
+    // CLAUDE_CODE_USE_*: `{"model":"sonnet"}` must not silently pull a
     // CLAUDE_CODE_USE_OPENAI=1 session onto Anthropic. A GPT id still routes to
     // OpenAI wherever it came from — resolveStartupProvider keeps the model
     // implication ahead of this flag.
     const hasExplicitStartupModel =
-      effectiveModel !== undefined || getModelEnvOverride() !== undefined;
+      effectiveModel !== undefined || getModelEnvOverride() !== undefined ||
+      (initialMainLoopModel !== null && !isProviderForcedByEnv());
     setSessionProvider(
       resolveStartupProvider(
         resolvedInitialModel,

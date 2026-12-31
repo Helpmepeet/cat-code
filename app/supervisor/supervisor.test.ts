@@ -1323,6 +1323,7 @@ test('carries the peer spawn-env keys and CLEARS the ones the host did not suppl
     'CATCODE_SIDECAR_MODEL',
     'CATCODE_SIDECAR_ACCOUNT_SELECTION',
     'CATCODE_SIDECAR_EFFORT',
+    'CATCODE_SIDECAR_UNUSABLE_PROVIDERS',
   ]
   const script = [
     "const { writeFileSync } = require('node:fs')",
@@ -1344,6 +1345,7 @@ test('carries the peer spawn-env keys and CLEARS the ones the host did not suppl
       CATCODE_SIDECAR_MODEL: 'inherited-model',
       CATCODE_SIDECAR_ACCOUNT_SELECTION: '{"openai":"another-chat"}',
       CATCODE_SIDECAR_EFFORT: 'inherited-effort',
+      CATCODE_SIDECAR_UNUSABLE_PROVIDERS: '{"openai":"unavailable"}',
     },
     socketDir,
   })
@@ -1368,6 +1370,7 @@ test('carries the peer spawn-env keys and CLEARS the ones the host did not suppl
     CATCODE_SIDECAR_MODEL: '',
     CATCODE_SIDECAR_ACCOUNT_SELECTION: '{}',
     CATCODE_SIDECAR_EFFORT: '',
+    CATCODE_SIDECAR_UNUSABLE_PROVIDERS: '',
   })
   supervisor.spawnSession('restored-account-session', {
     cwd: sessionCwd,

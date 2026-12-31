@@ -41,6 +41,8 @@ import {
 } from '../../src/bootstrap/state.js'
 import { applyFastMode } from '../../src/commands/fast/fast.js'
 import { executeEffort } from '../../src/commands/effort/effort.js'
+import { currentProviderFamily, type ModelMemory } from './modelMemory.js'
+import type { ProviderFamily } from '../shared/newChatFallback.js'
 import type { AppSessionEvent } from '../../src/app-runtime/sessionEvents.js'
 import { getCacheControl } from '../../src/services/api/claude.js'
 import { mapClaudeModelToCodex } from '../../src/services/api/codex-fetch-adapter.js'
@@ -143,17 +145,24 @@ function isDesktopFastModeSupportedByModel(model: string | null): boolean {
 
 export function createRealRunControlExecutor(
   store: Store<AppState>,
+  memory?: ModelMemory,
 ): RunControlExecutor {
   // Mirror `onChangeAppState.ts:104-112` (the `/model` write's global sync). The
   // engine reads `getMainLoopModel()` (→ `getMainLoopModelOverride()`) per turn
   // (`QueryEngine.ts:283`), and the sidecar store has NO `onChangeAppState` wired,
   // so the override MUST be set HERE for the change to take effect (not just
   // display). `setSessionProvider` keeps provider routing consistent (gpt-* →
-  // openai). Both are in-memory + session-scoped (N-process, LOCKED); nothing is
-  // persisted to global startup preference or user settings from a composer tweak.
+  // openai). Both are in-memory + session-scoped (N-process, LOCKED); the domain
+  // separately saves a user's pick as the starting model for later chats.
   function applyModelOverride(model: string | null): void {
     setSessionProvider(resolveModelSelectionProvider(model))
     setMainLoopModelOverride(model)
+  }
+  /** A model returns at the effort last chosen for it, else keeps what fits. */
+  function effortFor(current: AppState['effortValue']): AppState['effortValue'] {
+    const model = getMainLoopModel()
+    const remembered = memory?.readEffort(model)
+    return remembered === 'auto' ? undefined : reconcileEffortForModel(model, remembered ?? current)
   }
   return {
     setModel(model) {
@@ -168,7 +177,7 @@ export function createRealRunControlExecutor(
           mainLoopModel: model,
           mainLoopModelForSession: null,
           ...(persistentProfile(getAPIProvider(), getMainLoopModel()) ? {} : { persistentMode: false }),
-          effortValue: reconcileEffortForModel(getMainLoopModel(), prev.effortValue),
+          effortValue: effortFor(prev.effortValue),
           ...(fastOff ? { fastMode: false } : {}),
         }
       })
@@ -178,7 +187,12 @@ export function createRealRunControlExecutor(
       // persists via `setEffortValue`/`toPersistableEffort`, and returns the outcome
       // message + the value to reflect. QueryEngine reads `appState.effortValue` per
       // request (`query.ts:744`), so applying it to the store takes effect live.
-      const result = executeEffort(effort)
+      // With memory the level belongs to this model alone, so a quick low-effort
+      // chat on one model cannot lower every other model's next chat.
+      const model = getMainLoopModel()
+      const result = memory
+        ? executeEffort(effort, model, level => memory.saveEffort(model, level))
+        : executeEffort(effort, model)
       if (!result.effortUpdate) throw new Error(result.message)
       const value = result.effortUpdate.value
       store.setState(prev => ({
@@ -212,7 +226,7 @@ export function createRealRunControlExecutor(
         mainLoopModel: model,
         mainLoopModelForSession: null,
         fastMode: false,
-        effortValue: reconcileEffortForModel(getMainLoopModel(), prev.effortValue),
+        effortValue: effortFor(prev.effortValue),
       }))
     },
   }
@@ -228,6 +242,8 @@ export type SidecarRunControlsDomain = {
   setPersistent(active: boolean): RunControlSetResult
   /** Toggle fast mode through the engine's own `/fast` write. */
   setFast(active: boolean): RunControlSetResult
+  /** The option to land on when an account pick moves this chat to a provider. */
+  modelForProvider?(provider: ProviderFamily): string | undefined
   /** Lock provider-family changes as soon as the first turn is accepted. */
   lockProviderSwitches(): boolean
   /** Activate the provider explicitly chosen by first-run authentication. */
@@ -249,12 +265,14 @@ export function createSidecarRunControlsDomain(
     buildSnapshot?: (state: AppState) => RunControlsSnapshot
     codeModeAvailable?: boolean
     providerSwitchLocked?: boolean
+    /** Saves composer picks for later chats. Absent means nothing is saved. */
+    memory?: ModelMemory
     initialMessages?: readonly Message[]
     initialCacheObservation?: { model: string; expiresAt: number } | null
     now?: () => number
   } = {},
 ): SidecarRunControlsDomain {
-  const executor = options.executor ?? createRealRunControlExecutor(store)
+  const executor = options.executor ?? createRealRunControlExecutor(store, options.memory)
   const buildSnapshot = options.buildSnapshot ?? buildRunControlsSnapshot
   const now = options.now ?? Date.now
   let providerSwitchLocked =
@@ -497,11 +515,26 @@ export function createSidecarRunControlsDomain(
           changed: false,
         }
       }
-      return runWrite(
+      const result = runWrite(
         () => executor.setModel(model),
         model === null ? 'Model set to provider default.' : `Model set to ${model}.`,
         'Could not set model',
       )
+      if (!result.ok || !options.memory) return result
+      try {
+        options.memory.saveModel(model, currentProviderFamily())
+      } catch (error) {
+        // This chat did change; only the starting point for later chats is lost.
+        process.stderr.write(`[sidecar] model choice was not saved for new chats: ${error instanceof Error ? error.message : String(error)}\n`)
+        return { ...result, message: `${result.message} New chats will not start on it because it could not be saved.` }
+      }
+      return result
+    },
+    modelForProvider(provider) {
+      const offered = snapshot().model.options.filter(option =>
+        option.value !== null && (option.provider === 'openai') === (provider === 'openai'))
+      const last = options.memory?.lastModel(provider)
+      return (offered.find(option => option.value === last) ?? offered[0])?.value ?? undefined
     },
     setPersistent(active) {
       const mode = snapshot().persistent

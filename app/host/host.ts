@@ -42,6 +42,7 @@ import type {
 } from '../supervisor/supervisor.js'
 import type { SessionId } from '../shared/protocol.js'
 import type { SessionBinding } from '../shared/sessionBinding.js'
+import type { UnusableProviders } from '../shared/newChatFallback.js'
 import { ManagedStorage } from './managedStorage.js'
 import {
   AUTO_RESTORE_UNAVAILABLE_EXIT,
@@ -151,6 +152,8 @@ export type HostOptions = {
    */
   validateCwd: (cwd: string) => CwdValidation
   projectNameForCwd?: (cwd: string) => string | undefined
+  /** Latest account facts, read when a new chat starts on the saved model. */
+  unusableProviders?: () => UnusableProviders
   /** Host-owned storage allocator; app-data base is supplied by Electron main. */
   managedStorage?: ManagedStorage
   relocate?: (request: RelocationRequest) => Promise<void>
@@ -205,6 +208,7 @@ export class Host implements HostApi {
   private readonly registry: SessionRegistry
   private readonly validateCwd: (cwd: string) => CwdValidation
   private readonly projectNameForCwd?: HostOptions['projectNameForCwd']
+  private readonly unusableProviders?: HostOptions['unusableProviders']
   private readonly managedStorage?: ManagedStorage
   private readonly relocate?: HostOptions['relocate']
   private readonly peerMoveState?: HostOptions['peerMoveState']
@@ -301,6 +305,7 @@ export class Host implements HostApi {
     this.registry = options.registry
     this.validateCwd = options.validateCwd
     this.projectNameForCwd = options.projectNameForCwd
+    this.unusableProviders = options.unusableProviders
     this.relocate = options.relocate
     this.peerMoveState = options.peerMoveState
     this.peerMoveSettled = options.peerMoveSettled
@@ -1124,7 +1129,10 @@ export class Host implements HostApi {
       }
       const savedAccounts = this.registry.getAccountSelection(appSessionId)
       if (savedAccounts) await this.recordAccountSelection(appSessionId, savedAccounts)
+      const unusable = resumeEngineSessionId === undefined && input.model == null
+        ? this.unusableProviders?.() ?? {} : {}
       this.supervisor.spawnSession(appSessionId, {
+        ...(Object.keys(unusable).length > 0 ? { unusableProviders: unusable } : {}),
         accountSelection: this.registry.getAccountSelection(appSessionId),
         cwd,
         binding,

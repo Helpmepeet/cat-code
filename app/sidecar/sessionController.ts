@@ -1,4 +1,7 @@
 import { createWorkspaceJumpTools } from './workspaceJumpTools.js'
+import { applyNewChatFallback, modelMemory, type ModelMemory } from './modelMemory.js'
+import { parseUnusableProviders } from '../shared/newChatFallback.js'
+import { getInitialSettings, getSettingsForSource } from '../../src/utils/settings/settings.js'
 import { createBrowserTools } from './browserTools.js'
 import { createWorkspaceJumpTiming, type WorkspaceJumpTimingIdentity, type WorkspaceJumpTimingSink } from '../shared/workspaceJumpTiming.js'
 import { feature } from 'bun:bundle'
@@ -22,6 +25,7 @@ import {
 import {
   getEnvAPIProvider,
   hasProviderBoundHistory,
+  isProviderForcedByEnv,
   resolveStartupProvider,
 } from '../../src/utils/model/providers.js'
 import {
@@ -328,8 +332,8 @@ export function initializeSidecarModelProvider(
       : parseUserSpecifiedModel(specifiedModel)
   // A model chosen for THIS session — the resumed transcript's own model, or
   // CAT_CODE_MODEL/ANTHROPIC_MODEL — is a provider-selection event. A model
-  // that only sits in a settings FILE is not: CLAUDE_CODE_USE_* outranks saved
-  // settings, so `{"model":"sonnet"}` must not silently pull a
+  // that only sits in a settings FILE outranks the remembered lastUsedProvider
+  // but not CLAUDE_CODE_USE_*, so `{"model":"sonnet"}` must not silently pull a
   // CLAUDE_CODE_USE_OPENAI=1 desktop session onto Anthropic. Desktop half of
   // the CLI rule at `src/main.tsx:2147`. Narrowing the flag alone would have
   // cost a settings-file `gpt-*` model its provider; it does not, because
@@ -343,7 +347,8 @@ export function initializeSidecarModelProvider(
   // than let a saved setting or a `CLAUDE_CODE_USE_*` flag decide for it.
   const hasExplicitStartupModel =
     (preferSpawnModel ? spawnModel !== undefined : resumedModel !== undefined || spawnModel !== undefined) ||
-    getModelEnvOverride() !== undefined
+    getModelEnvOverride() !== undefined ||
+    (selectedModel !== null && !isProviderForcedByEnv())
 
   setInitialMainLoopModel(selectedModel)
   setMainLoopModelOverride(selectedModel)
@@ -355,6 +360,23 @@ export function initializeSidecarModelProvider(
     ),
   )
   return selectedModel
+}
+
+/**
+ * The saved effort for a session's starting model. An effort set by a project or
+ * policy file still outranks the composer's own memory, as it does for the model.
+ */
+export function startupEffort(memory: Pick<ModelMemory, 'readEffort'> = modelMemory): EffortLevel | undefined {
+  const saved = getInitialEffortSetting()
+  if (getInitialSettings().effortLevel !== getSettingsForSource('userSettings')?.effortLevel) return saved
+  let remembered: ReturnType<ModelMemory['readEffort']>
+  try {
+    remembered = memory.readEffort(getMainLoopModel())
+  } catch {
+    // Credential-less startup has no default model to look up yet.
+    return saved
+  }
+  return remembered === undefined ? saved : remembered === 'auto' ? undefined : remembered
 }
 
 export function selectResumedProviderModel(
@@ -404,11 +426,20 @@ export async function createNormalSidecarQueryEngineConfig(
   const resumedModel = initialMessages
     ? selectResumedProviderModel(initialMessages)
     : undefined
-  const initialModelSetting = initializeSidecarModelProvider(
+  const spawnModel = readSpawnModel()
+  let initialModelSetting = initializeSidecarModelProvider(
     resumedModel,
-    readSpawnModel(),
+    spawnModel,
     process.env.CATCODE_SIDECAR_PREFER_SPAWN_MODEL === '1',
   )
+  // Only a new chat running on the saved default may move. A resumed chat, a
+  // model chosen for this session, and an environment choice all stand.
+  const moved = resumedModel === undefined && spawnModel === undefined &&
+    !hasProviderBoundHistory(initialMessages ?? []) &&
+    getModelEnvOverride() === undefined && !isProviderForcedByEnv()
+    ? applyNewChatFallback(parseUnusableProviders(process.env.CATCODE_SIDECAR_UNUSABLE_PROVIDERS))
+    : null
+  if (moved) initialModelSetting = moved.model
   const relocation = readSessionRelocation(getSessionId())
   const workspaceJump = appSessionId ? readWorkspaceJump(appSessionId) : null
   const workspaceJumpUnavailable = workspaceJump?.consumed === true || (relocation !== null &&
@@ -455,7 +486,7 @@ export async function createNormalSidecarQueryEngineConfig(
     // A created session starts on its creator's effort when one travelled in
     // the spawn env (PEER-SESSIONS R7); every other session keeps the saved
     // setting above.
-    effortValue: readSpawnEffort() ?? getInitialEffortSetting(),
+    effortValue: readSpawnEffort() ?? startupEffort(),
   })
   // PEER-SESSIONS §4 — the peer tools are appended AFTER the engine's own list,
   // here in the sidecar, which is what keeps them out of the terminal: nothing
@@ -861,6 +892,7 @@ export async function createSidecarSessionController({
     // this base roster when it assembles the live MCP tool pool.
     codeModeAvailable: isReplModeEnabled() && hasScriptTool(queryEngineConfig.tools),
     providerSwitchLocked: providerBoundHistory,
+    memory: modelMemory,
     initialMessages,
     initialCacheObservation: cacheFacts?.model && cacheFacts.cacheExpiresAt != null
       ? { model: cacheFacts.model, expiresAt: cacheFacts.cacheExpiresAt }

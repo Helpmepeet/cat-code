@@ -17,10 +17,11 @@ test('startup resolves the session provider before selecting provider-sensitive 
 // `initialMainLoopModel` comes from getUserSpecifiedModelSetting(), which
 // includes settings.json. Passing it as the explicit-selection flag meant
 // `{"model":"sonnet"}` beat CLAUDE_CODE_USE_OPENAI=1 and silently routed every
-// request to Anthropic. Startup runs inside runCli() with process-wide MCP,
+// request to Anthropic. A saved model may only outrank the remembered
+// lastUsedProvider, never an environment choice. Startup runs inside runCli() with process-wide MCP,
 // hooks, and auth, so it has no unit-test seam; this pins the argument the
 // same way the ordering test above pins the callsite.
-test('a settings-file model is not treated as a startup provider selection', () => {
+test('a settings-file model selects the provider only when the environment does not', () => {
   const source = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
   const call = source.slice(
     source.indexOf('setSessionProvider(\n      resolveStartupProvider('),
@@ -29,6 +30,6 @@ test('a settings-file model is not treated as a startup provider selection', () 
 
   expect(explicitFlag).not.toContain('initialMainLoopModel')
   expect(source).toContain(
-    'const hasExplicitStartupModel =\n      effectiveModel !== undefined || getModelEnvOverride() !== undefined;',
+    '(initialMainLoopModel !== null && !isProviderForcedByEnv());',
   )
 })

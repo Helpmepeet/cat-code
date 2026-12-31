@@ -57,6 +57,7 @@ import {
 import { createShellState, reduceShellState } from '../renderer/src/shellState.js'
 import { mergeRosterSnapshot } from '../renderer/src/rosterBootstrap.js'
 import { writeSessionRelocation } from '../../src/utils/sessionRelocationState.js'
+import type { UnusableProviders } from '../shared/newChatFallback.js'
 import { readWorkspaceJump, writeWorkspaceJump, type WorkspaceJumpStateV2 } from '../../src/utils/workspaceJumpState.js'
 
 /* ------------------------------------------------------------------------- *
@@ -80,6 +81,7 @@ type FakeRecord = {
   createdByName?: string
   model?: string
   effort?: string
+  unusableProviders?: UnusableProviders
 }
 
 /** The peer half of the real `SpawnConfig` (`app/supervisor/supervisor.ts`). */
@@ -93,6 +95,7 @@ type FakeSpawnConfig = {
   createdByName?: string
   model?: string
   effort?: string
+  unusableProviders?: UnusableProviders
 }
 
 class FakeSupervisor {
@@ -145,6 +148,7 @@ class FakeSupervisor {
         : {}),
       ...(config?.model !== undefined ? { model: config.model } : {}),
       ...(config?.effort !== undefined ? { effort: config.effort } : {}),
+      ...(config?.unusableProviders ? { unusableProviders: config.unusableProviders } : {}),
     })
     return sessionId
   }
@@ -427,6 +431,7 @@ function makeHost(
     prepareWorkspaceRecovery?: HostOptions['prepareWorkspaceRecovery']
     cancelWorkspaceRecovery?: HostOptions['cancelWorkspaceRecovery']
     hasPendingSubmit?: HostOptions['hasPendingSubmit']
+    unusableProviders?: HostOptions['unusableProviders']
   } = {},
 ): Harness {
   const storageDir = tempDir()
@@ -466,6 +471,7 @@ function makeHost(
     prepareWorkspaceRecovery: overrides.prepareWorkspaceRecovery,
     cancelWorkspaceRecovery: overrides.cancelWorkspaceRecovery,
     hasPendingSubmit: overrides.hasPendingSubmit,
+    unusableProviders: overrides.unusableProviders,
     validateCwd:
       overrides.validateCwd ??
       ((c: string): CwdValidation =>
@@ -965,6 +971,18 @@ test('a worker-refused move keeps the reopened conversation behind replay comple
 /* ------------------------------------------------------------------------- *
  * createSession — happy path + engineSessionId bridge + session-added
  * ------------------------------------------------------------------------- */
+
+test('only a new chat on the saved model is told which providers cannot serve it', async () => {
+  const h = makeHost({ unusableProviders: () => ({ openai: 'free_plan' }) })
+  const spawn = async (over: object) => {
+    const created = await h.host.createSession({ cwd: h.cwd, ...over })
+    if (!created.ok) throw new Error(created.error.message)
+    return h.supervisor.records.get(created.value.appSessionId)?.unusableProviders
+  }
+  expect(await spawn({})).toEqual({ openai: 'free_plan' })
+  expect(await spawn({ model: 'gpt-6-luna' })).toBeUndefined()
+  expect(await spawn({ resumeEngineSessionId: crypto.randomUUID() })).toBeUndefined()
+})
 
 test('createSession spawns, persists a live row, and emits session-added', async () => {
   const h = makeHost()

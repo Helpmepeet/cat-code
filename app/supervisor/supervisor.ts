@@ -66,6 +66,7 @@ import {
 } from '../shared/operationalLog.js'
 import { isDeliveryStage, isSafeDeliveryIdentifier, type DeliveryTrace, type SidecarDeliveryStageRecord } from '../shared/deliveryTrace.js'
 import type { SessionBinding } from '../shared/sessionBinding.js'
+import type { UnusableProviders } from '../shared/newChatFallback.js'
 import type { RelocationControls } from '../../src/utils/sessionRelocationState.js'
 
 export type SupervisorOptions = {
@@ -216,6 +217,8 @@ export type SpawnConfig = {
   fastMode?: boolean
   /** An explicit relocation selection outranks the older transcript model. */
   preferSpawnModel?: boolean
+  /** Providers with no working account, for a new chat on the saved model. */
+  unusableProviders?: UnusableProviders
   /** Host-validated session association, available before engine bootstrap. */
   binding?: SessionBinding
   /** Trusted main-owned conversation branch provenance. */
@@ -470,6 +473,7 @@ export class SidecarSupervisor {
         CATCODE_SIDECAR_PRE_PLAN_MODE: config?.prePlanMode ?? '',
         CATCODE_SIDECAR_FAST_MODE: config?.fastMode === undefined ? '' : config.fastMode ? '1' : '0',
         CATCODE_SIDECAR_PREFER_SPAWN_MODEL: config?.preferSpawnModel === true ? '1' : '',
+        CATCODE_SIDECAR_UNUSABLE_PROVIDERS: config?.unusableProviders ? JSON.stringify(config.unusableProviders) : '',
         CATCODE_SESSION_BINDING_JSON: JSON.stringify(config?.binding ?? { kind: 'project' }),
         CATCODE_SESSION_FORKED: config?.forked === true ? 'true' : 'false',
         CATCODE_SESSION_RECREATED_FOLDER: config?.recreatedFolderNotice === true ? 'true' : 'false',

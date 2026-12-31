@@ -47,6 +47,18 @@ export function selectWelcomeUsageWindows(
   return { fiveHour, weekly }
 }
 
+/** A limit longer than a week, which is how free Codex accounts are metered. */
+export function selectLongUsageWindow(
+  account: AccountStatus,
+  now = Date.now(),
+): (WelcomeUsageWindow & { days: number }) | null {
+  const duration = account.usagePrimaryWindowSeconds ?? 0
+  const resetAt = account.usageResetAt ?? null
+  if (duration <= WEEKLY_WINDOW_SECONDS || account.usagePrimary == null ||
+    (resetAt === null ? account.usageStale === true : resetAt * 1000 <= now)) return null
+  return { percent: account.usagePrimary, resetAt, days: Math.round(duration / 86_400) }
+}
+
 /** Expire saved readings even when a refresh is offline or a view stays open. */
 export function useAccountUsageWindows(account: AccountStatus): WelcomeUsageWindows {
   const [, setNow] = useState(0)

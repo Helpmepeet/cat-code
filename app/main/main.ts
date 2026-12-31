@@ -45,6 +45,8 @@ import { ProjectStore } from './projectStore.js'
 import { ProjectCreationController } from './projectCreation.js'
 import { registerProjectIpc } from './projectIpc.js'
 import type { DesktopProject } from '../shared/projects.js'
+import { selectUnusableProviders } from '../shared/newChatFallback.js'
+import type { AccountsSnapshot } from '../shared/protocol.js'
 import { runSessionRelocationWorker } from './sessionRelocationRunner.js'
 import { resolveNewChatWorkspace } from './newChatWorkspace.js'
 import { parseMoveSessionCommand } from '../shared/sessionRelocationWorker.js'
@@ -929,6 +931,8 @@ let scheduledOptions: ScheduledTaskOptionsService | null = null
 let accountProfileMutationInFlight = false
 let accountProfileMutationAbort: AbortController | null = null
 const accountsPoolPublicationGate = createAccountsPoolPublicationGate()
+/** Latest published pool, or null while a known account change is being re-read. */
+let latestAccountsPool: AccountsSnapshot | null = null
 const accountInvalidation = createAccountInvalidationDispatcher({
   send: (sessionId, notice) => {
     try {
@@ -1310,6 +1314,7 @@ function startAccountsPoolRefresh(): void {
       cwd: process.cwd(), signal: abort.signal, onWorkerLifecycle,
       onPool: pool => {
         if (!accountsPoolPublicationGate.canPublish(generation)) return
+        latestAccountsPool = pool
         sendHostEvent({ type: 'accounts-pool', pool })
       },
       log: line => process.stderr.write(`${line}\n`),
@@ -1340,6 +1345,7 @@ function startAccountsPoolRefresh(): void {
  * cadence into a per-interaction engine boot.
  */
 function refreshAccountsPoolNow(): void {
+  latestAccountsPool = null
   accountsPoolActivityGate?.allowNextRun()
   accountsPoolDriver?.refreshNow()
 }
@@ -5367,6 +5373,7 @@ function ensureHost(): Host {
     registry,
     validateCwd,
     projectNameForCwd: cwd => storedProjectsForDiscovery().find(project => project.cwd === cwd)?.name,
+    unusableProviders: () => selectUnusableProviders(latestAccountsPool),
     managedStorage,
     prepareWorkspaceRecovery: (id, operationId, generation, recoveryId) => workspaceJump?.prepareRecovery(id, operationId, generation, recoveryId) ?? Promise.resolve({ ok: false as const, reason: 'invalid_state' as const }),
     cancelWorkspaceRecovery: async (id, operationId, generation, recoveryId) => { await workspaceJump?.cancelRecovery(id, operationId, generation, recoveryId) },

@@ -4143,7 +4143,9 @@ export class SidecarServer {
     const crossProvider = verb.provider !== undefined && model !== undefined &&
       verb.provider !== (model.provider === 'openai' ? 'openai' : 'anthropic')
     const targetModel = crossProvider
-      ? model?.options.find(option => option.value !== null && option.provider === verb.provider)?.value
+      ? this.runControls?.modelForProvider
+        ? this.runControls.modelForProvider(verb.provider!)
+        : model?.options.find(option => option.value !== null && option.provider === verb.provider)?.value
       : undefined
     let refusal: string | undefined
     if (this.conversationMutationInFlight) {
@@ -4465,6 +4467,8 @@ export class SidecarServer {
     switch (verb.type) {
       case 'model.set':
         result = runControls.setModel(verb.model)
+        // The pick is also the saved default, which Settings shows.
+        if (result.ok) void this.refreshSettingsSnapshot()
         break
       case 'effort.set':
         result = runControls.setEffort(verb.effort)

@@ -616,6 +616,15 @@ test('AccountSwitcherPanel lists the real pool under the column headers, with no
   expect(html).toContain('Weekly<')
 })
 
+test('AccountSwitcherPanel: a free account shows its plan and long limit instead of a blank row', () => {
+  const [row] = pool()
+  const free = { ...row!, planType: 'free', usagePrimary: 1, usageWeekly: 0, usageResetAt: 4_000_000_000,
+    usagePrimaryWindowSeconds: 2_592_000, usageSecondaryWindowSeconds: null }
+  const html = renderToStaticMarkup(<AccountSwitcherPanel active={free} pool={[free]} onSwitch={() => {}} />)
+  expect(html).toContain('Free plan')
+  expect(html).toContain('1%')
+})
+
 test('AccountSwitcherPanel: only a switchable non-active row is an enabled switch target', () => {
   const rows = pool()
   const html = renderToStaticMarkup(

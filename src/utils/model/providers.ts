@@ -62,6 +62,17 @@ export function isAnthropicCloudProvider(
   )
 }
 
+/**
+ * True when a CLAUDE_CODE_USE_* variable picks the provider. The saved startup
+ * preference is deliberately excluded: a saved model outranks it, but not these.
+ */
+export function isProviderForcedByEnv(): boolean {
+  return (
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI) ||
+    getConfiguredAnthropicProvider() !== 'firstParty'
+  )
+}
+
 export function getStartupProviderPreference(): StartupProviderPreference {
   try {
     return getGlobalConfig().lastUsedProvider ?? 'anthropic'

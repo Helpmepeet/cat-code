@@ -22,7 +22,7 @@ import {
   statusDotTone,
   usageTone,
 } from './accountsPageModel.js'
-import { selectWelcomeUsageWindows } from './welcomeUsage.js'
+import { selectLongUsageWindow, selectWelcomeUsageWindows } from './welcomeUsage.js'
 import {
   canSwitchAnthropicAccount,
   listComposerAnthropicAccounts,
@@ -1036,6 +1036,7 @@ export function AccountSwitcherPanel({
               }
               const hasBoth = fiveHour !== null && weekly !== null
               const singleWindow = hasBoth ? null : (weekly ?? fiveHour)
+              const longWindow = codex ? selectLongUsageWindow(codex) : null
               return (
                 <button
                   key={acct.id}
@@ -1094,6 +1095,13 @@ export function AccountSwitcherPanel({
                       pct={singleWindow.percent}
                       className="w-[156px]"
                     />
+                  ) : longWindow ? (
+                    <span className="flex w-[156px] items-center gap-2 text-[11px] text-text-subtle">
+                      <span className="shrink-0">
+                        {codex?.planType === 'free' ? 'Free plan' : `${longWindow.days}-day`}
+                      </span>
+                      <AccountUsageBar pct={longWindow.percent} className="flex-1" />
+                    </span>
                   ) : (
                     <span className="w-[156px]" aria-hidden="true" />
                   )}
@@ -1161,9 +1169,11 @@ function NewChatQuota({ account }: { account: AccountStatus | AnthropicAccountSt
     fiveHour: claudeWindow(claude?.usageFiveHour, shortReset),
     weekly: claudeWindow(claude?.usageWeekly, longReset),
   }
+  const longWindow = codex ? selectLongUsageWindow(codex, now) : null
   const periods = [
     { key: '5h', label: '5-hour', usage: fiveHour },
     { key: '7d', label: 'Weekly', usage: weekly },
+    ...(longWindow ? [{ key: `${longWindow.days}d`, label: `${longWindow.days}-day`, usage: longWindow }] : []),
   ]
   if (periods.every(({ usage }) => usage?.percent == null)) return null
   return (

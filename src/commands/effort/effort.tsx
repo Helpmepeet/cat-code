@@ -4,7 +4,7 @@ import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import { useAppState, useSetAppState } from '../../state/AppState.js';
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
-import { EFFORT_LEVELS, type EffortValue, getDisplayedEffortLevel, getEffortEnvOverride, getEffortLevelLabel, getEffortValueDescription, getSupportedEffortLevels, isEffortLevel, modelSupportsEffort, toPersistableEffort } from '../../utils/effort.js';
+import { EFFORT_LEVELS, type EffortLevel, type EffortValue, getDisplayedEffortLevel, getEffortEnvOverride, getEffortLevelLabel, getEffortValueDescription, getSupportedEffortLevels, isEffortLevel, modelSupportsEffort, toPersistableEffort } from '../../utils/effort.js';
 import { getMainLoopModel } from '../../utils/model/model.js';
 import { updateSettingsForSource } from '../../utils/settings/settings.js';
 const COMMON_HELP_ARGS = ['help', '-h', '--help'];
@@ -14,12 +14,17 @@ type EffortCommandResult = {
     value: EffortValue | undefined;
   };
 };
-function setEffortValue(effortValue: EffortValue): EffortCommandResult {
+/** Saves the level later sessions start on; undefined means auto. */
+export type SaveDefaultEffort = (level: EffortLevel | undefined) => {
+  error: Error | null;
+};
+const saveUserEffort: SaveDefaultEffort = level => updateSettingsForSource('userSettings', {
+  effortLevel: level
+});
+function setEffortValue(effortValue: EffortValue, saveDefault: SaveDefaultEffort): EffortCommandResult {
   const persistable = toPersistableEffort(effortValue);
   if (persistable !== undefined) {
-    const result = updateSettingsForSource('userSettings', {
-      effortLevel: persistable
-    });
+    const result = saveDefault(persistable);
     if (result.error) {
       return {
         message: `Failed to set effort level: ${result.error.message}`
@@ -80,10 +85,8 @@ export function showCurrentEffort(appStateEffort: EffortValue | undefined, model
     message: `Current effort level: ${label} (${description})`
   };
 }
-function unsetEffortLevel(): EffortCommandResult {
-  const result = updateSettingsForSource('userSettings', {
-    effortLevel: undefined
-  });
+function unsetEffortLevel(saveDefault: SaveDefaultEffort): EffortCommandResult {
+  const result = saveDefault(undefined);
   if (result.error) {
     return {
       message: `Failed to set effort level: ${result.error.message}`
@@ -114,10 +117,11 @@ function unsetEffortLevel(): EffortCommandResult {
 export function executeEffort(
   args: string,
   model: string = getMainLoopModel(),
+  saveDefault: SaveDefaultEffort = saveUserEffort,
 ): EffortCommandResult {
   const normalized = args.toLowerCase();
   if (normalized === 'auto' || normalized === 'unset') {
-    return unsetEffortLevel();
+    return unsetEffortLevel(saveDefault);
   }
   if (!isEffortLevel(normalized)) {
     return {
@@ -135,7 +139,7 @@ export function executeEffort(
       message: `Effort ${normalized} is not supported by ${model}. Valid options are: ${supported.join(', ')}, auto`,
     };
   }
-  return setEffortValue(normalized);
+  return setEffortValue(normalized, saveDefault);
 }
 function ShowCurrentEffort(t0) {
   const {
