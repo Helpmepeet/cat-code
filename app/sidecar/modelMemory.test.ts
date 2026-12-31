@@ -78,7 +78,8 @@ test('the next new chat starts on the model last picked, across providers', () =
   expect(next.model).toBe('claude-opus-5-6')
   expect(getSessionProvider()).toBe('firstParty')
   // Returning to Claude by account lands on the remembered model, not the first row.
-  expect(next.runControls.modelForProvider!('anthropic')).toBe('claude-opus-5-6')
+  // Its picker row is the [1m] pin, which names the same model and window.
+  expect(next.runControls.modelForProvider!('anthropic')).toBe('opus[1m]')
   expect(next.runControls.modelForProvider!('openai')).toBe('gpt-6.2-sol')
 })
 
