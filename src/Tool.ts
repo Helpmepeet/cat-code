@@ -245,6 +245,8 @@ export type ToolUseContext = {
   codeModeShellHelper?: import('./tools/REPLTool/codeModeShell.js').ShellHelper
   /** Pin the cwd for eligible concurrent reads and per-invocation shell directories. */
   preventCodeModeCwdChanges?: () => boolean
+  /** True once this child runs beside another Script's shell command. */
+  codeModeReadOverlaps?: () => boolean
   /** Installed by the shared scheduler only on the executing Bash child. */
   onCodeModeShellStarted?: (isRunning: () => boolean) => CodeModeShellWait | undefined
   /** Live eligibility for sharing an already-authorized Script read lane. */

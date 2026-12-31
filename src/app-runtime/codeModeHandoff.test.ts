@@ -165,13 +165,14 @@ test.each([
   expect(before.map(cell => [cell.cellId, cell.status])).toEqual([
     ['handoff-script', 'running'], ['independent-script', 'completed'],
   ])
-  expect(before[1].output).toContain(shell ? 'B saw 1:x\nxscoped-before' : git ? 'B saw ?? effects.txt' : 'B saw x')
+  expect(before[1].output).toContain(shell ? 'B saw 1:x\nxscoped-before' : git ? 'B saw A  tracked.txt\n?? effects.txt' : 'B saw x')
   if (shell) {
     expect(result.phasesBeforeOverlap.filter((event: { toolUseId: string }) => event.toolUseId === 'independent-script'))
       .toEqual([expect.objectContaining({ phase: 'reviewing' }), expect.objectContaining({ phase: 'queued' })])
     expect(result.admissionDelayMs).toBeGreaterThanOrEqual(690)
   }
   expect(result.cwdUnchanged).toBe(true)
+  if (git) expect(result.gitIndexUnchanged).toBe(true)
   const heldChildBefore = childRows(result.eventsBeforeRelease, true)
   expect(heldChildBefore.map(child => child.phase)).toEqual(['start'])
   for (const [records, sdk] of [[result.events, true], [result.records, false]] as const) {

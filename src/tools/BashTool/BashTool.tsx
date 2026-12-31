@@ -833,6 +833,7 @@ export const BashTool = buildTool({
         verifiedRead,
         scriptShell: untrimmedOutput,
         scriptCwd,
+        skipOptionalGitLocks: toolUseContext.codeModeReadOverlaps?.(),
         onCodeModeShellStarted: toolUseContext.onCodeModeShellStarted,
         waitForShellTimeout
       });
@@ -1222,6 +1223,7 @@ async function* runShellCommand({
   agentId,
   borrowedGitWrite,
   verifiedRead,
+  skipOptionalGitLocks,
   scriptShell,
   scriptCwd,
   onCodeModeShellStarted,
@@ -1238,6 +1240,7 @@ async function* runShellCommand({
   agentId?: AgentId;
   borrowedGitWrite?: BorrowedGitWrite;
   verifiedRead?: VerifiedShellRead;
+  skipOptionalGitLocks?: boolean;
   scriptShell: boolean;
   scriptCwd?: string;
   onCodeModeShellStarted?: ToolUseContext['onCodeModeShellStarted'];
@@ -1320,7 +1323,8 @@ async function* runShellCommand({
     // environment allowlist.
     agentId,
     exitSemanticCommands: scriptShell ? SCRIPT_SEMANTIC_COMMAND_NAMES : SEMANTIC_COMMAND_NAMES,
-    verifiedRead
+    verifiedRead,
+    skipOptionalGitLocks
   });
 
   // Start the command execution

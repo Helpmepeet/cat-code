@@ -534,6 +534,7 @@ export class CodeModeDispatch {
           ...this.context, abortController: childController, inlineCommand: undefined, preserveToolUseResults: true, codeModeUntrimmedBashOutput: !!shellHelper,
           codeModeWaitForShellTimeout: !!shellHelper && shellHelper.dollar,
           codeModeShellHelper: shellHelper || undefined,
+          codeModeReadOverlaps: () => concurrentRead,
           preventCodeModeCwdChanges: () => concurrentRead || (!!shellHelper && shellHelper.scopedCwd),
           isCodeModeConcurrentRead: () => {
             // Use the same live lane decision for both queues. Start publishes

@@ -1,5 +1,5 @@
 import { mock } from 'bun:test'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { TaskState } from '../tasks/types.js'
 import { parseContextualReviewFixtureMessages } from './contextualReviewFixtureText.js'
@@ -128,7 +128,7 @@ mock.module('../services/api/client.js', () => ({
       code: scopedOverlap
         ? 'output(inspectionLabel + await $`rg -n \'x|y\' effects.txt | grep -i -e x -e y | head -55; sed -n \'1p;2p\' effects.txt; cat before.txt`.cwd("inspection").text())'
         : gitOverlap
-        ? 'output("B saw " + await $`git status --short effects.txt`.text())'
+        ? 'output("B saw " + await $`git status --short effects.txt tracked.txt`.text())'
         : pendingBinding
         ? 'output(pendingResult.exitCode)'
         : bindingOverlap
@@ -206,7 +206,16 @@ if (indirectCwd) {
   await mkdir('subdir')
   await writeFile('setup.sh', 'cd subdir')
 }
-if (gitOverlap && Bun.spawnSync(['git', 'init', '--quiet']).exitCode !== 0) throw new Error('git init failed')
+let gitIndex: Buffer | undefined
+if (gitOverlap) {
+  await writeFile('tracked.txt', 'tracked')
+  for (const args of [['init', '--quiet'], ['add', 'tracked.txt']]) {
+    if (Bun.spawnSync(['git', ...args]).exitCode !== 0) throw new Error(`git ${args[0]} failed`)
+  }
+  // An ordinary git status now locks and rewrites the index to record this time.
+  await utimes('tracked.txt', 1, 1)
+  gitIndex = await readFile('.git/index')
+}
 if (scopedOverlap) {
   await mkdir('inspection')
   await writeFile('inspection/before.txt', 'scoped-before')
@@ -547,7 +556,7 @@ const readOptional = (path: string) => readFile(path, 'utf8').catch(() => '')
 const records = (await readFile(getTranscriptPath(), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
 await writeFile(join(root, 'evidence.json'), JSON.stringify({
   requests, events, records, activities, activitiesBeforeRelease, eventsBeforeRelease, effectsBeforeRelease, phasesBeforeOverlap, admissionDelayMs, taskIds: [...taskIds], permissionRequests,
-  contextualReviews, secondTaskPhases, secondTaskPhasesBeforeRelease, effectsBeforeHumanReply, workspaceReset, pollBeforeRelease,
+  contextualReviews, gitIndexUnchanged: gitIndex?.equals(await readFile('.git/index')), secondTaskPhases, secondTaskPhasesBeforeRelease, effectsBeforeHumanReply, workspaceReset, pollBeforeRelease,
   blockedBeforeRetry, blockedAfterRetry: session.hasUnresolvedToolEffects?.(), storageFailures, storageError, resumedDeliveries,
   cwdUnchanged: (await import('../utils/cwd.js')).getCwd() === process.cwd(),
   marker, privateText, requestsBeforeRelease, requestsBeforeReviewRelease, taskCountBeforeApproval,

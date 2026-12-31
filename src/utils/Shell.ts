@@ -218,6 +218,8 @@ export type ExecOptions = {
   exitSemanticCommands?: ReadonlySet<string>
   /** Compiled by the Bash Auto read proof and bound at final tool release. */
   verifiedRead?: VerifiedShellRead
+  /** Keep a git status that overlaps other work from locking the index. */
+  skipOptionalGitLocks?: boolean
 }
 
 /**
@@ -240,6 +242,7 @@ export async function exec(
     agentId,
     exitSemanticCommands,
     verifiedRead,
+    skipOptionalGitLocks,
   } = options ?? {}
   const commandTimeout = timeout || DEFAULT_TIMEOUT
   const workerScoped = isWorkerScopedExec(agentId)
@@ -413,7 +416,8 @@ export async function exec(
   const childEnv = workerScoped && !verifiedRead ? applyWorkerEnvAllowlist(composedEnv) : composedEnv
   try {
     const childProcess = spawn(spawnBinary, shellArgs, {
-      env: verifiedRead ? childEnv : { ...childEnv, ...desktopShellLocaleOverrides(childEnv, envOverrides) },
+      env: verifiedRead ? childEnv : { ...childEnv, ...desktopShellLocaleOverrides(childEnv, envOverrides),
+        ...(skipOptionalGitLocks ? { GIT_OPTIONAL_LOCKS: '0' } : {}) },
       cwd,
       stdio: usePipeMode
         ? [options?.stdin ?? 'pipe', 'pipe', 'pipe']
