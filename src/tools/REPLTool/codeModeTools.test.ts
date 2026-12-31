@@ -22,9 +22,8 @@ test('Bash discovery distinguishes scoped directories, eligible reads and receip
   }, getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }) } as unknown as ToolUseContext
   const discovered = await describeCodeModeTool(context, BashTool.name)
   const description = 'description' in discovered ? discovered.description : undefined
-  expect(description).toContain('cd <directory> && <command>')
-  expect(description).toContain('In workers, `cd` lasts only for that command.')
-  expect(description).toContain('main-session foreground commands can update the cwd for later tools.')
+  expect(description).not.toContain('cd <directory>')
+  expect(description).toContain('In the main session, `cd` can also move later tools.')
   for (const method of ['.timeout(', '.cwd(', '.env(', '.nothrow()', 'Promise.all', 'whole', 'exitCode', '$.ShellError']) {
     expect(description).toContain(method)
   }

@@ -196,7 +196,7 @@ function getSimpleSandboxSection(): string {
 }
 
 export const SCRIPT_BASH_DIRECTORY_GUIDANCE =
-  'Use .cwd(dir) to scope one command. With a literal `cd <directory> && <command>`, main-session foreground commands can update the cwd for later tools. In workers, `cd` lasts only for that command.'
+  'Commands start in the working directory. Use .cwd(dir) to run one elsewhere. In the main session, `cd` can also move later tools.'
 
 export function getBashPrompt(
   provider: APIProvider = getAPIProvider(),
