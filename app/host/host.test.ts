@@ -2845,7 +2845,10 @@ test.each([false, true])('restore and duplicate close refuse pending close clean
 
 test.each([null, 'parked'] as const)('closeSession refuses a foreign claim made after admission but before its registry write lock (%s)', async shutdown => {
   const h = makeHost()
-  await h.host.listSessions()
+  // Launch name repair writes the registry in the background. Settle it on both
+  // hosts so the child's claim is the only thing racing closeSession's lock,
+  // which does not retry here.
+  await h.host.whenReady()
   const id = randomUUID()
   writeTranscript(h.storageDir, id)
   await h.registry.upsertOnSpawn({ appSessionId: id, cwd: h.cwd, engineSessionId: id })
@@ -2871,7 +2874,7 @@ test.each([null, 'parked'] as const)('closeSession refuses a foreign claim made 
     registry, supervisor: h.supervisor as never,
     validateCwd: cwd => ({ ok: true, realpath: cwd }),
   })
-  await host.listSessions()
+  await host.whenReady()
   pauseLock = true
   const closing = host.closeSession(id)
   await paused
