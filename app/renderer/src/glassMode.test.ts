@@ -324,7 +324,6 @@ test('page cards use the Usage frost without changing their radius or adding blu
 
 test('each repaired card and framing strip carries its marker on that element', () => {
   const surfaces = [
-    ['GoalsPage.tsx', 'data-window-card', 'bg-shell-chrome', 1],
     ['MemoryPage.tsx', 'data-window-card', 'bg-shell-chrome', 4],
     ['AccountsPage.tsx', 'data-window-card', 'accounts-summary-card', 1],
     ['AccountsPage.tsx', 'data-window-card', 'accounts-list', 2],
@@ -344,11 +343,7 @@ test('each repaired card and framing strip carries its marker on that element', 
   }
 })
 
-test('the Goals summary is a tinted card recess, not page ground or another card', () => {
-  const summary = rendererTags('GoalsPage.tsx').find(tag => tag.tag === 'pre')
-  expect(summary?.attributes.has('data-window-recess')).toBe(true)
-  expect(summary?.attributes.has('data-window-ground')).toBe(false)
-  expect(summary?.attributes.has('data-window-card')).toBe(false)
+test('a card recess is tinted, not transparent', () => {
   const recess = themeCss().match(/html\[data-glass='on'\] \[data-window-recess\]\s*\{([^}]*)\}/)?.[1] ?? ''
   expect(translucentPair(recess)).toEqual({ light: true, dark: true })
   expect(recess).not.toContain('background: transparent')

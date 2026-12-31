@@ -15,7 +15,7 @@ test('page tabs share order, remain unique, and select without changing session 
   let state = createTabNavigation()
   state = reduceTabNavigation(state, { type: 'reconcile-sessions', sessionIds: ['a', 'b'] })
   state = reduceTabNavigation(state, { type: 'open-page', page: 'accounts' })
-  state = reduceTabNavigation(state, { type: 'open-page', page: 'goals' })
+  state = reduceTabNavigation(state, { type: 'open-page', page: 'scheduled' })
   state = reduceTabNavigation(state, { type: 'open-page', page: 'usage' })
   state = reduceTabNavigation(state, { type: 'open-page', page: 'settings' })
   state = reduceTabNavigation(state, { type: 'open-page', page: 'sessions' })
@@ -25,7 +25,7 @@ test('page tabs share order, remain unique, and select without changing session 
     { kind: 'session', sessionId: 'a' },
     { kind: 'session', sessionId: 'b' },
     { kind: 'page', page: 'accounts' },
-    { kind: 'page', page: 'goals' },
+    { kind: 'page', page: 'scheduled' },
     { kind: 'page', page: 'usage' },
     { kind: 'page', page: 'settings' },
     { kind: 'page', page: 'sessions' },

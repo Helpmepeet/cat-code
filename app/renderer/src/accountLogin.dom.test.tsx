@@ -150,7 +150,7 @@ test.each(['trust', 'first-run', 'add-account', 'orphan'] as const)(
     }
     await act(async () => { assertRecovery().click() })
     expect(app.lidCommands).toEqual([{ action: 'retry' }])
-    await app.click('Goals')
+    await app.click('Scheduled')
     assertRecovery()
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: '1', metaKey: true, bubbles: true }))
@@ -175,29 +175,29 @@ test.each(['trust', 'first-run', 'add-account', 'orphan'] as const)(
 
 test('sidebar pages open unique mixed tabs and page closing never calls session lifecycle', async () => {
   const { lifecycleCalls, tree, click } = await mountAccountsApp()
-  await click('Goals')
+  await click('Scheduled')
   await click('Accounts')
   expect(tree.container.querySelector('main h1')?.textContent).toBe('Accounts')
-  await click('Goals')
-  expect(tree.container.querySelector('main h1')?.textContent).toBe('Goals')
+  await click('Scheduled')
+  expect(tree.container.querySelector('main h1')?.textContent).toBe('Scheduled')
 
   const pageTabs = () => [
     ...tree.container.querySelectorAll<HTMLElement>('[role="tab"][aria-label$="page"]'),
   ]
   expect(pageTabs().map(tab => tab.getAttribute('aria-label'))).toEqual([
-    'Goals page',
+    'Scheduled page',
     'Accounts page',
   ])
   expect(pageTabs().map(tab => tab.getAttribute('aria-selected'))).toEqual(['true', 'false'])
   await act(async () => {
-    pageTabs()[0]?.querySelector<HTMLButtonElement>('[aria-label="Close Goals page"]')?.click()
+    pageTabs()[0]?.querySelector<HTMLButtonElement>('[aria-label="Close Scheduled page"]')?.click()
   })
   expect(pageTabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['Accounts page'])
   expect(pageTabs()[0]?.getAttribute('aria-selected')).toBe('true')
-  await click('Goals')
+  await click('Scheduled')
   expect(pageTabs().map(tab => tab.getAttribute('aria-label'))).toEqual([
     'Accounts page',
-    'Goals page',
+    'Scheduled page',
   ])
   await act(async () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }))

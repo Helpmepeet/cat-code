@@ -44,7 +44,7 @@ export type PaletteItem = {
   run: () => void
 }
 
-export type PalettePage = 'chat' | 'sessions' | 'goals' | 'accounts' | 'usage' | 'settings'
+export type PalettePage = 'chat' | 'sessions' | 'accounts' | 'usage' | 'settings'
 
 export type PaletteHandlers = {
   newSession: () => void
@@ -84,7 +84,6 @@ const PAGE_NAV_BY_COMMAND: Readonly<Record<string, PalettePage>> = {
   usage: 'accounts',
   stats: 'accounts',
   resume: 'sessions',
-  goals: 'goals',
   tasks: 'chat',
   bashes: 'chat',
   agents: 'settings',

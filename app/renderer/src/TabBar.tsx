@@ -48,7 +48,6 @@ export type TabBarEntry =
 
 const PAGE_LABELS: Record<PageTab, string> = {
   scheduled: 'Scheduled',
-  goals: 'Goals',
   accounts: 'Accounts',
   usage: 'Analytics',
   settings: 'Settings',

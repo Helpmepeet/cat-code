@@ -115,9 +115,9 @@ test('a hover-expanded destination remains direct and dismisses the overlay afte
     expect(aside!.className).toContain('sidebar-expanded')
 
     const destination = tree.container.querySelector<HTMLButtonElement>(
-      '[data-sidebar-nav-id="goals"]',
+      '[data-sidebar-nav-id="scheduled"]',
     )
-    expect(destination?.getAttribute('aria-label')).toBe('Goals')
+    expect(destination?.getAttribute('aria-label')).toBe('Scheduled')
     expect(
       tree.container.querySelector('[data-sidebar-nav-id="sessions"]'),
     ).toBeNull()
@@ -126,7 +126,7 @@ test('a hover-expanded destination remains direct and dismisses the overlay afte
     await act(async () => {
       destination!.click()
     })
-    expect(selections).toEqual(['goals'])
+    expect(selections).toEqual(['scheduled'])
     expect(aside!.className).toContain('w-12')
   })
 })
@@ -153,12 +153,12 @@ test('selecting a destination preserves an explicitly pinned sidebar', async () 
   expect(tree.container.querySelector('[aria-label="Unpin sidebar"]')).not.toBeNull()
 
   const destination = tree.container.querySelector<HTMLButtonElement>(
-    '[data-sidebar-nav-id="goals"]',
+    '[data-sidebar-nav-id="scheduled"]',
   )
   await act(async () => {
     destination!.click()
   })
-  expect(selections).toEqual(['goals'])
+  expect(selections).toEqual(['scheduled'])
   expect(aside!.className).toContain('sidebar-expanded')
   expect(tree.container.querySelector('[aria-label="Unpin sidebar"]')).not.toBeNull()
 
@@ -318,7 +318,7 @@ test('the open footer stays the same one-line strip across pointer movement, wit
     const archived = sessionRow('Archived')
     const tree = await harness.mount(sidebar({
       accountAlias: 'main',
-      activeView: 'goals',
+      activeView: 'scheduled',
       accountsNeedingSignIn: 2,
       rows: [
         sessionRow('Low project', { cwd: '/tmp/low-project' }),
@@ -344,15 +344,15 @@ test('the open footer stays the same one-line strip across pointer movement, wit
     const hiddenToggle = [...aside.querySelectorAll('button')].find(button =>
       button.textContent === 'Show 1 hidden project',
     )
-    expect(destinations).toHaveLength(5)
+    expect(destinations).toHaveLength(4)
     expect(footer.firstElementChild?.className).toContain('flex items-center')
     expect(footer.firstElementChild?.firstElementChild?.textContent).toContain('main')
-    expect(destinations.map(button => button.textContent)).toEqual(['', '', '', '', ''])
+    expect(destinations.map(button => button.textContent)).toEqual(['', '', '', ''])
     expect(destinations.map(button => button.getAttribute('aria-label'))).toEqual([
-      'Scheduled', 'Goals', 'Accounts, 2 Codex accounts need sign-in', 'Analytics', 'Settings',
+      'Scheduled', 'Accounts, 2 Codex accounts need sign-in', 'Analytics', 'Settings',
     ])
-    expect(destinations[1]!.getAttribute('aria-current')).toBe('page')
-    expect(destinations[2]!.querySelector('[data-sidebar-nav-badge="accounts"]')).not.toBeNull()
+    expect(destinations[0]!.getAttribute('aria-current')).toBe('page')
+    expect(destinations[1]!.querySelector('[data-sidebar-nav-badge="accounts"]')).not.toBeNull()
     expect(lowRow).not.toBeNull()
     expect(archives).toBeDefined()
     expect(hiddenToggle).toBeDefined()
@@ -378,7 +378,7 @@ test('the open footer stays the same one-line strip across pointer movement, wit
 test('every collapsed destination stays put under mouse hover and dispatches only its own click', async () => {
   await withStubbedRects(async () => {
     for (const accountAlias of [null, 'main']) {
-      for (const [index, id] of ['scheduled', 'goals', 'accounts', 'usage', 'settings'].entries()) {
+      for (const [index, id] of ['scheduled', 'accounts', 'usage', 'settings'].entries()) {
         const calls: string[] = []
         const tree = await harness.mount(sidebar({
           accountAlias,
@@ -497,7 +497,7 @@ test('pointer movement never replaces a focused open-footer destination', async 
     const aside = tree.container.querySelector('aside')!
     await hoverOpenAt(aside, 200)
     const destination = tree.container.querySelector<HTMLButtonElement>(
-      '[data-sidebar-nav-id="goals"]',
+      '[data-sidebar-nav-id="scheduled"]',
     )!
     await act(async () => { destination.focus() })
     await act(async () => {
@@ -525,13 +525,13 @@ test('keyboard entry preserves focus when the collapsed navigation is replaced',
     await hoverOpenAt(aside, BAND_TOP + 1)
     expect(aside.className).toContain('w-12')
     const destination = tree.container.querySelector<HTMLButtonElement>(
-      '[data-sidebar-nav-id="goals"]',
+      '[data-sidebar-nav-id="scheduled"]',
     )!
     await act(async () => { destination.focus() })
     expect(destination.isConnected).toBe(false)
     expect(aside.className).toContain('sidebar-expanded')
     expect(document.activeElement).toBe(
-      tree.container.querySelector('[data-sidebar-nav-id="goals"]'),
+      tree.container.querySelector('[data-sidebar-nav-id="scheduled"]'),
     )
   })
 })

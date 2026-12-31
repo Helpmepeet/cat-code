@@ -5,7 +5,6 @@ import type {
   SessionId,
   ThreadGoalSnapshot,
 } from '../../shared/protocol.js'
-import type { MergedSessionRow } from './sessionsCatalogState.js'
 import { removeSessionKey, type SessionRemoved } from './sessionRemoval.js'
 
 export type GoalMemoryState = {
@@ -13,13 +12,6 @@ export type GoalMemoryState = {
 }
 
 export type GoalMemoryAction = { type: 'frame'; frame: ServerFrame } | SessionRemoved
-
-export type ThreadGoalRow = {
-  displayLabel: string
-  cwd: string
-  appSessionId: SessionId
-  goal: ThreadGoalSnapshot
-}
 
 export function createGoalMemoryState(): GoalMemoryState {
   return { goals: {} }
@@ -43,25 +35,6 @@ export function reduceGoalMemoryState(
   }
 
   return state
-}
-
-export function selectThreadGoalRows(
-  state: GoalMemoryState,
-  roster: readonly Pick<MergedSessionRow, 'sessionId' | 'appSessionId' | 'cwd' | 'displayLabel'>[],
-): ThreadGoalRow[] {
-  const rows: ThreadGoalRow[] = []
-  for (const row of roster) {
-    if (row.appSessionId === null) continue
-    const goal = state.goals[row.appSessionId]
-    if (goal === undefined || goal === null) continue
-    rows.push({
-      displayLabel: row.displayLabel,
-      cwd: row.cwd,
-      appSessionId: row.appSessionId,
-      goal,
-    })
-  }
-  return rows
 }
 
 export function selectThreadGoalSnapshot(

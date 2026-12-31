@@ -681,7 +681,7 @@ test('P4-53 — collapsed and expanded nav buttons share generic focus-handoff i
   const collapsed = renderSidebar()
   const expanded = renderSidebar({ menuActive: true })
   for (const id of [
-    'goals',
+    'scheduled',
     'accounts',
     'usage',
     'settings',
@@ -1024,7 +1024,7 @@ test('the open rail has every destination directly available in its icon strip',
   expect(html).not.toContain('inert=""')
   expect(html).not.toContain('data-sidebar-nav-id="sessions"')
   expect(html).not.toContain('data-sidebar-nav-id="chat"')
-  for (const id of ['goals', 'accounts', 'usage', 'settings']) {
+  for (const id of ['scheduled', 'accounts', 'usage', 'settings']) {
     expect(html).toContain(`data-sidebar-nav-id="${id}"`)
   }
   expect(html).toContain('aria-label="Analytics"')
@@ -1036,7 +1036,7 @@ test('the collapsed rail keeps the account glyph below the destinations like the
   expect(html).toContain('title="Active account: pubmtaki"')
   expect(html).toContain('>P<')
   for (const id of [
-    'goals',
+    'scheduled',
     'accounts',
     'usage',
     'settings',

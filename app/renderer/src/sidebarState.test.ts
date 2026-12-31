@@ -67,7 +67,7 @@ describe('selectSidebarNavFocusHandoff', () => {
     for (const id of [
       'chat',
       'sessions',
-      'goals',
+      'scheduled',
       'accounts',
       'settings',
     ] as const) {
@@ -293,7 +293,7 @@ test('resolveNavSelection routes every enabled Sidebar.tsx NAV id to itself', ()
   // the routing-decision half of the fix; it cannot exercise a live click
   // (the DOM suite covers clicks), only that the pure decision is correct for
   // every id NavItemRail calls it with in both rail states.
-  const ids = ['scheduled', 'goals', 'accounts', 'usage', 'settings'] as const
+  const ids = ['scheduled', 'accounts', 'usage', 'settings'] as const
   for (const id of ids) {
     expect(resolveNavSelection({ id, enabled: true })).toBe(id)
   }

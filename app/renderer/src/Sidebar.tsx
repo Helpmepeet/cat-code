@@ -253,7 +253,7 @@ export type RowReorderHandlers = {
 }
 
 type NavItem = {
-  id: 'scheduled' | 'goals' | 'accounts' | 'usage' | 'settings'
+  id: 'scheduled' | 'accounts' | 'usage' | 'settings'
   label: string
   /** Wired to a built view. Unbuilt destinations render disabled + flagged. */
   enabled: boolean
@@ -264,13 +264,12 @@ type NavItem = {
 // destination only spends vertical space and competes with the primary path.
 const NAV: NavItem[] = [
   { id: 'scheduled', label: 'Scheduled', enabled: true, icon: <ScheduledIcon /> },
-  { id: 'goals', label: 'Goals', enabled: true, icon: <GoalsIcon /> },
   { id: 'accounts', label: 'Accounts', enabled: true, icon: <AccountsIcon /> },
   { id: 'usage', label: 'Analytics', enabled: true, icon: <UsageBarsIcon className="size-4" strokeWidth="1.5" /> },
   { id: 'settings', label: 'Settings', enabled: true, icon: <SettingsIcon /> },
 ]
 
-type SidebarView = 'chat' | 'sessions' | 'scheduled' | 'goals' | 'accounts' | 'usage' | 'settings'
+type SidebarView = 'chat' | 'sessions' | 'scheduled' | 'accounts' | 'usage' | 'settings'
 
 export const Sidebar = memo(function Sidebar({
   rows,
@@ -2146,27 +2145,6 @@ function ScheduledIcon() {
     >
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.5V12l3 2" />
-    </svg>
-  )
-}
-
-function GoalsIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <circle cx="12" cy="12" r="8.5" />
-      <line x1="12" y1="2" x2="12" y2="6" />
-      <line x1="12" y1="18" x2="12" y2="22" />
-      <line x1="2" y1="12" x2="6" y2="12" />
-      <line x1="18" y1="12" x2="22" y2="12" />
     </svg>
   )
 }

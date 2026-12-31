@@ -11,10 +11,8 @@ import {
   reduceGoalMemoryState,
   selectInstructionFilesByType,
   selectMemoryInstructionCounts,
-  selectThreadGoalRows,
   selectThreadGoalSnapshot,
 } from './goalMemoryState.js'
-import type { MergedSessionRow } from './sessionsCatalogState.js'
 
 const GOAL: ThreadGoalSnapshot = {
   threadId: 'thread-1',
@@ -94,92 +92,6 @@ test('retains goals on lifecycle reset', () => {
   })
 
   expect(selectThreadGoalSnapshot(state, 'a')).toEqual(GOAL)
-})
-
-test('aggregates roster goals by appSessionId in catalog order', () => {
-  let state = reduceGoalMemoryState(createGoalMemoryState(), {
-    type: 'frame',
-    frame: goalFrame('app-a', GOAL),
-  })
-  const secondGoal = { ...GOAL, goalId: 'goal-2', objective: 'Review beta' }
-  state = reduceGoalMemoryState(state, {
-    type: 'frame',
-    frame: goalFrame('app-b', secondGoal),
-  })
-
-  const roster = [
-    {
-      sessionId: 'engine-a',
-      appSessionId: 'app-a',
-      cwd: '/workspace/alpha',
-      displayLabel: 'Alpha session',
-    },
-    {
-      sessionId: 'engine-b',
-      appSessionId: 'app-b',
-      cwd: '/workspace/beta',
-      displayLabel: 'Beta session',
-    },
-  ] satisfies Array<
-    Pick<MergedSessionRow, 'sessionId' | 'appSessionId' | 'cwd' | 'displayLabel'>
-  >
-
-  expect(selectThreadGoalRows(state, roster)).toEqual([
-    {
-      appSessionId: 'app-a',
-      cwd: '/workspace/alpha',
-      displayLabel: 'Alpha session',
-      goal: GOAL,
-    },
-    {
-      appSessionId: 'app-b',
-      cwd: '/workspace/beta',
-      displayLabel: 'Beta session',
-      goal: secondGoal,
-    },
-  ])
-})
-
-test('excludes stale goals, history rows, and roster rows with null goals', () => {
-  let state = reduceGoalMemoryState(createGoalMemoryState(), {
-    type: 'frame',
-    frame: goalFrame('stale', GOAL),
-  })
-  state = reduceGoalMemoryState(state, {
-    type: 'frame',
-    frame: goalFrame('cleared', null),
-  })
-  state = reduceGoalMemoryState(state, {
-    type: 'frame',
-    frame: goalFrame('visible', { ...GOAL, goalId: 'visible-goal' }),
-  })
-
-  const roster = [
-    {
-      sessionId: 'engine-cleared',
-      appSessionId: 'cleared',
-      cwd: '/workspace/cleared',
-      displayLabel: 'Cleared session',
-    },
-    {
-      sessionId: 'engine-history',
-      appSessionId: null,
-      cwd: '/workspace/history',
-      displayLabel: 'History session',
-    },
-    {
-      sessionId: 'engine-visible',
-      appSessionId: 'visible',
-      cwd: '/workspace/visible',
-      displayLabel: 'Visible session',
-    },
-  ] satisfies Array<
-    Pick<MergedSessionRow, 'sessionId' | 'appSessionId' | 'cwd' | 'displayLabel'>
-  >
-
-  expect(selectThreadGoalRows(state, roster).map(row => row.displayLabel)).toEqual([
-    'Visible session',
-  ])
 })
 
 test('a fresh null goal snapshot clears a retained goal', () => {

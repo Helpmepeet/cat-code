@@ -276,7 +276,6 @@ import {
 import {
   createGoalMemoryState,
   reduceGoalMemoryState,
-  selectThreadGoalRows,
   selectThreadGoalSnapshot,
 } from './goalMemoryState.js'
 import { selectComposerRail } from './composerRailModel.js'
@@ -371,7 +370,6 @@ import {
   selectLeaseSnapshot,
   selectSessionCodexAccount,
 } from './leaseState.js'
-import { GoalsPage } from './GoalsPage.js'
 import { AccountsPage } from './AccountsPage.js'
 import {
   loginVerb,
@@ -5381,8 +5379,6 @@ export function App() {
               projectBinding={settingsProjectBinding}
               projects={settingsProjects}
             />
-          ) : activeView === 'goals' ? (
-            <GoalsPage rows={selectThreadGoalRows(goalMemory, sessionCatalogRows)} />
           ) : activeView === 'usage' ? (
             <UsagePage state={usageDashboard} selection={usageSelection} onSelectionChange={setUsageSelection} sessionRows={sessionCatalogRows} onOpenSession={openCatalogRow} onRefresh={() => getBridge().refreshUsageDashboard()} />
           ) : activeView === 'accounts' ? (

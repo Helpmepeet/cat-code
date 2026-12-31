@@ -199,13 +199,13 @@ test('a newly opened page enters once and retains its mixed keyboard slot', asyn
     navigationTabs: [{ kind: 'session', model: first }], selectedTarget: { kind: 'session', sessionId: 'first' },
   }))
   const withPage = () => createElement(TabBar, { ...props,
-    navigationTabs: [{ kind: 'session', model: first }, { kind: 'page', page: 'goals' }], selectedTarget: { kind: 'page', page: 'goals' },
+    navigationTabs: [{ kind: 'session', model: first }, { kind: 'page', page: 'scheduled' }], selectedTarget: { kind: 'page', page: 'scheduled' },
   })
   await tree.render(withPage())
   await tree.render(withPage())
   const entering = tree.container.querySelectorAll('[role="tab"].animate-tab-in')
   expect(entering).toHaveLength(1)
-  expect(entering[0]?.getAttribute('aria-label')).toBe('Goals page')
+  expect(entering[0]?.getAttribute('aria-label')).toBe('Scheduled page')
   await act(async () => { entering[0]?.dispatchEvent(new Event('animationend', { bubbles: true })) })
   await tree.render(withPage())
   expect(tree.container.querySelector('.animate-tab-in')).toBeNull()

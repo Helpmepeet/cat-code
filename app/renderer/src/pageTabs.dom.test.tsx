@@ -42,7 +42,8 @@ async function mountApp(
   readProjectRoutes: CatCodeBridge['readProjectRoutes'] = async () => [],
 ) {
   window.localStorage.clear()
-  let hostListener: (event: HostEvent) => void = () => {}
+  const hostListeners = new Set<(event: HostEvent) => void>()
+  const hostListener = (event: HostEvent) => { for (const listener of hostListeners) listener(event) }
   let frameListener: (frames: ServerFrame[]) => void = () => {}
   const lifecycle: string[] = []
   const notificationVisibility: NotificationVisibility[] = []
@@ -50,7 +51,7 @@ async function mountApp(
   const usageRefreshes: string[] = []
   const bridge: Partial<CatCodeBridge> & NotificationVisibilityBridge = {
     subscribe: listener => { frameListener = listener; return () => {} },
-    subscribeHost: listener => { hostListener = listener; return () => {} },
+    subscribeHost: listener => { hostListeners.add(listener); return () => { hostListeners.delete(listener) } },
     listSessions: async () => sessions, readProjectRoutes, readSessionsCatalog: async () => null,
     rendererReady: () => {}, recordRenderCommit: () => {},
     refreshUsageDashboard: () => { usageRefreshes.push('refresh') },
@@ -141,7 +142,7 @@ test('notification attention follows only the rendered transcript, never page ta
   expect(app.notificationVisibility.at(-1)?.sessionId).toBe('a')
   await app.click('Session b, live')
   expect(app.notificationVisibility.at(-1)?.sessionId).toBe('b')
-  for (const page of ['Settings', 'Analytics', 'Accounts', 'Goals']) {
+  for (const page of ['Settings', 'Analytics', 'Accounts', 'Scheduled']) {
     await app.click(page)
     expect(app.notificationVisibility.at(-1)?.sessionId).toBeNull()
   }
@@ -193,7 +194,7 @@ test('Analytics activation requests one collection per App document, including w
   expect(app.usageRefreshes).toHaveLength(1)
   await app.click('Refresh analytics')
   expect(app.usageRefreshes).toHaveLength(2)
-  await app.click('Goals')
+  await app.click('Scheduled')
   await app.click('Analytics')
   expect(app.usageRefreshes).toHaveLength(2)
   await harness.unmountAll()
@@ -211,16 +212,16 @@ test('StrictMode replay does not send a second Analytics activation', async () =
 
 test('all sidebar pages share a unique strip and closing pages returns to the chat', async () => {
   const app = await mountApp()
-  for (const title of ['Goals', 'Accounts', 'Analytics', 'Settings']) {
+  for (const title of ['Scheduled', 'Accounts', 'Analytics', 'Settings']) {
     await app.click(title)
     expect(app.selected()).toEqual([`${title} page`])
     expect(app.tree.container.querySelector('main')?.textContent).toContain(title)
   }
-  await app.click('Goals')
-  expect(app.tabs().map(t => t.getAttribute('aria-label'))).toEqual(['Session created, live', 'Goals page', 'Accounts page', 'Analytics page', 'Settings page'])
+  await app.click('Scheduled')
+  expect(app.tabs().map(t => t.getAttribute('aria-label'))).toEqual(['Session created, live', 'Scheduled page', 'Accounts page', 'Analytics page', 'Settings page'])
   await app.click('Close Analytics page')
-  expect(app.selected()).toEqual(['Goals page'])
-  const close = app.tree.container.querySelector<HTMLElement>('[aria-label="Close Goals page"]')!
+  expect(app.selected()).toEqual(['Scheduled page'])
+  const close = app.tree.container.querySelector<HTMLElement>('[aria-label="Close Scheduled page"]')!
   await act(async () => {
     close.focus()
     close.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true }))
@@ -517,11 +518,11 @@ test.each(['ready', 'spawning'] as const)('unsent text survives pagehide and App
 test('page close and numeric selection focus the matching conversation instead of retained context', async () => {
   const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('b')])
   await app.key('2')
-  await app.click('Goals')
+  await app.click('Scheduled')
   await app.key('1')
   expect(app.notificationVisibility.at(-1)).toEqual({ sessionId: 'a', visible: true })
   await app.key('3')
-  for (const [key, label] of [['ArrowLeft', 'Session b,'], ['Home', 'Session a,'], ['End', 'Goals page']]) {
+  for (const [key, label] of [['ArrowLeft', 'Session b,'], ['Home', 'Session a,'], ['End', 'Scheduled page']]) {
     const selected = app.tabs().find(t => t.getAttribute('aria-selected') === 'true')!
     await act(async () => { selected.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
     expect(app.selected()[0]).toContain(label!)
@@ -534,7 +535,7 @@ test('page close and numeric selection focus the matching conversation instead o
 
 test('session close immediately selects a page neighbor, stays dismissed on refusal, and late close preserves newer selection', async () => {
   const app = await mountApp([sessionDescriptor('a')])
-  await app.click('Goals')
+  await app.click('Scheduled')
   await app.host({ type: 'session-added', session: sessionDescriptor('b') })
   await app.frames(ready('b'))
   await app.key('3')
@@ -542,26 +543,26 @@ test('session close immediately selects a page neighbor, stays dismissed on refu
   const closeRequests: string[] = []
   window.catcode.closeSession = async id => { closeRequests.push(id); return closing.promise }
   await app.key('w')
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   expect(app.tabs().some(tab => tab.getAttribute('aria-label')?.startsWith('Session b,'))).toBe(false)
   expect(app.notificationVisibility.at(-1)).toEqual({ sessionId: null, visible: true })
   await act(async () => { closing.resolve({ ok: false, error: { code: 'session_unreachable', message: 'Synthetic close refusal' } }) })
   await app.host({ type: 'session-status', session: sessionDescriptor('b') })
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   expect(app.tabs().some(tab => tab.getAttribute('aria-label')?.startsWith('Session b,'))).toBe(false)
   const retry = deferred<Awaited<ReturnType<CatCodeBridge['closeSession']>>>()
   window.catcode.closeSession = async id => { closeRequests.push(id); return retry.promise }
   await app.click('Retry stop')
   expect(closeRequests).toEqual(['b', 'b'])
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   await act(async () => { retry.resolve({ ok: true, value: undefined }) })
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   expect(app.tabs().some(tab => tab.getAttribute('aria-label')?.startsWith('Session b,'))).toBe(false)
   const background = deferred<Awaited<ReturnType<CatCodeBridge['closeSession']>>>()
   window.catcode.closeSession = async () => background.promise
   await app.key('1')
   await app.key('w')
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   await app.click('Settings')
   await act(async () => { background.resolve({ ok: true, value: undefined }) })
   expect(app.selected()).toEqual(['Settings page'])
@@ -621,7 +622,7 @@ test.each(['preview', 'restore', 'create', 'history'] as const)('late %s complet
     if (!row) throw new Error('missing restore row')
     await act(async () => { row.click() })
   }
-  await app.click('Goals')
+  await app.click('Scheduled')
   if (operation === 'preview') {
     const cache: TranscriptCache = { header: { appSessionId: 'dead', engineSessionId: 'engine-dead', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', guardVersion: 1, writtenAt: 0 }, frames: [] }
     await act(async () => { pending.resolve(cache) })
@@ -631,13 +632,13 @@ test.each(['preview', 'restore', 'create', 'history'] as const)('late %s complet
     await act(async () => { pending.resolve(sessionDescriptor(id)) })
     await app.frames(ready(id))
   }
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   expect(app.tabs()).toHaveLength(3)
   if (operation === 'preview') {
     await app.host({ type: 'session-added', session: sessionDescriptor('dead') })
     await app.frames(ready('dead'))
     expect(app.tabs()).toHaveLength(3)
-    expect(app.selected()).toEqual(['Goals page'])
+    expect(app.selected()).toEqual(['Scheduled page'])
     expect(app.lifecycle).toEqual(['create'])
   }
 })
@@ -669,12 +670,12 @@ test('the tab bar offers no split view and session tabs are not draggable', asyn
 
 test('catalog exclusions and background park, crash, and restart never replace the selected page', async () => {
   const app = await mountApp([sessionDescriptor('a'), sessionDescriptor('sdk')])
-  await app.click('Goals')
+  await app.click('Scheduled')
   await app.frames({ kind: 'workspace-trust.snapshot', protocolVersion: PROTOCOL_VERSION, sessionId: 'sdk', workspaceTrust: { trusted: false, trustRoot: '/tmp/sdk', detectedRepo: null } })
   await app.host({ type: 'sessions-catalog', catalog: { capturedAtMs: 1, truncated: false, entries: [catalogEntry('engine-sdk', { isInteractive: false })] } })
   expect(app.tabs()).toHaveLength(2)
   await app.key('2')
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   for (const descriptor of [
     sessionDescriptor('a', { status: 'disconnected', restorable: true, parked: true }),
     sessionDescriptor('a', { status: 'disconnected', restorable: true }),
@@ -682,7 +683,7 @@ test('catalog exclusions and background park, crash, and restart never replace t
     sessionDescriptor('a'),
   ]) {
     await app.host({ type: 'session-status', session: descriptor })
-    expect(app.selected()).toEqual(['Goals page'])
+    expect(app.selected()).toEqual(['Scheduled page'])
     expect(app.tabs()).toHaveLength(2)
   }
   await app.host({ type: 'session-removed', appSessionId: 'a' })
@@ -930,13 +931,13 @@ async function branchDraft() {
 
 test('branch handoff carries draft, paste IDs, unchanged image and file token in the same tab slot', async () => {
   const app = await branchDraft()
-  await app.click('Goals')
+  await app.click('Scheduled')
   await app.host({ type: 'session-added', session: sessionDescriptor('replacement') })
   await app.host({ type: 'session-removed', appSessionId: 'a' })
-  expect(app.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['Session a, live', 'Session b, live', 'Goals page', 'Session replacement, live'])
+  expect(app.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['Session a, live', 'Session b, live', 'Scheduled page', 'Session replacement, live'])
   await act(async () => { app.pending.resolve({ ok: true, value: sessionDescriptor('replacement') }) })
-  expect(app.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['Session replacement, live', 'Session b, live', 'Goals page'])
-  expect(app.selected()).toEqual(['Goals page'])
+  expect(app.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['Session replacement, live', 'Session b, live', 'Scheduled page'])
+  expect(app.selected()).toEqual(['Scheduled page'])
   await app.key('1')
   await app.frames(ready('replacement'))
   expect(app.composer().textContent).toContain('unsent draft ')

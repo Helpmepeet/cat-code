@@ -29,10 +29,10 @@ test('rail labels show account sign-in details, hide on leave, and follow focus'
   expect(tip()?.parentElement).toBe(document.body)
   await act(async () => { accounts.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
   expect(tip()).toBeNull()
-  const goals = tree.container.querySelector<HTMLButtonElement>('[data-sidebar-nav-id="goals"]')!
-  await act(async () => { goals.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
-  expect(tip()?.textContent).toBe('Goals')
-  await act(async () => { goals.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
+  const scheduled = tree.container.querySelector<HTMLButtonElement>('[data-sidebar-nav-id="scheduled"]')!
+  await act(async () => { scheduled.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+  expect(tip()?.textContent).toBe('Scheduled')
+  await act(async () => { scheduled.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
   // Focus is handed from the collapsed rail to the corresponding expanded item.
   await act(async () => { accounts.focus() })
   expect(tip()?.textContent).toBe('Accounts, 2 Codex accounts need sign-in')

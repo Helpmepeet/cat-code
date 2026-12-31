@@ -152,13 +152,6 @@
   "composerDom.ts": {
     "'inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[5px] border-none bg-transparent p-0 text-text-subtle transition-colors hover:bg-tone-danger/10 hover:text-tone-danger'": 1
   },
-  "goalsPageModel.ts": {
-    "blocked: 'border-tone-warn/30 bg-tone-warn/10 text-tone-warn',": 1,
-    "stalled: 'border-tone-warn/30 bg-tone-warn/10 text-tone-warn',": 1,
-    "budget_limited: 'border-tone-warn/30 bg-tone-warn/10 text-tone-warn',": 1,
-    "usage_limited: 'border-tone-warn/30 bg-tone-warn/10 text-tone-warn',": 1,
-    "failed: 'border-tone-danger/30 bg-tone-danger/10 text-tone-danger',": 1
-  },
   "toolCardPalette.ts": {
     "del: 'text-tone-danger',": 1
   }
