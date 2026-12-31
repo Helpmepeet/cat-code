@@ -20,14 +20,15 @@ async function mountAccountsApp(refusedVerbs: AccountVerbMessage['type'][] = [],
   const calls: AccountVerbMessage[] = []
   const lifecycleCalls: string[] = []
   const toasts: string[] = []
-  let hostEvent: (event: HostEvent) => void = () => {}
+  const hostListeners = new Set<(event: HostEvent) => void>()
+  const hostEvent = (event: HostEvent) => { for (const listener of hostListeners) listener(event) }
   let frames: (frames: ServerFrame[]) => void = () => {}
   let lidUpdate: (view: LidModeView) => void = () => {}
   const lidCommands: LidModeCommand[] = []
   const lidView: LidModeView = { phase: 'unresolved', mode: null, allowance: 0, remainingSeconds: 0, workAvailable: false, activeSessions: 0, activeSubagents: 0, waitingForApproval: false, installed: true, sleepRequested: false, error: 'Synthetic restoration failure' }
   const bridge: Partial<CatCodeBridge> = {
     subscribe: listener => { frames = listener; return () => {} },
-    subscribeHost: listener => { hostEvent = listener; return () => {} },
+    subscribeHost: listener => { hostListeners.add(listener); return () => { hostListeners.delete(listener) } },
     listSessions: async () => recovery ? [sessionDescriptor('recovery-chat')] : [],
     readProjectRoutes: async () => [],
     readSessionsCatalog: async () => null,
