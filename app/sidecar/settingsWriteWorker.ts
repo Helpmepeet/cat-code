@@ -44,11 +44,11 @@ async function readRequest(): Promise<SettingsWriteWorkerRequest> {
 
 async function main(): Promise<void> {
   const request = await readRequest()
-  const { createSidecarSettingsDomain, loadAvailableSettingOptions } =
+  const { createSidecarSettingsDomain, loadWorkerSettingOptions } =
     await import('./settingsDomain.js')
   await bootstrapWorkerEngine()
   const domain = createSidecarSettingsDomain(
-    await loadAvailableSettingOptions(process.cwd()),
+    await loadWorkerSettingOptions(process.cwd()),
     { userScope: request.verb.source === 'userSettings' },
   )
   // A failed source read cannot establish the settings/policy floor. In that

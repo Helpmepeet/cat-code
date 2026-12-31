@@ -55,7 +55,7 @@ test('Fast Auto mode reviews are visible in model settings and default off indep
       <SettingsPane
         layer="userSettings"
         onWrite={noop}
-        pane="model"
+        pane="permissions"
         keys={['autoModeFastMode']}
         snapshot={snapshot({
           layers: [{
@@ -160,7 +160,7 @@ test('a managed key renders disabled with the Managed badge and the enforced not
     <SettingsPane
       layer="userSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'policySettings', origin: '/policy.json', keys: ['autoModeFastMode'] },
@@ -427,6 +427,7 @@ test('every pane renders at its defaults without throwing, snapshot or not', () 
     'privacy',
     'theme',
     'memory',
+    'permissions',
   ] as const) {
     const html = renderToStaticMarkup(
       <SettingsPane layer="userSettings" onWrite={noop} pane={pane} snapshot={null} />,
@@ -439,7 +440,7 @@ test('every pane renders at its defaults without throwing, snapshot or not', () 
 
 test('the deprecated and terminal-only keys are no longer rendered anywhere', () => {
   const rendered = (
-    ['general', 'model', 'privacy', 'theme', 'memory'] as const
+    ['general', 'model', 'privacy', 'theme', 'memory', 'permissions'] as const
   ).flatMap(pane => settingsPaneSpecs(pane).map(spec => spec.key))
   for (const gone of [
     'includeCoAuthoredBy',
@@ -743,7 +744,7 @@ test('a key set in this scope names the value reset will reveal', () => {
     <SettingsPane
       layer="userSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
@@ -761,7 +762,7 @@ test('a key set in this scope names the value reset will reveal', () => {
     <SettingsPane
       layer="projectSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'projectSettings', origin: '/repo/settings.json', keys: ['autoModeFastMode'] },
@@ -785,7 +786,7 @@ test('a key PINNED at its own built-in default still offers Reset — the pin is
     <SettingsPane
       layer="userSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
@@ -801,7 +802,7 @@ test('a key PINNED at its own built-in default still offers Reset — the pin is
   expect(rowFor(withPin, 'Fast Auto mode reviews')).toContain('aria-checked="false"')
 
   const unset = renderToStaticMarkup(
-    <SettingsPane layer="userSettings" onWrite={noop} pane="model" snapshot={snapshot({})} />,
+    <SettingsPane layer="userSettings" onWrite={noop} pane="permissions" snapshot={snapshot({})} />,
   )
   // Same displayed value, nothing to remove, so no affordance.
   expect(rowFor(unset, 'Fast Auto mode reviews')).toContain('aria-checked="false"')
@@ -813,7 +814,7 @@ test('a value merely INHERITED from a lower layer is not this scope’s to reset
     <SettingsPane
       layer="localSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
@@ -835,7 +836,7 @@ test('a policy-managed key offers no reset, and neither does an unread pane', ()
     <SettingsPane
       layer="userSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'policySettings', origin: '/policy.json', keys: ['autoModeFastMode'] },
@@ -853,7 +854,7 @@ test('a policy-managed key offers no reset, and neither does an unread pane', ()
   expect(managed).not.toContain('Reset to default')
 
   const unread = renderToStaticMarkup(
-    <SettingsPane layer="userSettings" onWrite={noop} pane="model" snapshot={null} />,
+    <SettingsPane layer="userSettings" onWrite={noop} pane="permissions" snapshot={null} />,
   )
   expect(unread).not.toContain('Reset to default')
 
@@ -862,7 +863,7 @@ test('a policy-managed key offers no reset, and neither does an unread pane', ()
       engine="absent"
       layer="projectSettings"
       onWrite={noop}
-      pane="model"
+      pane="permissions"
       snapshot={snapshot({
         layers: [
           { source: 'projectSettings', origin: '/repo/s.json', keys: ['autoModeFastMode'] },

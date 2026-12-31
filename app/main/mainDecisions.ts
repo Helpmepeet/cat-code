@@ -124,7 +124,7 @@ export const SIDECAR_RUNTIME_ARGS = [
  * and expose it to the launch sweep. `mainDecisions.test.ts` asserts this.
  *
  * `runtimeFlags` records which modes carry `SIDECAR_RUNTIME_ARGS` in
- * DEVELOPMENT. Disposable readers do not carry session runtime flags. The
+ * DEVELOPMENT. Most disposable readers do not carry session runtime flags. The
  * settings inventory reader keeps full config discovery so user/project skills
  * and agents remain visible before a chat starts.
  *
@@ -143,8 +143,11 @@ export const SIDECAR_MODE_ENTRIES = {
   'catalog': { file: 'sessionsCatalogWorker.ts', runtimeFlags: false },
   'accounts-pool': { file: 'accountsPoolWorker.ts', runtimeFlags: false },
   'account-control': { file: 'accountControlWorker.ts', runtimeFlags: false },
-  'settings-inventory': { file: 'settingsInventoryWorker.ts', runtimeFlags: false },
-  'settings-write': { file: 'settingsWriteWorker.ts', runtimeFlags: false },
+  // Both parse settings files with the chats' own schema. Without the flags a
+  // saved Auto mode is invalid, the whole permissions block reads as absent,
+  // and the next write would drop the user's rules.
+  'settings-inventory': { file: 'settingsInventoryWorker.ts', runtimeFlags: true },
+  'settings-write': { file: 'settingsWriteWorker.ts', runtimeFlags: true },
   'preview-document': { file: 'previewDocumentWorker.ts', runtimeFlags: false },
   'workspace-listing': { file: 'workspaceListingWorker.ts', runtimeFlags: false },
   'workspace-trust': { file: 'workspaceTrustWorker.ts', runtimeFlags: false },

@@ -9,6 +9,8 @@ export type ModelChoice = {
   value: string | null
   label: string
   detail: string
+  /** The effort new chats on this model start at; absent when it takes none. */
+  effort?: { value: string; options: readonly { value: string; label: string }[] }
 }
 export type ModelGroup = { provider: ProviderFamily; status: string | null; choices: ModelChoice[] }
 
@@ -25,6 +27,14 @@ const providerOf = (model: string): ProviderFamily => model.startsWith('gpt-') ?
 const withoutName = (label: string, description: string | undefined) =>
   description?.startsWith(`${label} · `) ? description.slice(label.length + 3) : description ?? ''
 
+/** Effort options read "<model> <level>", and so does each model's saved value. */
+function selectEffort(snapshot: SettingsSnapshot | null, model: string): Pick<ModelChoice, 'effort'> {
+  const mine = (value: unknown): value is string => typeof value === 'string' && value.slice(0, value.lastIndexOf(' ')) === model
+  const options = selectAvailableOptions(snapshot, 'modelEffort').filter(option => mine(option.value))
+  const value = snapshot?.editableValues.find(entry => entry.key === 'modelEffort' && mine(entry.value))?.value
+  return options.length > 0 && typeof value === 'string' ? { effort: { value, options } } : {}
+}
+
 export function selectModelSettings(
   snapshot: SettingsSnapshot | null,
   layer: EditableSettingSource,
@@ -40,7 +50,12 @@ export function selectModelSettings(
 
   const choices: ModelChoice[] = options
     .filter(option => option.value !== SETTINGS_ENGINE_DEFAULT)
-    .map(option => ({ value: option.value, label: option.label, detail: withoutName(option.label, option.description) }))
+    .map(option => ({
+      value: option.value,
+      label: option.label,
+      detail: withoutName(option.label, option.description),
+      ...(layer === 'userSettings' ? selectEffort(snapshot, option.value) : {}),
+    }))
   // A saved model that is no longer offered still has to show as the choice.
   if (selected && !choices.some(choice => choice.value === selected)) {
     choices.push({ value: selected, label: selected, detail: 'Saved in your settings file' })

@@ -27,6 +27,7 @@ import { RemoteSettingsPage } from './RemoteSettingsPage.js'
 import type { RemoteSettingsOutcome } from './remoteSettingsState.js'
 import { SelectControl, SettingsPane } from './SettingsEditors.js'
 import { ModelSettings } from './ModelSettings.js'
+import { SettingsCategoryIcon } from './SettingsCategoryIcon.js'
 import type { UnusableProviders } from '../../shared/newChatFallback.js'
 import type { SettingWriteInput } from './SettingsEditors.js'
 import type { SettingsProjectBinding } from './settingsProjectBinding.js'
@@ -381,6 +382,7 @@ export function SettingsShell({
                   }}
                   type="button"
                 >
+                  <SettingsCategoryIcon category={entry.id} />
                   <span className="truncate">{entry.label}</span>
                   {entry.locked ? <LockIcon className="ml-auto h-3 w-3" /> : null}
                 </button>
@@ -747,7 +749,7 @@ function ScopeBody({
         <ModelSettings
           layer={writeLayer}
           onWrite={onSettingWrite}
-          pending={pendingSettingKeys.includes('model')}
+          pendingKeys={pendingSettingKeys}
           snapshot={snapshot}
           unusableProviders={unusableProviders}
         />
@@ -755,13 +757,13 @@ function ScopeBody({
     case 'permissions':
       return (
         <>
+          {settingsPane('permissions')}
           <PermissionsPane
             engine={engine}
             layer={writeLayer}
             sessionOpen={sessionOpen}
             snapshot={snapshot}
           />
-          {settingsPane('model', ['autoModeFastMode'], 'Auto mode')}
         </>
       )
     case 'privacy':
@@ -860,9 +862,9 @@ function PermissionsPane({
   const note = settingsRowNote(row)
   return (
     <>
-      <PaneSection title="Default mode">
+      {layer === 'userSettings' ? null : <PaneSection title="Default mode">
         <Field
-          desc="The mode a session starts in. Change it from the CLI."
+          desc="The mode a session starts in. Set yours under My defaults."
           editable={false}
           label="Default permission mode"
           settingKey="permissions.defaultMode"
@@ -891,7 +893,7 @@ function PermissionsPane({
             {note}
           </p>
         ) : null}
-      </PaneSection>
+      </PaneSection>}
       <PaneSection title="Rules">
         <p className="text-[12.5px] leading-relaxed text-text-subtle">
           Allow, deny and ask rules live under{' '}

@@ -296,7 +296,12 @@ test('Permissions and Policies use the durable inventory without a chat', async 
           { source: 'userSettings', origin: '/user/settings.json', keys: ['permissions.defaultMode'] },
           { source: 'policySettings', origin: '/managed/settings.json', keys: ['telemetry'] },
         ],
-        resolved: [{ key: 'telemetry', source: 'policySettings', editable: false, managed: true }],
+        resolved: [
+          { key: 'telemetry', source: 'policySettings', editable: false, managed: true },
+          { key: 'permissions.defaultMode', source: 'userSettings', editable: true, managed: false },
+        ],
+        editableValues: [{ key: 'permissions.defaultMode', value: 'acceptEdits', source: 'userSettings' }],
+        availableOptions: [{ key: 'permissions.defaultMode', options: [{ value: 'acceptEdits', label: 'Accept edits' }] }],
         policyOrigin: 'file',
         permissionDefaultMode: { value: 'acceptEdits', source: 'userSettings' },
       }
@@ -307,9 +312,7 @@ test('Permissions and Policies use the durable inventory without a chat', async 
     cwd: null,
     initialCategory: 'permissions',
   }))
-  expect(tree.container.textContent).toContain('Default permission mode')
-  expect(tree.container.textContent).toContain('acceptEdits')
-  // The permission mode itself stays read-only here.
+  expect(tree.container.querySelector<HTMLSelectElement>('select[aria-label="Starting mode"]')?.value).toBe('acceptEdits')
   expect(Array.from(tree.container.querySelectorAll('button[role="switch"]'), node => node.getAttribute('aria-label')))
     .toEqual(['Fast Auto mode reviews'])
   expect(tree.container.textContent).not.toContain('Open a session')

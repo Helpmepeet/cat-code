@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     { getDefaultAppState },
     { loadExtensionsSnapshot },
     { buildAgentConfigSnapshot },
-    { createSidecarSettingsDomain, loadAvailableSettingOptions },
+    { createSidecarSettingsDomain, loadWorkerSettingOptions },
     { readMemorySnapshotOnce },
   ] = await Promise.all([
     import('../../src/skills/loadSkillsDir.js'),
@@ -87,7 +87,7 @@ async function main(): Promise<void> {
   let settings = null
   try {
     settings = createSidecarSettingsDomain(
-      await loadAvailableSettingOptions(cwd),
+      await loadWorkerSettingOptions(cwd),
       { userScope: process.argv.includes('--user-settings-scope') },
     ).getSnapshot()
   } catch (error) {

@@ -12,6 +12,8 @@ const HIDDEN_KEYS: ReadonlySet<string> = new Set([
   'fastMode',
   // Turning thinking off only worsens results; effort is the useful control.
   'alwaysThinkingEnabled',
+  // Drawn beside each model by the Model page.
+  'modelEffort',
 ])
 
 export function settingsPaneSpecs(

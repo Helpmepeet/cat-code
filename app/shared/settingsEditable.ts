@@ -50,6 +50,7 @@ export type EditableSettingPane =
   | 'privacy'
   | 'theme'
   | 'memory'
+  | 'permissions'
 
 /** A single writable value crossing the wire — a non-secret scalar. */
 export type EditableSettingValue = boolean | string | number
@@ -136,6 +137,12 @@ export type EditableSettingSpec = {
   label: string
   description: string
   control: EditableSettingControl
+  /**
+   * Saved for the user only. The engine keeps some of these outside
+   * `settings.json` or ignores them in a repository's file, and nobody else's
+   * repository should choose how much a chat may do without asking.
+   */
+  userOnly?: true
 }
 
 /**
@@ -202,7 +209,45 @@ export const EDITABLE_SETTINGS: readonly EditableSettingSpec[] = [
       default: 'latest',
     },
   },
+  {
+    // Stored in the global config, not settings.json.
+    key: 'autoCompactEnabled',
+    pane: 'general',
+    label: 'Auto-compact',
+    description: 'Summarize a long chat automatically when it nears the model’s limit. Applies to open chats too.',
+    control: { kind: 'boolean', default: true },
+    userOnly: true,
+  },
+  // ── Permissions ────────────────────────────────────────────────────────────
+  {
+    // Its options are the sidecar's, and never include bypassing permissions
+    // (PERMISSION-BOUNDARY.md §3).
+    key: 'permissions.defaultMode',
+    pane: 'permissions',
+    label: 'Starting mode',
+    description: 'How new chats handle actions. Automatic uses Auto mode where it is available.',
+    control: { kind: 'dynamic-enum', maxLength: 40, default: SETTINGS_ENGINE_DEFAULT },
+    userOnly: true,
+  },
+  {
+    key: 'autoMode.model',
+    pane: 'permissions',
+    label: 'Auto mode reviewer',
+    description: 'The model that checks actions in Auto mode, using its own account. Automatic matches the chat’s provider.',
+    control: { kind: 'dynamic-enum', maxLength: 200, default: SETTINGS_ENGINE_DEFAULT },
+    userOnly: true,
+  },
   // ── Model & Inference ──────────────────────────────────────────────────────
+  {
+    // One row per model rather than one value: an option is "<model> <level>",
+    // so the sidecar's captured list decides which pairs may be written.
+    key: 'modelEffort',
+    pane: 'model',
+    label: 'Reasoning effort',
+    description: 'The effort each model starts on.',
+    control: { kind: 'dynamic-enum', maxLength: 200, default: '' },
+    userOnly: true,
+  },
   {
     key: 'model',
     pane: 'model',
@@ -236,7 +281,7 @@ export const EDITABLE_SETTINGS: readonly EditableSettingSpec[] = [
   },
   {
     key: 'autoModeFastMode',
-    pane: 'model',
+    pane: 'permissions',
     label: 'Fast Auto mode reviews',
     description:
       'Run supported GPT reviews on the legacy Auto mode classifier at higher speed and usage. Contextual Auto mode uses standard speed.',
@@ -294,6 +339,13 @@ export const EDITABLE_SETTINGS: readonly EditableSettingSpec[] = [
     control: { kind: 'boolean', default: true },
   },
   // ── Theme & Output ────────────────────────────────────────────────────────
+  {
+    key: 'language',
+    pane: 'theme',
+    label: 'Reply language',
+    description: 'Always answer in one language, whatever language you write in.',
+    control: { kind: 'dynamic-enum', maxLength: 60, default: SETTINGS_ENGINE_DEFAULT },
+  },
   {
     key: 'syntaxHighlightingDisabled',
     pane: 'theme',

@@ -277,7 +277,7 @@ const subscribedSonnet: ModelOption = {
   description: `${currentClaudeRelease('sonnet').label} · Best for everyday tasks`,
 }
 
-function getOpusPlanOption(): ModelOption {
+export function getOpusPlanOption(): ModelOption {
   const opus = currentClaudeRelease('opus').label
   const sonnet = currentClaudeRelease('sonnet').label
   return {

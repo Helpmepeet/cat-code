@@ -49,7 +49,15 @@ import {
   updateSettingsForSource,
 } from '../../src/utils/settings/settings.js'
 import { getAllOutputStyles } from '../../src/constants/outputStyles.js'
-import { getModelOptions, optionCoversModelSetting } from '../../src/utils/model/modelOptions.js'
+import { getModelOptions, getOpusPlanOption, optionCoversModelSetting } from '../../src/utils/model/modelOptions.js'
+import { getGlobalConfig, saveGlobalConfig } from '../../src/utils/config.js'
+import { matchClaudeRelease } from '../../src/utils/model/configs.js'
+import { getEffortLevelLabel, getSupportedEffortLevels, isEffortLevel, modelSupportsEffort } from '../../src/utils/effort.js'
+import { parseUserSpecifiedModel } from '../../src/utils/model/model.js'
+import { isModelAllowed } from '../../src/utils/model/modelAllowlist.js'
+import { getConfiguredAnthropicProvider, getProviderForModel } from '../../src/utils/model/providers.js'
+import { GPT_CLASSIFIER_FALLBACKS } from '../../src/utils/permissions/autoModeProviderLadder.js'
+import { modelMemory } from './modelMemory.js'
 import type {
   EditableSettingSource,
   EditableSettingValue,
@@ -304,6 +312,10 @@ function applySettingsVerb(
   verb: SettingsVerbMessage,
   availableOptions: AvailableSettingOptions,
 ): SettingsWriteResult {
+  const spec = EDITABLE_SETTINGS_BY_KEY.get(verb.key)
+  if (spec?.userOnly && verb.source !== 'userSettings') {
+    return { ok: false, message: `${verb.key} is a user setting`, changed: false }
+  }
   if (!isEditableSettingSource(verb.source)) {
     return { ok: false, message: `not an editable settings source`, changed: false }
   }
@@ -353,6 +365,21 @@ function applySettingsVerb(
       ? null
       : validation.value
   const clearsKey = nextValue === null
+  const saved = {
+    ok: true,
+    message: clearsKey ? `Cleared ${verb.key}.` : `Updated ${verb.key}.`,
+    changed: true,
+  }
+  if (verb.key === 'autoCompactEnabled' || verb.key === 'modelEffort') {
+    try {
+      if (verb.key === 'modelEffort') writeModelEffort(nextValue)
+      else writeAutoCompact(nextValue !== false)
+      return saved
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error), changed: false }
+    }
+  }
+  const nested = NESTED_SETTINGS[verb.key]
   // The SettingsUpdater FUNCTION form (settings.ts:461/480): the engine invokes
   // this under the cross-process lock with the FRESH on-disk settings, and writes
   // the return VERBATIM (no merge). Computing the next object from that
@@ -360,18 +387,67 @@ function applySettingsVerb(
   // computed from a pre-lock read would clobber a concurrent write.
   const { error } = updateSettingsForSource(source, current => {
     const next = { ...(current ?? {}) } as Record<string, unknown>
-    if (nextValue === null) delete next[verb.key]
-    else next[verb.key] = nextValue
+    const target = nested ? { ...asRecord(next[nested.parent]) } : next
+    const key = nested ? nested.child : verb.key
+    if (nextValue === null) delete target[key]
+    else target[key] = nextValue
+    if (nested) {
+      if (Object.keys(target).length > 0) next[nested.parent] = target
+      else delete next[nested.parent]
+    }
     return next
   })
   if (error) {
     return { ok: false, message: error.message, changed: false }
   }
-  return {
-    ok: true,
-    message: clearsKey ? `Cleared ${verb.key}.` : `Updated ${verb.key}.`,
-    changed: true,
+  return saved
+}
+
+/** Editable settings that live one level down in their file. */
+const NESTED_SETTINGS: Readonly<Record<string, { parent: string; child: string; ignoredIn?: SettingSource }>> = {
+  'permissions.defaultMode': { parent: 'permissions', child: 'defaultMode' },
+  // The engine never takes a reviewer from a repository's file.
+  'autoMode.model': { parent: 'autoMode', child: 'model', ignoredIn: 'projectSettings' },
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {}
+}
+
+/** One layer with its nested and global-config settings under their editor keys. */
+function withEditorKeys(source: SettingSource, settings: Record<string, unknown>): Record<string, unknown> {
+  const view = { ...settings }
+  for (const [key, { parent, child, ignoredIn }] of Object.entries(NESTED_SETTINGS)) {
+    const value = asRecord(settings[parent])[child]
+    if (value !== undefined && source !== ignoredIn) view[key] = value
   }
+  if (source === 'userSettings' && !getGlobalConfig().autoCompactEnabled) view.autoCompactEnabled = false
+  return view
+}
+
+function writeAutoCompact(enabled: boolean): void {
+  saveGlobalConfig(current => current.autoCompactEnabled === enabled ? current : { ...current, autoCompactEnabled: enabled })
+  // saveGlobalConfig logs and swallows write failures, so read the result back.
+  if (getGlobalConfig().autoCompactEnabled !== enabled) throw new Error('the config file did not take the change')
+}
+
+function writeModelEffort(value: EditableSettingValue | null): void {
+  if (typeof value !== 'string') throw new Error('modelEffort has no unset state')
+  const split = value.lastIndexOf(' ')
+  const level = value.slice(split + 1)
+  modelMemory.saveEffort(parseUserSpecifiedModel(value.slice(0, split)), isEffortLevel(level) ? level : undefined)
+}
+
+/** The level a new chat on each model starts at, as the option that says so. */
+function currentModelEfforts(availableOptions: AvailableSettingOptions): SettingsSnapshot['editableValues'] {
+  const options = availableOptions.find(entry => entry.key === 'modelEffort')?.options ?? []
+  const shared = getSettingsForSource('userSettings')?.effortLevel
+  return [...new Set(options.map(option => option.value.slice(0, option.value.lastIndexOf(' '))))].map(model => {
+    const offers = (level: string) => options.some(option => option.value === `${model} ${level}`)
+    const level = modelMemory.readEffort(parseUserSpecifiedModel(model)) ?? shared ?? 'auto'
+    return { key: 'modelEffort', value: `${model} ${offers(level) ? level : 'auto'}`, source: 'userSettings' as const }
+  })
 }
 
 /**
@@ -390,16 +466,14 @@ function readSettingsSnapshotOnce(
     for (const source of SETTING_SOURCES) {
       if (userScope && (source === 'projectSettings' || source === 'localSettings')) continue
       if (!isSettingSourceEnabled(source)) continue
-      const settings = getSettingsForSource(source)
-      if (settings && Object.keys(settings).length > 0) {
-        layers.push({
-          source,
-          origin: describeOrigin(source),
-          settings: settings as Record<string, unknown>,
-        })
+      const settings = withEditorKeys(source, (getSettingsForSource(source) ?? {}) as Record<string, unknown>)
+      if (Object.keys(settings).length > 0) {
+        layers.push({ source, origin: describeOrigin(source), settings })
       }
     }
-    return buildSettingsSnapshot(layers, getPolicySettingsOrigin(), availableOptions)
+    const snapshot = buildSettingsSnapshot(layers, getPolicySettingsOrigin(), availableOptions)
+    snapshot.editableValues.push(...currentModelEfforts(availableOptions))
+    return snapshot
   } catch (error) {
     process.stderr.write(
       `[sidecar] settings snapshot read failed (session runs without a settings snapshot): ${
@@ -408,6 +482,36 @@ function readSettingsSnapshotOnce(
     )
     return null
   }
+}
+
+/**
+ * The modes the settings window may save. Bypass is absent on purpose: a
+ * compromised renderer that could persist it would disarm every later session
+ * (PERMISSION-BOUNDARY.md §3). The membership check refuses anything not here.
+ */
+const STARTING_MODES = [
+  { value: SETTINGS_ENGINE_DEFAULT, label: 'Automatic' },
+  { value: 'default', label: 'Ask permissions' },
+  { value: 'acceptEdits', label: 'Accept edits' },
+  { value: 'plan', label: 'Plan mode' },
+  { value: 'auto', label: 'Auto mode' },
+]
+
+/** Written into the system prompt as "Always respond in …". */
+const REPLY_LANGUAGES = [
+  'English', 'Thai', 'Arabic', 'Chinese (Simplified)', 'Chinese (Traditional)', 'French', 'German', 'Hindi',
+  'Indonesian', 'Italian', 'Japanese', 'Korean', 'Portuguese', 'Russian', 'Spanish', 'Vietnamese',
+]
+
+/**
+ * The option sets for a disposable settings worker. Unlike a chat's process it
+ * has not loaded the saved Codex accounts, and without them the model list omits
+ * every GPT model but the one already saved. Disk reads only.
+ */
+export async function loadWorkerSettingOptions(cwd: string): Promise<AvailableSettingOptions> {
+  const { loadPoolForObservation } = await import('../../src/services/api/codexAccountPool.js')
+  await loadPoolForObservation()
+  return loadAvailableSettingOptions(cwd)
 }
 
 /**
@@ -432,7 +536,13 @@ function readSettingsSnapshotOnce(
 export async function loadAvailableSettingOptions(
   cwd: string,
 ): Promise<AvailableSettingOptions> {
-  const available: AvailableSettingOptions = []
+  const available: AvailableSettingOptions = [
+    { key: 'permissions.defaultMode', options: STARTING_MODES },
+    { key: 'language', options: [
+      { value: SETTINGS_ENGINE_DEFAULT, label: 'Automatic' },
+      ...REPLY_LANGUAGES.map(language => ({ value: language, label: language })),
+    ] },
+  ]
   try {
     // `getModelOptions` returns `value: ModelSetting` (`string | null`), and the
     // null row is the engine's own "Default (recommended)" — the state of having
@@ -446,7 +556,28 @@ export async function loadAvailableSettingOptions(
       label: option.label,
       ...(option.description ? { description: option.description } : {}),
     }))
+    if (getConfiguredAnthropicProvider() === 'firstParty' && isModelAllowed('opusplan') &&
+      options.some(option => optionCoversModelSetting(option.value, 'opus')) &&
+      !options.some(option => option.value === 'opusplan')) {
+      const plan = getOpusPlanOption()
+      options.push({ value: 'opusplan', label: 'Opus for planning', description: plan.description })
+    }
     if (options.length > 0) available.push({ key: 'model', options })
+
+    const models = options.filter(option => option.value !== SETTINGS_ENGINE_DEFAULT && option.value !== 'opusplan')
+    available.push({ key: 'modelEffort', options: models.flatMap(({ value }) => {
+      const model = parseUserSpecifiedModel(value)
+      return modelSupportsEffort(model)
+        ? [{ value: `${value} auto`, label: 'Auto' }, ...getSupportedEffortLevels(model).map(level =>
+            ({ value: `${value} ${level}`, label: getEffortLevelLabel(level) }))]
+        : []
+    }) })
+    available.push({ key: 'autoMode.model', options: [
+      { value: SETTINGS_ENGINE_DEFAULT, label: 'Automatic' },
+      ...models.filter(({ value }) => getProviderForModel(value) === 'openai'
+        ? GPT_CLASSIFIER_FALLBACKS.includes(value)
+        : matchClaudeRelease(parseUserSpecifiedModel(value))?.autoMode === true).map(({ value, label }) => ({ value, label })),
+    ] })
   } catch (error) {
     process.stderr.write(
       `[sidecar] model options read failed (the default-model select renders disabled): ${

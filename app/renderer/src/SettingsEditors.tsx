@@ -28,6 +28,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SettingsSnapshot } from '../../shared/protocol.js'
+import { SETTINGS_ENGINE_DEFAULT } from '../../shared/settingsEditable.js'
 import type {
   EditableSettingPane,
   EditableSettingSource,
@@ -121,7 +122,8 @@ export function SettingsPane({
   showTarget?: boolean
 }) {
   const specs = settingsPaneSpecs(pane).filter(
-    spec => keys === undefined || keys.includes(spec.key),
+    spec => (keys === undefined || keys.includes(spec.key)) &&
+      (!spec.userOnly || layer === 'userSettings'),
   )
   const unavailable =
     engine === 'absent'
@@ -343,7 +345,8 @@ function SettingControl({
         onChange={next => onWrite(next)}
         optionLabels={optionLabels}
         options={options}
-        showSave={pinnable && available.length > 0}
+        // "No choice" is already what an unset row holds.
+        showSave={pinnable && available.length > 0 && value !== SETTINGS_ENGINE_DEFAULT}
         value={value}
       />
     )

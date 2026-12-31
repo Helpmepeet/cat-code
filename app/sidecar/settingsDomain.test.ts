@@ -945,18 +945,31 @@ test('CC-13: permissionDefaultMode is ABSENT when unset, or shaped wrong on disk
   }
 })
 
-test('CC-13: permissionDefaultMode is read-only — it is NOT in the write allowlist', () => {
-  // T6b / PERMISSION-BOUNDARY.md §3: the renderer must not be able to author a
-  // permission mode. Surfacing the default for DISPLAY must not open a write.
+test('the starting mode can be saved for the user, but never as Bypass and never into a project', async () => {
+  // T6b / PERMISSION-BOUNDARY.md §3: a compromised renderer that could persist
+  // Bypass would disarm every later session.
   const settingsFile = useTempConfigHome()
-  const domain = createSidecarSettingsDomain()
-  const result = domain.runVerb(
-    write('userSettings' as EditableSettingSource, 'permissions.defaultMode', 'bypassPermissions'),
-  )
-  expect(result.ok).toBe(false)
-  expect(result.changed).toBe(false)
-  expect(result.message).toContain('not an editable setting')
+  const domain = createSidecarSettingsDomain(await loadAvailableSettingOptions(process.cwd()))
+  const save = (source: string, value: string | null, key = 'permissions.defaultMode') =>
+    domain.runVerb({ type: 'settings.setValue', requestId: 'mode', source: source as EditableSettingSource, key, value })
+  for (const mode of ['bypassPermissions', 'dontAsk', 'bubble', '']) {
+    expect(save('userSettings', mode)).toMatchObject({ ok: false, changed: false })
+  }
+  for (const source of ['projectSettings', 'localSettings']) {
+    expect(save(source, 'plan')).toMatchObject({ ok: false, changed: false })
+    expect(save(source, 'sonnet', 'autoMode.model')).toMatchObject({ ok: false, changed: false })
+  }
   expect(() => readFileSync(settingsFile, 'utf8')).toThrow()
+
+  writeFileSync(settingsFile, JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }))
+  resetSettingsCache()
+  expect(save('userSettings', 'plan').ok).toBe(true)
+  const onDisk = () => JSON.parse(readFileSync(settingsFile, 'utf8'))
+  expect(onDisk()).toEqual({ permissions: { allow: ['Bash(ls)'], defaultMode: 'plan' } })
+  expect(domain.getSnapshot()?.editableValues).toContainEqual(
+    { key: 'permissions.defaultMode', value: 'plan', source: 'userSettings' })
+  expect(save('userSettings', null).ok).toBe(true)
+  expect(onDisk()).toEqual({ permissions: { allow: ['Bash(ls)'] } })
 })
 
 test('CC-13: the LIVE path reads permissions.defaultMode through the engine reader', () => {

@@ -1,0 +1,18 @@
+/* Hues are paired for contrast on each ground: the darker one on light. */
+.settings-category-icon {
+  --hue: light-dark(#52525b, #a1a1aa);
+  display: grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 6px;
+  color: var(--hue); background: color-mix(in srgb, var(--hue) 16%, transparent);
+}
+.settings-category-icon[data-category="appearance"] { --hue: light-dark(#be185d, #f472b6); }
+.settings-category-icon[data-category="model"] { --hue: light-dark(#0e7490, #22d3ee); }
+.settings-category-icon[data-category="permissions"] { --hue: light-dark(#15803d, #4ade80); }
+.settings-category-icon[data-category="privacy"] { --hue: light-dark(#1d4ed8, #60a5fa); }
+.settings-category-icon[data-category="memory"] { --hue: light-dark(#7e22ce, #c084fc); }
+.settings-category-icon[data-category="agents"] { --hue: light-dark(#c2410c, #fb923c); }
+.settings-category-icon[data-category="skills"] { --hue: light-dark(#a16207, #facc15); }
+.settings-category-icon[data-category="plugins"] { --hue: light-dark(#0f766e, #2dd4bf); }
+.settings-category-icon[data-category="mcp"] { --hue: light-dark(#4338ca, #818cf8); }
+.settings-category-icon[data-category="hooks"] { --hue: light-dark(#be123c, #fb7185); }
+.settings-category-icon[data-category="remote"] { --hue: light-dark(#0369a1, #38bdf8); }
+.settings-category-icon[data-category="diagnostics"] { --hue: light-dark(#4d7c0f, #a3e635); }

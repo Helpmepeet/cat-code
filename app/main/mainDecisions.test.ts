@@ -142,18 +142,16 @@ describe('sidecar launch resolution (P5-1)', () => {
       '--bare',
       '--usage-stats',
     ])
-    expect(plan.argsFor('settings-inventory')).toEqual([
-      'run',
-      '/repo/app/sidecar/settingsInventoryWorker.ts',
-    ])
-    expect(plan.argsFor('settings-write')).toEqual([
-      'run',
-      '/repo/app/sidecar/settingsWriteWorker.ts',
-    ])
     expect(plan.argsFor('scheduled-options')).toEqual([
       'run',
       '/repo/app/sidecar/scheduledTaskOptionsWorker.ts',
     ])
+  })
+
+  test('the settings workers parse files with the schema the chats use', () => {
+    const plan = resolveSidecarLaunch(DEV)
+    expect(plan.argsFor('settings-inventory')).toEqual([...SIDECAR_RUNTIME_ARGS, '/repo/app/sidecar/settingsInventoryWorker.ts'])
+    expect(plan.argsFor('settings-write')).toEqual([...SIDECAR_RUNTIME_ARGS, '/repo/app/sidecar/settingsWriteWorker.ts'])
   })
 
   test('debug cleanup keeps the feature flags the session sidecar has', () => {

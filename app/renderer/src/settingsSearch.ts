@@ -31,7 +31,6 @@ type SearchEntry = {
 const MODEL_KEY_CATEGORY: Readonly<Record<string, SettingsCategoryId>> = {
   promptSuggestionEnabled: 'general',
   reasoningDisplay: 'general',
-  autoModeFastMode: 'permissions',
 }
 
 const engineEntries: SearchEntry[] = [
@@ -46,7 +45,7 @@ const engineEntries: SearchEntry[] = [
     key: spec.key,
     label: spec.label,
     description: spec.description,
-    aliases: spec.key === 'model' ? 'default model' : undefined,
+    aliases: spec.key === 'model' ? 'default model reasoning effort' : undefined,
   })),
   ...settingsPaneSpecs('privacy').map(spec => ({
     category: 'privacy' as const,
@@ -67,13 +66,13 @@ const engineEntries: SearchEntry[] = [
     label: spec.label,
     description: spec.description,
   })),
-  {
-    category: 'permissions',
-    key: 'permissions.defaultMode',
-    label: 'Default permission mode',
-    description: 'The mode a new session starts in. Change it from the CLI.',
-    aliases: 'saved permission',
-  },
+  ...settingsPaneSpecs('permissions').map(spec => ({
+    category: 'permissions' as const,
+    key: spec.key,
+    label: spec.label,
+    description: spec.description,
+    aliases: 'default permission mode auto review',
+  })),
 ]
 
 const appEntries: readonly SearchEntry[] = [
