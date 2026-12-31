@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { PROTOCOL_VERSION } from '../shared/protocol.js'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
+import { focusedStepId } from '../renderer/src/focusedTranscriptLayout.js'
 import { TranscriptRowsView } from '../renderer/src/TranscriptView.js'
 import { SessionPane } from '../renderer/src/SessionPane.js'
 import { idleSessionPaneProps } from '../renderer/src/sessionPaneTestProps.js'
@@ -445,7 +446,7 @@ async function focusedSegmentTransitions() {
   assertBounded(pane)
   draw(1_200, false, true)
   await settle(pane, 24)
-  const revealed = pane.querySelector<HTMLElement>('[data-transcript-child="focused-stretch:window-agent"]')
+  const revealed = pane.querySelector<HTMLElement>(`[data-transcript-child="${focusedStepId('window-agent-call')}"]`)
   if (!revealed || revealed.querySelector('.focused-step-head')?.getAttribute('aria-expanded') !== 'true') {
     throw new Error('Nested reveal did not mount and open the distant agent segment')
   }
