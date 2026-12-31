@@ -72,7 +72,7 @@ import {
   writeFileWithSideEffects,
 } from '../FileEditTool/shared.js';
 import { captureScriptShellOutcome, getScriptShellOutcome } from './shellOutcome.js';
-import { readShellSpillRange, retainShellSpill, verifyShellSpill, type ShellSpill } from './shellSpill.js';
+import { readShellSpillRange, retainShellSpill, saveShellSpill, verifyShellSpill, type ShellSpill } from './shellSpill.js';
 import { shouldUseSandbox } from './shouldUseSandbox.js';
 import { BASH_TOOL_NAME } from './toolName.js';
 import { BackgroundHint, renderToolResultMessage, renderToolUseErrorMessage, renderToolUseMessage, renderToolUseProgressMessage, renderToolUseQueuedMessage } from './UI.js';
@@ -80,6 +80,10 @@ import { buildImageToolResult, isImageOutput, resetCwdIfOutsideProject, resizeSh
 type BashExecResult = ExecResult & { shellNotice?: string; timedOut?: true };
 
 const EOL = '\n';
+
+// A Script error keeps about 2,000 characters. Save longer failed output so the
+// omitted part can still be read without running the command again.
+const SCRIPT_ERROR_OUTPUT_CHARS = 2_000;
 
 // Progress display constants
 const PROGRESS_THRESHOLD_MS = 2000; // Show progress after 2 seconds
@@ -976,22 +980,37 @@ export const BashTool = buildTool({
     }
     if (commandError) {
       const commandDiagnostics = commandError.stderr;
+      const failureLimit = 10_000;
+      let failureTail: string | undefined;
+      if (untrimmedOutput && !result.stdoutInvalidUtf8) {
+        if (persistedOutputPath && persistedOutputSize !== undefined && persistedOutputSize <= MAX_PERSISTED_SIZE) {
+          // result.stdout holds only the beginning of a spilled log. The cause
+          // is usually at its end.
+          failureTail = await readFailureTail(persistedOutputPath, failureLimit / 2).catch(() => undefined);
+        } else if (!result.outputFilePath && result.stdout.length > SCRIPT_ERROR_OUTPUT_CHARS && toolUseContext.toolUseId) {
+          await ensureToolResultsDir();
+          retainedSpill = await saveShellSpill(result.stdout, getToolResultPath(`${toolUseContext.toolUseId}-output`, false),
+            !result.interrupted && !result.timedOut);
+        }
+      }
       const captureFailure = (error: ShellError): ShellError => {
         if (!untrimmedOutput) return error;
         const { stripped } = extractClaudeCodeHints(result.stdout, input.command);
-        const limit = 10_000;
         const partial = Boolean(result.outputFilePath) || result.stdoutInvalidUtf8 === true;
-        const stdout = stripped.length <= limit
+        const tail = failureTail !== undefined ? extractClaudeCodeHints(failureTail, input.command).stripped
+          : partial ? undefined : stripped.slice(-failureLimit / 2);
+        const stdout = stripped.length <= failureLimit
           ? stripped
-          : partial ? stripped.slice(0, limit) : stripped.slice(0, limit / 2) + stripped.slice(-limit / 2);
+          : tail === undefined ? stripped.slice(0, failureLimit)
+          : `${stripped.slice(0, failureLimit / 2)}\n... [middle of the output omitted] ...\n${tail}`;
         const sandboxNotices = commandDiagnostics.startsWith(result.stdout) ? commandDiagnostics.slice(result.stdout.length) : '';
         let truncationReason: string | undefined;
         if (result.timedOut) truncationReason = 'Shell output stopped when the command timed out.';
         else if (error.interrupted) truncationReason = 'Shell output stopped when the command was interrupted.';
         else if (result.stdoutUnavailable) truncationReason = 'The original shell output file could not be read.';
         else if (result.stdoutInvalidUtf8) truncationReason = 'The captured shell output contains invalid UTF-8.';
-        else if (result.outputFilePath) truncationReason = 'Only the beginning of the failed command’s output is available.';
-        else if (stripped.length > limit) truncationReason = 'The middle of the failed command’s output was omitted.';
+        else if (result.outputFilePath && tail === undefined) truncationReason = 'Only the beginning of the failed command’s output is available.';
+        else if (stripped.length > failureLimit) truncationReason = 'The middle of the failed command’s output was omitted.';
         else if (stripped !== result.stdout) truncationReason = 'Bash filtered part of the captured output.';
         captureScriptShellOutcome(error, {
           exitCode: error.code,

@@ -459,6 +459,36 @@ test('$ scopes env and cwd, keeps setup visible, and stops after failed setup', 
   })
 }, TEST_TIMEOUT_MS)
 
+// 400 lines fit in the shell's inline capture. 6,000 lines use its output file.
+test.each([400, 6_000])('a failed command with %i lines shows its real end and where the rest is saved', async lines => {
+  const log = Array.from({ length: lines }, (_, i) => `line ${i + 1} of the failing check`).join('\n') + '\nFINAL CAUSE: wrong total\n'
+  const prepare = async (workspace: string) => { await writeFile(join(workspace, 'check.log'), log) }
+  await withFixture('await $`cat check.log; exit 3`', prepare, async cell => {
+    expect(cell.status).toBe('failed')
+    expect(cell.output).toContain('FINAL CAUSE: wrong total\n\n[exit 3]')
+    const path = cell.output.match(/Output saved to file: (\S+)/)?.[1]
+    expect(await readFile(path!, 'utf8')).toBe(log)
+  })
+  await withFixture(`
+    try { await $\`cat check.log; exit 3\` }
+    catch (error) { output([error.stdout, error.truncated, error.file]) }
+  `, prepare, async cell => {
+    const [stdout, truncated, saved] = JSON.parse(selected(cell))
+    expect(stdout).toStartWith('line 1 of the failing check\n')
+    expect(stdout).toContain('\n... [middle of the output omitted] ...\n')
+    expect(stdout).toEndWith(`line ${lines} of the failing check\nFINAL CAUSE: wrong total\n`)
+    expect(truncated).toBe(true)
+    expect(await readFile(saved, 'utf8')).toBe(log)
+  })
+}, 2 * TEST_TIMEOUT_MS)
+
+test('a short failed command is not saved to a file', async () => {
+  await withFixture('await $`printf small; exit 3`', async () => {}, async cell => {
+    expect(cell.output).toContain('small\n[exit 3]')
+    expect(cell.output).not.toContain('Output saved to file')
+  })
+}, TEST_TIMEOUT_MS)
+
 test('$ reads verified success and failure spills while preserving their previews', async () => {
   const payload = 'prefix\n' + '0123456789'.repeat(110_000) + '\nTAIL'
   const noisyFailure = 'PASS some-check\n'.repeat(160_000) + '\nFAIL specific-check: wrong total'

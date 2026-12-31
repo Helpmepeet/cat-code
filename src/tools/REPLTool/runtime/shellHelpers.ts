@@ -66,6 +66,7 @@ export const shellHelpers = String.raw`
         this.stderr = out.stderr;
         this.exitCode = out.exitCode;
         this.truncated = out.truncated;
+        if (out.file) this.file = out.file;
         if (out.running) this.running = out.running;
         if (out.unsandboxedRetry) this.unsandboxedRetry = out.unsandboxedRetry;
       }
@@ -201,7 +202,7 @@ export const shellHelpers = String.raw`
           }
           out.output = renderShell(out);
           delivered = { __proto__: null, stdout, stderr, exitCode, truncated: out.truncated, output: out.output,
-            running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
+            file: out.file, running: out.running, error: out.error, unsandboxedRetry: out.unsandboxedRetry };
           if (throwing && failed && !out.running) throw new ShellError(delivered, unavailable);
           // Only the complete inline stdout belongs to this resolved object.
           // Promise readers and range reads have their own completeness checks.

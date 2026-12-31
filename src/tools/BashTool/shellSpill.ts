@@ -1,5 +1,5 @@
 import { constants, type BigIntStats } from 'node:fs'
-import { link, lstat, open, unlink, type FileHandle } from 'node:fs/promises'
+import { link, lstat, open, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import { sameFileVersion } from '../../utils/fsOperations.js'
 
 export type ShellSpill = {
@@ -53,6 +53,18 @@ export async function retainShellSpill(
     return
   } finally {
     if (created && !retained) await unlink(destination).catch(() => {})
+  }
+}
+
+/** A failed command can be too long for its error message without being long
+ * enough for the shell to keep its own output file. */
+export async function saveShellSpill(text: string, destination: string, complete: boolean): Promise<ShellSpill | undefined> {
+  try {
+    await writeFile(destination, text, { flag: 'wx', mode: 0o600 })
+    return { path: destination, stat: await lstat(destination, { bigint: true }), complete }
+  } catch {
+    // The error still carries its own excerpt.
+    return
   }
 }
 
