@@ -219,6 +219,8 @@ export type ToolResultProjection = {
   isError: boolean
   /** Engine-minted cancellation status, never inferred from tool output text. */
   isCancelled?: true
+  /** Measured run time, without approval or queue waits. Absent on older records. */
+  durationMs?: number
   content: string
   images?: ToolResultImageProjection[]
   /** Legacy single-file view; multi-file readers use `fileDiffs`. */
@@ -2372,6 +2374,7 @@ function foldToolResultBlocks(
   content: unknown[],
   toolUseResult?: unknown,
   toolResultStatus?: unknown,
+  toolDurationMs?: unknown,
 ): boolean {
   let changed = false
   for (const block of content) {
@@ -2382,11 +2385,13 @@ function foldToolResultBlocks(
     ) continue
     const toolUseId = nonEmptyString(block.tool_use_id)
     if (!toolUseId) continue
-    const projection = projectToolResultBlock(
+    const projected = projectToolResultBlock(
       block,
       toolUseResult,
       toolResultStatus === 'cancelled',
     )
+    const projection = typeof toolDurationMs === 'number' && Number.isSafeInteger(toolDurationMs) && toolDurationMs >= 0
+      ? { ...projected, durationMs: toolDurationMs } : projected
     const completions = draft.session.toolResultsByUseId[toolUseId]?.codeModeCompletions
     const withCompletions = completions?.length ? { ...projection, codeModeCompletions: completions } : projection
     const preview = draft.session.generatedImagePreviewsByUseId[toolUseId]
@@ -2749,6 +2754,7 @@ function projectUserFrame(
           body.content,
           message.tool_use_result,
           message.tool_result_status,
+          message.tool_duration_ms,
         ) || changed
   }
   // P4-36 — the hidden tier is RETAINED, not discarded. This used to be
@@ -4521,18 +4527,19 @@ function visibleWorkChanged(previous: TranscriptSessionState | undefined, next: 
   return false
 }
 
-export function selectPollWaitStartedAt(state: TranscriptState, sessionId: SessionId | null): number | null {
+/** The agent is only waiting for running work, so nothing should say it is thinking. */
+export function selectAgentWaiting(state: TranscriptState, sessionId: SessionId | null): boolean {
   const session = sessionId ? state.sessions[sessionId] : undefined
-  if (!session) return null
+  if (!session) return false
   const pending = new Set(Object.values(session.activities)
     .filter(activity => activity.phase === 'executing' && !session.toolResultsByUseId[activity.toolUseId])
     .map(activity => activity.toolUseId))
   for (let i = session.rows.length - 1; i >= 0 && pending.size > 0; i--) {
     const row = session.rows[i]!
     if (row.kind === 'tool-use' && pending.delete(row.toolUseId) && row.toolName === POLL_TOOL_NAME &&
-        !row.parentToolUseId && !session.hiddenFrameIds[row.frameId]) return session.activities[row.toolUseId]!.startedAt
+        !row.parentToolUseId && !session.hiddenFrameIds[row.frameId]) return true
   }
-  return null
+  return false
 }
 
 const focusedLiveByActivities = new WeakMap<TranscriptSessionState['activities'], FocusedLiveState>()

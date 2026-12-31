@@ -85,7 +85,7 @@ test('hiding the history boundary preserves the projected rows when no boundary 
 })
 
 for (const mode of ['focused', 'full'] as const) {
-  test('Poll is live-only in the ' + mode + ' transcript', async () => {
+  test('Poll leaves no trace in the ' + mode + ' transcript while the agent waits', async () => {
     const sessionId = row.sessionId
     const ready: ServerFrame = {
       kind: 'ready', protocolVersion: PROTOCOL_VERSION, sessionId, engineSessionId: sessionId,
@@ -122,31 +122,27 @@ for (const mode of ['focused', 'full'] as const) {
       </TranscriptModeContext.Provider>
     )
     const tree = await harness.mount(render())
-    const wait = () => tree.container.querySelector('.focused-poll-wait')
-    expect(wait()).toBeNull()
-    expect(tree.container.textContent).not.toContain('Poll')
+    const quiet = () => {
+      expect(tree.container.textContent).toContain('Check the inspector')
+      expect(tree.container.textContent).not.toMatch(/Poll|Waiting|Thinking|script_completed/)
+    }
+    quiet()
 
     state = projectServerFrame(state, activity('executing'))
     await tree.render(render())
-    expect(wait()?.textContent).toMatch(/^Waiting for an update[3-9]s$/)
-    if (mode === 'focused') expect(tree.container.querySelector('.focused-thinking')).toBeNull()
-
+    quiet()
     await tree.render(render(false))
-    expect(wait()).toBeNull()
+    quiet()
     await tree.render(render())
-    expect(wait()).not.toBeNull()
+    quiet()
 
     state = projectServerFrame(state, result)
     await tree.render(render())
-    expect(wait()).toBeNull()
-    expect(tree.container.textContent).not.toContain('script_completed')
-    expect(tree.container.textContent).not.toContain('Poll')
-    expect(tree.container.textContent).toContain('Check the inspector')
+    quiet()
 
     state = [ready, user, { ...call, replay: true }].reduce(projectServerFrame, createTranscriptState())
     await tree.render(render())
-    expect(wait()).toBeNull()
-    expect(tree.container.textContent).not.toContain('Poll')
+    quiet()
   })
 }
 

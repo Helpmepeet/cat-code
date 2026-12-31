@@ -323,6 +323,9 @@ export function toSDKMessages(messages: Message[]): SDKMessage[] {
             ...(message.toolResultStatus !== undefined
               ? { tool_result_status: message.toolResultStatus }
               : {}),
+            ...(message.toolDurationMs !== undefined
+              ? { tool_duration_ms: message.toolDurationMs }
+              : {}),
             // Provenance for restored transcripts: a resumed session's stored
             // messages carry `origin`, and dropping it here is what made an
             // engine-injected turn replay as the operator's own message.

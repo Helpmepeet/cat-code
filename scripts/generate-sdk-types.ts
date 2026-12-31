@@ -315,6 +315,20 @@ function syncToolResultStatus(contents: string): string {
   })
 }
 
+function syncToolDuration(contents: string): string {
+  const field = '  tool_duration_ms?: number\n'
+  const hasDurationSchema =
+    /tool_duration_ms:\s*z\.number\(\)\.int\(\)\.nonnegative\(\)\.optional\(\)/.test(schemas)
+  return replaceTypeDeclaration(contents, 'SDKUserMessage', declaration => {
+    const withoutField = declaration.replace(field, '')
+    if (!hasDurationSchema) return withoutField
+    return withoutField.replace(
+      "  tool_result_status?: 'cancelled'\n",
+      `  tool_result_status?: 'cancelled'\n${field}`,
+    )
+  })
+}
+
 function syncTaskNotificationOutputTokens(contents: string): string {
   const field = '; outputTokens?: number'
   const hasOutputTokens = /totalTokens: z\.number\(\),\s*outputTokens: z\.number\(\)\.int\(\)\.nonnegative\(\)\.optional\(\)/.test(schemas)
@@ -367,7 +381,7 @@ for (const path of effortSnapshotPaths) {
 for (const path of effortSnapshotPaths) {
   const contents = readFileSync(path, 'utf-8')
   const nextContents = syncDiscardedStreamId(
-    syncTaskNotificationOutputTokens(syncToolResultStatus(syncPeerOrigin(syncInterruptionOrigin(contents)))),
+    syncTaskNotificationOutputTokens(syncToolDuration(syncToolResultStatus(syncPeerOrigin(syncInterruptionOrigin(contents))))),
   )
   if (nextContents !== contents) {
     writeFileSync(path, nextContents, 'utf-8')

@@ -178,6 +178,9 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
                 ...(message.data.message.toolResultStatus !== undefined
                   ? { tool_result_status: message.data.message.toolResultStatus }
                   : {}),
+                ...(message.data.message.toolDurationMs !== undefined
+                  ? { tool_duration_ms: message.data.message.toolDurationMs }
+                  : {}),
                 ...toSDKMessageOriginProp(message.data.message.origin),
               }
               break
@@ -248,6 +251,9 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
             : _.toolUseResult,
           ...(message.toolResultStatus !== undefined
             ? { tool_result_status: message.toolResultStatus }
+            : {}),
+          ...(message.toolDurationMs !== undefined
+            ? { tool_duration_ms: message.toolDurationMs }
             : {}),
           ...toSDKMessageOriginProp(message.origin),
         }

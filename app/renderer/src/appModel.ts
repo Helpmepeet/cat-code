@@ -5,6 +5,7 @@ import type {
   PermissionResponseInput,
   RunControlsSnapshot,
   SessionId,
+  TasksSnapshot,
 } from '../../shared/protocol.js'
 import type { HostError } from '../../shared/hostApi.js'
 import { computerUseStepTitle } from './transcriptToolTarget.js'
@@ -210,6 +211,15 @@ export function deriveActivity(
     return { verb: 'Responding', target: null }
   }
   return working
+}
+
+/** While the agent only waits, name the background work it waits for. */
+export function waitingActivity<T extends { verb: string; target: string | null }>(activity: T, tasks: TasksSnapshot | null): T | { verb: string; target: string | null; targetIsProse?: boolean } {
+  if (activity.verb !== 'Working' && activity.verb !== 'Thinking') return activity
+  const command = tasks?.focusedBashJobs?.find(job => job.status === 'running')
+  if (command) return { verb: 'Running', target: command.label }
+  const agent = tasks?.items.find(item => item.type === 'local_agent' && item.status === 'running')
+  return agent ? { verb: 'Running', target: agent.label, targetIsProse: true } : { verb: 'Working', target: null }
 }
 
 /** A turn is running in this session: the engine is attached and it has taken

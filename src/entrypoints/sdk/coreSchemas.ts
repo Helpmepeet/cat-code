@@ -1428,6 +1428,8 @@ const SDKUserMessageContentSchema = lazySchema(() =>
      * changes provider protocol semantics.
      */
     tool_result_status: z.literal('cancelled').optional(),
+    /** Measured run time of the paired tool, without approval or queue waits. */
+    tool_duration_ms: z.number().int().nonnegative().optional(),
     priority: z.enum(['now', 'next', 'later']).optional(),
     timestamp: z
       .string()

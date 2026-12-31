@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION } from '../../shared/protocol.js'
 import { expect, test } from 'bun:test'
-import { deriveActivity } from './appModel.js'
+import { deriveActivity, waitingActivity } from './appModel.js'
 import {
   createTranscriptState,
   projectServerFrame,
@@ -285,6 +285,17 @@ test('the composer distinguishes a pending, queued and started Script using sche
   }
   state = projectServerFrame(state, frame(toolResult(id)))
   expect(activity()).toEqual({ verb: 'Working', target: null })
+})
+
+test('a waiting agent names the background work, never a thought', () => {
+  const job = { id: 'b1', label: 'bun run build', status: 'running' as const, startTime: 1 }
+  const agent = { id: 'a1', type: 'local_agent' as const, status: 'running' as const, label: 'Review the diff', startTime: 1 }
+  const thinking = { verb: 'Thinking', target: null }
+  expect(waitingActivity(thinking, { items: [agent], focusedBashJobs: [job] })).toEqual({ verb: 'Running', target: 'bun run build' })
+  expect(waitingActivity(thinking, { items: [agent] })).toEqual({ verb: 'Running', target: 'Review the diff', targetIsProse: true })
+  expect(waitingActivity(thinking, null)).toEqual({ verb: 'Working', target: null })
+  const script = { verb: 'Running script', target: 'Run the tests' }
+  expect(waitingActivity(script, { items: [], focusedBashJobs: [job] })).toBe(script)
 })
 
 test('a running compaction reports Compacting, outranking a pending tool', () => {

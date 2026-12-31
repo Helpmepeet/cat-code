@@ -498,6 +498,22 @@ test('marks a persisted cancelled tool result separately from a failure', () => 
   expect(selectTranscriptRows(state, 'session-1')[0]).not.toBe(pending)
 })
 
+test('a tool result keeps its measured run time, and an impossible one is dropped', () => {
+  const durationFor = (tool_duration_ms: unknown) => {
+    let state = projectServerFrame(createTranscriptState(), ready('session-1'))
+    for (const message of [
+      { type: 'assistant', uuid: '00000000-0000-4000-8000-000000000916', session_id: 'engine-session-1', parent_tool_use_id: null,
+        message: { id: 'msg-timed', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu-timed', name: 'Bash', input: {} }] } },
+      { type: 'user', uuid: '00000000-0000-4000-8000-000000000917', parent_tool_use_id: null, tool_duration_ms,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-timed', content: 'ok' }] } },
+    ]) state = projectServerFrame(state, messageFrame('session-1', message as SDKMessage))
+    const row = selectTranscriptRows(state, 'session-1')[0]!
+    return row.kind === 'tool-use' ? row.result?.durationMs : null
+  }
+  expect(durationFor(1250)).toBe(1250)
+  for (const bad of [undefined, -1, 1.5, '12', Number.NaN]) expect(durationFor(bad)).toBeUndefined()
+})
+
 test('folds typed provider errors into the result instead of a separate notice', () => {
   let state = createTranscriptState()
   state = projectServerFrame(state, ready('session-1'))

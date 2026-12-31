@@ -1807,6 +1807,7 @@ async function checkPermissionsAndCallTool(
   const preCallMessageCount = resultingMessages.length
   let executionStarted: number | undefined
   let executionEnded = false
+  let measuredDurationMs: number | undefined
   let toolExecutionEvidence: ToolExecutionEvidence | undefined
   let sessionActivityStarted = false
   const approvalBlocks: ContentBlockParam[] = []
@@ -1826,19 +1827,20 @@ async function checkPermissionsAndCallTool(
   ): void => {
     if (executionStarted === undefined || executionEnded) return
     executionEnded = true
+    measuredDurationMs = Math.max(
+      0,
+      Math.min(
+        Number.MAX_SAFE_INTEGER,
+        Math.round(elapsedMs ?? (performance.now() - executionStarted)),
+      ),
+    )
     try {
       recordToolExecutionEnd(
         {
           schema_version: 1,
           tool_use_id: toolUseID,
           outcome,
-          duration_ms: Math.max(
-            0,
-            Math.min(
-              Number.MAX_SAFE_INTEGER,
-              Math.round(elapsedMs ?? (performance.now() - executionStarted)),
-            ),
-          ),
+          duration_ms: measuredDurationMs,
         },
         toolUseContext.agentId,
       )
@@ -2096,6 +2098,7 @@ async function checkPermissionsAndCallTool(
           : mcpMeta,
         sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         toolExecutionEvidence,
+        toolDurationMs: measuredDurationMs,
       })
       if (scriptReceipt) pairedMessage.codeModeReceipt = scriptReceipt
       if (scriptShell) scriptShellMessage = pairedMessage
@@ -2347,6 +2350,7 @@ async function checkPermissionsAndCallTool(
           : undefined,
       sourceToolAssistantUUID: assistantMessage.uuid,
       toolExecutionEvidence,
+      toolDurationMs: measuredDurationMs,
     })
     if (tool.name === BASH_TOOL_NAME && toolUseContext.codeModeUntrimmedBashOutput && !isMcpTool(tool)) {
       publishScriptShellOutcome(

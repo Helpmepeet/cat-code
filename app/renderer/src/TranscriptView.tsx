@@ -1,7 +1,7 @@
 import type { TurnRetryResult } from '../../shared/notificationNavigation.js'
 import type { DesktopProject } from '../../shared/projects.js'
 import { isMemoryRecall, selectMemoryNote } from './memoryRecall.js'
-import { selectFocusedLiveState, selectPollWaitStartedAt, type FocusedLiveState } from './transcriptProjector.js'
+import { selectFocusedLiveState, selectAgentWaiting, type FocusedLiveState } from './transcriptProjector.js'
 /**
  * Renders the projector's view models from transcriptProjector.ts.
  *
@@ -150,7 +150,7 @@ import {
   type TranscriptLaneEntry,
 } from './transcriptLane.js'
 import { preparingCalls } from './focusedLive.js'
-import { ChangedFiles, FocusedChevron, FocusedTranscript, PollWaitStatus } from './FocusedTranscript.js'
+import { ChangedFiles, FocusedChevron, FocusedTranscript } from './FocusedTranscript.js'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import './taskNotification.css'
 import {
@@ -500,7 +500,7 @@ export const TranscriptView = memo(function TranscriptView({
       turnLive={turnLive}
       restingUntil={restingUntil}
       focusedLiveState={selectFocusedLiveState(state, activeSessionId)}
-      pollWaitStartedAt={turnLive && !restorePhase ? selectPollWaitStartedAt(state, activeSessionId) : null}
+      agentWaiting={turnLive && !restorePhase && selectAgentWaiting(state, activeSessionId)}
       focusedTasks={focusedTasks}
       accounts={accounts ?? null}
       accountsUsagePending={accountsUsagePending}
@@ -629,7 +629,7 @@ function ContextTransitionRow({
 export const TranscriptRowsView = memo(function TranscriptRowsView({
   rows,
   focusedLiveState = null,
-  pollWaitStartedAt = null,
+  agentWaiting = false,
   boundaryRows = rows,
   compacting = false,
   turnLive = false,
@@ -671,7 +671,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
 }: {
   rows: NestedTranscriptRow[]
   focusedLiveState?: FocusedLiveState | null
-  pollWaitStartedAt?: number | null
+  agentWaiting?: boolean
   /** Pre-display row order, including tool rows hidden by the Todo panel. */
   boundaryRows?: NestedTranscriptRow[]
   /** A compaction is running: mounts the live seam under the last row. */
@@ -904,7 +904,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     if (entry.kind === 'transition') return renderTransition(entry.transition, entryKeys[index])
     if (entry.kind === 'focused') return (
       <div data-row-key={entry.turn.id} data-transcript-entry={entryKeys[index]} key={entry.turn.id}>
-        <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} restingUntil={entry.turn.live ? restingUntil : undefined} waitingForUpdate={entry.turn.live && pollWaitStartedAt !== null} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
+        <FocusedTranscript turn={entry.turn} renderRows={renderFocusedRows} renderReasoning={renderFocusedReasoning} liveState={entry.turn.live ? focusedLiveState : null} restingUntil={entry.turn.live ? restingUntil : undefined} agentWaiting={entry.turn.live && agentWaiting} latestLive={liveFocusedEntry?.kind === 'focused' && liveFocusedEntry.turn.id === entry.turn.id} tasks={focusedTasks} cwd={cwd} />
       </div>
     )
     if (entry.kind === 'focused-files') return (
@@ -952,7 +952,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   const revealEntryKey = entryKeys[revealIndex] ?? null
 
   let content: ReactNode
-  if (rows.length === 0 && pollWaitStartedAt === null && (restorePhase !== null || showEmptyWelcome)) {
+  if (rows.length === 0 && (restorePhase !== null || showEmptyWelcome)) {
     // IS-C (M5) — a restore in flight must never read as an empty pane / hang.
     // The no-cache `connecting` path and a cached preview that distilled to zero
     // rows (truncation-only edge) both render the restore skeleton instead of
@@ -987,7 +987,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
           </div>
         </>
       )
-  } else if (entries.length === 0 && preparingScripts.length === 0 && !compacting && pollWaitStartedAt === null) {
+  } else if (entries.length === 0 && preparingScripts.length === 0 && !compacting) {
     content = null
   } else {
     // D2/§3 DelegateGroup: coalesce co-spawned parallel agents into ONE grouped
@@ -1040,7 +1040,6 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
           {preparingScripts.length ? <ToolOutputContext.Provider value={null}>
             {preparingScripts.map(row => <ToolCard key={row.toolUseId} row={row} />)}
           </ToolOutputContext.Provider> : null}
-          {pollWaitStartedAt !== null ? <PollWaitStatus startedAt={pollWaitStartedAt} /> : null}
           {compacting ? <CompactingSeam /> : null}
         </>}
       />

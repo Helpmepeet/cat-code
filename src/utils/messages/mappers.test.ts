@@ -15,6 +15,7 @@ import {
   createAssistantMessage,
   createSystemAPIErrorMessage,
   createSystemTransportRecoveryMessage,
+  createUserMessage,
   NO_RESPONSE_REQUESTED,
 } from '../messages.js'
 
@@ -311,4 +312,10 @@ describe('toSDKCompactMetadata', () => {
       },
     })
   })
+})
+
+test('a restored tool result keeps its measured run time', () => {
+  const content = [{ type: 'tool_result' as const, tool_use_id: 't', content: 'ok' }]
+  expect(toSDKMessages([createUserMessage({ content, toolDurationMs: 1250 })])[0]).toMatchObject({ tool_duration_ms: 1250 })
+  expect(toSDKMessages([createUserMessage({ content })])[0]).not.toHaveProperty('tool_duration_ms')
 })

@@ -91,6 +91,7 @@ import {
   type RawMessageSessionLog,
 } from './rawMessageLog.js'
 import {
+  selectAgentWaiting,
   selectIsCompacting,
   selectNestedTranscriptRows,
   selectScriptSource,
@@ -216,6 +217,7 @@ import type {
 } from '../../shared/hostApi.js'
 import {
   deriveActivity,
+  waitingActivity,
   isTurnRunning,
   restartConnection,
 } from './appModel.js'
@@ -993,7 +995,9 @@ export function SessionPane({
     ? { verb: 'Moving', target: null }
     : jumpHeld && !generating
       ? { verb: 'Working', target: null }
-      : deriveActivity(nestedRows, compacting)
+      : selectAgentWaiting(transcript, activeSessionId)
+        ? waitingActivity(deriveActivity(nestedRows, compacting), tasksSnapshot)
+        : deriveActivity(nestedRows, compacting)
   const focusedScrollState = useMemo(() => {
     if (!focusedMode) return { generating: false, userRowId: null, answerRowId: null }
     let userRowId: string | null = null

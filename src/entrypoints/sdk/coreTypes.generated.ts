@@ -372,6 +372,7 @@ export type SDKUserMessage = SDKBaseMessage & {
   isSynthetic?: boolean
   tool_use_result?: unknown
   tool_result_status?: 'cancelled'
+  tool_duration_ms?: number
   priority?: 'now' | 'next' | 'later'
   timestamp?: string
   uuid?: UUID

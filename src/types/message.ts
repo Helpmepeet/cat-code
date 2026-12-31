@@ -137,6 +137,8 @@ export type UserMessage = {
    * cancellation from a failed invocation without parsing its model-facing body.
    */
   toolResultStatus?: 'cancelled'
+  /** Measured tool.call time in ms, without approval or queue waits. Display only. */
+  toolDurationMs?: number
   /** Engine-owned execution evidence paired to this tool result. */
   toolExecutionEvidence?: import('../utils/permissions/toolExecutionEvidence.js').ToolExecutionEvidence
   /** Engine-owned negative decision evidence; never parsed from tool output. */

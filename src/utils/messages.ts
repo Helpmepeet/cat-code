@@ -540,6 +540,7 @@ export function createUserMessage({
   summarizeMetadata,
   toolUseResult,
   toolResultStatus,
+  toolDurationMs,
   permissionDecision,
   toolExecutionEvidence,
   mcpMeta,
@@ -561,6 +562,7 @@ export function createUserMessage({
   summarizedRelayedInput?: true
   toolUseResult?: unknown // Matches tool's `Output` type
   toolResultStatus?: 'cancelled'
+  toolDurationMs?: UserMessage['toolDurationMs']
   permissionDecision?: UserMessage['permissionDecision']
   toolExecutionEvidence?: UserMessage['toolExecutionEvidence']
   /** MCP protocol metadata to pass through to SDK consumers (never sent to model) */
@@ -601,6 +603,7 @@ export function createUserMessage({
     timestamp: timestamp ?? new Date().toISOString(),
     toolUseResult,
     toolResultStatus,
+    ...(toolDurationMs === undefined ? {} : { toolDurationMs }),
     permissionDecision,
     ...(toolExecutionEvidence && { toolExecutionEvidence }),
     mcpMeta,

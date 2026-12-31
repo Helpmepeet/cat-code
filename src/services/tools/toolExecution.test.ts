@@ -526,6 +526,17 @@ describe('runToolUse PreToolUse additionalContext', () => {
     expect(contextIndex).toBeLessThan(resultIndices[0]!)
   })
 
+  test('a finished and a failed call both record how long the tool itself ran', async () => {
+    const duration = async (call: () => Promise<{ data: string }>) => {
+      const updates = await drain(makeTool('TimedTool', call))
+      const message = updates[toolResultIndices(updates)[0]!]!.message as { toolDurationMs?: number }
+      return message.toolDurationMs
+    }
+    const wait = () => new Promise(resolve => setTimeout(resolve, 30))
+    expect(await duration(async () => { await wait(); return { data: 'ok' } })).toBeGreaterThanOrEqual(25)
+    expect(await duration(async () => { await wait(); throw new Error('exit 1') })).toBeGreaterThanOrEqual(25)
+  })
+
   test('persists structured Apply_patch failures without leaking telemetry text', async () => {
     const path = '/private/code/secret.ts'
     const error = new FilePatchError(
