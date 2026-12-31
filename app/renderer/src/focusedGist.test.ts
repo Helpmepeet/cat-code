@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { focusedGist } from './focusedGist.js'
-import { deriveFocusedTranscript, separateFinishedScripts, summarizeFocusedWork, type FocusedTurnItem } from './focusedTranscriptLayout.js'
+import { deriveFocusedTranscript, focusedStepId, separateSteps, summarizeFocusedWork, type FocusedTurnItem } from './focusedTranscriptLayout.js'
+import { netChangedFiles } from './stepTimeline.js'
 import { deriveToolFamily, type NestedToolUseRow, type NestedTranscriptRow } from './transcriptProjector.js'
 
 let sequence = 0
@@ -76,33 +77,32 @@ test('several workers are counted and a single one is named', () => {
   expect(words(agent('Hopper'), agent('Hopper'))).toEqual(['Asked Hopper'])
 })
 
-test('changed files sum each file and leave out attempts that failed', () => {
-  const summary = summarizeFocusedWork([edit('/repo/a.ts', ['+a', '-b']), edit('/repo/a.ts', ['+c']), edit('/repo/b.ts', [], 'error')])
-  expect(summary.changedFiles.map(({ path, additions, deletions }) => [path, additions, deletions])).toEqual([['/repo/a.ts', 2, 1]])
-  expect([summary.additions, summary.deletions]).toEqual([2, 1])
-})
 
 test('scratch files count only when nothing else changed, and one file has one name', () => {
-  const paths = (...rows: NestedToolUseRow[]) => summarizeFocusedWork(rows).changedFiles.map(file => file.path)
+  const paths = (...rows: NestedToolUseRow[]) => netChangedFiles(rows).map(file => file.path)
   expect(paths(edit('/repo/a.ts', ['+a']), edit('/private/tmp/body.md', ['+a']))).toEqual(['/repo/a.ts'])
   expect(paths(edit('/private/tmp/body.md', ['+a']), edit('/tmp/body.md', ['+a']))).toEqual(['/tmp/body.md'])
+  expect(paths(edit('/repo/b.ts', [], 'error'))).toEqual([])
 })
 
 test('reasoning before the first Script joins it instead of making an empty step', () => {
   const blank = { ...row('Bash', {}), kind: 'redacted-thinking' } as unknown as NestedTranscriptRow
   const rows = [blank, row('REPL', { code: '1' }), row('REPL', { code: '2' })]
   const turn = deriveFocusedTranscript(rows, false).find((item): item is FocusedTurnItem => item.kind === 'focused-turn')!
-  expect(turn.segments.flatMap(separateFinishedScripts).map(segment => segment.rows.length)).toEqual([2, 1])
+  expect(turn.segments.flatMap(separateSteps).map(segment => segment.rows.length)).toEqual([2, 1])
 })
 
-test('a finished stretch gives each Script its own line and keeps plain calls together', () => {
-  const script = (title: string) => row('REPL', { title, code: '1' })
-  const rows = [bash('ls'), bash('pwd'), script('One'), script('Two'), bash('ls')]
+test('every call is its own step, and agents started together stay one', () => {
+  const agent = (id: string) => ({ ...row('Agent', { description: id }), id, toolUseId: id, messageId: 'crew' }) as NestedToolUseRow
+  const rows = [bash('ls'), bash('pwd'), row('REPL', { title: 'One', code: '1' }), agent('a'), agent('b'), bash('ls')]
   const turn = deriveFocusedTranscript(rows, false).find((item): item is FocusedTurnItem => item.kind === 'focused-turn')!
   const stretch = turn.segments.find(segment => segment.kind === 'stretch')!
-  const split = separateFinishedScripts(stretch)
-  expect(split.map(segment => segment.rows.length)).toEqual([2, 1, 1, 1])
-  // The first part keeps the live step's identity, so an opened step stays open.
-  expect(split[0]!.id).toBe(stretch.id)
-  expect(separateFinishedScripts(stretch)).toBe(split)
+  const split = separateSteps(stretch)
+  expect(split.map(segment => segment.rows.length)).toEqual([1, 1, 1, 2, 1])
+  // The id comes from the call, so an opened step survives from preparing to settled.
+  expect(split[0]!.id).toBe(focusedStepId(rows[0]!.toolUseId))
+  expect(separateSteps(stretch)).toBe(split)
+  // A growing stretch keeps the steps it already had.
+  const grown = deriveFocusedTranscript([...rows, bash('date')], false).find((item): item is FocusedTurnItem => item.kind === 'focused-turn')!
+  expect(separateSteps(grown.segments.find(segment => segment.kind === 'stretch')!)[2]).toBe(split[2])
 })

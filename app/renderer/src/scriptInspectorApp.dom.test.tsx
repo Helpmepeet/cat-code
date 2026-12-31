@@ -167,7 +167,7 @@ test('Bash activity updates the Focused line without rebinding inspector keyboar
       message: { role: 'assistant', id: 'build', content: [{ type: 'tool_use', id: 'child', name: 'Bash', input: { command: 'npm run build' } }] } }),
     activity('active'), activity('child', 'Starting'),
   ]) })
-  const ticker = () => tree.container.querySelector('.focused-live-out .focused-ticker')?.textContent
+  const ticker = () => tree.container.querySelector('.focused-live-out .focused-live-line')?.textContent
   expect(ticker()).toBe('Starting')
   const listeners = spyOn(dom.document, 'addEventListener')
   const stream = async (phase: string) => {

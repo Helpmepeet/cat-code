@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import type { NestedToolUseRow, NestedTranscriptRow, ToolDiffProjection, ToolFamily } from './transcriptProjector.js'
 import type { CodeModeCall, CodeModeEnvelope } from './codeMode.js'
 import { codeModeSteps } from './codeModeSteps.js'
-import { deriveFocusedSegments, deriveFocusedTranscript, focusedNamedCall, isFocusedDeliverable, summarizeFocusedWork, type FocusedTranscriptItem } from './focusedTranscriptLayout.js'
+import { deriveFocusedSegments, deriveFocusedTranscript, isFocusedDeliverable, summarizeFocusedWork, type FocusedTranscriptItem } from './focusedTranscriptLayout.js'
+import { netChangedFiles } from './stepTimeline.js'
 
 const base = (id: string) => ({ id, frameId: id, sessionId: 's', messageId: id, blockIndex: 0, parentToolUseId: null, children: [] })
 const user = (id = 'u'): NestedTranscriptRow => ({ ...base(id), kind: 'user-text', role: 'user', content: 'Go', isReplay: false })
@@ -257,8 +258,6 @@ describe('focused transcript layout', () => {
     const summary = summarizeFocusedWork([tool(), tool('read2'), edit, tool('bash', 'bash'), tool('grep', 'grep')])
     expect(summary.readPaths).toEqual(['/a'])
     expect(summary.editedPaths).toEqual(['/a', '/b'])
-    expect(summary.additions).toBe(2)
-    expect(summary.deletions).toBe(2)
     expect(summary.hasErrors).toBe(true)
     expect(summary.summary).toContain('edited 2 files')
     expect(summary.searchedPatterns).toEqual(['needle'])
@@ -402,7 +401,7 @@ describe('focused transcript layout', () => {
     expect(summarizeFocusedWork([removed]).editedPaths).toEqual(['/r/app/old.ts'])
   })
 
-  test('Script change totals use the final Write and require evidence for each mutation', () => {
+  test('Script changes use the final Write and the lines each edit recorded', () => {
     const path = '/repo/new.ts'
     const content = `File created successfully at: ${path}`
     const write: NestedToolUseRow = {
@@ -420,15 +419,16 @@ describe('focused transcript layout', () => {
         kind: 'code-mode', cellId: 'script', generation: 'g', description: 'Create', code: 'write()', status: 'completed',
         output: '', changedFiles: [{ path }], calls,
       }
-      return summarizeFocusedWork([{
+      return netChangedFiles([{
         ...base('script'), kind: 'tool-use', toolName: 'REPL', toolFamily: 'other', toolUseId: 'script',
         input: {}, status: 'success', agentCompletion: null, children, result: { content: '', isError: false, diff: null, codeMode },
       }])
     }
-    expect(summary([final]).additions).toBe(3)
-    expect(summary([final], []).additions).toBe(3)
-    expect(summary([{ ...final, input: {}, inputOmission: { bytes: 70000 } }]).additions).toBe(0)
-    expect(summary([final, { toolUseId: 'missing', name: 'Edit', status: 'completed', input: { file_path: path } }]).additions).toBe(0)
+    const added = (calls: CodeModeCall[], children?: NestedToolUseRow[]) => summary(calls, children).map(file => [file.path, file.additions])
+    expect(added([final])).toEqual([[path, 3]])
+    expect(added([final], [])).toEqual([[path, 3]])
+    // An edit recorded without its lines leaves the file named, not counted wrong.
+    expect(added([{ toolUseId: 'missing', name: 'Edit', status: 'completed', input: { file_path: path } }], [])).toEqual([[path, 0]])
   })
   test('question states stay in their original step rather than becoming deliverables', () => {
     const questions = [{ question: 'Which port?', header: 'Port', options: [{ label: '1', description: 'a' }, { label: '2', description: 'b' }], multiSelect: false }]
@@ -441,13 +441,5 @@ describe('focused transcript layout', () => {
     expect(isFocusedDeliverable(ask('pending'))).toBe(false)
     expect(isFocusedDeliverable(ask('error'))).toBe(false)
     expect(isFocusedDeliverable(tool('t'))).toBe(false)
-  })
-  test('a settled single call is named by its line', () => {
-    const ctx = { cwd: '/repo', tasks: null, turnRows: [] }
-    const read = { ...tool('r'), input: { file_path: '/repo/app/a.ts' } } as NestedTranscriptRow
-    const named = focusedNamedCall([read], ctx)
-    expect(named).toMatchObject({ toolUseId: 'r', line: { verb: 'Read', target: 'app/a.ts' } })
-    expect(focusedNamedCall([{ ...read, status: 'pending' } as NestedTranscriptRow], ctx)).toBeNull()
-    expect(focusedNamedCall([read, tool('t2')], ctx)).toBeNull()
   })
 })

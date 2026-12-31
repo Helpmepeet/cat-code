@@ -423,3 +423,51 @@ test('a pending send animation retains navigation ownership during an early coor
     expect(f.scroller.scrollTop).toBe(2100)
   } finally { f.cleanup() }
 })
+
+test('closing a detail near the end keeps the reader where they are until they scroll', async () => {
+  const f = fixture(false)
+  f.controller.update({ generating: false, userRowId: 'user' })
+  const head = document.createElement('button')
+  head.className = 'focused-line-head'
+  head.setAttribute('aria-expanded', 'true')
+  f.scroller.firstElementChild!.append(head)
+  f.scroller.scrollTop = 600
+  head.click()
+  // The detail is gone: 200px less content than the view needs.
+  f.setEnd(900)
+  await new Promise(resolve => setTimeout(resolve, 560))
+  expect(f.scroller.scrollTop).toBe(600)
+  expect(f.space()).toBe('200px')
+  // Reaching the end of that space is not reaching the end of the output.
+  f.scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }))
+  f.scroller.dispatchEvent(new Event('scroll'))
+  expect(f.controller.isFollowing()).toBe(false)
+  expect(f.space()).toBe('200px')
+  f.scroller.scrollTop = 450
+  f.scroller.dispatchEvent(new Event('scroll'))
+  expect(f.space()).toBe('50px')
+  f.scroller.scrollTop = 300
+  f.scroller.dispatchEvent(new Event('scroll'))
+  expect(f.space()).toBe('0px')
+  f.cleanup()
+})
+
+test('opening a detail while following stops at the row and adds no space', () => {
+  const f = fixture()
+  f.controller.update({ generating: true, userRowId: null })
+  const head = document.createElement('button')
+  head.className = 'focused-step-head'
+  head.setAttribute('aria-expanded', 'false')
+  f.scroller.firstElementChild!.append(head)
+  const before = f.scroller.scrollTop
+  head.click()
+  expect(f.controller.isFollowing()).toBe(false)
+  f.setEnd(1900)
+  f.controller.update({ generating: true, userRowId: null })
+  expect(f.scroller.scrollTop).toBe(before)
+  expect(f.space()).toBe('0px')
+  // Asking for the end again takes the reader there.
+  f.controller.resume()
+  expect(f.scroller.scrollTop).toBe(1400)
+  f.cleanup()
+})

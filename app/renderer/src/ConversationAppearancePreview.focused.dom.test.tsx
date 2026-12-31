@@ -31,11 +31,10 @@ test('Focused preview folds completed work, keeps real tools and reasoning reach
   expect(container.querySelector('.appearance-preview-reply .focused-turn')).toBeNull()
   expect(container.querySelector('button[aria-label="Copy code"]')).not.toBeNull()
   await act(async () => fold.click())
-  const step = container.querySelector<HTMLButtonElement>('.focused-step-head')!
-  expect(step.getAttribute('aria-expanded')).toBe('false')
-  await act(async () => step.click())
-  expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
-  expect(container.querySelectorAll('[data-tool-row] button[aria-expanded="true"]')).toHaveLength(3)
+  const steps = [...container.querySelectorAll<HTMLButtonElement>('.focused-step-head')]
+  expect(steps.map(step => step.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false'])
+  for (const step of steps) await act(async () => step.click())
+  expect(container.querySelectorAll('.focused-box')).toHaveLength(3)
   expect(container.textContent).toContain('Tracing the module graph')
   expect(container.querySelectorAll('.focused-turn')).toHaveLength(1)
 })

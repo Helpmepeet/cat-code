@@ -134,29 +134,32 @@ test('Focused Script uses common writing, reviewing and outer approval phases', 
   const tree = await harness.mount(view(data, 'focused'))
   const head = () => tree.container.querySelector('.focused-step-text > span:last-child')?.textContent ?? ''
   expect(head()).toContain('Writing script')
+  const phase = () => tree.container.querySelector('.focused-step-head .focused-meta')?.textContent
   data.submitted()
   data.activity('queued', 'script', Date.now() - 5000)
   await tree.render(view(data, 'focused'))
-  expect(head()).toContain('Queued')
-  expect(tree.container.querySelector('.focused-step-head .focused-meta')).toBeNull()
+  expect(head()).toBe('Inspect phases')
+  expect(phase()).toBe('Queued')
   data.activity('reviewing')
   data.review()
   await tree.render(view(data, 'focused'))
-  expect(head()).toContain('Reviewing')
+  expect(phase()).toContain('Reviewing')
   data.approval()
   await tree.render(view(data, 'focused'))
-  expect(head()).toContain('Waiting for approval')
+  expect(phase()).toBe('Waiting for approval')
   data.activity('executing')
   await tree.render(view(data, 'focused'))
-  expect(head()).toContain('Running script')
+  expect(phase() ?? '').not.toMatch(/Waiting|Queued|Reviewing/)
+  expect(tree.container.querySelector('.focused-step-head')?.hasAttribute('data-running')).toBe(true)
   data.receipt('running')
   data.child()
   data.approval('inner')
   await tree.render(view(data, 'focused'))
-  expect(head()).toContain('Waiting for approval')
+  // Only a read so far, so the step is one line and speaks for the child that waits.
+  expect(phase()).toBe('Waiting for approval')
   data.activity('executing', 'inner')
   await tree.render(view(data, 'focused'))
-  expect(head()).toContain('Running script')
+  expect(phase() ?? '').not.toContain('Waiting')
 })
 
 for (const mode of ['full', 'focused'] as const) {
@@ -167,15 +170,15 @@ for (const mode of ['full', 'focused'] as const) {
     if (mode === 'focused') data.receipt('running')
     data.child()
     const tree = await harness.mount(view(data, mode))
+    // A Focused step keeps its title and says only what a reader must know beside it.
     const headline = () => mode === 'full' ? label(tree.container)
-      : tree.container.querySelector('.focused-step-text > span:last-child')?.textContent
+      : tree.container.querySelector('.focused-step-head .focused-meta')?.textContent?.replace(/^(?:\d+m )?\d+s$/, 'Running') ?? 'Running'
     const childLabel = () => tree.container.querySelector('.code-mode-member-status')?.textContent
     expect(headline()).toContain('Running')
     data.activity('reviewing', 'inner', Date.now())
     await tree.render(view(data, mode))
     expect(headline()).toContain('Reviewing')
     if (mode === 'full') expect(childLabel()).toBe('Reviewing')
-    else expect(tree.container.querySelector('.focused-step-head .focused-meta')).toBeNull()
     data.activity('executing', 'inner')
     await tree.render(view(data, mode))
     expect(headline()).toContain('Running')
@@ -209,7 +212,7 @@ test('Focused follows only the running Script command without changing the row g
   data.activity('executing', 'build')
   const rows = data.rows()
   const tree = await harness.mount(view(data, 'focused'))
-  const line = () => tree.container.querySelector('.focused-live-out .focused-ticker')
+  const line = () => tree.container.querySelector('.focused-step[data-script] .focused-live-line')
   expect(line()).toBeNull()
   data.output('unrelated', 'other command')
   data.output('build', 'earlier output\nbuilding modules\n')
@@ -241,7 +244,7 @@ test('Focused follows only the running Script command without changing the row g
   expect(line()).toBeNull()
 })
 
-test('mixed Focused steps keep diffs, reviews and concurrent live output with their owners', async () => {
+test('neighbouring Focused Scripts keep diffs, reviews and concurrent live output with their owners', async () => {
   const data = fixture('focused-mixed-script-ownership')
   data.submitted('previous', 'Edit the scroll script')
   data.review('previous', 'allowed')
@@ -256,28 +259,20 @@ test('mixed Focused steps keep diffs, reviews and concurrent live output with th
   data.output('test', 'test output')
   const rows = data.rows()
   const tree = await harness.mount(view(data, 'focused'))
-  const head = tree.container.querySelector<HTMLButtonElement>('.focused-step-head')!
-  const previews = () => [...tree.container.querySelectorAll('.focused-live-out:not([aria-hidden])')]
-    .filter(preview => !preview.closest('[aria-hidden="true"]')).map(preview => preview.querySelector('.focused-ticker')?.textContent)
-  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Edited 1 file')
-  expect(head.querySelector('.focused-diff')?.textContent).toBe('+1−1')
-  expect(head.querySelectorAll('[data-script-icon]')).toHaveLength(1)
-  expect(previews()).toEqual(['renderer output', 'test output'])
-  await act(async () => head.click())
-  const cards = [...tree.container.querySelectorAll('.focused-step-body .code-mode')]
-  expect(cards).toHaveLength(3)
-  expect(cards.map(card => card.getAttribute('aria-label'))).toEqual(['Script: Inspect phases', 'Script: Build the renderer', 'Script: Run browser tests'])
-  expect(cards.slice(1).map(card => card.querySelector('.auto-mode-review'))).toEqual([null, null])
-  expect(cards.slice(1).map(card => card.parentElement?.querySelector('.focused-item-out .focused-ticker')?.textContent)).toEqual(['renderer output', 'test output'])
-  expect(previews()).toEqual(['renderer output', 'test output'])
+  const steps = () => [...tree.container.querySelectorAll<HTMLElement>('.focused-step')]
+  const previews = () => [...tree.container.querySelectorAll('.focused-live-line')].map(line => line.textContent)
+  expect(steps()).toHaveLength(3)
+  expect(steps()[0]!.querySelector('.focused-step-head .focused-diff')?.textContent).toBe('+1−1')
+  expect(steps().map(step => step.querySelectorAll('.focused-step-head .auto-mode-review').length)).toEqual([1, 0, 0])
+  expect(steps().slice(1).map(step => step.querySelector('.focused-live-line')?.textContent)).toEqual(['renderer output', 'test output'])
+  const [, , last] = steps()
   data.output('build', 'renderer output updated')
   expect(data.rows()).toBe(rows)
   await tree.render(view(data, 'focused'))
-  expect(tree.container.querySelectorAll('.focused-step-body .code-mode')[0]).toBe(cards[0])
-  expect(tree.container.querySelectorAll('.focused-step-body .code-mode')[2]).toBe(cards[2])
+  expect(steps()[2]).toBe(last)
   expect(previews()).toEqual(['renderer output updated', 'test output'])
-  await act(async () => head.click())
-  expect(previews()).toEqual(['renderer output updated', 'test output'])
+  // The older Script still running says so on its own title.
+  expect(steps()[1]!.querySelector('.focused-step-head')?.textContent).toContain('Still running')
   data.receipt('completed', undefined, 'script')
   await tree.render(view(data, 'focused'))
   expect(previews()).toEqual(['test output'])
@@ -292,8 +287,8 @@ test('Focused keeps a detached Script running after its launch turn finishes', a
   const turn = tree.container.querySelector<HTMLButtonElement>('.focused-fold-head')!
   if (turn.getAttribute('aria-expanded') === 'false') await act(async () => { turn.click() })
   const step = tree.container.querySelector('.focused-step-head')!
-  expect(step.textContent).toContain('Running script')
   expect(step.textContent).toContain('Inspect phases')
+  expect(step.textContent).toContain('Running in background')
   expect(step.textContent).not.toContain('Stopped')
 })
 
@@ -308,8 +303,8 @@ test('a finished turn names both detached Scripts still running, each on its own
   const turn = tree.container.querySelector<HTMLButtonElement>('.focused-fold-head')!
   expect(turn.textContent).toContain('2 scripts running')
   if (turn.getAttribute('aria-expanded') === 'false') await act(async () => { turn.click() })
-  const steps = () => [...tree.container.querySelectorAll('.focused-step-text > span:last-child')].map(node => node.textContent)
-  expect(steps()).toEqual(['Running script Inspect phases', 'Running script Inspect phases'])
+  const steps = () => [...tree.container.querySelectorAll('.focused-step-head')].map(node => node.textContent)
+  expect(steps()).toEqual(['Inspect phasesRunning in background', 'Inspect phasesRunning in background'])
 
   data.child()
   data.activity('reviewing', 'inner')
@@ -320,7 +315,7 @@ test('a finished turn names both detached Scripts still running, each on its own
   data.receipt('completed', 'second-task', 'second-script')
   await tree.render(view(data, 'focused', false))
   expect(turn.textContent).toContain('1 script running')
-  expect(steps()).toEqual(['Running script Inspect phases · 1 call', 'Inspect phases'])
+  expect(steps()).toEqual(['Inspect phasesRunning in background', 'Inspect phases'])
 })
 
 test('a historical launch shows an unknown outcome until a matching terminal receipt is available', async () => {

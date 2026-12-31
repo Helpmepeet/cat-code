@@ -190,7 +190,9 @@ function splitOutput(statements: readonly Statement[], looks: readonly (readonly
 
 /** Reads, searches and listings, or null when any part of the command did real work. */
 export function shellLooks(command: string, output: string | null): readonly ShellLook[] | null {
-  const statements = statementsOf(command)
+  // "git grep" is a search like any other.
+  const statements = statementsOf(command)?.map(statement => ({ ...statement,
+    stages: statement.stages.map(stage => stage[0] === 'git' && stage[1] === 'grep' ? stage.slice(1) : stage) }))
   if (!statements?.length) return null
   const looks = statements.map(statement => GLUE.has(program(statement.stages[0]!)) && statement.stages.length === 1 ? []
     : isLook(statement) ? lookParts(statement) : null)

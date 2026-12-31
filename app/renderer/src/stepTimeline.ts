@@ -185,8 +185,12 @@ export function focusedStepLines(row: NestedToolUseRow): readonly StepLine[] {
   return lines
 }
 
+/** macOS reports one scratch file under both names. */
+const realPath = (path: string) => path.replace(/^\/private(?=\/(?:tmp|var)\/)/, '')
+
 /** A patch header is relative and a diff path absolute. */
-function samePath(a: string, b: string): boolean {
+function samePath(left: string, right: string): boolean {
+  const a = realPath(left), b = realPath(right)
   return a === b || a.endsWith('/' + b) || b.endsWith('/' + a)
 }
 
@@ -247,7 +251,7 @@ export function netChangedFiles(rows: readonly NestedTranscriptRow[]): readonly 
     if (row.kind !== 'tool-use' || isSessionBrowserTool(row.toolName)) continue
     for (const line of focusedStepLines(row)) {
       if (line.kind !== 'file' || line.state !== 'done' || !line.path) continue
-      const path = line.path.replace(/^\/private(?=\/(?:tmp|var)\/)/, '')
+      const path = realPath(line.path)
       const key = [...byPath.keys()].find(known => samePath(known, path)) ?? path
       const entry = byPath.get(key) ?? { row, edits: [], counted: { additions: 0, deletions: 0 } }
       entry.edits.push({ path, diff: line.diff })

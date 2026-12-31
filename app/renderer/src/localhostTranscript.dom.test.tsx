@@ -119,15 +119,13 @@ test('Focused Bash stays out of sight until its step opens and reports the exact
       </TranscriptModeContext.Provider>
     </FilePaneContext.Provider>
   </ToastContext.Provider>)
-  expect(buttons(tree.container)).toHaveLength(0)
+  const open = () => [...tree.container.querySelectorAll('button')].filter(button => button.textContent === 'Open localhost:4000')
+  expect(open()).toHaveLength(0)
   const step = tree.container.querySelector<HTMLButtonElement>('.focused-step-head')
   if (step?.getAttribute('aria-expanded') === 'false') await act(async () => { step.click() })
-  // The step head names this one command, so its card leaves out its own header.
-  expect(tree.container.querySelector('[data-tool-row] button[aria-expanded]')).toBeNull()
-  expect(buttons(tree.container)).toHaveLength(1)
-  expect(buttons(tree.container)[0]!.parentElement?.className).toBe('flex justify-end')
+  expect(open()).toHaveLength(1)
   expect(calls).toEqual([])
-  await act(async () => { buttons(tree.container)[0]!.click() })
+  await act(async () => { open()[0]!.click() })
   expect(calls).toEqual(['http://localhost:4000/'])
   expect(toasts).toEqual(['Nothing is running at localhost:4000'])
 })

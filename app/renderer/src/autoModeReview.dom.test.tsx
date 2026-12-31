@@ -55,18 +55,18 @@ for (const mode of ['full', 'focused'] as const) for (const style of ['cards', '
   })
 }
 
-test('collapsed Focused steps count reviewed calls only and a block wins without a count', async () => {
+test('each Focused step carries its own review, and a block takes its icon', async () => {
   let rows: NestedTranscriptRow[] = [{ ...source('user'), kind: 'user-text', role: 'user', content: 'Run commands', isReplay: false }, tool('a', review), tool('fast'), tool('b', { ...review, toolUseId: 'b', attemptId: 'b', completedAt: 20000 })]
   const view = () => <TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}><TranscriptRowsView rows={rows} turnLive /></TranscriptModeContext.Provider>
   const tree = await harness.mount(view())
-  expect(tree.container.querySelector('.focused-step-head .auto-mode-review')?.getAttribute('aria-label')).toBe('Reviewed 2 commands for 31s')
-  expect(tree.container.querySelector('.focused-step-head .auto-mode-review')?.textContent).toBe('2')
-  rows = [...rows.slice(0, 3), tool('b', { ...review, toolUseId: 'b', attemptId: 'b', completedAt: 10000, outcome: 'blocked' })]
+  const marks = () => [...tree.container.querySelectorAll('.focused-step-head')].map(head => head.querySelector('.auto-mode-review'))
+  expect(marks().map(mark => mark !== null)).toEqual([true, false, true])
+  rows = [...rows.slice(0, 3), { ...tool('b', { ...review, toolUseId: 'b', attemptId: 'b', completedAt: 10000, outcome: 'blocked' }), status: 'error', result: { content: 'Denied', isError: true, diff: null } } as NestedTranscriptRow]
   await tree.render(view())
-  const mark = tree.container.querySelector('.focused-step-head .auto-mode-review')!
-  expect(mark.getAttribute('aria-label')).toBe('Blocked after 9s')
+  const mark = marks()[2]!
+  expect(mark.getAttribute('aria-label')).toBe('Command blocked after 9s')
   expect(mark.getAttribute('data-outcome')).toBe('blocked')
-  expect(mark.textContent).toBe('')
+  expect(mark.closest('.focused-step-gutter')).not.toBeNull()
 })
 
 test('grouped reads show aggregate and member review marks without approval prose', async () => {
@@ -99,9 +99,12 @@ test('blocked reasons replace only exact duplicate denial output in both views',
     const view = (content: string) => <TranscriptModeContext.Provider value={{ mode, setMode() {} }}><TranscriptRowsView rows={[blocked(content)]} turnLive /></TranscriptModeContext.Provider>
     const tree = await harness.mount(view(raw))
     if (mode === 'focused') {
+      // The reason reads without a click, and the raw result is one click away.
+      expect(tree.container.querySelector('.focused-step-why')?.textContent).toBe(reason)
       await click(tree.container.querySelector('.focused-step-head'))
-      const head = tree.container.querySelector('.focused-step-body button')
-      if (head?.getAttribute('aria-expanded') === 'false') await click(head)
+      expect(tree.container.querySelector('.focused-box')?.textContent).toContain('Additional guidance stays visible.')
+      await tree.unmount()
+      continue
     }
     const field = tree.container.querySelector('.auto-mode-review-field')!
     expect(field.textContent).toBe(`Blocked by Auto mode${reason}`)

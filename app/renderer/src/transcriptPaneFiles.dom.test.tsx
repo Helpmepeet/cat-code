@@ -354,32 +354,24 @@ test('relative Write and Edit preview actions use the recorded workspace after a
   }
 })
 
-test('Focused file cards remain folded and reveal one Open after expansion, including grouped edits', async () => {
+test('Focused edits open to their changes, without an Open button', async () => {
   installBridge([])
-  for (const style of ['cards', 'lines'] as ToolCardStyle[]) {
-    for (const grouped of [false, true]) {
-      const rows = grouped ? [fileCard('edit-a', 'edit', '/repo/notes.md'), fileCard('edit-b', 'edit', '/repo/notes.md')]
-        : [fileCard('write-a', 'write', '/repo/notes.md')]
-      const tree = await harness.mount(<FilePaneContext.Provider value={async () => ({ ok: true })}>
-        <ToolCardStyleContext.Provider value={{ style, setStyle() {} }}>
-          <TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}>
-            <ToolsExpandedContext.Provider value={{ expanded: true, setExpanded() {} }}>
-              <TranscriptRowsView rows={rows} cwd="/repo" />
-            </ToolsExpandedContext.Provider>
-          </TranscriptModeContext.Provider>
-        </ToolCardStyleContext.Provider>
-      </FilePaneContext.Provider>)
-      expect(openButtons(tree.container)).toHaveLength(0)
-      const step = tree.container.querySelector<HTMLButtonElement>('.focused-step-head')
-      if (step?.getAttribute('aria-expanded') === 'false') await act(async () => { step.click() })
-      const header = tree.container.querySelector('[data-file-actions]')?.closest<HTMLButtonElement>('button')!
-      expect(header).not.toBeNull()
-      expect(header.getAttribute('aria-expanded')).toBe('false')
-      await act(async () => { header.click() })
-      expect(openButtons(tree.container)).toHaveLength(1)
-      await tree.unmount()
-    }
+  const tree = await harness.mount(<FilePaneContext.Provider value={async () => ({ ok: true })}>
+    <TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}>
+      <TranscriptRowsView rows={[
+        { ...fileCard('write-a', 'write', '/repo/notes.md'), status: 'success', result: { content: 'File created successfully at: /repo/notes.md', isError: false, diff: null } },
+        { ...fileCard('edit-a', 'edit', '/repo/notes.md'), status: 'success', result: { content: 'ok', isError: false, diff: null } },
+      ]} cwd="/repo" />
+    </TranscriptModeContext.Provider>
+  </FilePaneContext.Provider>)
+  const steps = [...tree.container.querySelectorAll<HTMLButtonElement>('.focused-step-head')]
+  expect(steps).toHaveLength(2)
+  for (const step of steps) {
+    expect(step.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => { step.click() })
   }
+  expect(tree.container.querySelectorAll('.focused-box')).toHaveLength(2)
+  expect(openButtons(tree.container)).toHaveLength(0)
 })
 
 test('a session-level newest-card map also applies inside a worker transcript view', async () => {

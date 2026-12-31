@@ -146,33 +146,25 @@ test('a turn mounted hidden starts its clock only when visible', async () => {
   }
 })
 
-test('rolling work keeps the first running command ahead of later queued calls and counts only finished calls', async () => {
-  let state = activity(calls(start(), ['test-first', 'done', 'queued-a', 'queued-b', 'queued-c']), 'test-first', 'executing')
+test('parallel calls are one step each, in the order they were called', async () => {
+  let state = activity(calls(start(), ['test-first', 'done', 'queued-a', 'queued-b']), 'test-first', 'executing')
   state = finish(state, 'done')
   const tree = await harness.mount(view(state))
-  const head = tree.container.querySelector('.focused-step-head')!
-  expect(visibleText(head)).toContain('Ran 1 command')
-  const lines = [...tree.container.querySelectorAll('.focused-call-row')].map(row => row.textContent)
-  expect(lines).toHaveLength(3)
-  expect(lines[0]).toContain('Running test-first')
-  expect(lines[1]).toContain('Ran done')
-  expect(lines[2]).toContain('Queued queued-a')
+  const steps = () => [...tree.container.querySelectorAll('.focused-step-head')].map(head => visibleText(head.querySelector('.focused-step-text')))
+  expect(steps()).toEqual(['Running test-first', 'Ran done', 'Queued queued-a', 'Queued queued-b'])
+  const kept = tree.container.querySelectorAll('.focused-step')[1]
   state = message(state, { type: 'stream_event', event: { type: 'message_start', message: { id: 'next-command' } } })
   state = message(state, { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'preparing-command', name: 'Bash', input: {} } } })
   state = message(state, { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"command":"prepared-command' } } })
   await tree.render(view(state))
-  await tick()
-  const withPreparing = [...tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"]) .focused-call-row')].map(row => row.textContent)
-  expect(withPreparing).toHaveLength(3)
-  expect(withPreparing[0]).toContain('Running test-first')
-  expect(withPreparing[1]).toContain('Ran done')
-  expect(withPreparing[2]).toContain('Preparing prepared-command')
-  await click(head)
-  expect(visibleText(head)).toContain('Ran 1 command')
-  expect(tree.container.querySelector('.focused-step-body [data-tool-row]')).not.toBeNull()
-  expect(tree.container.querySelector('.focused-call:not([aria-hidden="true"])')).toBeNull()
-  await tick()
-  expect(tree.container.querySelector('.focused-call')).toBeNull()
+  expect(steps().at(-1)).toBe('Preparing prepared-command')
+  const preparing = tree.container.querySelectorAll('.focused-step')[4]
+  state = calls(state, ['preparing-command'])
+  await tree.render(view(state))
+  // The step that was being written becomes the call, in place.
+  expect(tree.container.querySelectorAll('.focused-step')).toHaveLength(5)
+  expect(tree.container.querySelectorAll('.focused-step')[4]).toBe(preparing)
+  expect(tree.container.querySelectorAll('.focused-step')[1]).toBe(kept)
 })
 
 test('review clocks restart for execution, survive remount, and gate raw output and the timeout limit', async () => {
@@ -180,13 +172,12 @@ test('review clocks restart for execution, survive remount, and gate raw output 
   let tree = await harness.mount(view(state))
   expect(tree.container.querySelector('.focused-step-head')?.textContent).toContain('Queued test-first')
   expect(tree.container.querySelector('.focused-step-head')?.hasAttribute('data-running')).toBe(false)
-  expect(tree.container.querySelector('.focused-call-row .focused-live-verb')).toBeNull()
   await tree.unmount()
   state = activity(state, 'test-first', 'reviewing')
   now = 40000
   tree = await harness.mount(view(state))
   expect(tree.container.querySelector('.focused-step-head')?.textContent).toContain('Reviewing test-first30s')
-  expect(tree.container.querySelector('.focused-call-row')?.textContent).toContain('Queued queued')
+  expect(tree.container.querySelectorAll('.focused-step-head')[1]?.textContent).toContain('Queued queued')
   expect(tree.container.querySelector('.focused-live-out')).toBeNull()
   state = activity(state, 'test-first', 'executing', { output: 'noise\n<div>raw DOM</div>\n', totalLines: 412000, timeoutMs: 120000 })
   await tree.unmount()
@@ -200,7 +191,7 @@ test('review clocks restart for execution, survive remount, and gate raw output 
   now = 105000
   await tree.unmount()
   tree = await harness.mount(view(state))
-  expect(tree.container.querySelector('.focused-step-head .focused-meta')?.textContent).toBe('1m 5s of 2m')
+  expect(tree.container.querySelector('.focused-step-head .focused-meta')?.textContent).toBe('Still running 1m 5s of 2m')
   await tree.render(view(finish(state, 'test-first')))
   expect(tree.container.querySelector('.focused-head-out')).toBeNull()
 })
@@ -251,7 +242,7 @@ test('a streamed Edit counts the blank line introduced by a trailing newline', a
   expect(tree.container.querySelector('.focused-step-head')?.textContent).toContain('Preparing edit.ts +2')
 })
 
-test('streamed tool targets update in place in both the head and rolling calls', async () => {
+test('streamed tool targets update in place, alone and after a finished call', async () => {
   for (const rolling of [false, true]) {
     for (const [name, field, chunks] of [
       ['Bash', 'command', ['bun ', 'test ', 'src/loader']],
@@ -266,15 +257,15 @@ test('streamed tool targets update in place in both the head and rolling calls',
       const prefix = name === 'Edit' ? '{"file_path":"/repo/file.ts",' : '{'
       stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: `${prefix}"${field}":"${chunks[0]}` } })
       const tree = await harness.mount(view(state))
-      const selector = rolling ? '.focused-call-row .focused-ticker:has(.focused-caret)' : '.focused-step-text'
-      const ticker = tree.container.querySelector(selector)!
+      const find = () => tree.container.querySelector('.focused-step-text:has(.focused-caret)')
+      const ticker = find()!
       expect(ticker).not.toBeNull()
       const line = ticker.querySelector(':scope > span:not([aria-hidden="true"])')!
       const before = line.textContent
       for (const chunk of chunks.slice(1)) {
         stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: chunk } })
         await tree.render(view(state))
-        expect(tree.container.querySelector(selector)).toBe(ticker)
+        expect(find()).toBe(ticker)
         expect(ticker.querySelector(':scope > span:not([aria-hidden="true"])')).toBe(line)
         expect(ticker.querySelector('.focused-tick-in, .focused-tick-out')).toBeNull()
       }
@@ -293,16 +284,13 @@ test('streaming output updates in place without sliding each output batch upward
     state = activity(state, 'running', 'executing', { output: 'first line\n', totalLines: 1 })
     now += 2000
     const tree = await harness.mount(view(state))
-    const ticker = tree.container.querySelector('.focused-live-out .focused-ticker')!
-    expect(visibleText(ticker)).toBe('first line')
-    const line = ticker.firstElementChild
+    const line = tree.container.querySelector('.focused-live-line')!
+    expect(line.textContent).toBe('first line')
     for (const [output, totalLines] of [['first line grows', 1], ['second line', 2], ['third line', 3]] as const) {
       state = activity(state, 'running', 'executing', { startedAt: 10000, output, totalLines })
       await tree.render(view(state))
-      expect(tree.container.querySelector('.focused-live-out .focused-ticker')).toBe(ticker)
-      expect(ticker.firstElementChild).toBe(line)
-      expect(visibleText(ticker)).toBe(output)
-      expect(ticker.querySelector('.focused-tick-in, .focused-tick-out')).toBeNull()
+      expect(tree.container.querySelector('.focused-live-line')).toBe(line)
+      expect(line.textContent).toBe(output)
       expect(tree.container.querySelector('.focused-live-count')?.textContent).toBe(`${totalLines} lines`)
     }
     await tree.unmount()
@@ -435,14 +423,13 @@ test('opened Focused steps keep Bash failures local; Full keeps the successful c
   let state = finish(calls(start(), ['success', 'failure']), 'success', false, 'successful tail')
   state = finish(state, 'failure', true, 'failing tail')
   const tree = await harness.mount(view(state))
-  await click(tree.container.querySelector('.focused-step-head'))
-  const cards = [...tree.container.querySelectorAll('[data-tool-row]')]
-  expect(cards[0]?.textContent).not.toContain('successful tail')
-  expect(cards[1]?.textContent).not.toContain('failing tail')
-  expect(cards[1]?.textContent).toContain('Failed')
-  expect(cards[1]?.querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
-  await click(cards[1]?.querySelector('button') ?? null)
-  expect(cards[1]?.textContent).toContain('failing tail')
+  const steps = [...tree.container.querySelectorAll('.focused-step')]
+  expect(steps[0]?.textContent).not.toContain('successful tail')
+  expect(steps[1]?.textContent).toContain('Failed')
+  expect(steps[1]?.textContent).not.toContain('failing tail')
+  await click(steps[1]?.querySelector('.focused-step-head') ?? null)
+  expect(steps[1]?.textContent).toContain('failing tail')
+  expect(steps[0]?.textContent).not.toContain('successful tail')
   await tree.render(view(state, 'full'))
   expect(tree.container.textContent).toContain('successful tail')
   expect(tree.container.querySelector('.focused-turn')).toBeNull()
@@ -462,7 +449,7 @@ test('an undelivered peer message splits the stretch and contributes no failure 
   expect(tree.container.querySelector('.focused-fail-note')).toBeNull()
 })
 
-test('a failed call inside a read run keeps diagnostics behind its own disclosure', async () => {
+test('a failed read keeps its diagnostics behind its own step', async () => {
   let state = start()
   state = message(state, { type: 'assistant', uuid: 'reads', parent_tool_use_id: null, message: { id: 'reads', role: 'assistant', content: [
     { type: 'tool_use', id: 'read-a', name: 'Read', input: { file_path: '/repo/a.ts' } },
@@ -470,16 +457,11 @@ test('a failed call inside a read run keeps diagnostics behind its own disclosur
   ] } })
   state = finish(finish(state, 'read-a'), 'read-b', true, 'Cannot read the file')
   const tree = await harness.mount(view(state))
-  await click(tree.container.querySelector('.focused-step-head'))
-  const group = tree.container.querySelector('.focused-step-body button')
-  expect(group?.getAttribute('aria-expanded')).toBe('false')
-  await click(group)
-  const member = [...tree.container.querySelectorAll('.focused-step-body button')].find(button => button.textContent?.includes('b.ts'))
-  expect(member?.getAttribute('aria-expanded')).toBe('false')
-  expect(member?.textContent).toContain('Failed')
-  expect(tree.container.querySelector('.focused-step-body')?.textContent).not.toContain('Cannot read the file')
-  await click(member ?? null)
-  expect(tree.container.querySelector('.focused-step-body')?.textContent).toContain('Cannot read the file')
+  const [, failed] = [...tree.container.querySelectorAll('.focused-step')]
+  expect(failed?.textContent).toContain('Failed to read b.ts')
+  expect(tree.container.textContent).not.toContain('Cannot read the file')
+  await click(failed?.querySelector('.focused-step-head') ?? null)
+  expect(failed?.textContent).toContain('Cannot read the file')
 })
 
 test('a specialized failed tool preserves its output when opened', async () => {
@@ -557,8 +539,8 @@ test('paths read relative to the project and a finished single call is not repea
   expect(tree.container.querySelector('.focused-step-text .focused-step-target')?.textContent).toBe('app/x.ts')
   await tree.render(view(answer(running, 'r1', 'text'), 'focused', null, true, '/repo'))
   await tick()
-  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Read app/x.ts')
-  expect(tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"])')).toHaveLength(0)
+  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Read x.ts')
+  expect(tree.container.querySelector('.focused-step-text code')?.getAttribute('title')).toBe('/repo/app/x.ts')
   await tree.render(view(running, 'focused', null, true, null))
   expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Reading /repo/app/x.ts')
 })
@@ -586,22 +568,21 @@ test('a running agent shows its latest three calls, and a child that has not rep
   state = toolCalls(state, [read('c2', '/repo/src/shell.ts'), { id: 'c3', name: 'SendToPeer', input: { to: 'Ada', text: 'hi' } }], 'agent')
   const tree = await harness.mount(view(state, 'focused', null, true, '/repo'))
   await tick()
-  const rows = [...tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"]) .focused-call-row')]
-  expect(rows.map(row => row.querySelector('.focused-ticker')?.textContent)).toEqual(['Ran bun run old', 'Ran bun test src/shell', 'Reading src/shell.ts'])
+  const rows = [...tree.container.querySelectorAll('.focused-child-calls > li')]
+  expect(rows.map(row => row.querySelector('.focused-child-call-text')?.textContent)).toEqual(['Ran bun run old', 'Ran bun test src/shell', 'Reading src/shell.ts'])
   expect(rows[1]!.querySelector('.focused-meta')?.textContent).toBe('Failed')
   expect(rows[2]!.textContent).not.toContain('Queued')
   expect(visibleText(tree.container.querySelector('.focused-step-text'))).toContain('Delegating')
   await click(stepHead(tree))
   await tick()
-  expect(tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"])')).toHaveLength(0)
+  expect(tree.container.querySelector('.focused-child-calls')).toBeNull()
 })
 
-test('skill and MCP calls carry their family mark and colour, and a web call the web icon', async () => {
+test('tools carry their own icon, and an unknown MCP call its family mark', async () => {
   const web = await harness.mount(view(answer(toolCalls(start(), [{ id: 'w', name: 'WebFetch', input: { url: 'https://bun.sh/docs', prompt: 'x' } }]), 'w', 'ok')))
-  expect(web.container.querySelector('.focused-step-gutter [data-script-icon="web"] svg')).not.toBeNull()
+  expect(web.container.querySelector('.focused-step-gutter .focused-tool-icon')?.getAttribute('data-tone')).toBe('web')
   await web.unmount()
   for (const [call, mark, colour] of [
-    [{ id: 's', name: 'Skill', input: { skill: 'design-html' } }, '§', 'text-[light-dark(#0f766e,#5eead4)]'],
     [{ id: 'm', name: 'mcp__cua-driver__click', input: { element_index: 3 } }, '⧉', 'text-[light-dark(#7c3aed,#c084fc)]'],
   ] as const) {
     const tree = await harness.mount(view(answer(toolCalls(start(), [call]), call.id, 'ok')))
@@ -622,7 +603,7 @@ test('SendMessage and ToolSearch read as their own sentences', async () => {
   tree = await harness.mount(view(endTurn(search, null), 'focused', null, false))
   await openTurn(tree)
   expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Loaded TaskOutput')
-  expect(tree.container.querySelector('.focused-step-gutter .focused-icon')?.textContent).toBe('⌕')
+  expect(tree.container.querySelector('.focused-step-gutter .focused-tool-icon')?.getAttribute('data-tone')).toBe('skill')
 })
 
 test('a call waiting for approval is warned, not shimmered', async () => {
@@ -636,13 +617,13 @@ test('a background command stays marked after it returns and follows its job', a
   const launched = answer(toolCalls(start(), [bashCall('b', 'bun run dev', { run_in_background: true })]), 'b', 'Command running in background with ID: job')
   const job = (status: 'running' | 'failed' | 'killed') => ({ items: [], focusedBashJobs: [{ id: 'job', toolUseId: 'b', label: 'bun run dev', status, startTime: 10000, ...(status === 'running' ? {} : { endTime: now }) }] }) as TasksSnapshot
   const tree = await harness.mount(view(launched, 'focused', job('running')))
-  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Ran bun run dev')
-  expect(stepHead(tree).querySelector('.focused-meta-word')?.textContent).toBe('in background')
+  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Started bun run dev')
+  const outcome = () => stepHead(tree).querySelector('.focused-line-result')?.textContent
+  expect(outcome()).toBe('Running in background')
   await tree.render(view(launched, 'focused', job('killed')))
-  expect(stepHead(tree).querySelector('.focused-meta-warn')?.textContent).toBe('stopped')
+  expect(outcome()).toBe('Stopped')
   await tree.render(view(launched, 'focused', job('failed')))
-  expect(stepHead(tree).querySelector('.focused-meta-fail')?.textContent).toBe('failed')
-  expect(stepHead(tree).querySelector('.focused-meta-word')).toBeNull()
+  expect(outcome()).toBe('Failed in background')
 })
 
 test('a background agent is in the background until its notification says it failed', async () => {
@@ -681,7 +662,9 @@ test('a call auto mode refused is blocked, not failed', async () => {
   const tree = await harness.mount(view(state, 'focused', null, false))
   expect(foldHead(tree).textContent).not.toContain('blocked')
   await openTurn(tree)
-  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Blocked rm -rf dist')
+  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('rm -rf dist')
+  expect(stepHead(tree).querySelector('.focused-line-result')?.textContent).toBe('Blocked')
+  expect(tree.container.querySelector('.focused-step-why')?.textContent).toBe('Deletes build output')
   expect(stepHead(tree).querySelector('.focused-fail-note, .focused-meta-fail')).toBeNull()
   expect(stepHead(tree).querySelector('.auto-mode-review')).not.toBeNull()
 })
@@ -693,16 +676,10 @@ test('failed reads name attempts while a successful retry is the only completed 
   const tree = await harness.mount(view(endTurn(state, 'Neither file exists.'), 'focused', null, false, '/repo'))
   expect(foldHead(tree).textContent).not.toMatch(/failed|read 2/i)
   await openTurn(tree)
-  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Tried to read 2 files')
-  expect(stepHead(tree).getAttribute('aria-expanded')).toBe('false')
-  await click(stepHead(tree))
-  const run = tree.container.querySelector('.focused-step-body button')!
-  expect(run.textContent).toContain('No files read')
-  expect(run.textContent).toContain('2 calls failed')
+  const steps = () => [...tree.container.querySelectorAll('.focused-step-text')].map(visibleText)
+  expect(steps()).toEqual(['Failed to read missing.ts', 'Failed to read absent.ts'])
   expect(tree.container.textContent).not.toContain('File was not found:')
-  await click(run)
-  const member = [...tree.container.querySelectorAll('button')].find(node => node.textContent?.includes('missing.ts'))!
-  await click(member)
+  await click(stepHead(tree))
   expect(tree.container.textContent).toContain('File was not found: /repo/missing.ts')
   expect(tree.container.textContent).not.toContain('File was not found: /repo/absent.ts')
   await tree.unmount()
@@ -713,7 +690,7 @@ test('failed reads name attempts while a successful retry is the only completed 
   expect(foldHead(retry).textContent).toContain('Read a file')
   expect(foldHead(retry).textContent).not.toContain('failed')
   await openTurn(retry)
-  expect(visibleText(retry.container.querySelector('.focused-step-text'))).toBe('Read 1 file')
+  expect([...retry.container.querySelectorAll('.focused-step-text')].map(visibleText).at(-1)).toBe('Read found.ts')
 })
 
 test.each(['focused', 'full'] as const)('%s distinguishes a failed call from a failed turn', async mode => {
@@ -768,20 +745,20 @@ test('a blocking question waits on the answer, not on an approval', async () => 
   expect(stepHead(tree).hasAttribute('data-running')).toBe(false)
 })
 
-test('the call waiting for approval stays in view among many parallel calls', async () => {
+test('a call waiting for approval says so on its own step among many parallel calls', async () => {
   const ids = ['c1', 'c2', 'c3', 'c4', 'push']
   const state = approval(toolCalls(start(), ids.map(id => bashCall(id, id))), 'push')
   const tree = await harness.mount(view(state))
-  expect(visibleText(tree.container.querySelector('.focused-step-text'))).toBe('Waiting for approval push')
+  expect([...tree.container.querySelectorAll('.focused-step-text')].map(visibleText).filter(text => text.includes('Waiting'))).toEqual(['Waiting for approval push'])
 })
 
-test('an agent that is not the head call still says what it is doing', async () => {
+test('an agent beside other calls still says what it is doing', async () => {
   let state = toolCalls(start(), [read('r'), { id: 'ag', name: 'Agent', input: { description: 'Fix the loader', prompt: 'Fix' } }])
   state = answer(state, 'r', 'contents')
   state = toolCalls(state, [bashCall('c1', 'bun test src/a'), read('c2', '/repo/src/shell.ts')], 'ag')
   const tree = await harness.mount(view(state, 'focused', null, true, '/repo'))
-  const agentRow = [...tree.container.querySelectorAll('.focused-call:not([aria-hidden="true"])')].find(row => row.textContent?.includes('Fix the loader'))
-  expect(agentRow?.querySelector('.focused-live-out')?.textContent).toBe('Reading src/shell.ts2 calls')
+  const agentStep = [...tree.container.querySelectorAll('.focused-step')].find(step => step.textContent?.includes('Fix the loader'))
+  expect(agentStep?.querySelector('.focused-child-calls > :last-child')?.textContent).toContain('Reading src/shell.ts')
 })
 
 test('a killed background job reads stopped on its job row, as on its step', async () => {
@@ -789,5 +766,5 @@ test('a killed background job reads stopped on its job row, as on its step', asy
   const tasks: TasksSnapshot = { items: [], focusedBashJobs: [{ id: 'job', toolUseId: 'b', label: 'bun run dev', status: 'killed', startTime: now - 5000, endTime: now - 1000 }] }
   const tree = await harness.mount(view(launched, 'focused', tasks))
   expect(tree.container.querySelector('.focused-bg .focused-meta')?.textContent).toBe('stopped')
-  expect(stepHead(tree).querySelector('.focused-meta-warn')?.textContent).toBe('stopped')
+  expect(stepHead(tree).querySelector('.focused-line-result')?.textContent).toBe('Stopped')
 })

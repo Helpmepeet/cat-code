@@ -22,6 +22,11 @@ export type FocusedTranscriptScrollOptions = {
  */
 export const FOCUSED_PREVIOUS_OUTPUT_PEEK_PX = 72
 
+/** Everything a reader can open or close in place. */
+const DISCLOSURES = '.focused-fold-head, .focused-step-head, .focused-line-head, .focused-lines-more, .focused-reasoning-head, .focused-shot'
+/** Covers the slowest closing transition: a finished turn's. */
+const HOLD_MS = 520
+
 /** Owns only Focused-mode navigation. The pooled coordinator still owns reflow correction. */
 export function createFocusedTranscriptScroll(scroller: HTMLElement, options: FocusedTranscriptScrollOptions) {
   const spacer = scroller.ownerDocument.createElement('div')
@@ -33,6 +38,10 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
   let following = options.initialFollowing
   let disposed = false
   let space = 0
+  // Height a closed detail left behind, kept under the content until the reader
+  // scrolls, so the browser cannot pull the row they clicked out from under them.
+  let held = 0
+  let holding: ReturnType<typeof setTimeout> | null = null
   let frame = 0
   let motion: { start: number; duration: number; from: number; collapse: boolean } | null = null
   let ownScrollTop: number | null = null
@@ -55,7 +64,7 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
     motion = null
   }
   const setSpace = (height: number) => {
-    height = Math.max(0, height)
+    height = Math.max(0, height, held)
     if (space === height) return
     space = height
     spacer.style.setProperty('--focused-transcript-space-height', `${height}px`)
@@ -104,6 +113,25 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
     const top = landing ? readUserOffset() : null
     if (top !== null) return top - FOCUSED_PREVIOUS_OUTPUT_PEEK_PX
     return max()
+  }
+  const contentBottom = () => offset(spacer)
+  /** Room stays only for what is on screen below the content. */
+  const trimHeld = () => {
+    if (!held || holding) return
+    held = Math.max(0, Math.min(held, Math.ceil(scroller.scrollTop + scroller.clientHeight - contentBottom())))
+    if (state.generating) reserve()
+    else setSpace(0)
+  }
+  const dropHeld = () => {
+    if (holding) clearTimeout(holding)
+    holding = null
+    held = 0
+  }
+  const hold = () => {
+    held = scroller.clientHeight
+    setSpace(space)
+    if (holding) clearTimeout(holding)
+    holding = setTimeout(() => { holding = null; if (!disposed) trimHeld() }, HOLD_MS)
   }
   const settleLanding = () => {
     // Estimated offsets mount a virtual row; its real position gets one final
@@ -157,6 +185,7 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
   const resume = () => {
     if (disposed) return
     cancel()
+    dropHeld()
     landing = false
     setFollowing(true)
     if (state.generating) reserve()
@@ -164,6 +193,7 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
     write(target())
   }
   const stopObserving = observePaneScroll(scroller, () => {
+    if (!disposed) trimHeld()
     if (disposed || motion || (!state.generating && !landing)) return
     reserve()
     if (following) write(target())
@@ -186,13 +216,15 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
     ownScrollTop = null
     // Browsers also deliver scroll events when a shrinking document clamps the
     // position. Only reader input toward the end may resume following.
-    if (!following && mayResume && max() - scroller.scrollTop <= 1) resume()
+    // The end of held space is not the end of the output.
+    if (!following && mayResume && !held && max() - scroller.scrollTop <= 1) resume()
+    trimHeld()
   }
   const towardEnd = () => {
     mayResume = true
     // At the end a downward input produces no browser scroll event. It still
     // expresses intent to follow again after reading an expanded disclosure.
-    if (!following && state.generating && max() - scroller.scrollTop <= 1) resume()
+    if (!following && !held && state.generating && max() - scroller.scrollTop <= 1) resume()
   }
   const onWheel = (event: WheelEvent) => {
     if (event.deltaY < 0 || (!state.generating && event.deltaY > 0)) release()
@@ -215,7 +247,10 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
     }
   }
   const onDisclosure = (event: Event) => {
-    if (event.target instanceof Element && event.target.closest('.focused-fold-head, .focused-step-head')) release()
+    const head = event.target instanceof Element ? event.target.closest(DISCLOSURES) : null
+    if (!head) return
+    release()
+    if (head.getAttribute('aria-expanded') === 'true') hold()
   }
   scroller.addEventListener('scroll', onScroll, { passive: true })
   scroller.addEventListener('wheel', onWheel, { passive: true })
@@ -234,7 +269,7 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
       // before reservation removal or collapse can change the document.
       if (ended) reportPaneLayoutChange(scroller)
       initialized = true
-      if (sent) { landing = false; carried = false; setFollowing(true) }
+      if (sent) { dropHeld(); landing = false; carried = false; setFollowing(true) }
       if ((ended || answered) && following && next.answerRowId && !carried) landing = true
       reserve()
       if (ended) animate(true)
@@ -251,6 +286,7 @@ export function createFocusedTranscriptScroll(scroller: HTMLElement, options: Fo
       if (disposed) return
       disposed = true
       cancel()
+      dropHeld()
       stopObserving()
       stopCorrections()
       scroller.removeEventListener('scroll', onScroll)

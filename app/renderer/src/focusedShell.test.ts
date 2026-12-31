@@ -10,6 +10,7 @@ describe('reading and searching', () => {
     expect(looks("nl -ba src/a.ts | sed -n '5,9p'")).toEqual([['Read', 'src/a.ts', '5–9']])
     expect(looks("sed -n '1,8p;20,30p' a.ts")).toEqual([['Read', 'a.ts', '1–8, 20–30']])
     expect(looks("cd /repo && rg -n -m 7 'error|fail' src app --glob '*.ts' | head")).toEqual([['Searched', 'error|fail', 'src app']])
+    expect(looks("git grep -n 'x' -- app src | head")).toEqual([['Searched', 'x', 'app src']])
     expect(looks('/bin/ls -la app; find . -name "*.html"; rg --files src')).toEqual([['Listed', 'app'], ['Listed', '.'], ['Listed', 'src']])
   })
 

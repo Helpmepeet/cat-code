@@ -270,7 +270,7 @@ test.each(['full', 'focused'] as const)('%s shows a one-action shield and a late
   const header = tree.container.querySelector(mode === 'focused' ? '.focused-step-head' : '.code-mode-disclosure')!
   expect(header.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Script reviewed for 1.8s')
   if (header.getAttribute('aria-expanded') === 'false') await click(header)
-  const members = [...tree.container.querySelectorAll('.code-mode-linked-call')]
+  const members = [...tree.container.querySelectorAll(mode === 'focused' ? '.focused-line' : '.code-mode-linked-call')]
   expect(members).toHaveLength(3)
   expect(members[0]!.querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Command approved once')
   expect(members[1]!.querySelector('.auto-mode-review')).toBeNull()
@@ -343,20 +343,20 @@ test.each([false, true])('Focused announces a child denial before the Script rec
     autoModeReview: { ...child.autoModeReview!, outcome: 'reviewing' as const, reason: undefined, completedAt: undefined } }
   const view = (script: NestedToolUseRow) => focusedScriptDenialView(prior ? [neighboringBash('prior', 'success'), script] : [script])
   const tree = await harness.mount(view({ ...pending, children: [reviewing] }))
-  const head = () => tree.container.querySelector('.focused-step-head')!
+  // Each call has its own step, so the Script is always the last one.
+  const head = () => [...tree.container.querySelectorAll('.focused-step-head')].at(-1)!
   if (!prior) expect(head().querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Reviewing script')
+  expect([...tree.container.querySelectorAll('.focused-step')]).toHaveLength(prior ? 2 : 1)
   expect(head().querySelector('.focused-fail-note')).toBeNull()
   await tree.render(view({ ...pending, children: [{ ...child, status: 'pending', result: null }] }))
   expect(head().hasAttribute('data-running')).toBe(false)
-  expect(head().querySelector('.focused-step-text > :not([aria-hidden])')?.textContent).toBe(prior ? 'Ran 1 command' : 'Blocked Inspect project')
+  expect(head().querySelector('.focused-step-text')?.textContent).toBe('Inspect project')
   expect(head().querySelector('.focused-fail-note')).toBeNull()
   expect(head().querySelector('.code-mode-not-run-note')).toBeNull()
-  expect(tree.container.querySelector('.focused-step-body .code-mode-body')?.firstElementChild?.textContent)
-    .toBe(`Script blocked by Auto Mode${fixture.reason}`)
+  expect(tree.container.querySelector('.focused-step-ending')?.textContent).toBe(`Blocked ${fixture.reason}`)
   if (!prior) expect(head().querySelector('.auto-mode-review')?.getAttribute('aria-label')).toBe('Script blocked after 2s')
   await tree.render(view(parent))
-  expect(head().querySelector('.focused-fail-note')).toBeNull()
-  expect(head().querySelector('.code-mode-not-run-note')?.textContent).toBe('1 not run')
+  expect([...tree.container.querySelectorAll('.focused-line-result')].map(node => node.textContent)).toContain('Not run')
 })
 
 test('collapsing a live Focused step keeps a denied Script out of the error count', async () => {
@@ -365,11 +365,10 @@ test('collapsing a live Focused step keeps a denied Script out of the error coun
   const head = tree.container.querySelector('.focused-step-head')!
   expect(head.getAttribute('aria-expanded')).toBe('true')
   await click(head)
-  const rolling = tree.container.querySelector('.focused-call-row:has(.code-mode-identity)')!
-  expect(rolling.textContent).toContain('Inspect project')
-  expect(rolling.textContent).toContain('Blocked')
-  expect(rolling.textContent).toContain('1 not run')
-  expect(rolling.textContent).not.toMatch(/\berrors?\b|0 calls/)
+  expect(head.getAttribute('aria-expanded')).toBe('false')
+  expect(head.textContent).toContain('Inspect project')
+  expect(head.textContent).toContain('Blocked')
+  expect(head.textContent).not.toMatch(/\berrors?\b|failed|0 calls/)
 })
 
 test('Focused shows the Script title and separate denial notes, with no failed count', async () => {
@@ -383,15 +382,12 @@ test('Focused shows the Script title and separate denial notes, with no failed c
   const turn = tree.container.querySelector('.focused-fold-head')!
   if (turn.getAttribute('aria-expanded') === 'false') await click(turn)
   const head = tree.container.querySelector('.focused-step-head')!
-  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Blocked Inspect project')
-  expect(head.textContent).not.toContain('1 blocked')
-  expect(head.textContent).toContain('1 not run')
+  expect(head.querySelector('.focused-step-text')?.textContent).toBe('Inspect project')
+  expect(head.hasAttribute('data-blocked')).toBe(true)
   expect(head.textContent).not.toMatch(/\b(?:failed|error)\b/)
   expect(head.getAttribute('aria-expanded')).toBe('true')
-  const body = tree.container.querySelector('.focused-step-body')!
-  expect(body.querySelector('.code-mode-header')).toBeNull()
-  expect(body.querySelector('.auto-mode-review-field')?.textContent).toContain(reason)
-  expect(body.querySelector('.code-mode-not-run-explanation')).toBeNull()
+  expect([...tree.container.querySelectorAll('.focused-line-reason')].map(node => node.textContent)).toEqual([reason])
+  expect([...tree.container.querySelectorAll('.focused-line-result')].map(node => node.textContent)).toContain('Not run')
 })
 
 test('live grouped calls show progress and reveal their children when expanded', async () => {
@@ -765,10 +761,9 @@ test('opened named Focused Scripts are headerless and visible without changing F
     const step = tree.container.querySelector('.focused-step-head')!
     expect(step.textContent).toContain('Inspect in background')
     if (step.getAttribute('aria-expanded') === 'false') await click(step)
-    const body = tree.container.querySelector('.focused-step-body')!
-    expect(Boolean(body.querySelector('.code-mode-header'))).toBe(false)
-    expect(body.querySelector('.code-mode-body')).not.toBeNull()
-    expect(body.querySelector('.code-mode-member')?.textContent).toContain('/repo/a')
+    expect(tree.container.querySelector('.code-mode-header, .code-mode-body')).toBeNull()
+    expect(tree.container.querySelector('.focused-line')?.textContent).toContain('Read a')
+    expect(tree.container.querySelector('.focused-line code')?.getAttribute('title')).toBe('/repo/a')
     await tree.render(view('full'))
     expect(tree.container.querySelector('.code-mode-disclosure')?.getAttribute('aria-expanded')).toBe('false')
     expect(tree.container.querySelector('.code-mode-body')).toBeNull()
@@ -777,7 +772,7 @@ test('opened named Focused Scripts are headerless and visible without changing F
 })
 
 test('zero-call parse failures keep a visible Focused error', async () => {
-  const value = { ...row('named-parse', { status: 'failed', calls: [], code: 'const = ;', error: 'SyntaxError: unexpected token' }), status: 'error' as const }
+  const value = { ...row('named-parse', { status: 'failed', calls: [], changedFiles: [], code: 'const = ;', error: 'SyntaxError: unexpected token' }), status: 'error' as const }
   const user = { id: 'parse-user', sessionId: value.sessionId, frameId: 'parse-user', messageId: 'parse-user', blockIndex: 0, parentToolUseId: null, children: [], kind: 'user-text' as const, role: 'user' as const, content: 'Inspect', isReplay: false }
   const tree = await harness.mount(<TranscriptModeContext.Provider value={{ mode: 'focused', setMode() {} }}><TranscriptRowsView rows={[user, value]} /></TranscriptModeContext.Provider>)
   const turn = tree.container.querySelector('.focused-fold-head')!
@@ -785,9 +780,8 @@ test('zero-call parse failures keep a visible Focused error', async () => {
   const step = tree.container.querySelector('.focused-step-head')
   expect(step).not.toBeNull()
   if (step!.getAttribute('aria-expanded') === 'false') await click(step!)
-  const body = tree.container.querySelector('.focused-step-body')!
-  expect(Boolean(body.querySelector('.code-mode-header'))).toBe(false)
-  expect(body.textContent).toContain('SyntaxError: unexpected token')
+  expect(tree.container.querySelector('.focused-step-ending')?.textContent).toContain('Script failed')
+  expect(tree.container.querySelector('.focused-step-ending')?.textContent).toContain('SyntaxError: unexpected token')
 })
 
 test('Script child cards and their inspectors show host-final commands and paths, not submitted history', async () => {

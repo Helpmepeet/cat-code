@@ -14,6 +14,7 @@ import { codeModeStepChildren, codeModeStepStatus } from './codeModeSteps.js'
 import { getEmailToolIdentity } from './emailToolPresentation.js'
 import type { FocusedSummary } from './focusedTranscriptLayout.js'
 import { isPeerSpeechCall } from './peerSurfaces.js'
+import { netChangedFiles } from './stepTimeline.js'
 import { FAMILY_STYLE } from './toolCardPalette.js'
 import { agentToolSourceOf } from './transcriptAgent.js'
 import { deriveToolFamily, type NestedToolUseRow, type NestedTranscriptRow } from './transcriptProjector.js'
@@ -195,7 +196,8 @@ export function focusedGist(rows: readonly NestedTranscriptRow[], summary: Focus
   if (agent) add(1, 'agent', agent.name ? { kind: 'face', ...agent } : glyph('agent'),
     `Asked ${agents.length === 1 && agent.name ? agent.name : count(agents.length, 'an agent', 'agents')}`)
   if (images) add(2, 'image', glyph('imagegen'), `Made ${count(images, 'an image', 'images')}`)
-  if (summary.changedFiles.length) add(3, 'edit', command(['edit']), `Edited ${count(summary.changedFiles.length, 'a file', 'files')}`)
+  const changed = netChangedFiles(rows).length
+  if (changed) add(3, 'edit', command(['edit']), `Edited ${count(changed, 'a file', 'files')}`)
   if (tested) add(4, 'test', command(['test']), 'Ran tests')
   const gitText = gitWords(git)
   if (gitText) add(0, 'git', command(['git']), gitText)

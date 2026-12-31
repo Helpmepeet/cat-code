@@ -86,8 +86,14 @@ for (const mode of ['focused', 'full'] as const) test(mode + ' keeps the four br
     expect(fold.textContent).toContain('Used the browser')
     expect(fold.getAttribute('aria-expanded')).toBe('false')
     await click(fold)
-    expect([...container.querySelectorAll('.focused-browser-rows')].map(run => run.querySelectorAll('[data-browser-tool]').length)).toEqual([2, 2])
-    expect(container.querySelectorAll('.focused-step-head')).toHaveLength(1)
+    // Each run of actions is one step, with what went wrong and the last picture in view.
+    const steps = [...container.querySelectorAll('.focused-step')]
+    expect(steps.map(step => step.querySelector('.focused-step-head')?.textContent)).toEqual([
+      'Used the browser at localhost:41732 actions1 failed', 'Used the browser at intake2 actions', 'Used ReportHarnessFeedback'])
+    expect(steps[0]!.querySelector('.focused-step-why')?.textContent).toBe('The page changed before the action completed')
+    expect(steps[1]!.querySelector('.focused-shot img')?.getAttribute('src')).toBe('data:image/png;base64,' + screenshot)
+    for (const step of steps.slice(0, 2)) await click(step.querySelector('.focused-step-head'))
+    expect([...container.querySelectorAll('.focused-browser-rows')].map(run => run.querySelectorAll('[data-browser-tool]').length)).not.toContain(0)
   }
   const rows = [...container.querySelectorAll('[data-browser-tool]')]
   expect(rows.map(row => row.getAttribute('data-browser-tool'))).toEqual(['BrowserNavigate', 'BrowserAct', 'BrowserRead', 'BrowserScreenshot'])
@@ -124,38 +130,39 @@ for (const mode of ['focused', 'full'] as const) test(mode + ' keeps the four br
   expect(projected.find(row => row.kind === 'tool-use' && row.toolUseId === 'capture')).toMatchObject({ result: { content: caption } })
 })
 
-test('preparing, queued, approval and running calls update in a browser run without remounting a previous read', async () => {
+test('a browser run says on its one line what is prepared, waiting and running', async () => {
   const store = createToolCardExpansionStore()
   let state = result(call(start(), 'read', 'BrowserRead'), 'read', readOutput)
   const render = () => view(state, { live: true, store })
   const tree = await harness.mount(render())
-  const read = tree.container.querySelector('[data-browser-tool="BrowserRead"]')!
-  await click(read.querySelector('button'))
+  // One action keeps its own row.
+  expect(tree.container.querySelector('.focused-step-head')).toBeNull()
+  await click(tree.container.querySelector('[data-browser-tool="BrowserRead"] button'))
+  expect(tree.container.querySelector('[role="region"]')?.textContent).toBe(readText)
   const stream = (event: unknown) => { state = message(state, { type: 'stream_event', parent_tool_use_id: null, event }) }
   stream({ type: 'message_start', message: { id: 'next' } })
   stream({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'next', name: 'BrowserNavigate', input: {} } })
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"action":"navigate","target":"/landing' } })
   await tree.render(render())
   expect(tree.container.querySelector('[data-browser-phase="preparing"] .browser-tool-path')?.textContent).toBe('/landing')
-  const phase = () => tree.container.querySelector('[data-browser-tool="BrowserNavigate"]')?.getAttribute('data-browser-phase')
-  const meta = () => tree.container.querySelector('[data-browser-tool="BrowserNavigate"] .browser-tool-meta')?.textContent
   state = call(state, 'next', 'BrowserNavigate', { action: 'navigate', target: '/landing' })
-  state = event(state, { type: 'tool.activity', toolUseId: 'next', phase: 'queued', startedAt: 100 })
-  await tree.render(render())
-  expect(phase()).toBe('queued')
-  expect(meta()).toBe('Queued')
   state = event(state, { type: 'permission.requested', request: {
     requestId: 'approve-next', request: { subtype: 'can_use_tool', tool_name: 'BrowserNavigate', tool_use_id: 'next', input: {} },
   } })
   await tree.render(render())
-  expect(meta()).toBe('Waiting for approval')
+  const head = () => tree.container.querySelector('.focused-step-head')!
+  expect(head().textContent).toContain('2 actions')
+  expect(head().textContent).toContain('Waiting for approval')
   state = event(state, { type: 'tool.activity', toolUseId: 'next', phase: 'executing', startedAt: 100 })
   await tree.render(render())
-  expect(phase()).toBe('running')
+  expect(head().textContent).not.toContain('Waiting')
+  expect(head().hasAttribute('data-running')).toBe(true)
   state = result(state, 'next', JSON.stringify({ url: page }))
   await tree.render(render())
-  expect(phase()).toBe('done')
-  expect(tree.container.querySelector('[data-browser-tool="BrowserRead"]')).toBe(read)
-  expect(read.querySelector('[role="region"]')?.textContent).toBe(readText)
+  expect(head().hasAttribute('data-running')).toBe(false)
+  await click(head())
+  // What was open inside stays open.
+  expect(tree.container.querySelector('[data-browser-tool="BrowserRead"] [role="region"]')?.textContent).toBe(readText)
+  expect(tree.container.querySelector('[data-browser-tool="BrowserNavigate"]')?.getAttribute('data-browser-phase')).toBe('done')
   expect(tree.container.querySelector('.focused-fold-head')?.textContent).toContain('browser 2')
 })

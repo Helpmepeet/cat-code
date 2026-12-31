@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { CodeModeCall, CodeModeEnvelope } from './codeMode.js'
-import { focusedStepLines, netChangedFiles, scriptEnding, scriptTitle, type StepLine } from './focusedStepLines.js'
+import { focusedStepLines, netChangedFiles, scriptEnding, scriptTitle, type StepLine } from './stepTimeline.js'
 import { deriveToolFamily, type NestedToolUseRow, type ToolDiffProjection } from './transcriptProjector.js'
 
 type Call = { name: string; input: Record<string, unknown>; content?: string; diff?: ToolDiffProjection; status?: CodeModeCall['status']; error?: string; result?: unknown }

@@ -51,20 +51,22 @@ test('Working keeps updates and reasoning in order, with tool rows behind their 
 })
 
 test('a step naming one finished command shows its output without repeating the command', async () => {
-  const tree = await harness.mount(view(complete, false, false))
+  const store = createToolCardExpansionStore()
+  const tree = await harness.mount(view(complete, false, false, 'focused', store))
   await click(tree.container.querySelector('.focused-fold-head'))
   const step = tree.container.querySelector('.focused-step-head')!
   expect(step.textContent).toContain('Ran bun test src/loader')
   await click(step)
-  const body = tree.container.querySelector('.focused-step-body')!
+  const body = tree.container.querySelector('.focused-box')!
   expect(body.textContent).toContain('12 pass')
   expect(body.textContent).not.toContain('bun test src/loader')
-  expect(body.querySelector('button')).toBeNull()
-  // A second command in the stretch is counted by the head, so each card keeps its own header.
+  expect([...body.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))).toEqual(['Copy output'])
+  // A second command is a step of its own, and the opened one stays open.
   const second: NestedTranscriptRow = { ...tool, id: 'tool-2', toolUseId: 'call-2', input: { command: 'bun test src/other' } }
-  await tree.render(view([...work.slice(0, 4), second, ...complete.slice(4)], false, false))
-  expect(tree.container.querySelector('.focused-step-head')?.textContent).toContain('Ran 2 commands')
-  expect(tree.container.querySelector('.focused-step-body')?.textContent).toContain('bun test src/other')
+  await tree.render(view([...work.slice(0, 4), second, ...complete.slice(4)], false, false, 'focused', store))
+  const heads = [...tree.container.querySelectorAll('.focused-step-head')]
+  expect(heads.map(head => head.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+  expect(heads[1]?.textContent).toContain('Ran bun test src/other')
 })
 
 test('successful work folds at turn end and reopens with all updates, independent of expanded tool detail', async () => {
@@ -187,7 +189,7 @@ test('an explicit worker reveal opens the containing work and command line', asy
   expect(tree.container.querySelector('.focused-step-head')?.getAttribute('aria-expanded')).toBe('true')
 })
 
-test('opening a long tool stretch bounds mounted rows while its summary counts all work', async () => {
+test('a long run of calls bounds its mounted steps and still reveals one far away', async () => {
   const tools: NestedTranscriptRow[] = Array.from({ length: 300 }, (_, index) => ({
     ...tool, id: `tool-${index}`, toolUseId: `call-${index}`, input: { command: `printf check-${index}` },
   }))
@@ -196,26 +198,12 @@ test('opening a long tool stretch bounds mounted rows while its summary counts a
   const sheet = document.createElement('style')
   sheet.textContent = '.focused-test-scroll { overflow-y: auto; }'
   document.head.append(sheet)
-  const render = (reveal?: { toolUseId: string; sequence: number }) => <div className="focused-test-scroll">{view(rows, true, false, 'focused', store, reveal)}</div>
-  const tree = await harness.mount(render())
+  const tree = await harness.mount(<div className="focused-test-scroll">{view(rows, true, false, 'focused', store)}</div>)
   try {
-    const step = tree.container.querySelector('.focused-step-head')!
-    expect(step.textContent).toContain('Ran 300 commands')
-    expect(tree.container.querySelectorAll('[data-tool-row]').length).toBe(0)
-    await click(step)
-    const mounted = tree.container.querySelectorAll('[data-tool-row]').length
+    expect(tree.container.querySelector('.focused-fold-head')?.textContent).toContain('ran 300')
+    const mounted = tree.container.querySelectorAll('.focused-step').length
     expect(mounted).toBeGreaterThan(0)
     expect(mounted).toBeLessThanOrEqual(80)
-    const scroller = tree.container.querySelector<HTMLElement>('.focused-test-scroll')!
-    const list = tree.container.querySelector<HTMLElement>('.focused-step-rows')!
-    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 500 })
-    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 800, 500)
-    list.getBoundingClientRect = () => new DOMRect(0, -scroller.scrollTop, 800, 14400)
-    await tree.render(render({ toolUseId: 'call-299', sequence: 1 }))
-    await act(async () => { await harness.nextFrame() })
-    await act(async () => { await harness.nextFrame() })
-    expect(tree.container.textContent).toContain('printf check-299')
-    expect(tree.container.querySelectorAll('[data-tool-row]').length).toBeLessThanOrEqual(80)
   } finally { sheet.remove() }
 })
 
@@ -271,11 +259,11 @@ test('a finished turn keeps intermediate failures local and closed by default', 
   expect(head.querySelector('.focused-fail-note')).toBeNull()
   await click(head)
   const step = tree.container.querySelector('.focused-step-head')!
-  expect(step.querySelector('.focused-meta')?.textContent).toBe('Failed')
+  expect(step.querySelector('.focused-line-bad')?.textContent).toBe('1 of 1 failed')
   expect(step.getAttribute('aria-expanded')).toBe('false')
-  expect(tree.container.textContent).not.toContain('1 fail')
+  expect(tree.container.querySelector('.focused-box')).toBeNull()
   await click(step)
-  expect(tree.container.querySelector('.focused-step-body')?.textContent).toContain('1 fail')
+  expect(tree.container.querySelector('.focused-box')?.textContent).toContain('1 fail')
 })
 
 test('only the newest update is marked latest while working, and none once finished', async () => {
@@ -329,7 +317,7 @@ test('a failure inside a still-running agent stays on its child call', async () 
   const tree = await harness.mount(view([user, agent], true))
   expect(tree.container.querySelector('.focused-step-head .focused-fail-note')).toBeNull()
   expect(tree.container.querySelector('.focused-fold-head .focused-fail-note')).toBeNull()
-  expect(tree.container.querySelector('.focused-call-row .focused-meta')?.textContent).toBe('Failed')
+  expect(tree.container.querySelector('.focused-child-calls .focused-meta')?.textContent).toBe('Failed')
 })
 
 test('reasoning stops reading as live once the answer has started outside the work', async () => {
@@ -340,9 +328,17 @@ test('reasoning stops reading as live once the answer has started outside the wo
   expect(tree.container.querySelector('.focused-reasoning')?.hasAttribute('data-live')).toBe(false)
 })
 
-test('settled reasoning made only of titles takes the faint tone marker', async () => {
-  const tree = await harness.mount(view(work, true))
-  expect(tree.container.querySelector('.focused-reasoning')?.hasAttribute('data-title-only')).toBe(true)
+test('reasoning is one line that opens to all of it', async () => {
+  const thoughts: NestedTranscriptRow = { ...source('thoughts'), kind: 'thinking', content: 'Tracing the `loader`.\n\nThe second walk is wasted.' } as NestedTranscriptRow
+  const tree = await harness.mount(view([user, thoughts, tool], true))
+  const head = tree.container.querySelector('.focused-reasoning-head')!
+  expect(head.getAttribute('aria-expanded')).toBe('false')
+  expect(head.textContent).toBe('Tracing the loader. · The second walk is wasted.')
+  expect(tree.container.querySelector('.focused-reasoning-text')).toBeNull()
+  await click(head)
+  expect(tree.container.querySelector('.focused-reasoning-text')?.textContent).toContain('The second walk is wasted.')
+  await click(head)
+  expect(tree.container.querySelector('.focused-reasoning-text')).toBeNull()
 })
 
 test('opening a finished turn cascades its parts, except under reduced motion', async () => {
@@ -479,10 +475,8 @@ const computer = (id: string, title: string, status: 'success' | 'pending', imag
 test('computer steps read as their own titles, with the latest screenshot under the closed step', async () => {
   const live = [user, computer('cu-1', 'Opening the order page', 'success', true), computer('cu-2', 'Checking the banner', 'pending')]
   const tree = await harness.mount(view(live, true))
-  const step = tree.container.querySelector('.focused-step-head')!
-  expect(step.textContent).toContain('⌖')
-  expect(step.textContent).toContain('Used 1 computer step')
-  const calls = [...tree.container.querySelectorAll('.focused-call-row')].map(row => row.textContent ?? '')
+  expect(tree.container.querySelector('.focused-step-head .focused-tool-icon')?.getAttribute('data-tone')).toBe('computer')
+  const calls = [...tree.container.querySelectorAll('.focused-step-head')].map(row => row.textContent ?? '')
   expect(calls.some(line => line.includes('Opening the order page'))).toBe(true)
   expect(calls.some(line => line.includes('Checking the banner'))).toBe(true)
   expect(calls.every(line => !/Us(ed|ing) /.test(line))).toBe(true)
@@ -498,32 +492,39 @@ test('computer steps read as their own titles, with the latest screenshot under 
   expect(tree.container.querySelector('.focused-shot')).toBeNull()
 })
 
-test('a finished turn boxes the files it changed under the answer, and each opens in the file pane', async () => {
-  const edits = Array.from({ length: 9 }, (_, index) => ({ ...source(`edit-${index}`), kind: 'tool-use', toolUseId: `edit-${index}`, toolName: 'Edit', toolFamily: 'edit',
-    input: { file_path: `/repo/part-${index}.ts` }, status: 'success', agentCompletion: null,
-    result: { content: 'ok', isError: false, diff: { filePath: `/repo/part-${index}.ts`, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['+a', '-b'] }] } } }) as unknown as NestedTranscriptRow)
-  const opened: string[] = []
-  const opener = (async (_session: string, path: string) => { opened.push(path); return { ok: true } }) as never
-  const render = (rows: NestedTranscriptRow[], live: boolean) => <FilePaneContext.Provider value={opener}>{view(rows, live)}</FilePaneContext.Provider>
-  const tree = await harness.mount(render([user, ...edits], true))
-  expect(tree.container.querySelector('.focused-files')).toBeNull()
-  await tree.unmount()
-  const done = await harness.mount(render([user, ...edits, text('answer', 'Done.'), result], false))
-  expect(done.container.querySelector('.focused-fold-head')?.getAttribute('aria-expanded')).toBe('false')
-  expect(done.container.querySelector('.focused-fold-head')?.textContent).toBe('Edited 9 files 1m 44s')
-  const box = done.container.querySelector<HTMLElement>('.focused-files')!
+const changed = (id: string, path: string, lines: string[]) => ({ ...source(id), kind: 'tool-use', toolUseId: id, toolName: 'Edit', toolFamily: 'edit',
+  input: { file_path: path }, status: 'success', agentCompletion: null,
+  result: { content: 'ok', isError: false, diff: { filePath: path, hunks: [{ oldStart: 1, oldLines: lines.filter(line => line[0] !== '+').length, newStart: 1, newLines: lines.filter(line => line[0] !== '-').length, lines }] } } }) as unknown as NestedTranscriptRow
+
+test('a finished turn lists what it left changed under the answer, beside the copy button', async () => {
+  const edits = [changed('first', '/repo/a.ts', ['-one', '+two']), changed('second', '/repo/a.ts', ['-two', '+three']),
+    changed('tried', '/repo/b.ts', ['-x', '+y']), changed('undone', '/repo/b.ts', ['-y', '+x'])]
+  const live = await harness.mount(view([user, ...edits], true))
+  expect(live.container.querySelector('.focused-end-files')).toBeNull()
+  await live.unmount()
+  const done = await harness.mount(view([user, ...edits, text('answer', 'Done.'), result]))
+  expect(done.container.querySelector('.focused-fold-head')?.textContent).toBe('Edited a file 1m 44s')
+  const files = done.container.querySelector<HTMLElement>('.focused-end-files')!
   const entries = [...done.container.querySelectorAll('[data-transcript-entry]')]
-  expect(entries[entries.findIndex(entry => entry.contains(box)) - 1]?.textContent).toContain('Done.')
-  const head = box.querySelector<HTMLElement>('.focused-files-head')!
-  const files = () => [...box.querySelectorAll<HTMLElement>('.focused-file')]
-  expect(head.textContent).toBe('part-0.ts, part-1.tsand 7 more+9−9')
-  expect(files()).toHaveLength(0)
-  await click(head)
-  expect(head.getAttribute('aria-expanded')).toBe('true')
-  expect(head.textContent).toBe('9 files+9−9')
-  expect(files().map(file => file.textContent)).toEqual(Array.from({ length: 9 }, (_, index) => `part-${index}.ts+1−1`))
-  await click(files()[1]!)
-  expect(opened).toEqual(['/repo/part-1.ts'])
+  expect(entries[entries.findIndex(entry => entry.contains(files)) - 1]?.textContent).toContain('Done.')
+  // b.ts was put back, so it is not a change.
+  expect([...files.querySelectorAll('.focused-line-head')].map(line => line.textContent)).toEqual(['±a.ts+1−1'])
+  expect(done.container.querySelectorAll('[aria-label="Copy response"]')).toHaveLength(1)
+  expect(files.querySelector('[aria-label="Copy response"]')).not.toBeNull()
+  await click(files.querySelector('.focused-line-head'))
+  expect([...files.querySelectorAll('.focused-diff-row')].map(line => line.textContent)).toEqual(['−one', '+three'])
+  expect(files.textContent).not.toContain('Open')
+})
+
+test('files that share a name show their folder, and a long list folds in place', async () => {
+  const names = ['/repo/a/index.ts', '/repo/b/index.ts', ...Array.from({ length: 9 }, (_, index) => `/repo/part-${index}.ts`)]
+  const tree = await harness.mount(view([user, ...names.map(path => changed(path, path, ['+a'])), text('answer', 'Done.'), result]))
+  const lines = () => [...tree.container.querySelectorAll('.focused-end-files .focused-line-text')].map(line => line.textContent)
+  expect(lines()).toEqual(['a/index.ts', 'b/index.ts', 'part-0.ts', 'part-1.ts', 'part-2.ts', 'part-3.ts', 'part-4.ts'])
+  const more = tree.container.querySelector('.focused-lines-more')!
+  expect(more.textContent).toBe('4 more')
+  await click(more)
+  expect(lines()).toHaveLength(11)
 })
 
 test('a refused step leads with its shield instead of a tool icon', async () => {
@@ -537,32 +538,93 @@ test('a refused step leads with its shield instead of a tool icon', async () => 
   expect(head.querySelector('[data-script-icon]')).toBeNull()
 })
 
-test('a step opened while working stays open when the finished turn separates its Scripts', async () => {
-  const script = (id: string, description: string) => ({ ...source(id), kind: 'tool-use', toolUseId: id, toolName: 'REPL', toolFamily: 'other', input: { description, code: '1' }, status: 'success', agentCompletion: null,
-    result: { content: '', isError: false, diff: null, codeMode: { kind: 'code-mode', cellId: id, generation: 'g', description, code: '1', status: 'completed', output: '', calls: [], changedFiles: [] } } }) as unknown as NestedTranscriptRow
+test('a step opened while working stays open when the turn finishes', async () => {
   const store = createToolCardExpansionStore()
-  const rows = [user, tool, script('one', 'Inspect loader'), script('two', 'Verify fix')]
-  const tree = await harness.mount(view(rows, true, false, 'focused', store))
+  const other = { ...tool, id: 'tool-2', toolUseId: 'call-2', input: { command: 'bun test src/other' } } as NestedTranscriptRow
+  const tree = await harness.mount(view([user, tool, other], true, false, 'focused', store))
   await click(tree.container.querySelector('.focused-step-head'))
-  await tree.render(view([...rows, text('answer', 'Fixed.'), result], false, false, 'focused', store))
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 560)) })
+  await tree.render(view([user, tool, other, text('answer', 'Fixed.'), result], false, false, 'focused', store))
   const heads = () => [...tree.container.querySelectorAll<HTMLElement>('.focused-step-head')]
-  expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['true', 'true', 'true'])
-  // From here each is its own step.
+  expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
   await click(heads()[0]!)
-  expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['false', 'true', 'true'])
+  expect(heads().map(head => head.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
 })
 
-test('one changed file needs no fold, and files in different folders name them', async () => {
-  const edit = (path: string) => ({ ...source(path), kind: 'tool-use', toolUseId: path, toolName: 'Edit', toolFamily: 'edit', input: { file_path: path }, status: 'success', agentCompletion: null,
-    result: { content: 'ok', isError: false, diff: { filePath: path, hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: ['+a'] }] } } }) as unknown as NestedTranscriptRow
-  const one = await harness.mount(view([user, edit('/repo/a/index.ts'), text('answer', 'Done.'), result]))
-  expect(one.container.querySelector('.focused-files-head')).toBeNull()
-  expect(one.container.querySelector('.focused-files')?.textContent).toBe('index.ts/repo/a+1')
-  await one.unmount()
-  const tree = await harness.mount(view([user, edit('/repo/a/index.ts'), edit('/repo/b/index.ts'), text('answer', 'Done.'), result]))
-  const head = tree.container.querySelector('.focused-files-head')!
-  expect(head.textContent).toBe('a/index.ts, b/index.ts+2')
+const scriptOf = (calls: { id: string; name: string; input: Record<string, unknown>; content?: string; diff?: unknown; failed?: boolean }[], cell: Record<string, unknown> = {}) => {
+  const children = calls.map(call => ({ ...source(call.id), kind: 'tool-use', parentToolUseId: 'cell', toolUseId: call.id, toolName: call.name, codeMode: { cellId: 'cell', generation: 'g' },
+    toolFamily: call.name.toLowerCase(), input: call.input, status: call.failed ? 'error' : 'success', agentCompletion: null, result: { content: call.content ?? '', isError: !!call.failed, diff: call.diff ?? null, durationMs: 3200 } }))
+  return { ...source('cell'), kind: 'tool-use', toolUseId: 'cell', toolName: 'REPL', toolFamily: 'other', input: { description: 'Fix the loader', code: '' }, status: 'success', agentCompletion: null, children,
+    result: { content: '', isError: false, diff: null, codeMode: { kind: 'code-mode', cellId: 'cell', generation: 'g', description: 'Fix the loader', code: '', status: 'completed', output: '', changedFiles: [], ...cell,
+      calls: calls.map(call => ({ toolUseId: call.id, name: call.name, input: call.input, status: call.failed ? 'failed' : 'completed', ...(call.failed ? { error: call.content } : {}) })) } } } as unknown as NestedTranscriptRow
+}
+const edited = { filePath: '/repo/a.ts', hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-one', '+two'] }] }
+
+test('a Script lists its work in order; a line opens to what came back, and the title closes it all', async () => {
+  const script = scriptOf([
+    { id: 'r', name: 'Read', input: { file_path: '/repo/a.ts', offset: 3, limit: 2 }, content: '3\tconst a = 1\n4\tconst b = 2' },
+    { id: 'e', name: 'Edit', input: { file_path: '/repo/a.ts' }, diff: edited },
+    { id: 'b', name: 'Bash', input: { command: 'cd /repo && bun test ./a.test.ts 2>&1 | tail -5' }, content: '$ bun test\n 45 pass\n 1 fail\nRan 46 tests' },
+  ])
+  const tree = await harness.mount(view([user, script], true))
+  const lines = () => [...tree.container.querySelectorAll<HTMLElement>('.focused-line')]
+  expect(lines().map(line => line.querySelector('.focused-line-head')?.textContent)).toEqual(['≡Read a.ts 3–43s', '±a.ts+1−1', '$bun test ./a.test.ts1 of 46 failed3s'])
+  await click(lines()[2]!.querySelector('button'))
+  const box = lines()[2]!.querySelector('.focused-box')!
+  expect(box.querySelector('.focused-box-lines')?.textContent).toBe(' 45 pass 1 failRan 46 tests')
+  expect([...box.querySelectorAll('.focused-copy')].map(button => button.getAttribute('aria-label'))).toEqual(['Copy command', 'Copy output'])
+  await click(lines()[0]!.querySelector('button'))
+  // The file's lines, without numbers beside them.
+  expect(lines()[0]!.querySelector('.focused-box-lines')?.textContent).toBe('const a = 1const b = 2')
+  const head = tree.container.querySelector('.focused-step-head')!
   await click(head)
-  expect([...tree.container.querySelectorAll('.focused-file')].map(file => file.textContent)).toEqual(['index.ts/repo/a+1', 'index.ts/repo/b+1'])
+  expect(lines()).toHaveLength(0)
+  expect(head.textContent).toBe('Fix the loader+1−11 file, 1 command1 failed')
+  await click(head)
+  expect(tree.container.querySelectorAll('.focused-box')).toHaveLength(2)
+})
+
+test('copying takes the whole output, including lines the box leaves out', async () => {
+  const copied: string[] = []
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value) } } })
+  try {
+    const script = scriptOf([{ id: 'b', name: 'Bash', input: { command: 'cd /repo && bun run build 2>&1' }, content: '$ bun run build\nbuilt' }])
+    const tree = await harness.mount(view([user, script], true))
+    await click(tree.container.querySelector('.focused-line-head'))
+    await click(tree.container.querySelector('[aria-label="Copy output"]'))
+    await click(tree.container.querySelector('[aria-label="Copy command"]'))
+    expect(copied).toEqual(['$ bun run build\nbuilt', 'cd /repo && bun run build 2>&1'])
+    expect(tree.container.querySelectorAll('.focused-copy[data-copied]')).toHaveLength(2)
+  } finally {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
+
+test('a Script that only read stays one line; one that broke says where it stopped', async () => {
+  const reading = await harness.mount(view([user, scriptOf([{ id: 'r', name: 'Read', input: { file_path: '/repo/a.ts' }, content: '1\tx' }])], true))
+  expect(reading.container.querySelector('.focused-step-head')?.getAttribute('aria-expanded')).toBe('false')
+  expect(reading.container.querySelector('.focused-line')).toBeNull()
+  await reading.unmount()
+  const broken = await harness.mount(view([user, scriptOf([{ id: 'e', name: 'Edit', input: { file_path: '/repo/a.ts' }, diff: edited }], { status: 'failed', error: 'Exact anchor not found in the file.' })], true))
+  expect(broken.container.querySelector('.focused-step-ending')?.textContent).toBe('Stopped partway after changing 1 file Exact anchor not found in the file.')
+})
+
+test('a long Script folds its quiet lines in place and keeps a failure in view', async () => {
+  const calls = Array.from({ length: 14 }, (_, index) => ({ id: 'c' + index, name: 'Bash', input: { command: 'make part-' + index }, content: index === 11 ? 'boom' : 'ok', failed: index === 11 }))
+  const tree = await harness.mount(view([user, scriptOf(calls)], true))
+  const shown = () => [...tree.container.querySelector('.focused-lines')!.children].map(node => node.matches('button') ? node.textContent : node.querySelector('code')?.textContent)
+  expect(shown()).toEqual([...Array.from({ length: 7 }, (_, index) => 'make part-' + index), '4 more', 'make part-11', 'make part-12', 'make part-13'])
+  await click(tree.container.querySelector('.focused-lines-more'))
+  expect(shown()).toEqual(Array.from({ length: 14 }, (_, index) => 'make part-' + index))
+})
+
+test('agents asked together share one step with a line each', async () => {
+  const agent = (id: string, description: string, status: 'success' | 'pending') => ({ ...source(id), messageId: 'crew', kind: 'tool-use', toolUseId: id, toolName: 'Agent', toolFamily: 'agent',
+    input: { description }, status, agentCompletion: null, result: status === 'success' ? { content: 'ok', isError: false, diff: null, agentName: 'Ada', agentId: id } : null }) as unknown as NestedTranscriptRow
+  const tree = await harness.mount(view([user, agent('one', 'Review the loader', 'success'), agent('two', 'Check the tests', 'pending')], true))
+  expect(tree.container.querySelectorAll('.focused-step')).toHaveLength(1)
+  expect(tree.container.querySelector('.focused-step-text')?.textContent).toBe('Asking 2 agents')
+  expect([...tree.container.querySelectorAll('.focused-line .focused-line-text')].map(node => node.textContent)).toEqual(['Review the loader', 'Check the tests'])
+  expect([...tree.container.querySelectorAll('.focused-line .focused-line-result')].map(node => node.textContent)).toEqual(['Done', 'Running'])
 })

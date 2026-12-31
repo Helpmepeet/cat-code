@@ -44,7 +44,8 @@ test('Script marks follow observed and settled calls in Full and Focused transcr
       result: { content: '/repo', isError: false, diff: null },
     }
     await focused.render(view('focused', preceding))
-    expect(focused.container.querySelector('.focused-call-mark[data-script-icon="read"] svg')?.getAttribute('width')).toBe('12')
+    expect([...focused.container.querySelectorAll('.focused-step-gutter .code-mode-identity')].map(mark => mark.getAttribute('data-script-icon'))).toEqual(['bash', 'read'])
+    await focused.render(view('focused'))
 
     fixture.receipt('completed', [
       { toolUseId: 'read', name: 'Read', input: { file_path: '/repo/a' }, status: 'completed', line: 2 },

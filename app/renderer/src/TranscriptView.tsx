@@ -150,7 +150,8 @@ import {
   type TranscriptLaneEntry,
 } from './transcriptLane.js'
 import { preparingCalls } from './focusedLive.js'
-import { ChangedFiles, FocusedChevron, FocusedTranscript } from './FocusedTranscript.js'
+import { FocusedChevron } from './FocusedChevron.js'
+import { ChangedFiles, FocusedTranscript } from './FocusedTranscript.js'
 import { FocusedDisclosure } from './FocusedDisclosure.js'
 import './taskNotification.css'
 import {
@@ -874,8 +875,8 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     () => selectLane(displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive),
     [selectLane, displayRows, boundaryRows, reasoningMode, displayTransitions, transcriptMode, turnLive],
   )
-  const renderFocusedRows = useCallback((focusedRows: readonly NestedTranscriptRow[], isNarration: boolean, output?: ReadonlyMap<string, ReactNode>) =>
-    <FocusedStepRows rows={focusedRows} narration={isNarration} output={output} reasoningMode={reasoningMode}
+  const renderFocusedRows = useCallback((focusedRows: readonly NestedTranscriptRow[], isNarration: boolean) =>
+    <FocusedStepRows rows={focusedRows} narration={isNarration} reasoningMode={reasoningMode}
       onMessageAction={onMessageAction} revealAgent={revealAgent} />, [reasoningMode, onMessageAction, revealAgent])
   const renderFocusedReasoning = useCallback((reasoningRows: readonly NestedTranscriptRow[], live: boolean) =>
     <FocusedReasoning rows={reasoningRows} live={live} />, [])
@@ -898,6 +899,13 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
   }
 
   const liveFocusedEntry = [...entries].reverse().find(entry => entry.kind === 'focused' && entry.turn.live)
+  /** The answer above a turn's files, whose copy button sits beside them. */
+  const copyableReply = (index: number): string | null => {
+    const entry = entries[index]
+    const row = entry?.kind === 'item' && entry.item.kind === 'single' ? entry.item.row : null
+    if (row?.kind !== 'assistant-text' || narration.has(row.id) || row.isStreaming || !row.content.trim()) return null
+    return recoveredCopies.get(row.id) ?? row.content
+  }
   const renderEntry = (index: number) => {
     const entry = entries[index]
     if (!entry) return null
@@ -909,7 +917,7 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
     )
     if (entry.kind === 'focused-files') return (
       <div data-row-key={entry.item.id} data-transcript-entry={entryKeys[index]} key={entry.item.id}>
-        <ChangedFiles id={entry.item.id} files={entry.item.files} sessionId={entry.item.sessionId} cwd={cwd} />
+        <ChangedFiles id={entry.item.id} files={entry.item.files} reply={copyableReply(index - 1)} renderRows={renderFocusedRows} />
       </div>
     )
     const item = entry.item
@@ -935,11 +943,13 @@ export const TranscriptRowsView = memo(function TranscriptRowsView({
             onLoad={onLoadEarlier}
           />
         ) : (
-          <DisplayItemView
-            item={item}
-            narration={narration.has(key)}
-            onMessageAction={onMessageAction}
-          />
+          <ReplyCopiedBelowContext.Provider value={entries[index + 1]?.kind === 'focused-files'}>
+            <DisplayItemView
+              item={item}
+              narration={narration.has(key)}
+              onMessageAction={onMessageAction}
+            />
+          </ReplyCopiedBelowContext.Provider>
         )}
       </div>
     )
@@ -1180,10 +1190,9 @@ function isContainerlessToolItem(item: TranscriptLayoutItem): boolean {
   return item.kind === 'single' && item.row.kind === 'tool-use'
 }
 
-const FocusedStepRows = memo(function FocusedStepRows({ rows, narration, output, reasoningMode, onMessageAction, revealAgent }: {
+const FocusedStepRows = memo(function FocusedStepRows({ rows, narration, reasoningMode, onMessageAction, revealAgent }: {
   rows: readonly NestedTranscriptRow[]
   narration: boolean
-  output?: ReadonlyMap<string, ReactNode>
   reasoningMode: Parameters<typeof groupDisplayItems>[1]
   onMessageAction?: MessageActionHandler
   revealAgent?: { toolUseId: string; sequence: number } | null
@@ -1191,10 +1200,8 @@ const FocusedStepRows = memo(function FocusedStepRows({ rows, narration, output,
   const items = useMemo(() => groupUserImages(groupToolRuns(groupDisplayItems(groupAgentDelegates(rows), reasoningMode))), [rows, reasoningMode])
   const keys = useMemo(() => items.map(displayItemKey), [items])
   const renderItem = (item: TranscriptLayoutItem) => {
-    const row = item.kind === 'single' && item.row.kind === 'tool-use' ? item.row : null
     return <div key={displayItemKey(item)} data-tool-row={isContainerlessToolItem(item) ? '' : undefined}>
       <DisplayItemView item={item} narration={narration} onMessageAction={onMessageAction} />
-      {row ? output?.get(row.toolUseId) : null}
     </div>
   }
   if (narration) return items.map(renderItem)
@@ -1558,6 +1565,8 @@ const REMARK_PLUGINS = [remarkGfm]
  * overflow, so the reply copy chip cannot use the transcript's right gutter.
  */
 const ReplyCopyInsetContext = createContext(false)
+/** True when the turn's files follow the reply and carry its copy button. */
+const ReplyCopiedBelowContext = createContext(false)
 const FileAvailabilityFallbackContext = createContext(true)
 const RecoveredResponseCopyContext = createContext<ReadonlyMap<string, string>>(new Map())
 
@@ -1641,7 +1650,8 @@ function AssistantProse({
   // is still arriving (there is no settled answer to take yet), and none on an
   // empty turn. Narration between tool calls gets none either (operator,
   // 2026-09-29): only the turn's closing text is a reply worth copying whole.
-  const copyable = !streaming && !narration && content.trim().length > 0
+  const copiedBelow = useContext(ReplyCopiedBelowContext)
+  const copyable = !streaming && !narration && !copiedBelow && content.trim().length > 0
   const inset = useContext(ReplyCopyInsetContext)
   const recoveredCopy = useContext(RecoveredResponseCopyContext).get(sourceId)
   // Component types must survive streamed source updates, or React remounts
@@ -6303,9 +6313,8 @@ function ReasoningLine({ content }: { content: string }) {
 }
 
 /**
- * Focused mode's reasoning: one quiet block per run with every step in full.
- * No head, rail or step boxes; a single node in the step gutter marks it, and
- * the run that is still being written carries the live tone.
+ * Focused mode's reasoning: one line for a run of thoughts, and all of it on a
+ * click. While it is being written the line follows the newest thought.
  */
 export const FocusedReasoning = memo(function FocusedReasoning({ rows, live }: {
   rows: readonly NestedTranscriptRow[]
@@ -6313,17 +6322,30 @@ export const FocusedReasoning = memo(function FocusedReasoning({ rows, live }: {
 }) {
   const steps = rows.flatMap(row => row.kind === 'thinking' || row.kind === 'redacted-thinking'
     ? reasoningStepsForRow(row) : []).filter(isVisibleStep)
+  const [open, setOpen] = useTranscriptDisclosure(`focused-reasoning:${rows[0]?.id ?? ''}`)
   if (steps.length === 0) return null
+  const headings = steps.filter(step => step.kind === 'heading')
+  const line = live ? firstThought(steps.at(-1)!.text)
+    : headings.length ? headings.map(step => firstThought(step.text)).join(' · ') : firstThought(steps[0]!.text)
   return (
-    <div className="focused-reasoning" data-live={live ? '' : undefined}
-      data-title-only={steps.every(step => step.kind === 'heading') ? '' : undefined}>
-      <span className="focused-reasoning-gutter" aria-hidden><span className="focused-reasoning-node" /></span>
-      <div className="focused-reasoning-text md-prose">
+    <div className="focused-reasoning" data-live={live ? '' : undefined}>
+      <button type="button" className="focused-reasoning-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="focused-reasoning-gutter" aria-hidden>{live ? <span className="focused-reasoning-node" /> : null}</span>
+        <span className="focused-reasoning-line">{open ? 'Thought' : line}</span>
+        <span className="focused-end-chevron" aria-hidden><FocusedChevron /></span>
+      </button>
+      {open ? <div className="focused-reasoning-text md-prose">
         {steps.map(step => <FocusedReasoningStep key={step.key} step={step} />)}
-      </div>
+      </div> : null}
     </div>
   )
 })
+
+/** The opening line of a thought as plain text. */
+function firstThought(text: string): string {
+  const line = text.split('\n').find(line => line.trim()) ?? ''
+  return line.trim().replace(/^#+\s+/, '').replace(/\*\*|`/g, '')
+}
 
 /** Memoized on the step model, which `reasoningStepsForRow` caches per row, so
  * streamed frames elsewhere in the turn do not re-parse settled steps. */
