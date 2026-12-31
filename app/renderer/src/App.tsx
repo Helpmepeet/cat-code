@@ -292,6 +292,7 @@ import {
   type ChatLoginReconnect,
 } from './accountsState.js'
 import { selectAccountHealthBanner } from './accountHealthBanner.js'
+import { selectUnusableProviders } from '../../shared/newChatFallback.js'
 import { BannerStack, type BannerNotice } from './BannerStack.js'
 import {
   createWorkspaceTrustState,
@@ -2343,8 +2344,12 @@ export function App() {
       setDismissedAccountHealthId(null)
     }
   }, [accountHealthBannerId, dismissedAccountHealthId])
+  // The bar says sending will fail, which is untrue of a chat on Claude.
+  const activeProvider = activeSessionId
+    ? selectRunControlsSnapshot(runControls, activeSessionId)?.model.provider : undefined
   const accountHealthBanners =
-    accountHealthBanner && accountHealthBanner.id !== dismissedAccountHealthId
+    accountHealthBanner && (activeProvider ?? 'openai') === 'openai' &&
+      accountHealthBanner.id !== dismissedAccountHealthId
       ? [accountHealthBanner]
       : EMPTY_BANNERS
   const stopNotices = useMemo(
@@ -5378,6 +5383,7 @@ export function App() {
               remoteSnapshot={selectRemoteSettingsSnapshot(remoteSettings, activeSessionId)}
               projectBinding={settingsProjectBinding}
               projects={settingsProjects}
+              unusableProviders={selectUnusableProviders(selectGlobalAccountsSnapshot(accounts))}
             />
           ) : activeView === 'usage' ? (
             <UsagePage state={usageDashboard} selection={usageSelection} onSelectionChange={setUsageSelection} sessionRows={sessionCatalogRows} onOpenSession={openCatalogRow} onRefresh={() => getBridge().refreshUsageDashboard()} />

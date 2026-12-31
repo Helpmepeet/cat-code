@@ -193,7 +193,7 @@ export type SettingsNavigationGroup = {
 const NAVIGATION_ITEMS: Record<SettingsCategoryId, SettingsNavigationItem> = {
   general: { id: 'general', label: 'General', desc: 'Everyday behavior for new sessions.' },
   appearance: { id: 'appearance', label: 'Appearance', desc: 'The window and the way your conversations look.' },
-  model: { id: 'model', label: 'Model & reasoning', desc: 'Model and reasoning defaults for new sessions.' },
+  model: { id: 'model', label: 'Model', desc: 'The model new chats start on.' },
   permissions: { id: 'permissions', label: 'Permissions', desc: 'Saved permissions for new sessions.' },
   privacy: { id: 'privacy', label: 'Privacy & data', desc: 'Saved conversations and retention preferences.' },
   memory: { id: 'memory', label: 'Memory', desc: 'Instruction files and automatic memories.' },

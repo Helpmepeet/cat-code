@@ -8,6 +8,10 @@ const HIDDEN_KEYS: ReadonlySet<string> = new Set([
   'includeCoAuthoredBy',
   'spinnerTipsEnabled',
   'terminalTitleFromRename',
+  // The app's chats never read this saved value; the model menu sets Fast mode.
+  'fastMode',
+  // Turning thinking off only worsens results; effort is the useful control.
+  'alwaysThinkingEnabled',
 ])
 
 export function settingsPaneSpecs(

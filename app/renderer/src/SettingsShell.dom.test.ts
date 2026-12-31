@@ -309,7 +309,9 @@ test('Permissions and Policies use the durable inventory without a chat', async 
   }))
   expect(tree.container.textContent).toContain('Default permission mode')
   expect(tree.container.textContent).toContain('acceptEdits')
-  expect(tree.container.querySelector('button[role="switch"]')).toBeNull()
+  // The permission mode itself stays read-only here.
+  expect(Array.from(tree.container.querySelectorAll('button[role="switch"]'), node => node.getAttribute('aria-label')))
+    .toEqual(['Fast Auto mode reviews'])
   expect(tree.container.textContent).not.toContain('Open a session')
 
   const policies = Array.from(tree.container.querySelectorAll<HTMLButtonElement>(

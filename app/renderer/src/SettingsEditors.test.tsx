@@ -163,16 +163,16 @@ test('a managed key renders disabled with the Managed badge and the enforced not
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'policySettings', origin: '/policy.json', keys: ['fastMode'] },
+          { source: 'policySettings', origin: '/policy.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'policySettings', editable: false, managed: true },
+          { key: 'autoModeFastMode', source: 'policySettings', editable: false, managed: true },
         ],
-        editableValues: [{ key: 'fastMode', value: true, source: 'policySettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: true, source: 'policySettings' }],
       })}
     />,
   )
-  const row = html.slice(html.indexOf('>Fast mode<'))
+  const row = html.slice(html.indexOf('>Fast Auto mode reviews<'))
   expect(row).toContain('Managed')
   expect(row).toContain('Enforced by organization policy')
   // The control exists (the enforced value is real) but cannot be operated.
@@ -375,11 +375,11 @@ test('an unset default model reads as the engine’s own Default row, not as a m
       })}
     />,
   )
-  const row = html.slice(html.indexOf('>Default model<'))
+  const row = html.slice(html.indexOf('>Starting model<'))
   // The engine's wording for "you have not chosen", carried on the wire from
   // `getDefaultOptionForUser` — never a model name invented to fill the box.
   expect(row).toContain('Default (recommended)')
-  expect(selectedOption(html, 'Default model')).toBe(SETTINGS_ENGINE_DEFAULT)
+  expect(selectedOption(html, 'Starting model')).toBe(SETTINGS_ENGINE_DEFAULT)
 })
 
 test('a chosen default model is selected, with the Default row still offered to undo it', () => {
@@ -398,7 +398,7 @@ test('a chosen default model is selected, with the Default row still offered to 
       })}
     />,
   )
-  expect(selectedOption(html, 'Default model')).toBe('opus')
+  expect(selectedOption(html, 'Starting model')).toBe('opus')
   // Without this row the select is a one-way door: no way back to the engine's
   // own choice once any model is picked.
   expect(html).toContain(`value="${SETTINGS_ENGINE_DEFAULT}"`)
@@ -417,7 +417,7 @@ test('the default-model select degrades disabled when the model registry was unr
       })}
     />,
   )
-  expect(selectTag(html, 'Default model')).toContain('disabled=""')
+  expect(selectTag(html, 'Starting model')).toContain('disabled=""')
 })
 
 test('every pane renders at its defaults without throwing, snapshot or not', () => {
@@ -453,7 +453,7 @@ test('the deprecated and terminal-only keys are no longer rendered anywhere', ()
   }
   // …and the panes are not simply empty: the keys a person revisits stayed.
   expect(rendered).toContain('respectGitignore')
-  expect(rendered).toContain('fastMode')
+  expect(rendered).toContain('autoModeFastMode')
   expect(rendered).toContain('outputStyle')
 
   const html = renderToStaticMarkup(
@@ -746,16 +746,16 @@ test('a key set in this scope names the value reset will reveal', () => {
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'userSettings', origin: '/u/settings.json', keys: ['fastMode'] },
+          { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'userSettings', editable: true, managed: false },
+          { key: 'autoModeFastMode', source: 'userSettings', editable: true, managed: false },
         ],
-        editableValues: [{ key: 'fastMode', value: true, source: 'userSettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: true, source: 'userSettings' }],
       })}
     />,
   )
-  expect(rowFor(html, 'Fast mode')).toContain('Reset to default')
+  expect(rowFor(html, 'Fast Auto mode reviews')).toContain('Reset to default')
 
   const withInheritedValue = renderToStaticMarkup(
     <SettingsPane
@@ -764,21 +764,21 @@ test('a key set in this scope names the value reset will reveal', () => {
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'projectSettings', origin: '/repo/settings.json', keys: ['fastMode'] },
-          { source: 'userSettings', origin: '/u/settings.json', keys: ['fastMode'] },
+          { source: 'projectSettings', origin: '/repo/settings.json', keys: ['autoModeFastMode'] },
+          { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'projectSettings', editable: true, managed: false },
+          { key: 'autoModeFastMode', source: 'projectSettings', editable: true, managed: false },
         ],
-        editableValues: [{ key: 'fastMode', value: true, source: 'projectSettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: true, source: 'projectSettings' }],
       })}
     />,
   )
-  expect(rowFor(withInheritedValue, 'Fast mode')).toContain('Use inherited value')
+  expect(rowFor(withInheritedValue, 'Fast Auto mode reviews')).toContain('Use inherited value')
 })
 
 test('a key PINNED at its own built-in default still offers Reset — the pin is what is removed', () => {
-  // `fastMode` defaults to false. The row shows the same value either way, so
+  // `autoModeFastMode` defaults to false. The row shows the same value either way, so
   // "differs from the default" (the prototype's `modified`) would hide the one
   // affordance that can un-pin it. Ours asks whether the key is HERE.
   const withPin = renderToStaticMarkup(
@@ -788,24 +788,24 @@ test('a key PINNED at its own built-in default still offers Reset — the pin is
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'userSettings', origin: '/u/settings.json', keys: ['fastMode'] },
+          { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'userSettings', editable: true, managed: false },
+          { key: 'autoModeFastMode', source: 'userSettings', editable: true, managed: false },
         ],
-        editableValues: [{ key: 'fastMode', value: false, source: 'userSettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: false, source: 'userSettings' }],
       })}
     />,
   )
-  expect(rowFor(withPin, 'Fast mode')).toContain('Reset to default')
-  expect(rowFor(withPin, 'Fast mode')).toContain('aria-checked="false"')
+  expect(rowFor(withPin, 'Fast Auto mode reviews')).toContain('Reset to default')
+  expect(rowFor(withPin, 'Fast Auto mode reviews')).toContain('aria-checked="false"')
 
   const unset = renderToStaticMarkup(
     <SettingsPane layer="userSettings" onWrite={noop} pane="model" snapshot={snapshot({})} />,
   )
   // Same displayed value, nothing to remove, so no affordance.
-  expect(rowFor(unset, 'Fast mode')).toContain('aria-checked="false"')
-  expect(rowFor(unset, 'Fast mode')).not.toContain('Reset to default')
+  expect(rowFor(unset, 'Fast Auto mode reviews')).toContain('aria-checked="false"')
+  expect(rowFor(unset, 'Fast Auto mode reviews')).not.toContain('Reset to default')
 })
 
 test('a value merely INHERITED from a lower layer is not this scope’s to reset', () => {
@@ -816,16 +816,16 @@ test('a value merely INHERITED from a lower layer is not this scope’s to reset
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'userSettings', origin: '/u/settings.json', keys: ['fastMode'] },
+          { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'userSettings', editable: true, managed: false },
+          { key: 'autoModeFastMode', source: 'userSettings', editable: true, managed: false },
         ],
-        editableValues: [{ key: 'fastMode', value: true, source: 'userSettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: true, source: 'userSettings' }],
       })}
     />,
   )
-  const row = rowFor(html, 'Fast mode')
+  const row = rowFor(html, 'Fast Auto mode reviews')
   expect(row).toContain('Inherited from your defaults')
   expect(row).not.toContain('Reset to default')
 })
@@ -838,13 +838,13 @@ test('a policy-managed key offers no reset, and neither does an unread pane', ()
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'policySettings', origin: '/policy.json', keys: ['fastMode'] },
-          { source: 'userSettings', origin: '/u/settings.json', keys: ['fastMode'] },
+          { source: 'policySettings', origin: '/policy.json', keys: ['autoModeFastMode'] },
+          { source: 'userSettings', origin: '/u/settings.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'policySettings', editable: false, managed: true },
+          { key: 'autoModeFastMode', source: 'policySettings', editable: false, managed: true },
         ],
-        editableValues: [{ key: 'fastMode', value: true, source: 'policySettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: true, source: 'policySettings' }],
       })}
     />,
   )
@@ -865,12 +865,12 @@ test('a policy-managed key offers no reset, and neither does an unread pane', ()
       pane="model"
       snapshot={snapshot({
         layers: [
-          { source: 'projectSettings', origin: '/repo/s.json', keys: ['fastMode'] },
+          { source: 'projectSettings', origin: '/repo/s.json', keys: ['autoModeFastMode'] },
         ],
         resolved: [
-          { key: 'fastMode', source: 'projectSettings', editable: true, managed: false },
+          { key: 'autoModeFastMode', source: 'projectSettings', editable: true, managed: false },
         ],
-        editableValues: [{ key: 'fastMode', value: true, source: 'projectSettings' }],
+        editableValues: [{ key: 'autoModeFastMode', value: true, source: 'projectSettings' }],
       })}
     />,
   )

@@ -26,6 +26,8 @@ import { MemoryPage } from './MemoryPage.js'
 import { RemoteSettingsPage } from './RemoteSettingsPage.js'
 import type { RemoteSettingsOutcome } from './remoteSettingsState.js'
 import { SelectControl, SettingsPane } from './SettingsEditors.js'
+import { ModelSettings } from './ModelSettings.js'
+import type { UnusableProviders } from '../../shared/newChatFallback.js'
 import type { SettingWriteInput } from './SettingsEditors.js'
 import type { SettingsProjectBinding } from './settingsProjectBinding.js'
 import {
@@ -50,7 +52,6 @@ import {
   type SettingsProjectOption,
   type SettingsScopeKind,
 } from './settingsScope.js'
-import { settingsPaneSpecs } from './settingsEditorModel.js'
 import { selectSettingsSearchResults } from './settingsSearch.js'
 import {
   HooksPanel,
@@ -78,7 +79,10 @@ export function SettingsShell({
   initialCategory,
   onOpenLogs,
   onSaveDiagnostics,
+  unusableProviders,
 }: {
+  /** Providers new chats currently skip, shown beside their models. */
+  unusableProviders?: UnusableProviders
   /** The focused session's cwd. Used ONLY as project IDENTITY — which project
    * the picker can offer first. It never chooses the scope (Law 2). */
   cwd?: string | null
@@ -545,6 +549,7 @@ export function SettingsShell({
                 selectedProject={selectedProject}
                 sessionOpen={sessionOpen}
                 snapshot={inventory?.settings ?? null}
+                unusableProviders={unusableProviders}
               />
             </>
           )}
@@ -650,6 +655,7 @@ function ScopeBody({
   onOpenLogs,
   onSaveDiagnostics,
   sessionOpen,
+  unusableProviders,
 }: {
   category: SettingsCategoryId
   layer: ReturnType<typeof selectSettingsWriteLayer>
@@ -671,6 +677,7 @@ function ScopeBody({
   pendingSettingKeys: readonly string[]
   onOpenLogs?: () => void
   onSaveDiagnostics?: () => void
+  unusableProviders?: UnusableProviders
 }) {
   const writeLayer = layer ?? 'userSettings'
   const engineCategory =
@@ -732,21 +739,30 @@ function ScopeBody({
           {settingsPane('general', undefined, 'Behavior')}
           {settingsPane('model', ['promptSuggestionEnabled'], 'Suggestions', false)}
           {settingsPane('theme', undefined, 'Output', false)}
+          {settingsPane('model', ['reasoningDisplay'], undefined, false)}
         </>
       )
     case 'model':
-      return settingsPane(
-        'model',
-        settingsPaneSpecs('model').filter(spec => spec.key !== 'promptSuggestionEnabled').map(spec => spec.key),
+      return (
+        <ModelSettings
+          layer={writeLayer}
+          onWrite={onSettingWrite}
+          pending={pendingSettingKeys.includes('model')}
+          snapshot={snapshot}
+          unusableProviders={unusableProviders}
+        />
       )
     case 'permissions':
       return (
-        <PermissionsPane
-          engine={engine}
-          layer={writeLayer}
-          sessionOpen={sessionOpen}
-          snapshot={snapshot}
-        />
+        <>
+          <PermissionsPane
+            engine={engine}
+            layer={writeLayer}
+            sessionOpen={sessionOpen}
+            snapshot={snapshot}
+          />
+          {settingsPane('model', ['autoModeFastMode'], 'Auto mode')}
+        </>
       )
     case 'privacy':
       return settingsPane('privacy')

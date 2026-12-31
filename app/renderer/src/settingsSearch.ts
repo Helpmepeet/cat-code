@@ -27,6 +27,13 @@ type SearchEntry = {
   readonly aliases?: string
 }
 
+/** Settings the engine groups under models but the page shows where they act. */
+const MODEL_KEY_CATEGORY: Readonly<Record<string, SettingsCategoryId>> = {
+  promptSuggestionEnabled: 'general',
+  reasoningDisplay: 'general',
+  autoModeFastMode: 'permissions',
+}
+
 const engineEntries: SearchEntry[] = [
   ...settingsPaneSpecs('general').map(spec => ({
     category: 'general' as const,
@@ -35,10 +42,11 @@ const engineEntries: SearchEntry[] = [
     description: spec.description,
   })),
   ...settingsPaneSpecs('model').map(spec => ({
-    category: spec.key === 'promptSuggestionEnabled' ? 'general' as const : 'model' as const,
+    category: MODEL_KEY_CATEGORY[spec.key] ?? ('model' as const),
     key: spec.key,
     label: spec.label,
     description: spec.description,
+    aliases: spec.key === 'model' ? 'default model' : undefined,
   })),
   ...settingsPaneSpecs('privacy').map(spec => ({
     category: 'privacy' as const,

@@ -161,7 +161,7 @@ describe('functional rail', () => {
     expect(railLabels(html)).toEqual([
       'General',
       'Appearance',
-      'Model & reasoning',
+      'Model',
       'Permissions',
       'Privacy & data',
       'Memory',

@@ -206,9 +206,8 @@ export const EDITABLE_SETTINGS: readonly EditableSettingSpec[] = [
   {
     key: 'model',
     pane: 'model',
-    label: 'Default model',
-    description:
-      'Model for sessions started afterwards. Leave it on the default to let Cat Code choose per account.',
+    label: 'Starting model',
+    description: 'The model new chats start on.',
     control: {
       kind: 'dynamic-enum',
       maxLength: 200,
@@ -240,7 +239,7 @@ export const EDITABLE_SETTINGS: readonly EditableSettingSpec[] = [
     pane: 'model',
     label: 'Fast Auto mode reviews',
     description:
-      'Run supported GPT reviews on the legacy Auto Mode classifier at higher speed and usage. Contextual Auto Mode uses standard speed.',
+      'Run supported GPT reviews on the legacy Auto mode classifier at higher speed and usage. Contextual Auto mode uses standard speed.',
     control: { kind: 'boolean', default: false },
   },
   // `effortLevel` is deliberately NOT here (operator ruling, 2026-07-27).
