@@ -97,6 +97,7 @@ test('the production sidecar runtime enables the desktop engine features', () =>
     '--feature=TRANSCRIPT_CLASSIFIER',
     '--feature=REACTIVE_COMPACT',
     '--feature=COMPACT_TASK_RESTORE',
+    '--feature=NONBLOCKING_ASK_USER_QUESTION',
     'run',
   ])
 })
@@ -120,6 +121,7 @@ describe('sidecar launch resolution (P5-1)', () => {
       '--feature=TRANSCRIPT_CLASSIFIER',
       '--feature=REACTIVE_COMPACT',
       '--feature=COMPACT_TASK_RESTORE',
+      '--feature=NONBLOCKING_ASK_USER_QUESTION',
       'run',
       '/repo/app/sidecar/index.ts',
     ])
@@ -163,6 +165,7 @@ describe('sidecar launch resolution (P5-1)', () => {
       '--feature=TRANSCRIPT_CLASSIFIER',
       '--feature=REACTIVE_COMPACT',
       '--feature=COMPACT_TASK_RESTORE',
+      '--feature=NONBLOCKING_ASK_USER_QUESTION',
       'run',
       '/repo/app/sidecar/debugCleanupWorker.ts',
     ])

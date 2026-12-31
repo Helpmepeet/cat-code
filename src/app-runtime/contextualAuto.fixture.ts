@@ -610,13 +610,16 @@ mock.module('../services/api/client.js', () => ({
     }
     const worker = workerRouting && body.messages.some((message: any) => message.role === 'user' &&
       JSON.stringify(message.content).includes(workerBrief))
-    const index = worker ? workerModelCalls++ : modelCalls++
+    // A nonblocking question returns no answer, so the model ends its turn on it.
+    const awaitingAnswer = twoChecks && !worker && modelCalls === 1 && controller.hasQuestionRuntime()
+      && controller.getQuestionSnapshot().pending.length > 0
+    const index = worker ? workerModelCalls++ : awaitingAnswer ? 1 : modelCalls++
     const cleanupCall = cleanup ? cleanupPlan[index] : undefined
     // Collect the background receipt through the real Poll path before the
     // final cell asks the reviewer to inspect completed notebook history.
     const pollBetweenCells = concurrentScript && index === 3
     const scriptCell = scriptCells?.[concurrentScript && index > 3 ? index - 1 : index]
-    const invocation = pollBetweenCells || (shellTaskReview ? index < 3 : localScript ? index < 2 : scriptCells ? Boolean(scriptCell) : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1)
+    const invocation = awaitingAnswer ? false : pollBetweenCells || (shellTaskReview ? index < 3 : localScript ? index < 2 : scriptCells ? Boolean(scriptCell) : worker ? index < workerActions.length : twoChecks || repeatedScriptDenials ? index < 3 : repeatedDenials ? index < 5 : cleanup ? Boolean(cleanupCall) : index === 0 || (scenario === 'skip-queued' || questionReply || scenario === 'mcp-browser-used' || reviewedReplacement || workerScope) && index === 1)
     let check
     if (localScript) {
       check = index === 0
@@ -1243,6 +1246,17 @@ if (surface === 'desktop') {
     'Run the isolated action and report the result.', routed ? {
       origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId, creationPrompt: true, ...(parentReference && { assignment: parentReference }) },
     } : compacted ? { isMeta: true } : undefined)
+  if (twoChecks && controller.hasQuestionRuntime()) {
+    const { dequeue } = await import('../utils/messageQueueManager.js')
+    const [asked] = controller.getQuestionSnapshot().pending
+    if (!asked) throw new Error('The question must still be waiting after the turn ends')
+    await controller.replyToQuestions({ requestId: 'fixture-answer', replies: [{
+      toolUseId: asked.toolUseId, questionIndex: asked.questionIndex, answer: { optionIndices: [0] },
+    }] })
+    const answer = dequeue()
+    if (typeof answer?.value !== 'string') throw new Error('The answer must be queued as its own message')
+    await controller.submit(answer.value, { uuid: answer.uuid, origin: answer.origin })
+  }
   if (backgroundWithdrawal) {
     await backgroundReview.promise
     await controller.submit('Stop the background task. Leave the file untouched.')

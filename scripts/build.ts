@@ -113,7 +113,7 @@ for (let i = 0; i < args.length; i += 1) {
     }
     continue
   }
-  // Excluded from both default and dev-full until the eval and approved flip.
+  // The desktop enables this in SIDECAR_RUNTIME_ARGS; terminal builds opt in.
   if (arg === '--nonblocking-questions') {
     featureSet.add('NONBLOCKING_ASK_USER_QUESTION')
     continue

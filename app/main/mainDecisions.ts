@@ -107,6 +107,7 @@ export const SIDECAR_RUNTIME_ARGS = [
   '--feature=TRANSCRIPT_CLASSIFIER',
   '--feature=REACTIVE_COMPACT',
   '--feature=COMPACT_TASK_RESTORE',
+  '--feature=NONBLOCKING_ASK_USER_QUESTION',
   'run',
 ] as const
 
