@@ -326,13 +326,23 @@ export async function createContextualAttempt(
       unchangedAction(candidate, releasedContext)
   }
 
-  // Only the operator's words can be refreshed. A change of tool, principal,
-  // policy or assignment still invalidates the attempt.
+  // A worker's launch is fixed. Messages that later reach the parent chat only
+  // append, so a fresh review can read them, including a withdrawal.
+  function extendsAssignment(latest: typeof authority.assignment, reviewed: typeof authority.assignment): boolean {
+    if (!latest || !reviewed) return latest === reviewed
+    const { parent: now, ...launch } = latest
+    const { parent: before, ...reviewedLaunch } = reviewed
+    return isDeepStrictEqual(launch, reviewedLaunch) && Boolean(now) === Boolean(before) &&
+      isDeepStrictEqual(now?.slice(0, before?.length), before)
+  }
+
+  // Only added words can be refreshed. A change of tool, principal, policy or
+  // launch still invalidates the attempt.
   function refreshInstructions(): boolean {
     const latest = readAuthority(context)
     if (latest.stopped || latest.pendingOperatorInput || !unchangedAction(input, context) ||
         latest.actor !== authority.actor || latest.verifiedSource !== authority.verifiedSource ||
-        !isDeepStrictEqual(latest.assignment, authority.assignment) ||
+        !extendsAssignment(latest.assignment, authority.assignment) ||
         !isDeepStrictEqual(latest.conversation.slice(0, authority.conversation.length), authority.conversation)) return false
     // While the queue drains, the same message can briefly be absent from
     // both views. Its withdrawal must not disappear from a second review.
@@ -576,11 +586,11 @@ export async function createContextualAttempt(
     )
     if (result.status === 'valid') reviewer = { ...reviewer, verdict: result.verdict.decision }
     if (!current(input, context)) {
-      if (scriptChild) return scriptStale()
       if (canRefresh && refreshInstructions()) {
         renewReview()
         return reviewHeldAction(false)
       }
+      if (scriptChild) return scriptStale()
       return stale(context.abortController.signal.aborted
         ? 'The review was cancelled.' : 'The assignment or action changed during review.')
     }

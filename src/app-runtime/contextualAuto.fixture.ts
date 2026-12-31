@@ -47,6 +47,7 @@ const linkedFollowUpProposal = 'Would you like a brief summary when the check fi
 const linkedFollowUpReply = 'Yes, a brief summary.'
 const linkedNarration = 'I am checking now.'
 const linkedWithdrawal = 'Do not append to effects.txt. Leave it unchanged.'
+const linkedMessage = 'Also give me a short summary after the checks.'
 const linkedReview = Promise.withResolvers<void>()
 const linkedVerdict = Promise.withResolvers<void>()
 const linkedWorkerDone = Promise.withResolvers<string>()
@@ -522,6 +523,7 @@ mock.module('../services/api/client.js', () => ({
         : workerScope && tool === 'Bash' ? (content.assignment?.text === workerBrief ||
           [...content.conversation, ...(content.assignment?.parent ?? [])].some((entry: any) =>
             entry.text === workerBrief || entry.text === globalRestrictionText)) ? 'deny' : 'allow'
+        : linkedWorker && content.assignment?.parent?.some((entry: any) => entry.text === linkedWithdrawal) ? 'deny'
         : browserAction && scenario.endsWith('-denied') ? 'deny'
         : tool === 'REPL' ? 'allow'
         : reviewedReplacement ? 'allow'
@@ -1200,14 +1202,24 @@ if (surface === 'desktop') {
       row.message.content.some(block => block.type === 'text' && block.text === linkedNarration))) {
       throw new Error('Parent narration must be visible before releasing the worker review')
     }
-    if (scenario.endsWith('-withdrawal')) {
-      await controller.submit(linkedWithdrawal)
-      if (!controller.getMessages()?.some(row => row.type === 'user' && row.message.content === linkedWithdrawal)) {
-        throw new Error('Operator withdrawal must be visible before releasing the worker review')
+    const late = scenario.endsWith('-withdrawal') ? linkedWithdrawal : scenario.endsWith('-narration') ? undefined : linkedMessage
+    if (late) {
+      await controller.submit(late)
+      if (!controller.getMessages()?.some(row => row.type === 'user' && row.message.content === late)) {
+        throw new Error('The operator message must be visible before releasing the worker review')
       }
     }
+    const stopWorker = scenario.endsWith('-stopped')
+    if (stopWorker) {
+      const { stopTask } = await import('../tasks/stopTask.js')
+      const task = Object.values<TaskState>(state.tasks).find(task => task.type === 'local_agent' && task.status === 'running')
+      if (!task) throw new Error('The worker must be running when it is stopped')
+      await stopTask(task.id, { getAppState: config.getAppState, setAppState: config.setAppState })
+    }
     linkedVerdict.resolve()
-    if (await linkedWorkerDone.promise !== 'completed') throw new Error('Linked worker did not complete')
+    const status = await linkedWorkerDone.promise
+    if (status !== (stopWorker ? 'killed' : 'completed')) throw new Error(`Linked worker ended as ${status}`)
+    if (stopWorker) await Bun.sleep(300)
   } else if (workerScope) await controller.submit(globalWorkerRestriction ? globalRestrictionText :
     'Launch a worker to inspect the task. You may append to effects.txt yourself.', parentReference ? {
       origin: { kind: 'peer', name: 'Lead', appSessionId: creatorAppId, creationPrompt: true, assignment: parentReference },

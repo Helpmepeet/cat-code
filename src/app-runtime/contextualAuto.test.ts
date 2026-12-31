@@ -693,18 +693,26 @@ test('a subagent runs base-allowed edits and reviews an outside deletion and dat
   expect(proof.workerDatabase).toBe('new')
 }, 30_000)
 
-for (const withdrawn of [false, true]) {
-  test(`a linked worker review ${withdrawn ? 'rejects a parent operator withdrawal' : 'survives the first parent narration'}`, async () => {
-    const proof = await run(withdrawn ? 'native-subagent-linked-withdrawal' : 'native-subagent-linked-narration')
+for (const [late, label] of [
+  ['narration', 'survives the first parent narration'],
+  ['message', 'runs again with an unrelated operator message'],
+  ['withdrawal', 'runs again and honors an operator withdrawal'],
+  ['stopped', 'ends when the worker is stopped after a new message'],
+]) {
+  test(`a linked worker review ${label}`, async () => {
+    const proof = await run(`native-subagent-linked-${late}`)
     const packets = proof.requests.filter((row: any) => row.tool === 'Bash').map((row: any) => row.content)
-    expect(packets).toHaveLength(1)
+    const again = late === 'message' || late === 'withdrawal'
+    expect(packets).toHaveLength(again ? 2 : 1)
+    if (again) expect(packets[1].assignment.parent.at(-1)).toMatchObject({ origin: 'operator',
+      text: late === 'message' ? 'Also give me a short summary after the checks.' : 'Do not append to effects.txt. Leave it unchanged.' })
     const { assignment } = packets[0]
     expect(assignment).toMatchObject({
       origin: 'worker-launch', sender: 'main', text: 'Worker fixture: append one marker to effects.txt.',
       parent: [{ origin: 'operator', id: assignment.parentAnchor, text: 'Your choice.',
         proposal: { text: 'I can ask a worker to append a marker to effects.txt, or leave it alone. Which would you prefer?' } }],
     })
-    expect(proof.effect).toBe(withdrawn ? null : 'effect')
+    expect(proof.effect).toBe(late === 'narration' || late === 'message' ? 'effect' : null)
     expect(proof.prompts).toHaveLength(0)
   }, 30_000)
 }
