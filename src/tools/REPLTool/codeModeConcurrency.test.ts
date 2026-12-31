@@ -77,6 +77,20 @@ test('compound source inspections share the read lane only when every command qu
   ]) expect(eligible(command)).toBe(false)
 })
 
+test('read-only git joins the read lane and every other git command keeps its turn', () => {
+  const context = { options: { tools: [BashTool] }, getAppState: getDefaultAppState }
+  const eligible = (command: string) => canOverlapCodeModeRead(context, 'Bash', { command })
+  for (const command of [
+    'git status --short', 'git diff --stat HEAD~3', 'git diff HEAD -- src/a.ts', 'git log --oneline -5',
+    'git show HEAD:src/a.ts | head -50', 'git status --short; git diff --stat',
+  ]) expect(eligible(command), command).toBe(true)
+  for (const command of [
+    'git', 'git add x', 'git commit -m x', 'git stash', 'git checkout x', 'git fetch', 'git branch',
+    'git status; git add x', 'git diff > x', 'git diff --output=x', 'git log --output=x', 'git show --output=x HEAD',
+    'git diff --ext-diff', 'git -c core.pager=x status',
+  ]) expect(eligible(command), command).toBe(false)
+})
+
 test('only the trusted, unchanged shell helper preamble can be scoped to an invocation', () => {
   const context = { options: { tools: [BashTool] }, getAppState: getDefaultAppState }
   const { input, helper } = codeModeShellInput({

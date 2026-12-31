@@ -91,6 +91,9 @@ export function deferredNotebookWriteNames(source: string): ReadonlySet<string> 
 }
 
 const filesystemReaders = new Set(['cat', 'grep', 'head', 'ls', 'nl', 'pwd', 'rg', 'sed', 'stat', 'tail', 'wc'])
+// Git writes keep their exclusive turn. The ordinary read-only check below
+// still rejects options such as --output on these subcommands.
+const gitReaders = new Set(['status', 'diff', 'log', 'show'])
 const nonTextFileExtensions = new Set(['.gif', '.ipynb', '.jpeg', '.jpg', '.png', '.webp'])
 const readOperators = new Set([';', '|', '&&', '||'])
 const readEnvironment = /^(?:LANG|LANGUAGE|LC_(?:ALL|COLLATE|CTYPE|MESSAGES|MONETARY|NUMERIC|TIME)|TERM|NO_COLOR|CLICOLOR(?:_FORCE)?)$/
@@ -125,9 +128,10 @@ function canOverlapBash(input: unknown, shellHelper?: ShellHelper): boolean {
       continue
     }
     const executable = /^[ \t]*([a-z]+)(?=[ \t]|$)/.exec(part)?.[1]
-    if (!executable || !filesystemReaders.has(executable)) return false
+    if (!executable || (executable !== 'git' && !filesystemReaders.has(executable))) return false
     const args = tryParseShellCommand(part, name => '$' + name)
     if (!args.success || !args.tokens.every(word => typeof word === 'string' && words.tokens[cursor++] === word)) return false
+    if (executable === 'git' && !gitReaders.has(String(args.tokens[1]))) return false
     if (executable === 'rg' && (process.env.RIPGREP_CONFIG_PATH || getSessionEnvVars().get('RIPGREP_CONFIG_PATH') ||
         args.tokens.some(word => typeof word === 'string' && (/^-[A-Za-z]*z/.test(word) || word === '--search-zip')))) return false
 

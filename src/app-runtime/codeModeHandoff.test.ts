@@ -8,7 +8,7 @@ const queuedReviewScenarios = [
   'queued-reviewed-reset', 'queued-reviewed-foreground', 'queued-reviewed-capacity',
 ] as const
 const reviewedOverlapScenarios = [
-  'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-adaptive', 'queued-reviewed-overlap-cwd', 'queued-reviewed-overlap-write',
+  'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-git', 'queued-reviewed-overlap-adaptive', 'queued-reviewed-overlap-cwd', 'queued-reviewed-overlap-write',
   'queued-reviewed-overlap-deny', 'queued-reviewed-overlap-rebind', 'queued-reviewed-overlap-binding', 'queued-reviewed-overlap-pending', 'queued-reviewed-overlap-private-sleep', 'queued-reviewed-overlap-handled-exit',
   'queued-reviewed-overlap-stop', 'queued-reviewed-overlap-policy',
 ] as const
@@ -134,11 +134,12 @@ function childRows(records: any[], sdk: boolean, cellId = 'handoff-script') {
 }
 
 test.each([
-  'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-adaptive', 'queued-reviewed-overlap-cwd',
-  'queued-reviewed-overlap-rebind', 'queued-reviewed-overlap-stop', 'queued-reviewed-overlap-policy',
+  'queued-reviewed-overlap-read', 'queued-reviewed-overlap-shell', 'queued-reviewed-overlap-git', 'queued-reviewed-overlap-adaptive',
+  'queued-reviewed-overlap-cwd', 'queued-reviewed-overlap-rebind', 'queued-reviewed-overlap-stop', 'queued-reviewed-overlap-policy',
 ] as const)('a held reviewed shell admits an independent inspection before release (%s)', async scenario => {
   const result = await runScenario(scenario)
   const shell = scenario === 'queued-reviewed-overlap-shell'
+  const git = scenario === 'queued-reviewed-overlap-git'
   const rebound = scenario === 'queued-reviewed-overlap-rebind'
   const stopped = scenario === 'queued-reviewed-overlap-stop'
   const policy = scenario === 'queued-reviewed-overlap-policy'
@@ -164,7 +165,7 @@ test.each([
   expect(before.map(cell => [cell.cellId, cell.status])).toEqual([
     ['handoff-script', 'running'], ['independent-script', 'completed'],
   ])
-  expect(before[1].output).toContain(shell ? 'B saw 1:x\nxscoped-before' : 'B saw x')
+  expect(before[1].output).toContain(shell ? 'B saw 1:x\nxscoped-before' : git ? 'B saw ?? effects.txt' : 'B saw x')
   if (shell) {
     expect(result.phasesBeforeOverlap.filter((event: { toolUseId: string }) => event.toolUseId === 'independent-script'))
       .toEqual([expect.objectContaining({ phase: 'reviewing' }), expect.objectContaining({ phase: 'queued' })])
@@ -181,7 +182,7 @@ test.each([
     ])
     expect(cells[2].taskId).toBe(cells[0].taskId)
     expect(new Set(cells.map(cell => cell.generation)).size).toBe(1)
-    expect(cells[1].calls.map((call: any) => call.name)).toEqual([shell ? 'Bash' : 'Read'])
+    expect(cells[1].calls.map((call: any) => call.name)).toEqual([shell || git ? 'Bash' : 'Read'])
     if (!stopped && !policy) expect(cells[2].output).toContain(scenario === 'queued-reviewed-overlap-cwd' ? 'A exit 0 build-finished' : 'A exit 7 build-finished')
     if (scenario === 'queued-reviewed-overlap-cwd') expect(cells[2].output).toContain('shared working directory stayed unchanged')
     const children = childRows(records, sdk)

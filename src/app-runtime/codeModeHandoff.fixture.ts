@@ -23,6 +23,7 @@ const reviewedShellOverlap = scenario.startsWith('queued-reviewed-overlap-')
 const indirectCwd = scenario === 'queued-reviewed-overlap-cwd'
 const adaptiveOverlap = scenario === 'queued-reviewed-overlap-adaptive'
 const scopedOverlap = scenario === 'queued-reviewed-overlap-shell'
+const gitOverlap = scenario === 'queued-reviewed-overlap-git'
 const bindingOverlap = scenario === 'queued-reviewed-overlap-binding'
 const pendingBinding = scenario === 'queued-reviewed-overlap-pending'
 const handledExit = scenario === 'queued-reviewed-overlap-handled-exit'
@@ -126,6 +127,8 @@ mock.module('../services/api/client.js', () => ({
     const later = { name: 'REPL', id: 'independent-script', args: {
       code: scopedOverlap
         ? 'output(inspectionLabel + await $`rg -n \'x|y\' effects.txt | grep -i -e x -e y | head -55; sed -n \'1p;2p\' effects.txt; cat before.txt`.cwd("inspection").text())'
+        : gitOverlap
+        ? 'output("B saw " + await $`git status --short effects.txt`.text())'
         : pendingBinding
         ? 'output(pendingResult.exitCode)'
         : bindingOverlap
@@ -203,6 +206,7 @@ if (indirectCwd) {
   await mkdir('subdir')
   await writeFile('setup.sh', 'cd subdir')
 }
+if (gitOverlap && Bun.spawnSync(['git', 'init', '--quiet']).exitCode !== 0) throw new Error('git init failed')
 if (scopedOverlap) {
   await mkdir('inspection')
   await writeFile('inspection/before.txt', 'scoped-before')
